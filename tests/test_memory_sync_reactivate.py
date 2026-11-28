@@ -1525,6 +1525,7 @@ class TestLogoutClearsVaultState:
         custody = MagicMock()
         app = SimpleNamespace(
             relay_manager=None,
+            _forget_bw_keys=MagicMock(),
             vault_command_service=None,
             config_sync_service=None,
             memory_sync_service=MagicMock(),
