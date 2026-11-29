@@ -515,9 +515,9 @@ credentials. Signing in at [servonaut.dev](https://servonaut.dev) unlocks:
 - **Config sync** — push/pull an encrypted snapshot of your
   `config.json` between machines. The key (kept in your vault, or a
   passphrase you choose) never leaves your client; the server only sees
-  ciphertext. Open **Sync config** in the sidebar (or **Account → Manage
-  config snapshots** / **Settings → Backups**) for Pull Latest / Push New /
-  Restore / Rename / Delete.
+  ciphertext. Open **Account → Manage config snapshots**, **Settings →
+  Backups**, or **Go to Sync config** in the command palette for Pull
+  Latest / Push New / Restore / Rename / Delete.
 - **MCP relay** — a Mercure SSE channel that lets AI agents and
   team-mates dispatch MCP tool calls to this machine. While the relay
   is connected, `https://servonaut.dev/account` reports your CLI as
