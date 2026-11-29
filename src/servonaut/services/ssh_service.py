@@ -377,6 +377,59 @@ class SSHService(SSHServiceInterface):
 
         return sorted(list(set(key_files)))  # Remove duplicates and sort
 
+    def list_public_keys(self) -> List[dict]:
+        """List readable OpenSSH public keys in ``~/.ssh/*.pub``.
+
+        Skips certificate files (``*-cert.pub``), non-regular files, files over
+        16 KiB, and malformed entries.
+        """
+        if not self._ssh_dir.exists() or not self._ssh_dir.is_dir():
+            return []
+        from servonaut.services.bw_key_import import (
+            _fingerprint_from_public_line,
+            read_key_bytes,
+        )
+
+        entries: List[dict] = []
+        for path in sorted(self._ssh_dir.glob("*.pub"), key=lambda p: p.name.lower()):
+            if path.name.endswith("-cert.pub"):
+                continue
+            try:
+                raw_bytes = read_key_bytes(path, max_bytes=16384)
+                text = raw_bytes.decode("utf-8")
+            except (OSError, ValueError, UnicodeDecodeError):
+                continue
+            line = next(
+                (
+                    candidate.strip()
+                    for candidate in text.splitlines()
+                    if candidate.strip() and not candidate.lstrip().startswith("#")
+                ),
+                "",
+            )
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            key_type = parts[0]
+            if key_type not in {"ssh-ed25519", "ssh-rsa"} and not key_type.startswith(("ecdsa-", "sk-ssh-")):
+                continue
+            try:
+                fingerprint = _fingerprint_from_public_line(f"{parts[0]} {parts[1]}")
+            except Exception:
+                continue
+            entries.append({
+                "path": str(path),
+                "name": path.stem,
+                "filename": path.name,
+                "key_type": key_type,
+                "fingerprint": fingerprint,
+                "comment": " ".join(parts[2:]),
+                "public_key": " ".join(parts),
+            })
+        return entries
+
     def check_ssh_agent(self) -> bool:
         """Check if SSH agent is running and accessible.
 

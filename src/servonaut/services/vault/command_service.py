@@ -1054,13 +1054,15 @@ class VaultCommandService:
             seen.add(next_cursor)
             cursor = next_cursor
 
-    async def vault_choices(self, *, team: str | None = None) -> list[dict[str, str]]:
+    async def vault_choices(
+        self, *, team: str | None = None, include_all_readable: bool = False,
+    ) -> list[dict[str, str]]:
         """Vaults this user can read, as ``{"vault_id", "label"}`` for a picker.
 
         With *team*, only that team's vault. Without it (a server of the
-        user's own), the personal vault first, then only team vaults whose
-        keys the user's own servers may use. A vault still waiting for this
-        user's access is left out: nothing in it can be used yet.
+        user's own), the personal vault first, then team vaults unless
+        ``own_server_key_refusal`` excludes them (set *include_all_readable*
+        to include every vault with a read grant).
         """
         choices: list[tuple[int, dict[str, str]]] = []
         for vault in await self.list_vaults():
@@ -1071,7 +1073,12 @@ class VaultCommandService:
             if team is not None and owner.get("slug") != team:
                 continue
             personal = vault.get("kind") == "personal"
-            if team is None and not personal and self.own_server_key_refusal(vault) is not None:
+            if (
+                not include_all_readable
+                and team is None
+                and not personal
+                and self.own_server_key_refusal(vault) is not None
+            ):
                 continue
             where = "your personal vault" if personal else f"team {owner.get('slug') or '?'}"
             label = f"{terminal_safe(vault.get('name') or 'Vault')} ({terminal_safe(where)})"
@@ -1206,6 +1213,26 @@ class VaultCommandService:
         if item.get("deleted") or item.get("deleted_at"):
             raise VaultUserError("this vault key has already been deleted")
         return item
+
+    async def get_ssh_public_key(self, *, vault_id: str, item_id: str) -> dict[str, str]:
+        """Return only the verified name, fingerprint and OpenSSH public key of an SSH key item."""
+        item = await self._ssh_key_record(vault_id, item_id)
+        vault = await self.vaults.get_vault(vault_id)
+        payload = self.items.read_item(vault, item)
+        try:
+            public_key = str(payload["public_key"]).strip()
+            if not public_key:
+                raise VaultUserError("this vault SSH key has no public key")
+            return {
+                "item_id": item_id,
+                "name": clean_item_name(payload["name"]),
+                "public_key": public_key,
+                "fingerprint": str(
+                    item.get("public_fingerprint") or payload.get("public_fingerprint") or ""
+                ),
+            }
+        finally:
+            payload.clear()
 
     async def rename_ssh_key(self, *, vault_id: str, item_id: str, name: str) -> dict[str, Any]:
         """Rename a verified SSH key without overwriting a concurrent change."""

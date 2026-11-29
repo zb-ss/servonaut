@@ -1,4 +1,4 @@
-"""Targeted tests for workflow bridges added in Wave 1 (Slices 1–3)."""
+"""Targeted tests for workflow bridges added in Wave 1 (Slices 1–5)."""
 from __future__ import annotations
 
 import asyncio
@@ -541,3 +541,463 @@ async def test_ca_screen_setup_bridges_no_teams_no_servers_no_identity() -> None
     app3 = _Host(_CaFullService(fail_identity=True))
     async with app3.run_test(size=(160, 50)) as pilot:
         await wait_until(lambda: app3.screen.query_one("#ca_open_vault", Button).display is True)
+
+
+# ---------------------------------------------------------------------------
+# Slice 4 (O2): Cloud provisioning loop, Open server, and public-key pickers
+# ---------------------------------------------------------------------------
+
+
+def _sample_ed25519_public_line(comment: str = "dev@example.invalid") -> str:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    pub = (
+        Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
+        .decode("ascii")
+    )
+    return f"{pub} {comment}"
+
+
+def test_ssh_service_list_public_keys_parses_valid_and_skips_certs(tmp_path) -> None:
+    from servonaut.config.manager import ConfigManager
+    from servonaut.services.ssh_service import SSHService
+
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    good_line = _sample_ed25519_public_line("alice@example.invalid")
+    (ssh_dir / "id_ed25519.pub").write_text(f"# header\n{good_line}\n", encoding="utf-8")
+    (ssh_dir / "id_ed25519-cert.pub").write_text(
+        f"ssh-ed25519-cert-v01@openssh.com AAAAC3NzaC1lZDI1NTE5 {good_line}\n",
+        encoding="utf-8",
+    )
+    (ssh_dir / "broken.pub").write_text("not-a-valid-key\n", encoding="utf-8")
+    (ssh_dir / "id_ed25519").write_text("PRIVATE\n", encoding="utf-8")
+
+    svc = SSHService(ConfigManager(config_path=tmp_path / "cfg.json"))
+    svc._ssh_dir = ssh_dir
+
+    entries = svc.list_public_keys()
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["name"] == "id_ed25519"
+    assert entry["filename"] == "id_ed25519.pub"
+    assert entry["key_type"] == "ssh-ed25519"
+    assert entry["fingerprint"].startswith("SHA256:")
+    assert entry["comment"] == "alice@example.invalid"
+    assert entry["public_key"] == good_line
+
+
+@pytest.mark.asyncio
+async def test_vault_command_service_readable_vaults_and_get_ssh_public_key() -> None:
+    from servonaut.services.vault.command_service import VaultCommandService
+
+    svc = object.__new__(VaultCommandService)
+    svc.list_vaults = AsyncMock(return_value=[
+        {"vault_id": "v-personal", "name": "Personal", "kind": "personal", "my_grant": {"role": "owner"}},
+        {"vault_id": "v-team-ro", "name": "Ops Team", "kind": "team", "team": {"slug": "ops"}, "my_grant": {"role": "reader"}},
+        {"vault_id": "v-pending", "name": "Pending", "kind": "team", "team": {"slug": "eng"}, "my_grant": None},
+    ])
+    svc.own_server_key_refusal = lambda v: "team key refused on own servers" if v.get("kind") == "team" else None
+
+    own_only = await svc.vault_choices()
+    assert [c["vault_id"] for c in own_only] == ["v-personal"]
+
+    all_readable = await svc.vault_choices(include_all_readable=True)
+    assert [c["vault_id"] for c in all_readable] == ["v-personal", "v-team-ro"]
+
+    payload = {
+        "name": "deploy-key",
+        "public_key": _sample_ed25519_public_line("ops@example.invalid"),
+        "private_key_openssh": "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET\n-----END OPENSSH PRIVATE KEY-----",
+    }
+    svc.items = SimpleNamespace(
+        get_item=AsyncMock(return_value={
+            "item_id": "item-1",
+            "type": "ssh_key",
+            "public_fingerprint": "SHA256:testfp",
+        }),
+        read_item=MagicMock(return_value=payload),
+    )
+    svc.vaults = SimpleNamespace(get_vault=AsyncMock(return_value={"vault_id": "v-team-ro"}))
+
+    public = await svc.get_ssh_public_key(vault_id="v-team-ro", item_id="item-1")
+    assert public == {
+        "item_id": "item-1",
+        "name": "deploy-key",
+        "public_key": public["public_key"],
+        "fingerprint": "SHA256:testfp",
+    }
+    assert "private_key_openssh" not in public
+    assert payload == {}
+
+
+class _PrBCloudApp(App):
+    """Lightweight host reusing ServonautApp dispatch without cloud or startup workers."""
+
+
+def _make_cloud_host(initial_factory, *, demo: bool = False):
+    from textual import events
+    from servonaut.app import ServonautApp
+    from servonaut.services.redaction_service import RedactionService
+
+    aws_rows = [
+        {"id": "i-example-1", "name": "web-1", "type": "t3.micro", "state": "running",
+         "public_ip": "1.1.1.1", "private_ip": "10.0.1.10", "region": "us-east-1", "key_name": "ops"},
+        {"id": "i-example-2", "name": "db-1", "type": "t3.small", "state": "stopped",
+         "public_ip": None, "private_ip": "10.0.1.20", "region": "us-east-1", "key_name": "ops"},
+    ]
+    ovh_rows = [
+        {"id": "proj-1/inst-1", "name": "ovh-web-1", "type": "d2-2", "state": "running",
+         "provider_type": "cloud", "public_ip": "8.8.8.8", "region": "GRA7", "is_ovh": True},
+    ]
+    hetzner_rows = [
+        {"id": "101", "name": "hz-web-1", "type": "cx22", "state": "running",
+         "public_ip": "9.9.9.9", "region": "fsn1", "is_hetzner": True, "username": "root"},
+    ]
+
+    class _HostApp(ServonautApp):
+        def __init__(self) -> None:
+            super().__init__()
+            cfg = AppConfig()
+            cfg.hetzner.enabled = True
+            cfg.ovh.enabled = True
+            cfg.ovh.cloud_project_ids = ["proj-1"]
+            self._cfg = cfg
+            self.config_manager = SimpleNamespace(
+                get=lambda: self._cfg, save=MagicMock(), update=MagicMock(),
+            )
+            self.demo_mode = demo
+            self.redaction_service = RedactionService()
+            self.connection_service = SimpleNamespace(resolve_profile=lambda _inst: None)
+            self.instances = []
+            self._instances_pristine = []
+            self.cache_service = SimpleNamespace(
+                is_fresh=lambda: True, get_age=lambda: None, load_any=lambda: [],
+            )
+            self.aws_service = SimpleNamespace(
+                fetch_instances_cached=AsyncMock(return_value=[dict(r) for r in aws_rows]),
+                list_regions=AsyncMock(return_value=["us-east-1"]),
+                list_amis=AsyncMock(return_value=[
+                    {"image_id": "ami-1", "name": "Linux", "architecture": "x86_64", "virtualization_type": "hvm", "creation_date": "2026-01-01"},
+                ]),
+                list_instance_types=AsyncMock(return_value=[
+                    {"instance_type": "t3.micro", "vcpus": 2, "memory_mib": 1024},
+                ]),
+                list_key_pairs=AsyncMock(return_value=[{"key_name": "ops", "key_pair_id": "kp-1", "fingerprint": "aa:bb"}]),
+                list_subnets=AsyncMock(return_value=[{"subnet_id": "subnet-1", "vpc_id": "vpc-1", "cidr_block": "10.0.0.0/24"}]),
+                list_security_groups=AsyncMock(return_value=[{"group_id": "sg-1", "group_name": "default", "vpc_id": "vpc-1"}]),
+                run_instances=AsyncMock(),
+                last_fetch_error=None,
+            )
+            self.ovh_cloud_service = SimpleNamespace(
+                list_regions=AsyncMock(return_value=["GRA7"]),
+                list_flavors=AsyncMock(return_value=[{"id": "flv-1", "name": "d2-2", "region": "GRA7", "available": True, "vcpus": 1, "ram": 2, "disk": 25}]),
+                list_images=AsyncMock(return_value=[{"id": "img-1", "name": "Debian 12", "os_type": "linux", "min_disk": 10, "region": "GRA7"}]),
+                list_ssh_keys=AsyncMock(return_value=[{"id": "k1", "name": "ops"}]),
+                create_ssh_key=AsyncMock(),
+                add_ssh_key=AsyncMock(),
+                delete_ssh_key=AsyncMock(),
+            )
+            self.ovh_service = SimpleNamespace(
+                fetch_instances_cached=AsyncMock(return_value=[dict(r) for r in ovh_rows]),
+                cloud=self.ovh_cloud_service,
+                last_fetch_error=None,
+            )
+            self.hetzner_service = SimpleNamespace(
+                fetch_instances_cached=AsyncMock(return_value=[dict(r) for r in hetzner_rows]),
+                list_server_types=AsyncMock(return_value=[{"name": "cx22", "cores": 2, "memory_gb": 4, "disk_gb": 40, "architecture": "x86"}]),
+                list_images=AsyncMock(return_value=[{"id": 1, "name": "Ubuntu 24.04", "architecture": "x86"}]),
+                list_locations=AsyncMock(return_value=[{"name": "fsn1", "city": "Falkenstein", "country": "DE"}]),
+                list_ssh_keys=AsyncMock(return_value=[{"id": 1, "name": "default-key", "fingerprint": "aa:bb"}]),
+                create_ssh_key=AsyncMock(return_value={"id": 2, "name": "ops-key"}),
+                delete_ssh_key=AsyncMock(),
+                create_server=AsyncMock(),
+                last_fetch_error=None,
+            )
+
+        def on_mount(self, event: events.Mount) -> None:
+            event.prevent_default()
+            self.push_screen(initial_factory())
+
+        async def on_unmount(self, event: events.Unmount) -> None:
+            event.prevent_default()
+
+        def provider_inventory(self, provider: str):
+            if provider == "aws":
+                return self.aws_service
+            if provider == "ovh":
+                return self.ovh_service
+            if provider == "hetzner":
+                return self.hetzner_service
+            return None
+
+    return _HostApp()
+
+
+@pytest.mark.asyncio
+async def test_manager_open_server_and_demo_mode_sync() -> None:
+    from textual.widgets import DataTable
+    from servonaut.screens.aws_manager import AWSManagerScreen
+    from servonaut.screens.hetzner_manager import HetznerManagerScreen
+    from servonaut.screens.ovh_manager import OVHManagerScreen
+    from servonaut.screens.server_actions import ServerActionsScreen
+
+    # Normal mode: OVH 'o' and Hetzner Enter open ServerActionsScreen with real row.
+    for screen_cls, table_id, expected_provider_key, trigger_key in (
+        (OVHManagerScreen, "ovh_mgr_table", "is_ovh", "o"),
+        (HetznerManagerScreen, "hetzner_mgr_table", "is_hetzner", "enter"),
+    ):
+        app = _make_cloud_host(screen_cls)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await wait_until(lambda: isinstance(app.screen, screen_cls) and app.screen.is_mounted)
+            mgr = app.screen
+            await wait_until(lambda: bool(mgr.query(f"#{table_id}")) and mgr.query_one(f"#{table_id}", DataTable).row_count > 0)
+            mgr.query_one(f"#{table_id}", DataTable).focus()
+            await pilot.press(trigger_key)
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+            assert app.screen._instance.get(expected_provider_key) is True
+
+    # Demo mode AWS: terminated row disables Open; live row syncs app.instances & opens ServerActionsScreen.
+    app_demo = _make_cloud_host(AWSManagerScreen, demo=True)
+    async with app_demo.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_demo.screen, AWSManagerScreen) and app_demo.screen.is_mounted)
+        aws_mgr = app_demo.screen
+        await wait_until(lambda: bool(aws_mgr.query("#aws_mgr_table")) and aws_mgr.query_one("#aws_mgr_table", DataTable).row_count == 2)
+
+        aws_mgr._instances[1]["state"] = "terminated"
+        table = aws_mgr.query_one("#aws_mgr_table", DataTable)
+        table.move_cursor(row=1)
+        await pilot.pause()
+        open_btn = aws_mgr.query_one("#btn_aws_mgr_open", ActionButton)
+        assert open_btn.disabled is True
+        assert "terminated" in str(open_btn.tooltip).lower()
+
+        table.move_cursor(row=0)
+        table.focus()
+        await pilot.pause()
+        assert aws_mgr.query_one("#btn_aws_mgr_open", ActionButton).disabled is False
+        await pilot.press("enter")
+        await wait_until(lambda: isinstance(app_demo.screen, ServerActionsScreen) and app_demo.screen.is_mounted)
+        real = app_demo.connection_instance(app_demo.screen._instance)
+        assert real["id"] == "i-example-1"
+
+
+@pytest.mark.asyncio
+async def test_aws_create_empty_key_hint_refresh_and_dismiss_triggers_manager_reload() -> None:
+    from servonaut.screens.aws_create import AWSCreateScreen
+    from servonaut.screens.aws_manager import AWSManagerScreen
+
+    app = _make_cloud_host(AWSManagerScreen)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, AWSManagerScreen) and app.screen.is_mounted)
+        mgr = app.screen
+        await wait_until(lambda: len(mgr._instances) == 2)
+        refresh_calls: list[bool] = []
+        mgr._refresh = lambda *, update_fleet=False: refresh_calls.append(update_fleet)
+
+        key_calls = 0
+
+        async def _list_keys(_region: str):
+            nonlocal key_calls
+            key_calls += 1
+            if key_calls == 1:
+                return []
+            return [{"key_name": "fresh-key", "key_pair_id": "key-999", "fingerprint": "aa:bb"}]
+
+        app.aws_service.list_key_pairs = _list_keys
+
+        mgr.action_new()
+        await wait_until(lambda: isinstance(app.screen, AWSCreateScreen) and app.screen.is_mounted)
+        wizard = app.screen
+        await wait_until(
+            lambda: bool(wizard.query("#btn_aws_refresh_keys"))
+            and wizard.query_one("#btn_aws_refresh_keys", Button).display is True
+        )
+        assert wizard.query_one("#aws_keys_hint", Static).display is True
+
+        wizard.query_one("#btn_aws_refresh_keys", Button).press()
+        await wait_until(lambda: wizard.query_one("#aws_keys_hint", Static).display is False)
+        assert wizard.query_one("#btn_aws_refresh_keys", Button).display is False
+        assert [kp["key_name"] for kp in wizard._key_pairs] == ["fresh-key"]
+
+        wizard.dismiss(True)
+        await wait_until(lambda: app.screen is mgr and refresh_calls == [True])
+
+
+@pytest.mark.asyncio
+async def test_ssh_key_pickers_and_inline_create_registration() -> None:
+    from servonaut.screens._ssh_key_sources import VaultPublicKeyPickerModal
+    from servonaut.screens.hetzner_create import HetznerCreateScreen
+    from servonaut.screens.hetzner_ssh_keys import HetznerSSHKeysScreen
+    from servonaut.screens.ovh_ssh_keys import OVHSSHKeysScreen
+    from servonaut.services.ssh_service import SSHService
+
+    pub_line = _sample_ed25519_public_line("deploy@example.invalid")
+    vault_pub_line = _sample_ed25519_public_line("vault@example.invalid")
+
+    app = _make_cloud_host(HetznerCreateScreen)
+    app.ssh_service = MagicMock(spec=SSHService)
+    app.ssh_service.list_public_keys.return_value = [{
+        "path": "/tmp/id_ed25519.pub",
+        "name": "id_ed25519",
+        "filename": "id_ed25519.pub",
+        "key_type": "ssh-ed25519",
+        "fingerprint": "SHA256:localfp",
+        "comment": "deploy@example.invalid",
+        "public_key": pub_line,
+    }]
+    app.vault_command_service = SimpleNamespace(
+        is_unlocked=True,
+        vault_choices=AsyncMock(return_value=[
+            {"vault_id": "v1", "label": "Personal Vault", "kind": "personal"},
+        ]),
+        ssh_key_choices=AsyncMock(return_value=[
+            {"item_id": "k1", "label": "ops-key · SHA256:vfp", "name": "ops-key", "fingerprint": "SHA256:vfp"},
+        ]),
+        get_ssh_public_key=AsyncMock(return_value={
+            "item_id": "k1",
+            "name": "ops-key",
+            "public_key": vault_pub_line,
+            "fingerprint": "SHA256:vfp",
+        }),
+    )
+    registered_keys = [{"id": 1, "name": "default-key", "fingerprint": "aa:bb"}]
+    async def _dynamic_hetzner_keys():
+        return list(registered_keys)
+    async def _create_hetzner_key(name: str, public_key: str):
+        entry = {"id": "99", "name": name, "fingerprint": "SHA256:newfp", "public_key": public_key}
+        registered_keys.append(entry)
+        return entry
+    app.hetzner_service.list_ssh_keys = _dynamic_hetzner_keys
+    app.hetzner_service.create_ssh_key = _create_hetzner_key
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, HetznerCreateScreen) and app.screen.is_mounted)
+        wizard = app.screen
+        await wait_until(lambda: len(wizard._ssh_keys) > 0)
+
+        wizard.query_one("#btn_hetzner_register_key", Button).press()
+        await wait_until(lambda: isinstance(app.screen, HetznerSSHKeysScreen) and app.screen.is_mounted)
+        keys_screen = app.screen
+        await wait_until(
+            lambda: bool(keys_screen.query("#hetzner_ssh_add_form"))
+            and not keys_screen.query_one("#hetzner_ssh_add_form").has_class("hidden")
+        )
+
+        # Select local .pub entry fills pubkey & blank name
+        local_sel = keys_screen.query_one("#hetzner_ssh_select_local_pub", Select)
+        local_sel.value = "/tmp/id_ed25519.pub"
+        await pilot.pause()
+        assert keys_screen.query_one("#hetzner_ssh_input_public_key", Input).value == pub_line
+        assert keys_screen.query_one("#hetzner_ssh_input_name", Input).value == "id_ed25519"
+
+        # Clear name and pick from VaultPublicKeyPickerModal
+        keys_screen.query_one("#hetzner_ssh_input_name", Input).value = ""
+        keys_screen.query_one("#btn_hetzner_ssh_pick_vault", Button).press()
+        await wait_until(lambda: isinstance(app.screen, VaultPublicKeyPickerModal) and app.screen.is_mounted)
+        modal = app.screen
+        await wait_until(
+            lambda: bool(modal.query("#vault_pubkey_vault"))
+            and modal.query_one("#vault_pubkey_vault", Select).value == "v1"
+        )
+        await wait_until(lambda: len(modal._keys) == 1)
+        modal.query_one("#vault_pubkey_item", Select).value = "k1"
+        await pilot.pause()
+        modal.query_one("#vault_pubkey_confirm", Button).press()
+        await wait_until(lambda: app.screen is keys_screen)
+        assert keys_screen.query_one("#hetzner_ssh_input_public_key", Input).value == vault_pub_line
+        assert keys_screen.query_one("#hetzner_ssh_input_name", Input).value == "ops-key"
+
+        # Save + Back returns added key name and reloads + selects it in HetznerCreateScreen
+        keys_screen.query_one("#btn_hetzner_ssh_save", Button).press()
+        await wait_until(lambda: any(k.get("name") == "ops-key" for k in keys_screen._keys))
+        keys_screen.action_back()
+        await wait_until(lambda: app.screen is wizard)
+        await wait_until(lambda: any(k.get("name") == "ops-key" for k in wizard._ssh_keys))
+        tbl = wizard.query_one("#hetzner_keys_table")
+        assert wizard._ssh_keys[tbl.cursor_row]["name"] == "ops-key"
+
+    # Also verify OVHSSHKeysScreen opens add form with local selector directly
+    app_ovh = _make_cloud_host(lambda: OVHSSHKeysScreen(open_add_form=True))
+    app_ovh.ssh_service = MagicMock(spec=SSHService)
+    app_ovh.ssh_service.list_public_keys.return_value = [{
+        "path": "/tmp/id_ed25519.pub",
+        "name": "id_ed25519",
+        "filename": "id_ed25519.pub",
+        "key_type": "ssh-ed25519",
+        "fingerprint": "SHA256:localfp",
+        "comment": "deploy@example.invalid",
+        "public_key": pub_line,
+    }]
+    async with app_ovh.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_ovh.screen, OVHSSHKeysScreen) and app_ovh.screen.is_mounted)
+        ovh_keys = app_ovh.screen
+        await wait_until(
+            lambda: bool(ovh_keys.query("#add_key_form"))
+            and not ovh_keys.query_one("#add_key_form").has_class("hidden")
+        )
+        ovh_keys.query_one("#ovh_ssh_select_local_pub", Select).value = "/tmp/id_ed25519.pub"
+        await pilot.pause()
+        assert ovh_keys.query_one("#input_public_key", Input).value == pub_line
+        assert ovh_keys.query_one("#input_key_name", Input).value == "id_ed25519"
+
+
+# ---------------------------------------------------------------------------
+# Slice 5 (O8): Context-aware '?' help
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_help_topic_for_screen_and_context_jump() -> None:
+    from textual.widgets import Tree
+    from servonaut.screens.help import (
+        _SCREEN_TOPICS,
+        HelpScreen,
+        build_help_text,
+        topic_for_screen,
+    )
+    from servonaut.screens.hetzner_manager import HetznerManagerScreen
+    from servonaut.screens.instance_list import InstanceListScreen
+
+    # Every non-None slug in _SCREEN_TOPICS must resolve to a real heading in build_help_text().
+    manual = build_help_text()
+    headings = [line.lstrip("# ").strip() for line in manual.splitlines() if line.startswith("#")]
+    assert len(headings) <= 20
+    assert all(len(title) <= 36 for title in headings)
+
+    from textual.widgets._markdown import TrackedSlugs
+    slugs = TrackedSlugs()
+    known_slugs = {slugs.slug(title) for title in headings}
+    for cls_name, slug in _SCREEN_TOPICS.items():
+        if slug is not None:
+            assert slug in known_slugs, f"{cls_name} -> {slug!r} missing from help headings"
+
+    assert topic_for_screen(SimpleNamespace()) is None
+
+    app = _make_cloud_host(HetznerManagerScreen)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, HetznerManagerScreen) and app.screen.is_mounted)
+        assert topic_for_screen(app.screen) == "cloud-providers"
+        assert topic_for_screen(SimpleNamespace(__class__=InstanceListScreen)) is None
+
+        await pilot.press("question_mark")
+        await wait_until(lambda: isinstance(app.screen, HelpScreen) and app.screen.is_mounted)
+        help_screen = app.screen
+        await wait_until(lambda: bool(help_screen.query("#help_container")))
+        viewer = help_screen.query_one("#help_container")
+        await wait_until(lambda: viewer._topic_applied and viewer.scroll_y > 0)
+        tree = help_screen.query_one("#help_topics Tree", Tree)
+        assert tree.max_scroll_x == 0
+        # Ensure top TOC labels needed by E2E checks remain drawn at 160x50
+        toc_labels = [str(node.label) for node in _iter_tree_nodes(tree.root)]
+        assert any("Servonaut — Help" in label for label in toc_labels)
+        assert any("Instance list" in label for label in toc_labels)
+
+
+def _iter_tree_nodes(root):
+    for child in root.children:
+        yield child
+        yield from _iter_tree_nodes(child)

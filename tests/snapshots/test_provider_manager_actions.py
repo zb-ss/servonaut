@@ -32,32 +32,34 @@ class Manager:
 
 AWS = Manager(
     "nav_aws_manage", "AWSManagerScreen", "aws_mgr", "aws_mgr_table", len(_harness.AWS_ROWS),
-    (("refresh", "f5", "action_refresh"), ("new", "n", "action_new"), ("start", "s", "action_start"),
-     ("stop", "t", "action_stop"), ("reboot", "b", "action_reboot"),
+    (("refresh", "f5", "action_refresh"), ("new", "n", "action_new"), ("open", "o", "action_open"),
+     ("start", "s", "action_start"), ("stop", "t", "action_stop"), ("reboot", "b", "action_reboot"),
      ("terminate", "d", "action_terminate")),
-    "start", ("stop", "reboot"), "terminate",
-    {0: frozenset({"stop", "reboot", "terminate"}), 1: frozenset({"start", "terminate"})},
+    "start", ("open", "stop", "reboot"), "terminate",
+    {0: frozenset({"open", "stop", "reboot", "terminate"}), 1: frozenset({"open", "start", "terminate"})},
 )
 OVH = Manager(
     "nav_ovh_manage", "OVHManagerScreen", "ovh_mgr", "ovh_mgr_table", len(_harness.OVH_ROWS),
-    (("refresh", "f5", "action_refresh"), ("new", "n", "action_new"), ("start", "s", "action_start"),
-     ("stop", "t", "action_stop"), ("reboot", "b", "action_reboot"), ("delete", "d", "action_delete")),
-    "start", ("stop", "reboot"), "delete",
-    {0: frozenset({"stop", "reboot"}), 1: frozenset({"start", "delete"})},
+    (("refresh", "f5", "action_refresh"), ("new", "n", "action_new"), ("open", "o", "action_open"),
+     ("start", "s", "action_start"), ("stop", "t", "action_stop"), ("reboot", "b", "action_reboot"),
+     ("delete", "d", "action_delete")),
+    "start", ("open", "stop", "reboot"), "delete",
+    {0: frozenset({"open", "stop", "reboot"}), 1: frozenset({"open", "start", "delete"})},
 )
 HETZNER = Manager(
     "nav_hetzner_manage", "HetznerManagerScreen", "hetzner_mgr", "hetzner_mgr_table",
     len(_harness.HETZNER_ROWS),
-    (("refresh", "f5", "action_refresh"), ("new", "n", "action_new"), ("power_on", "s", "action_power_on"),
-     ("shutdown", "t", "action_shutdown"), ("power_off", None, "action_power_off"),
-     ("reboot", "b", "action_reboot"), ("delete", "d", "action_delete")),
-    "power_on", ("shutdown", "reboot"), "delete",
-    {0: frozenset({"shutdown", "power_off", "reboot", "delete"})},
+    (("refresh", "f5", "action_refresh"), ("new", "n", "action_new"), ("open", "o", "action_open"),
+     ("power_on", "s", "action_power_on"), ("shutdown", "t", "action_shutdown"),
+     ("power_off", None, "action_power_off"), ("reboot", "b", "action_reboot"),
+     ("delete", "d", "action_delete")),
+    "power_on", ("open", "shutdown", "reboot"), "delete",
+    {0: frozenset({"open", "shutdown", "power_off", "reboot", "delete"})},
 )
 MANAGERS = [AWS, OVH, HETZNER]
 IDS = ["aws", "ovh", "hetzner"]
 SIZES = [(160, 50), (100, 30)]
-POWER_AND_DANGER = {"start", "stop", "reboot", "terminate", "delete", "power_on", "shutdown", "power_off"}
+POWER_AND_DANGER = {"open", "start", "stop", "reboot", "terminate", "delete", "power_on", "shutdown", "power_off"}
 
 
 @pytest.fixture(autouse=True)
@@ -242,34 +244,34 @@ def _state_matrix(manager: Manager) -> list[tuple[dict, frozenset[str]]]:
     """(row changes, ids of the power/danger actions enabled) for transitional states too."""
     if manager is AWS:
         return [
-            ({"state": "running"}, frozenset({"stop", "reboot", "terminate"})),
-            ({"state": "stopped"}, frozenset({"start", "terminate"})),
-            ({"state": "pending"}, frozenset({"terminate"})),
-            ({"state": "stopping"}, frozenset({"terminate"})),
+            ({"state": "running"}, frozenset({"open", "stop", "reboot", "terminate"})),
+            ({"state": "stopped"}, frozenset({"open", "start", "terminate"})),
+            ({"state": "pending"}, frozenset({"open", "terminate"})),
+            ({"state": "stopping"}, frozenset({"open", "terminate"})),
             ({"state": "shutting-down"}, frozenset()),
             ({"state": "terminated"}, frozenset()),
-            ({"state": "RUNNING"}, frozenset({"stop", "reboot", "terminate"})),
+            ({"state": "RUNNING"}, frozenset({"open", "stop", "reboot", "terminate"})),
         ]
     if manager is HETZNER:
         return [
-            ({"state": "running"}, frozenset({"shutdown", "power_off", "reboot", "delete"})),
-            ({"state": "off"}, frozenset({"power_on", "delete"})),
-            ({"state": "starting"}, frozenset({"delete"})),
-            ({"state": "stopping"}, frozenset({"delete"})),
-            ({"state": "deleting"}, frozenset({"delete"})),
-            ({"state": "unknown"}, frozenset({"delete"})),
+            ({"state": "running"}, frozenset({"open", "shutdown", "power_off", "reboot", "delete"})),
+            ({"state": "off"}, frozenset({"open", "power_on", "delete"})),
+            ({"state": "starting"}, frozenset({"open", "delete"})),
+            ({"state": "stopping"}, frozenset({"open", "delete"})),
+            ({"state": "deleting"}, frozenset({"open", "delete"})),
+            ({"state": "unknown"}, frozenset({"open", "delete"})),
         ]
     return [
-        ({"provider_type": "vps", "state": "running"}, frozenset({"stop", "reboot"})),
-        ({"provider_type": "vps", "state": "stopped"}, frozenset({"start"})),
-        ({"provider_type": "vps", "state": "pending"}, frozenset()),
-        ({"provider_type": "cloud", "state": "active"}, frozenset({"stop", "reboot", "delete"})),
-        ({"provider_type": "cloud", "state": "shutoff"}, frozenset({"start", "delete"})),
-        ({"provider_type": "cloud", "state": "pending"}, frozenset({"delete"})),
-        ({"provider_type": "dedicated", "state": "running"}, frozenset({"reboot"})),
-        ({"provider_type": "dedicated", "state": "pending"}, frozenset({"reboot"})),
-        ({"provider_type": "", "state": "running"}, frozenset()),
-        ({"provider_type": "baremetal", "state": "running"}, frozenset()),
+        ({"provider_type": "vps", "state": "running"}, frozenset({"open", "stop", "reboot"})),
+        ({"provider_type": "vps", "state": "stopped"}, frozenset({"open", "start"})),
+        ({"provider_type": "vps", "state": "pending"}, frozenset({"open"})),
+        ({"provider_type": "cloud", "state": "active"}, frozenset({"open", "stop", "reboot", "delete"})),
+        ({"provider_type": "cloud", "state": "shutoff"}, frozenset({"open", "start", "delete"})),
+        ({"provider_type": "cloud", "state": "pending"}, frozenset({"open", "delete"})),
+        ({"provider_type": "dedicated", "state": "running"}, frozenset({"open", "reboot"})),
+        ({"provider_type": "dedicated", "state": "pending"}, frozenset({"open", "reboot"})),
+        ({"provider_type": "", "state": "running"}, frozenset({"open"})),
+        ({"provider_type": "baremetal", "state": "running"}, frozenset({"open"})),
     ]
 
 

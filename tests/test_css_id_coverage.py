@@ -227,6 +227,22 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_rename_key_buttons",  # DialogActions supplies the pinned button row.
         "vault_rename_key_cancel",   # DialogActions Button rule supplies styling.
         "vault_rename_key_save",     # DialogActions Button rule supplies styling.
+        "vault_pubkey_modal",        # DialogFrame supplies bounded frame styling.
+        "vault_pubkey_title",        # DialogFrame heading role supplies styling.
+        "vault_pubkey_status",       # DialogBody supplies scrollable copy styling.
+        "vault_pubkey_vault",        # DialogBody + base Select styling.
+        "vault_pubkey_item",         # DialogBody + base Select styling.
+        "vault_pubkey_cancel",       # DialogActions Button rule supplies styling.
+        "vault_pubkey_confirm",      # DialogActions Button rule supplies styling.
+        # ---- Cloud create & SSH key registration forms ----
+        "aws_keys_hint",
+        "btn_aws_refresh_keys",
+        "btn_hetzner_register_key",
+        "btn_ovh_register_key",
+        "hetzner_ssh_select_local_pub",
+        "btn_hetzner_ssh_pick_vault",
+        "ovh_ssh_select_local_pub",
+        "btn_ovh_ssh_pick_vault",
         # ---- Account / profile widgets ----
         "account_info",         # Reason: Static label; inherits global Static styling
         "account_info_header",  # Reason: Static header; inherits global Static styling
