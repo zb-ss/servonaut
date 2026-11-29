@@ -1647,8 +1647,9 @@ async def test_memory_sync_pane_preserves_busy_state_across_modal_resume(tmp_pat
             )
         )
 
-        await pilot.click("#btn-continue")
-        await wait_until(lambda: app.screen is screen)
+        with patch.object(sync_pane, "refresh_state", wraps=sync_pane.refresh_state) as refresh_spy:
+            await pilot.click("#btn-continue")
+            await wait_until(lambda: app.screen is screen and refresh_spy.call_count >= 1)
         await pilot.pause()
 
         # Enrolment is still awaiting finish_bootstrap after on_screen_resume fired.
@@ -1659,6 +1660,262 @@ async def test_memory_sync_pane_preserves_busy_state_across_modal_resume(tmp_pat
         finish_bootstrap.set()
         await wait_until(lambda: bool(sync_pane.query("#msync_btn_sync_now")))
         assert "Active" in str(sync_pane.query_one("#msync_status", Static).render())
+
+
+@pytest.mark.asyncio
+async def test_memory_sync_pane_manual_sync_finishing_under_pushed_screen_recovers_on_resume(
+    tmp_path,
+) -> None:
+    from servonaut.screens.fleet_memory import FleetMemoryScreen
+    from servonaut.screens.memory import MemoryScreen
+    from servonaut.widgets.memory_panes import MemorySyncPane
+
+    drain_started = asyncio.Event()
+    release_drain = asyncio.Event()
+    drain_calls = 0
+    sync_status = SimpleNamespace(
+        state="idle",
+        last_sync_at=None,
+        last_error=None,
+        pending_envelopes=1,
+        quota=SimpleNamespace(envelopes_used=1, envelopes_soft_cap=100),
+        halted_reason=None,
+    )
+
+    async def _drain_now() -> SimpleNamespace:
+        nonlocal drain_calls
+        drain_calls += 1
+        if drain_calls == 1:
+            drain_started.set()
+            await release_drain.wait()
+            sync_status.pending_envelopes = 0
+            sync_status.last_sync_at = "2026-11-29T00:00:00+00:00"
+            return SimpleNamespace(accepted=["env-1"], rejected=[])
+        return SimpleNamespace(accepted=[], rejected=[])
+
+    sync = SimpleNamespace(
+        is_configured=True,
+        key_source="vault",
+        status=sync_status,
+        is_enrolled_locally=lambda: True,
+        get_key_material=lambda: None,
+        backfill_from_local_store=lambda: 1,
+        drain_now=_drain_now,
+    )
+    inst = {"id": "i-1", "name": "web-1", "provider": "aws", "public_ip": "198.51.100.1"}
+    app = _make_offline_app(
+        tmp_path,
+        instances=[inst],
+        auth_service=SimpleNamespace(
+            is_authenticated=True,
+            has_feature=lambda f: f == "memory_sync",
+        ),
+        memory_sync_service=sync,
+    )
+
+    with patch("servonaut.services.memory.passphrase_store.keyring_available", return_value=False):
+        async with app.run_test(size=(160, 50)) as pilot:
+            app.memory_service = SimpleNamespace(
+                list_all=lambda: [],
+                get_all_modules=lambda *_a, **_kw: {},
+                is_opted_out=lambda *_a, **_kw: False,
+            )
+            screen = FleetMemoryScreen(initial_tab="sync")
+            await app.switch_screen(screen)
+            sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
+            await wait_until(
+                lambda: bool(
+                    (btns := sync_pane.query("#msync_btn_sync_now"))
+                    and btns[0].region.height > 0
+                )
+            )
+
+            await pilot.click("#msync_btn_sync_now")
+            await wait_until(
+                lambda: drain_started.is_set()
+                and sync_pane.query_one("#msync_btn_sync_now", Button).disabled is True
+            )
+
+            # Switch to Fleet and push MemoryScreen before the manual sync finishes.
+            screen.activate_tab("fleet")
+            fleet_table = screen.query_one("#fleet-memory-table", DataTable)
+            await wait_until(
+                lambda: screen._active_tab_key == "fleet" and fleet_table.row_count == 1
+            )
+            fleet_table.move_cursor(row=0)
+            screen.action_open_selected()
+            await wait_until(lambda: isinstance(app.screen, MemoryScreen))
+
+            # Complete the manual sync while MemoryScreen is on top of the stack.
+            release_drain.set()
+            await wait_until(
+                lambda: not getattr(app, "_memory_manual_sync_in_progress", False)
+            )
+            await pilot.pause()
+
+            with patch.object(sync_pane, "refresh_state", wraps=sync_pane.refresh_state) as refresh_spy:
+                await pilot.press("escape")
+                await wait_until(lambda: app.screen is screen and refresh_spy.call_count >= 1)
+
+            screen.activate_tab("sync")
+            await wait_until(
+                lambda: screen._active_tab_key == "sync"
+                and "Active" in str(sync_pane.query_one("#msync_status", Static).render())
+            )
+            assert sync_pane.query_one("#msync_btn_sync_now", Button).disabled is False
+
+            # Opening a fresh screen on Fleet during an in-progress sync still renders Sync when switched.
+            from textual.widgets import TabbedContent
+
+            app._memory_manual_sync_in_progress = True
+            app._memory_manual_sync_message = "Uploading 1 envelope(s)…"
+            fresh = FleetMemoryScreen()
+            await app.switch_screen(fresh)
+            await wait_until(
+                lambda: app.screen is fresh
+                and bool(fresh.query("#fleet-memory-table"))
+                and fresh.query_one("#fleet-memory-table", DataTable).row_count == 1
+                and fresh.query_one("#memory_tabs", TabbedContent).active == "mem_tab_fleet"
+            )
+            fresh_pane = fresh.query_one("#memory_sync_pane", MemorySyncPane)
+            fresh.refresh_memory_sync_progress("Uploading 1 envelope(s)…")
+            fresh.activate_tab("sync")
+            await wait_until(
+                lambda: fresh._active_tab_key == "sync"
+                and bool(fresh_pane.query("#msync_btn_sync_now"))
+            )
+            assert fresh_pane.query_one("#msync_btn_sync_now", Button).disabled is True
+            app._memory_manual_sync_in_progress = False
+            app._memory_manual_sync_message = ""
+            fresh.refresh_memory_sync_progress(None)
+            await wait_until(
+                lambda: fresh_pane.query_one("#msync_btn_sync_now", Button).disabled is False
+                and "Active" in str(fresh_pane.query_one("#msync_status", Static).render())
+            )
+
+
+@pytest.mark.asyncio
+async def test_memory_sync_pane_is_busy_ignores_resolve_and_other_node_workers(tmp_path) -> None:
+    from servonaut.screens.fleet_memory import FleetMemoryScreen
+    from servonaut.services.memory.key_custody import ResolutionKind
+    from servonaut.widgets.memory_panes import MemorySyncPane
+
+    resolve_started = asyncio.Event()
+    release_resolve = asyncio.Event()
+
+    async def _resolve(*, quiet: bool = False) -> SimpleNamespace:
+        resolve_started.set()
+        await release_resolve.wait()
+        return SimpleNamespace(kind=ResolutionKind.VAULT_KEY)
+
+    sync = SimpleNamespace(
+        is_configured=False,
+        key_source=None,
+        is_enrolled_locally=lambda: False,
+        get_key_material=lambda: None,
+        status=None,
+    )
+    custody = SimpleNamespace(
+        marker_says_vault=lambda _uid: False,
+        resolve=_resolve,
+    )
+    app = _make_offline_app(
+        tmp_path,
+        auth_service=SimpleNamespace(
+            is_authenticated=True,
+            has_feature=lambda f: f == "memory_sync",
+        ),
+        vault_command_service=SimpleNamespace(is_unlocked=True, close=lambda: None),
+        memory_sync_service=sync,
+    )
+
+    with patch("servonaut.services.memory.passphrase_store.keyring_available", return_value=False):
+        async with app.run_test(size=(160, 50)) as pilot:
+            app.memory_key_custody = custody
+            screen = FleetMemoryScreen(initial_tab="sync")
+            await app.switch_screen(screen)
+            sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
+
+            await wait_until(lambda: resolve_started.is_set() and bool(sync_pane.query("#msync_loading")))
+            assert sync_pane._is_busy() is False
+
+            # A worker with matching group on another node (e.g. the parent Screen) does not mark pane busy.
+            gate = asyncio.Event()
+            screen.run_worker(gate.wait(), group="memory_sync", name="other_node_worker", exclusive=False)
+            await pilot.pause()
+            assert sync_pane._is_busy() is False
+            gate.set()
+
+            # Mount-time unlock finishes before msync_resolve returns: refresh_state must apply cleanly.
+            sync.is_configured = True
+            sync.key_source = "vault"
+            sync_pane.refresh_state()
+            await wait_until(lambda: bool(sync_pane.query("#msync_key_value")))
+            assert sync_pane.query_one("#msync_key_value", Static).render().plain == "kept in your vault"
+
+            # Releasing stale resolve must not overwrite Active with STATE_VAULT_RETRY.
+            release_resolve.set()
+            await pilot.pause()
+            assert bool(sync_pane.query("#msync_key_value"))
+            assert not sync_pane.query("#msync_btn_unlock_vault")
+
+
+@pytest.mark.asyncio
+async def test_memory_drift_pane_forced_refresh_keeps_inflight_guard(tmp_path) -> None:
+    from servonaut.screens.fleet_memory import FleetMemoryScreen
+    from servonaut.widgets.memory_panes import MemoryDriftPane
+
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    release_second = asyncio.Event()
+    calls = 0
+
+    async def _list_drift() -> list:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            first_started.set()
+            await asyncio.Event().wait()
+            return []
+        second_started.set()
+        await release_second.wait()
+        return []
+
+    drift_svc = SimpleNamespace(list_drift=AsyncMock(side_effect=_list_drift))
+    app = _make_offline_app(
+        tmp_path,
+        auth_service=SimpleNamespace(
+            is_authenticated=True,
+            has_feature=lambda f: f in {"memory_sync", "memory_drift"},
+        ),
+        memory_sync_service=SimpleNamespace(
+            is_configured=True,
+            is_enrolled_locally=lambda: True,
+            get_key_material=lambda: b"key",
+        ),
+        drift_service=drift_svc,
+    )
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = FleetMemoryScreen()
+        await app.switch_screen(screen)
+        drift_pane = screen.query_one("#memory_drift_pane", MemoryDriftPane)
+        drift_pane.activate()
+        await wait_until(first_started.is_set)
+
+        # Forced refresh replaces the first exclusive worker; its cancellation finally must not clear the guard.
+        drift_pane.activate(force_refresh=True)
+        await wait_until(second_started.is_set)
+        await pilot.pause()
+        assert drift_pane._is_loading_drift() is True
+
+        # Subsequent non-forced activate while replacement is running skips launching a third load.
+        drift_pane.activate()
+        await pilot.pause()
+        assert calls == 2
+
+        release_second.set()
+        await wait_until(lambda: drift_pane._loaded_once is True and not drift_pane._is_loading_drift())
 
 
 @pytest.mark.asyncio

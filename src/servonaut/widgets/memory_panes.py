@@ -48,7 +48,10 @@ class MemorySyncPane(_MemorySyncContentMixin, Vertical):
             self._custody_busy
             or self._sync_busy
             or any(
-                w.group in ("memory_sync", "memory_custody") and w.is_running
+                w.node is self
+                and w.group in ("memory_sync", "memory_custody")
+                and w.name != "msync_resolve"
+                and w.is_running
                 for w in self.workers
             )
         )
@@ -87,6 +90,7 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
         self._show_unack_only: bool = False
         self._events: List[Any] = []
         self._loaded_once: bool = False
+        self._drift_load_gen: int = 0
         self._loading_drift: bool = False
         self._focus_table_after_load: bool = True
 
@@ -141,7 +145,7 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
             self.app.push_screen(UpsellModal("memory_drift"))
             return
         self._focus_table_after_load = focus_table
-        if self._loading_drift and not force_refresh:
+        if self._is_loading_drift() and not force_refresh:
             return
         if force_refresh or not self._loaded_once:
             self._load_drift_events()

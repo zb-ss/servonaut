@@ -224,18 +224,30 @@ def compose_drift_container(*, include_busy: bool = True, extra_classes: str = "
 class _MemoryDriftContentMixin:
     """Shared Drift event table logic used by MemoryDriftScreen and MemoryDriftPane."""
 
+    _drift_load_gen: int = 0
     _loading_drift: bool = False
 
+    def _is_loading_drift(self) -> bool:
+        return bool(
+            self._loading_drift
+            or any(
+                w.node is self and w.name == "drift_load" and w.is_running
+                for w in self.workers
+            )
+        )
+
     def _load_drift_events(self) -> None:
+        self._drift_load_gen += 1
+        gen = self._drift_load_gen
         self._loading_drift = True
         self.run_worker(
-            self._do_load(),
+            self._do_load(gen),
             group="memory_drift",
             name="drift_load",
             exclusive=True,
         )
 
-    async def _do_load(self) -> None:
+    async def _do_load(self, gen: Optional[int] = None) -> None:
         try:
             drift_service = getattr(self.app, "drift_service", None)
             if drift_service is None:
@@ -252,7 +264,8 @@ class _MemoryDriftContentMixin:
                 self._loaded_once = True
                 self._render_table()
         finally:
-            self._loading_drift = False
+            if gen is not None and gen == self._drift_load_gen:
+                self._loading_drift = False
 
     def _render_table(self) -> None:
         table = self.query_one("#drift-table", DataTable)

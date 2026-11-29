@@ -1188,6 +1188,8 @@ class FleetMemoryScreen(WorkspaceScreen):
         self._start_shared_prefetch()
 
     def sync_workspace_controls(self) -> None:
+        if self.is_being_dismantled():
+            return
         super().sync_workspace_controls()
         self._sync_compact_buttons()
         if self._loaded:
@@ -1308,7 +1310,7 @@ class FleetMemoryScreen(WorkspaceScreen):
 
     def _recheck_card(self) -> None:
         """Pick up servers listed since the card appeared, so its words never go stale."""
-        if self._shown_kind == "card":
+        if self._shown_kind == "card" and not self.is_being_dismantled():
             self._sync_chrome()
 
     # Set when a share form opens: coming back, what is shared may have changed.

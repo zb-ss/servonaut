@@ -314,6 +314,10 @@ class _MemorySyncContentMixin:
         try:
             auth = getattr(self.app, "auth_service", None)
             sync = getattr(self.app, "memory_sync_service", None)
+            if auth is not None and auth.is_authenticated and auth.has_feature("memory_sync"):
+                local_state = self._custody_state(auth, sync)
+                if local_state is not None:
+                    state = local_state
             body = self.query_one("#msync_body", VerticalScroll)
             body.remove_children()
             if state is None:
@@ -597,7 +601,7 @@ class _MemorySyncContentMixin:
             self._sync_busy = False
             self._render_state()
             return
-        self._set_busy(message)
+        self._set_busy(message, track_busy=False)
         self._refresh_status_card()
 
     def _publish_manual_sync_progress(self, message: str) -> None:
@@ -638,6 +642,7 @@ class _MemorySyncContentMixin:
         try:
             await self._do_sync_now()
         finally:
+            self._sync_busy = False
             self._finish_manual_sync()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -802,9 +807,10 @@ class _MemorySyncContentMixin:
         except Exception:
             pass
 
-    def _set_busy(self, message: str) -> None:
+    def _set_busy(self, message: str, *, track_busy: bool = True) -> None:
         """Disable primary actions and show a busy indicator."""
-        self._sync_busy = True
+        if track_busy:
+            self._sync_busy = True
         try:
             self.query_one("#msync_status", Static).update(
                 f"[$accent]⏳ {escape(message)}[/$accent]"
