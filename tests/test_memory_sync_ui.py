@@ -176,7 +176,10 @@ async def test_sync_card_repaints_and_job_survives_navigation() -> None:
             assert not getattr(app, "_memory_manual_sync_in_progress", False)
 
             app.switch_screen(MemorySyncSetupScreen())
-            await pilot.pause()
+            await wait_until(
+                lambda: _on(app, MemorySyncSetupScreen)()
+                and bool(app.screen.query("#msync_pending_value"))
+            )
             refreshed_pending = (
                 app.screen.query_one("#msync_pending_value", Static).render().plain
             )
@@ -326,7 +329,7 @@ async def _open(app: _CustodyApp, pilot) -> None:
     screen_type = _host_screen_type(app)
 
     def drawn() -> bool:
-        if not isinstance(app.screen, screen_type):
+        if not isinstance(app.screen, screen_type) or not app.screen.is_mounted:
             return False
         ids = _ids(app)
         return (
@@ -519,7 +522,7 @@ async def _type_secret(app: App, pilot, value: str, until=None) -> None:
 
 
 def _on(app: App, screen_type: type):
-    return lambda: isinstance(app.screen, screen_type)
+    return lambda: isinstance(app.screen, screen_type) and app.screen.is_mounted
 
 
 async def _start_move(app: _CustodyApp, pilot) -> None:
@@ -865,3 +868,40 @@ async def test_disable_holds_in_vault_mode_until_the_user_enables_it_again(host:
             assert app.bootstrap_calls == 0
             await _press(app, pilot, "msync_btn_enable", lambda: app.bootstrap_calls == 1)
             assert app.config_manager.memory.sync_disabled is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["pop", "switch"])
+async def test_confirm_modal_closed_while_opening_does_not_error(
+    mode: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Closing or replacing ConfirmModal before on_mount runs must not raise NoMatches."""
+    import logging
+
+    errors: list[BaseException] = []
+
+    class _ConfirmHost(App):
+        CSS_PATH = CSS_FILES
+
+    app = _ConfirmHost()
+    original = app._handle_exception
+
+    def record(error: Exception) -> None:
+        errors.append(error)
+        original(error)
+
+    app._handle_exception = record  # type: ignore[method-assign]
+    with caplog.at_level(logging.ERROR):
+        async with app.run_test(headless=True, size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.push_screen(ConfirmModal("Confirm", "Proceed?"))
+            if mode == "pop":
+                app.pop_screen()
+            else:
+                await app.switch_screen(Screen())
+            await pilot.pause()
+
+    assert errors == []
+    assert app.return_code in (None, 0)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
