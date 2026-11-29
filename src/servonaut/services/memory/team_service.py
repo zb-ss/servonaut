@@ -402,6 +402,10 @@ class TeamMemoryService:
     # Entitlement gate helper
     # ------------------------------------------------------------------
 
+    def is_entitled(self) -> bool:
+        """Whether the signed-in plan has team memory (``False`` signed out)."""
+        return bool(self._auth.has_feature(self._FEATURE))
+
     def _require_feature(self) -> None:
         """Raise ``UpsellRequired`` if the user is not entitled."""
         if not self._auth.has_feature(self._FEATURE):

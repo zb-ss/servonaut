@@ -128,12 +128,15 @@ def _tools_for(shared):
     return tools
 
 
-def _assert_nothing_written(env: Env) -> None:
+def _assert_nothing_written(env: Env, *, listing_gets: int = 0) -> None:
+    """Nothing is written; *listing_gets* team listing reads are allowed."""
     env.keychain.store.assert_not_called()
     env.keychain.clear.assert_not_called()
     env.config_manager.save.assert_not_called()
     env.config_manager.update.assert_not_called()
-    assert env.api.method_calls == []
+    calls = [c for c in env.api.method_calls if c[0] != "get"]
+    assert calls == []
+    assert [c.args for c in env.api.method_calls] == [("/api/v1/teams/ops/memory",)] * listing_gets
 
 
 # --- the unlock -----------------------------------------------------------
@@ -786,10 +789,13 @@ def test_a_server_no_team_shares_costs_no_unlock(env: Env):
     tools._shared_server_rows = AsyncMock(return_value=[dict(SHARED_ROW)])
     tools._memory_target = AsyncMock(side_effect=lambda row: row)
     tools.set_shared_memory_reader(shared.reader, shared.check_lock)
+    env.api.get = AsyncMock(return_value={"instances": []})
 
     out = asyncio.run(tools.get_server_memory("db-1"))
 
     assert json.loads(out)["error"]["code"] == "missing"
     shared.check_lock.assert_not_awaited()
     shared.reader.read.assert_not_awaited()
-    _assert_nothing_written(env)
+    # The one team's grant listing is read (no grant covers this server), and
+    # that is all: no key, no module, no write.
+    _assert_nothing_written(env, listing_gets=1)

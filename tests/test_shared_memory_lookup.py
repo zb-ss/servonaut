@@ -40,6 +40,9 @@ class Reader:
         self.reads = []
         self.listed = []
         self.listings = {}
+        self.entitled = True
+        self.prefetches = 0
+        self.prefetch_hold = None
 
     def is_unlocked(self):
         return self.unlocked
@@ -60,6 +63,14 @@ class Reader:
 
     def cached_listings(self):
         return dict(self.listings)
+
+    def can_list(self):
+        return self.entitled
+
+    async def prefetch_all(self, extra_slugs=()):
+        self.prefetches += 1
+        if self.prefetch_hold is not None:
+            await self.prefetch_hold.wait()
 
 
 class Clock:
@@ -434,3 +445,240 @@ def test_notice_lines():
     assert SharedMemoryLookup.notice(locked, "app").startswith("Memory Sync is locked.")
     cli = SharedLookup(state=SharedState.LOCKED, lock_reason=LockReason.NOT_KEPT)
     assert "the Servonaut CLI" in SharedMemoryLookup.notice(cli, "cli")
+
+
+# -- grants without a shared-server row -------------------------------------------
+
+GRANT = SharedListing(
+    "team-a", "Team A", 1, "2026-10-20T08:00:00+00:00", instance={"instance_id": "i-owner-1"},
+    modules=("os",),
+)
+GRANTS = {("team-a", "i-owner-1"): GRANT}
+
+
+def _control_matches(reader):
+    """A valid server on a fresh lookup over the same reader: the grant is found.
+
+    Pairs a negative case with its positive twin, so the negative cannot pass
+    only because grants were never looked at.
+    """
+    lookup, _ = _lookup(reader, rows=[])
+    found = run(lookup.for_server(dict(OWN_ROW)))
+    assert found.state is SharedState.AVAILABLE and ("team-a", "i-owner-1") in reader.reads
+
+
+def _grant_reader(**kwargs):
+    reader = Reader(**kwargs)
+    reader.listings = dict(GRANTS)
+    return reader
+
+
+def test_a_grant_with_no_shared_server_row_is_matched_by_provider_id():
+    reader = _grant_reader()
+    lookup, _ = _lookup(reader, rows=[])
+    found = run(lookup.for_server(dict(OWN_ROW)))
+    assert found.state is SharedState.AVAILABLE and found.teams == ("Team A",)
+    assert reader.reads == [("team-a", "i-owner-1")]
+
+
+def test_a_row_and_a_grant_of_the_same_team_read_once():
+    reader = _grant_reader()
+    lookup, _ = _lookup(reader)
+    run(lookup.for_server(dict(OWN_ROW)))
+    assert reader.reads == [("team-a", "i-owner-1")]
+    assert reader.prefetches == 1, "the grant listing was looked at, and still one read"
+
+
+def test_a_grant_of_another_team_is_added_to_the_row_match():
+    reader = _grant_reader()
+    reader.listings[("team-b", "i-owner-1")] = SharedListing(
+        "team-b", "Team B", 1, "", instance={"instance_id": "i-owner-1"}, modules=("os",),
+    )
+    lookup, _ = _lookup(reader)
+    run(lookup.for_server(dict(OWN_ROW)))
+    assert sorted(reader.reads) == [("team-a", "i-owner-1"), ("team-b", "i-owner-1")]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"id": "custom-web-1", "name": "web-1", "provider": "custom", "is_custom": True},
+        {"id": "custom-web-1", "name": "web-1"},
+        {"id": "share-9", "name": "web-1", "is_shared": True, "team_slug": "team-z", "state": "shared"},
+        {"id": "", "name": "web-1"},
+    ],
+    ids=["custom server", "custom id only", "team share record id", "no id"],
+)
+def test_only_provider_assigned_ids_match_a_grant(target):
+    reader = Reader()
+    reader.listings = {
+        (slug, target["id"]): SharedListing(slug, "T", 1, "", modules=("os",)) for slug in ("team-a",)
+    }
+    reader.listings[("team-a", "i-owner-1")] = GRANT
+    lookup, _ = _lookup(reader, rows=[])
+    assert run(lookup.for_server(target)).state is SharedState.NONE
+    assert reader.reads == []
+    _control_matches(reader)
+
+
+def test_a_name_that_equals_a_grants_id_does_not_match():
+    reader = _grant_reader()
+    lookup, _ = _lookup(reader, rows=[])
+    assert run(lookup.for_server({"id": "i-other", "name": "i-owner-1"})).state is SharedState.NONE
+    assert reader.reads == []
+    _control_matches(reader)
+
+
+def test_nothing_is_listed_or_read_signed_out_or_without_the_plan():
+    reader = _grant_reader()
+    reader.entitled = False
+    lookup, rows = _lookup(reader, rows=[])
+    assert run(lookup.for_server(dict(OWN_ROW))).state is SharedState.NONE
+    assert reader.prefetches == 0 and reader.reads == []
+    assert lookup.refresh_grants_soon() is False
+    assert lookup.has_grant_listings() is False
+    assert run(lookup.team_listings([], grants=True)).listings == {}
+    assert reader.prefetches == 0
+    reader.entitled = True
+    assert run(_lookup(reader, rows=[])[0].for_server(dict(OWN_ROW))).state is SharedState.AVAILABLE
+    assert reader.prefetches == 1
+
+
+def test_listings_are_refreshed_once_per_cache_window():
+    reader = _grant_reader()
+    clock = Clock()
+    lookup, _ = _lookup(reader, rows=[], clock=clock)
+    for _ in range(3):
+        run(lookup.for_server(dict(OWN_ROW)))
+    assert reader.prefetches == 1
+    clock.now += 61.0
+    run(lookup.for_server(dict(OWN_ROW)))
+    assert reader.prefetches == 2
+
+
+def test_a_fleet_wide_call_makes_one_listing_and_reads_only_what_is_granted():
+    reader = _grant_reader()
+    lookup, _ = _lookup(reader, rows=[])
+    targets = [{"id": f"i-other-{n}", "name": f"n{n}"} for n in range(25)] + [dict(OWN_ROW)]
+    found = run(lookup.for_servers(targets))
+    assert reader.prefetches == 1
+    assert reader.reads == [("team-a", "i-owner-1")]
+    assert [f.state for f in found].count(SharedState.AVAILABLE) == 1
+
+
+def test_a_target_with_no_provider_id_does_not_trigger_a_listing():
+    reader = _grant_reader()
+    lookup, _ = _lookup(reader, rows=[])
+    run(lookup.for_server({"id": "custom-x", "name": "x", "is_custom": True}))
+    assert reader.prefetches == 0
+    run(lookup.for_server(dict(OWN_ROW)))
+    assert reader.prefetches == 1
+
+
+def test_not_waiting_for_grants_uses_what_is_held_and_refreshes_behind_the_call():
+    hold = asyncio.Event()
+    reader = _grant_reader()
+    reader.prefetch_hold = hold
+    lookup, _ = _lookup(reader, rows=[])
+
+    async def scenario():
+        started = time.monotonic()
+        found = await lookup.for_servers([dict(OWN_ROW)], timeout=5.0, rows=[], wait_for_grants=False)
+        took = time.monotonic() - started
+        await asyncio.sleep(0)
+        started_refresh = reader.prefetches
+        hold.set()
+        await asyncio.sleep(0.01)
+        return found, took, started_refresh
+
+    found, took, started_refresh = run(scenario())
+    assert found[0].state is SharedState.AVAILABLE, "the held listing is used"
+    assert took < 0.5 and started_refresh == 1
+
+
+def test_not_waiting_with_nothing_held_gives_nothing_at_once():
+    hold = asyncio.Event()
+    reader = Reader()
+    reader.prefetch_hold = hold
+    lookup, rows = _lookup(reader)
+
+    async def scenario():
+        started = time.monotonic()
+        found = await lookup.for_servers([dict(OWN_ROW)], timeout=5.0, rows=[], wait_for_grants=False)
+        took = time.monotonic() - started
+        hold.set()
+        await asyncio.sleep(0.01)
+        return found, took
+
+    found, took = run(scenario())
+    assert found[0].state is SharedState.NONE and took < 0.5
+    rows.assert_not_awaited()
+
+
+def test_given_rows_replace_the_server_list_read():
+    reader = _grant_reader()
+    lookup, rows = _lookup(reader)
+    run(lookup.for_servers([dict(OWN_ROW)], rows=[]))
+    rows.assert_not_awaited()
+
+
+def test_waiting_for_grants_is_bounded_by_the_timeout():
+    hold = asyncio.Event()
+    reader = Reader()
+    reader.prefetch_hold = hold
+    lookup, _ = _lookup(reader, rows=[])
+
+    async def scenario():
+        started = time.monotonic()
+        found = await lookup.for_server(dict(OWN_ROW), timeout=0.1)
+        took = time.monotonic() - started
+        hold.set()
+        await asyncio.sleep(0.01)
+        return found, took
+
+    found, took = run(scenario())
+    assert found.state is SharedState.NONE and took < 1.0
+    assert reader.prefetches == 1, "the refresh was started and the call still returned in time"
+
+
+def test_a_grant_of_an_opted_out_server_is_not_read():
+    reader = _grant_reader()
+    lookup, _ = _lookup(reader, rows=[], disabled=lambda i, n: n == "web-1")
+    assert run(lookup.for_server(dict(OWN_ROW))).state is SharedState.NONE
+    assert reader.reads == []
+    _control_matches(reader)
+
+
+def test_a_grant_never_reads_a_locked_key():
+    reader = _grant_reader(unlocked=False)
+    lookup, _ = _lookup(reader, rows=[], unlock=None)
+    found = run(lookup.for_server(dict(OWN_ROW)))
+    assert found.state is SharedState.LOCKED and reader.reads == []
+
+
+# -- the opt-out keys of the team's own row ------------------------------------------
+
+
+def test_opt_out_by_the_share_rows_own_id_is_honoured_for_an_own_server():
+    reader = Reader()
+    lookup, _ = _lookup(reader, disabled=lambda i, n: i == "share-1")
+    own = {"id": "i-owner-1", "name": "other-name", "public_ip": "9.9.9.9", "port": 22}
+    assert run(lookup.for_server(own)).state is SharedState.NONE
+    assert reader.reads == []
+
+
+def test_opt_out_by_the_name_the_team_gave_the_server_is_honoured():
+    reader = Reader()
+    row = {**SHARED_ROW, "name": "web-1 (team copy)"}
+    lookup, _ = _lookup(reader, rows=[row], disabled=lambda i, n: n == "web-1 (team copy)")
+    own = {"id": "i-owner-1", "name": "other-name", "public_ip": "9.9.9.9", "port": 22}
+    assert run(lookup.for_server(own)).state is SharedState.NONE
+    assert reader.reads == []
+
+
+def test_other_names_and_ids_still_read():
+    reader = Reader()
+    lookup, _ = _lookup(reader, disabled=lambda i, n: i == "unrelated")
+    own = {"id": "i-owner-1", "name": "other-name", "public_ip": "9.9.9.9", "port": 22}
+    assert run(lookup.for_server(own)).state is SharedState.AVAILABLE
+    assert reader.reads == [("team-a", "i-owner-1")]

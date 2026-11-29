@@ -1481,8 +1481,13 @@ class MemoryConfig:
         )
 
     def team_memory_ai_context_enabled(self) -> bool:
-        """Whether team-shared memory goes into AI context (only a real ``False`` turns it off)."""
-        return self.team_memory_in_ai_context is not False
+        """Whether team-shared memory goes into AI context.
+
+        Fails closed: only a real ``True`` (the default, also what an absent
+        key gives) enables it, so a hand-edited ``"false"``, ``0`` or
+        ``null`` keeps teammates' memory out of prompts.
+        """
+        return self.team_memory_in_ai_context is True
 
     def team_memory_context_budget(self) -> int:
         """The validated byte budget of teammates' memory in one AI request

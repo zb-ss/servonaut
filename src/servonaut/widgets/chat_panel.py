@@ -930,6 +930,10 @@ class ChatPanel(Widget):
             banner.add_class("hidden")
             return
 
+        # Start (never await) the refresh of the team grant listings, so the
+        # first turn already has them.
+        self._warm_team_grants(inst)
+
         # What the last lookup of team-shared memory found: stored state
         # only, never IO (this runs on every render).
         team_line = self._team_banner_line(instance_id)
@@ -983,6 +987,31 @@ class ChatPanel(Widget):
             + team_line
         )
         banner.remove_class("hidden")
+
+    def _warm_team_grants(self, instance: Optional[Dict[str, Any]]) -> None:
+        """Start the background refresh of the teams' grant listings.
+
+        Runs when the panel shows a server context (mount, focus, a changed
+        server) and only where a team lookup would be allowed: consent given,
+        both toggles on, memory on for the server. The lookup itself starts
+        nothing for a signed-out user or a plan without team memory. It only
+        schedules a task: nothing here waits, and a failure is ignored.
+        """
+        try:
+            tools = getattr(self.app, "servonaut_tools", None)
+            lookup = getattr(tools, "shared_memory_lookup", None)
+            if lookup is None:
+                return
+            gate = self._memory_gate(instance, "", ask=False)
+            if gate is None:
+                return
+            config_memory = gate[0]
+            enabled = getattr(config_memory, "team_memory_ai_context_enabled", None)
+            if not getattr(config_memory, "enabled", True) or not callable(enabled) or not enabled():
+                return
+            lookup.refresh_grants_soon()
+        except Exception:  # noqa: BLE001 — a warm-up must never break the panel
+            logger.debug("team grants not warmed", exc_info=True)
 
     def _team_banner_line(self, *instance_ids: str) -> str:
         """Markup line for the last team-memory lookup of a server, or ``""``.
@@ -4075,6 +4104,9 @@ class ChatPanel(Widget):
             )
         except Exception as exc:
             logger.warning("memory injector failed: %s", exc)
+            if team_kwargs:
+                # No block was built, so no teammate's memory is in use.
+                self._forget_unused_team_lookups()
             return ""
 
         if body:
@@ -4214,9 +4246,18 @@ class ChatPanel(Widget):
 
         from servonaut.screens._demo_resolve import connection_instance, team_rows
 
-        # The fleet the app already holds says whether any team shares a
-        # server: a user without a team waits for nothing.
-        if not team_rows(self.app):
+        # A team may share a server without listing it as a shared server
+        # (a memory grant for the server's own id). The grant listings come
+        # from what the reader already holds; a missing or stale set is
+        # refreshed in the background and never waited for. So the first
+        # turn of a session uses grant-only shares only when a listing is
+        # already held (a Fleet Memory or Memory screen visit fetched it),
+        # and the turns after the refresh finishes use them. A signed-out
+        # user, a plan without team memory and a user in no team wait for
+        # nothing: no request is made, or one runs behind the turn.
+        lookup_service.refresh_grants_soon()
+        listed_rows = team_rows(self.app)
+        if not listed_rows and not lookup_service.has_grant_listings():
             return {}
         if single:
             if not instance:
@@ -4239,7 +4280,9 @@ class ChatPanel(Widget):
         if not targets:
             return {}
 
-        found = await self._await_team_lookup(lookup_service, targets)
+        found = await self._await_team_lookup(
+            lookup_service, targets, rows=None if listed_rows else [],
+        )
         if found is None:
             return {}
 
@@ -4270,7 +4313,9 @@ class ChatPanel(Widget):
             stored[str(instance["id"])] = stored.get(kept[0].id)
         return results
 
-    async def _await_team_lookup(self, lookup_service: Any, targets: List[Any]) -> Optional[List[Any]]:
+    async def _await_team_lookup(
+        self, lookup_service: Any, targets: List[Any], rows: Optional[List[Any]] = None,
+    ) -> Optional[List[Any]]:
         """The lookup's answers, or ``None`` when it did not finish in time.
 
         Shows "Reading team memory…" in the thinking indicator only when the
@@ -4278,7 +4323,11 @@ class ChatPanel(Widget):
         usual text back whatever the outcome.
         """
         timeout = float(lookup_service.context_timeout)
-        task = asyncio.ensure_future(lookup_service.for_servers(targets, timeout=timeout))
+        # Without team rows the lookup reads no server list (nothing to wait
+        # for) and never waits for a listing refresh.
+        task = asyncio.ensure_future(lookup_service.for_servers(
+            targets, timeout=timeout, rows=rows, wait_for_grants=False,
+        ))
         changed = False
         try:
             done, _ = await asyncio.wait({task}, timeout=_TEAM_STATUS_DELAY_SECONDS)

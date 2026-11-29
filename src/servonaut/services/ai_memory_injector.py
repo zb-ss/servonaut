@@ -474,9 +474,16 @@ class _Block:
     displaced: Mapping[str, Dict[str, Any]] = field(default_factory=dict)
 
     def without_team(self) -> "_Block":
-        """This block with no teammates' data and the user's own modules restored."""
+        """This block with no teammates' data and the user's own modules restored.
+
+        The snapshot time and the stale marker are worked out again from the
+        modules that are left: they were the team copies' while those were in.
+        """
+        modules = {**self.displaced, **self.modules}
+        snapshot_at = _oldest_probed_at(modules)
         return replace(
-            self, modules={**self.displaced, **self.modules},
+            self, modules=modules, snapshot_at=snapshot_at,
+            stale_days=_stale_age_days(snapshot_at),
             team_modules={}, team_findings={}, displaced={},
         )
 
@@ -591,9 +598,27 @@ def _team_budget(config_memory: Any) -> int:
         else DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
 
 
-def _view_size(name: str, module: Dict[str, Any]) -> int:
-    """Bytes the agent-visible view of *module* takes in a prompt."""
-    return len(json.dumps({name: _module_view(module)}, sort_keys=True, default=str).encode("utf-8"))
+def _section_size(
+    label: str,
+    modules: Dict[str, Dict[str, Any]],
+    findings_index: str,
+    *,
+    boundary: str,
+    redaction_enabled: bool,
+) -> int:
+    """Bytes one team's section takes in the prompt, as it is rendered.
+
+    Measured on the real section (indented JSON, notices, markers, the
+    redaction pass, and the line break that joins it to the rest), so the
+    team budget counts what is sent. ``0`` for a team with nothing to show.
+    """
+    if not modules and not findings_index:
+        return 0
+    section = _format_team_section(
+        label, modules, findings_index,
+        boundary=boundary, redaction_enabled=redaction_enabled,
+    )
+    return len(section.encode("utf-8")) + 1
 
 
 def _split_team_modules(
@@ -602,11 +627,15 @@ def _split_team_modules(
     stored: Mapping[str, Dict[str, Any]],
     team_label: Callable[[str], str],
     left: int,
+    *,
+    boundary: str,
+    redaction_enabled: bool,
 ) -> Tuple[Dict[str, Dict[str, Dict[str, Any]]], int, Dict[str, Dict[str, Any]]]:
     """Move the modules of *selected* that are a team's copy into per-team sets.
 
-    A module whose view does not fit the *left* bytes of the team budget is
-    not sent; the user's own copy of it (if any) takes its place.
+    A module that does not fit the *left* bytes of the team budget (counted
+    as the section renders it, see :func:`_section_size`) is not sent; the
+    user's own copy of it (if any) takes its place.
     Returns ``(modules by team label, bytes left, the user's own copies the
     team's replaced)``.
     """
@@ -616,14 +645,20 @@ def _split_team_modules(
         if team.modules.get(name) is not selected[name]:
             continue
         module = selected.pop(name)
-        size = _view_size(name, module)
+        label = _team_label_for(team, name, team_label)
+        held = team_modules.get(label, {})
+        grown = {**held, name: module}
+        size = _section_size(
+            label, grown, "", boundary=boundary, redaction_enabled=redaction_enabled,
+        ) - _section_size(
+            label, held, "", boundary=boundary, redaction_enabled=redaction_enabled,
+        )
         if size > left:
             if name in stored:
                 selected[name] = stored[name]
             continue
         left -= size
-        label = _team_label_for(team, name, team_label)
-        team_modules.setdefault(label, {})[name] = module
+        team_modules[label] = grown
         if name in stored:
             displaced[name] = stored[name]
     return team_modules, left, displaced
@@ -888,6 +923,8 @@ def build_memory_context(
             try:
                 team_modules, team_left, displaced = _split_team_modules(
                     team, selected, stored, team_label, team_left,
+                    boundary=_boundary_for(inst.id, boundary),
+                    redaction_enabled=redaction_enabled,
                 )
             except Exception as exc:  # noqa: BLE001 — the team part must never fail the request
                 logger.warning("memory_injector: team memory skipped (%s)", type(exc).__name__)
@@ -927,8 +964,16 @@ def build_memory_context(
                 logger.warning("memory_injector: team findings skipped (%s)", type(exc).__name__)
                 index = ""
             if index:
-                team_findings[label] = index
-                team_left -= len(index.encode("utf-8"))
+                held = team_modules.get(label, {})
+                fence = _boundary_for(inst.id, boundary)
+                size = _section_size(
+                    label, held, index, boundary=fence, redaction_enabled=redaction_enabled,
+                ) - _section_size(
+                    label, held, "", boundary=fence, redaction_enabled=redaction_enabled,
+                )
+                if size <= team_left:
+                    team_findings[label] = index
+                    team_left -= size
 
         if not selected and not team_modules and not team_findings:
             continue
@@ -968,6 +1013,8 @@ def build_memory_context(
         blocks = [b.without_team() if b.has_team else b for b in blocks]
         blocks = [b for b in blocks if b.modules or b.findings_index]
         telemetry.team_modules = telemetry.team_instances = 0
+        # Stale is judged on the modules that are left, not the teams' copies.
+        telemetry.stale_instances = [b.instance.id for b in blocks if b.stale_days is not None]
         body = _render_all(blocks, telemetry, omitted_per_instance=seed,
                            redaction_enabled=redaction_enabled, boundary=boundary)
         if blocks and len(body.encode("utf-8")) <= byte_budget:
@@ -1078,13 +1125,18 @@ def _apply_stage1(block: _Block) -> _Block:
     """Trim the long lists of every module, the teams' included."""
     # Only the "view" portion gets trimmed; the original raw dict on
     # disk is untouched (we never write back).
-    return block.with_modules(
+    trimmed = block.with_modules(
         {name: _trim_in_place(dict(raw)) for name, raw in block.modules.items()},
         {
             label: {name: _trim_in_place(dict(raw)) for name, raw in mods.items()}
             for label, mods in block.team_modules.items()
         },
     )
+    # The user's own copies a team's replaced come back when the team's data
+    # is given up: they are trimmed the same way, not restored whole.
+    return replace(trimmed, displaced={
+        name: _trim_in_place(dict(raw)) for name, raw in block.displaced.items()
+    })
 
 
 def _trim_in_place(raw: Dict[str, Any]) -> Dict[str, Any]:

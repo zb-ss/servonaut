@@ -51,6 +51,8 @@ def _reader(by_team=None, listings=None, unlocked=True):
 
     reader.read = AsyncMock(side_effect=read)
     reader.prefetch_listing = AsyncMock()
+    reader.prefetch_all = AsyncMock()
+    reader.can_list.return_value = True
     reader.cached_listings.return_value = dict(listings or {})
     return reader
 
@@ -209,7 +211,7 @@ def test_an_own_entry_gains_the_teams_sharing_it_with_one_listing_per_team():
     assert len(entries) == 1
     assert entries[0]["shared_by"] == ["Team A"]
     assert entries[0]["shared_modules"] == ["findings", "os"]
-    reader.prefetch_listing.assert_awaited_once_with("team-a", "Team A")
+    reader.prefetch_all.assert_awaited_once_with(extra_slugs=["team-a"])
     reader.read.assert_not_awaited()
 
 
@@ -246,7 +248,7 @@ def test_stale_only_lists_own_entries_and_asks_no_team():
     tools._memory_service.stale_modules.return_value = ["os"]
     entries = _list(tools, stale_only=True)
     assert entries == [{"instance_id": "i-owner-1", "name": "web-1", "provider": "aws"}]
-    reader.prefetch_listing.assert_not_awaited()
+    reader.prefetch_all.assert_not_awaited()
 
 
 def test_an_opted_out_shared_server_is_not_listed():
@@ -254,7 +256,7 @@ def test_an_opted_out_shared_server_is_not_listed():
     tools = _tools(reader, [_row()], entries=[])
     tools._config_manager.get().memory.per_server_overrides = {"web-1": {"memory_disabled": True}}
     assert _list(tools) == []
-    reader.prefetch_listing.assert_not_awaited()
+    reader.read.assert_not_awaited()
 
 
 def test_with_no_team_the_listing_is_what_it_was():
@@ -266,8 +268,66 @@ def test_with_no_team_the_listing_is_what_it_was():
 
 def test_a_listing_that_cannot_be_read_leaves_the_array_and_is_audited():
     reader = _reader()
-    reader.prefetch_listing = AsyncMock(side_effect=RuntimeError("offline"))
+    reader.prefetch_all = AsyncMock(side_effect=RuntimeError("offline"))
     entries = [{"instance_id": "i-owner-1", "name": "web-1", "provider": "aws"}]
     tools = _tools(reader, [_row()], entries=entries)
     assert _list(tools) == entries
     assert tools._audit.log.call_args.kwargs["shared_listing"] == "unavailable"
+
+
+# --- grants without a shared-server row ---------------------------------------
+
+
+def test_an_own_entry_is_marked_by_a_grant_the_team_never_listed_as_a_server():
+    reader = _reader(listings={("team-a", "i-owner-1"): LISTING})
+    tools = _tools(reader, [], entries=[{"instance_id": "i-owner-1", "name": "web-1", "provider": "aws"}])
+    entries = _list(tools)
+    assert entries == [{
+        "instance_id": "i-owner-1", "name": "web-1", "provider": "aws",
+        "shared_by": ["Team A"], "shared_modules": ["findings", "os"],
+    }]
+    reader.prefetch_all.assert_awaited_once()
+    reader.read.assert_not_awaited()
+
+
+def test_a_grant_never_marks_a_custom_server_or_a_team_record():
+    listing = {("team-a", "custom-web-1"): LISTING, ("team-a", "share-1"): LISTING}
+    reader = _reader(listings=listing)
+    entries = [
+        {"instance_id": "custom-web-1", "name": "web-1", "provider": "custom"},
+        {"instance_id": "share-1", "name": "web-1", "provider": "shared"},
+    ]
+    assert _list(_tools(reader, [], entries=entries)) == entries
+    reader.prefetch_all.assert_awaited_once()
+    reader.cached_listings.return_value = {("team-a", "i-aws-1"): LISTING}
+    marked = _list(_tools(reader, [], entries=[
+        {"instance_id": "i-aws-1", "name": "web-2", "provider": "aws"}
+    ]))
+    assert marked[0]["shared_by"] == ["Team A"], "a provider id is marked"
+
+
+def test_nothing_is_listed_for_grants_signed_out_or_without_the_plan():
+    reader = _reader(listings={("team-a", "i-owner-1"): LISTING})
+    reader.can_list.return_value = False
+    entries = [{"instance_id": "i-owner-1", "name": "web-1", "provider": "aws"}]
+    assert _list(_tools(reader, [], entries=entries)) == entries
+    reader.prefetch_all.assert_not_awaited()
+    reader.can_list.return_value = True
+    assert _list(_tools(reader, [], entries=entries))[0]["shared_by"] == ["Team A"]
+
+
+def test_a_team_copy_with_only_a_private_address_in_common_is_not_folded_into_an_own_server():
+    row = {**_row(), "instance_id": "i-other-owner", "public_ip": "10.0.0.5"}
+    listing = SharedListing(
+        "team-a", "Team A", 1, "2026-10-20T08:00:00+00:00",
+        instance={"instance_id": "i-other-owner"}, modules=("os",),
+    )
+    reader = _reader(listings={("team-a", "i-other-owner"): listing})
+    entries = [{"instance_id": "i-mine", "name": "web-1", "provider": "aws"}]
+    tools = _tools(reader, [row], entries=entries)
+    tools._directory = MagicMock(all_instances=AsyncMock(return_value=[
+        {"id": "i-mine", "name": "web-1", "provider": "aws", "public_ip": "10.0.0.5", "port": 22},
+    ]))
+    result = _list(tools)
+    assert result[0] == entries[0], "the own entry is not marked"
+    assert result[1]["source"] == "team" and result[1]["shared_by"] == ["Team A"]

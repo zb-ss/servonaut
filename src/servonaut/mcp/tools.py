@@ -52,9 +52,9 @@ from servonaut.services.memory.ai_origin import team_memory_withheld
 from servonaut.services.memory.shared_lookup import (
     SharedLookup, SharedMemoryLookup, SharedState, opt_out_keys,
 )
-from servonaut.services.memory.shared_view import merge_shared
+from servonaut.services.memory.shared_view import grant_instance_id, merge_shared, own_server_for
 from servonaut.services.shared_servers import (
-    SharedServers, as_shared_row, fold_shared_rows, lacks_own_key, own_twin,
+    SharedServers, as_shared_row, fold_shared_rows, lacks_own_key,
     team_key_fallback, team_key_target, with_team_key,
 )
 from servonaut.services.team_rules import (
@@ -3152,13 +3152,13 @@ class ServonautTools:
         except Exception as exc:  # noqa: BLE001 — a fallback must never fail the tool
             logger.debug("Shared listing not read (%s)", type(exc).__name__)
             return entries, SharedState.UNAVAILABLE
-        twins = {id(row): own_twin(row, own) for row in rows}
+        twins = {id(row): own_server_for(row, own) for row in rows}
         rows = [
             row for row in rows
             if not self._share_opted_out(config, row, twins[id(row)])
         ]
         lookup = self.shared_memory_lookup
-        listings = await lookup.team_listings(rows, timeout=lookup.read_timeout)
+        listings = await lookup.team_listings(rows, timeout=lookup.read_timeout, grants=True)
         if not listings.listings:
             return entries, listings.state
 
@@ -3199,7 +3199,40 @@ class ServonautTools:
             }
             added.append(entry)
             by_id[entry['instance_id']] = entry
+        self._mark_granted_entries(result, listings.listings)
         return result + added, listings.state
+
+    @staticmethod
+    def _mark_granted_entries(
+        entries: List[Dict[str, Any]], listings: Dict[Tuple[str, str], Any],
+    ) -> None:
+        """Mark own entries a team grants memory for, by provider-assigned id.
+
+        A grant needs no shared-server row of its own. Only an entry filed
+        under a provider id counts: never a custom server (its id is its
+        name) nor a record a team's copy was filed under.
+        """
+        from servonaut.services.memory.shared_authored import safe_label
+
+        for entry in entries:
+            if entry.get('source') == 'team':
+                continue
+            instance_id = grant_instance_id({
+                'id': entry.get('instance_id'), 'provider': entry.get('provider'),
+            })
+            if not instance_id:
+                continue
+            for (slug, listed_id), listing in sorted(listings.items()):
+                if listed_id != instance_id:
+                    continue
+                team = safe_label(listing.team_name or slug) or 'unnamed team'
+                shared_by = entry.setdefault('shared_by', [])
+                if team not in shared_by:
+                    shared_by.append(team)
+                modules = [
+                    m for m in listing.modules if isinstance(m, str) and _MODULE_NAME_RE.match(m)
+                ]
+                entry['shared_modules'] = sorted({*entry.get('shared_modules', []), *modules})
 
     @staticmethod
     def _share_opted_out(config: Any, row: Dict[str, Any], twin: Optional[Dict[str, Any]]) -> bool:
@@ -5469,7 +5502,7 @@ class ServonautTools:
         except Exception as exc:  # noqa: BLE001 - a degraded provider must not block memory
             logger.warning("Could not list servers to find the own row (%s)", type(exc).__name__)
             return instance
-        twin = own_twin(instance, own)
+        twin = own_server_for(instance, own)
         return dict(twin) if twin is not None else instance
 
     async def _find_shared(self, reference: str) -> Optional[Dict]:

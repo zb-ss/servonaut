@@ -17,6 +17,9 @@ probed ``os`` module and a finding) and for db-1, a server only the team has.
   still returned, the teammate's is not, and the tools say why.
 * A team route that does not answer delays the call by at most the configured
   timeout; once the route answers, the next call has the data.
+* A grant for the account's own server that the team never lists as a shared
+  server is found by the server's provider id: the tools name the team, with
+  one listing request for the team and no read per server.
 * In every case nothing but GET requests reach the memory, team or key routes.
 """
 
@@ -156,4 +159,32 @@ async def test_a_team_route_that_does_not_answer_costs_one_timeout_and_then_arri
             await asyncio.sleep(0.2)
 
     assert answer["team_findings"][0]["title"] == FINDING_TITLE
+    assert guarded_writes_since(fake_cloud, mark) == []
+
+
+async def test_a_grant_the_team_never_listed_as_a_server_is_found_by_provider_id(
+    tui, mcp, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    sandbox = await vault_account_with_team_memory(
+        tui=tui, fake_cloud=fake_cloud, journey=journey, servonaut_cmd=servonaut_cmd,
+        signed_in_home=signed_in_home, grants_only=True,
+    )
+    seed_memory(sandbox.home, fleet.APP_1, OWN_MODULES)
+    mark = len(fake_cloud.requests())
+
+    async with mcp(sandbox) as session:
+        listing = await session.call("list_server_memories", {})
+        listings = gets_since(fake_cloud, mark, f"/api/v1/teams/{SLUG}/memory")
+        reads = gets_since(fake_cloud, mark, f"/api/v1/teams/{SLUG}/memory/")
+        block = await session.call(
+            "get_server_memory", {"instance_id": fleet.APP_1.name, "format": "context_block"},
+        )
+
+    own = _entries(listing)[fleet.APP_1.instance_id]
+    assert own["shared_by"] == [TEAM_NAME] and "os" in own["shared_modules"]
+    assert [row for row in _entries(listing).values() if row.get("source") == "team"] == []
+    assert listings == [f"/api/v1/teams/{SLUG}/memory"], listings
+    assert reads == [], reads
+    assert SECTION_MARKER in block and f'shared by team "{TEAM_NAME}"' in block
+    assert APP_1_MARKER in block and OWN_MARKER in block
     assert guarded_writes_since(fake_cloud, mark) == []

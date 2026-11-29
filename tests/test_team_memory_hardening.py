@@ -141,7 +141,8 @@ class TestTeamBudget:
             "os": _module({"a": "o" * 900}),
             "services": _module({"b": "s" * 900}),
         })
-        config = _config(team_memory_context_budget=lambda: 1200)
+        # One module with its notice and markers is about 1400 bytes.
+        config = _config(team_memory_context_budget=lambda: 1500)
         body, telemetry = _build({}, shared, config=config)
         assert telemetry.team_modules == 1
         assert ("o" * 900 in body) != ("s" * 900 in body)
@@ -342,6 +343,8 @@ class TestAddressOnlyMatches:
             "203.0.113.7",
             "db", "localhost", "web.localhost", "nas.local", "host.localdomain", "x.internal",
             "printer.lan", "box.home.arpa", "300.1.1.1", "", "a b.example.com",
+            "nas.home", "db.corp", "wiki.intranet", "app.private", "web.test", "web.example",
+            "web.invalid", "router.box", "Router.BOX.",
         ],
     )
     def test_a_private_address_or_a_short_or_local_name_does_not(self, address):
@@ -835,3 +838,47 @@ def test_server_instructions_mention_team_findings_and_shared_by():
     text = server_instructions(record_findings=False)
     assert "team_findings" in text and "shared_by" in text
     assert "unverified" in text
+
+
+class TestOneOwnServerPredicate:
+    """The same rule folds a team's row into an own server on every reader."""
+
+    ROW = {
+        "id": "share-1", "name": "web-1", "is_shared": True, "state": "shared",
+        "team_slug": "team-a", "team_name": "Team A", "instance_id": "i-owner-1",
+        "public_ip": "10.0.0.5", "port": 22,
+    }
+
+    def test_a_private_address_alone_is_not_the_same_server(self):
+        from servonaut.services.memory.shared_view import is_own_server_of, own_server_for
+
+        own = {"id": "i-mine", "name": "web-1", "public_ip": "10.0.0.5", "port": 22}
+        assert is_own_server_of(self.ROW, own) is False
+        assert own_server_for(self.ROW, [own]) is None
+
+    def test_an_identifying_address_or_the_id_is(self):
+        from servonaut.services.memory.shared_view import is_own_server_of
+
+        public = {**self.ROW, "public_ip": "9.9.9.9"}
+        assert is_own_server_of(public, {"id": "i-mine", "public_ip": "9.9.9.9", "port": 22}) is True
+        assert is_own_server_of(self.ROW, {"id": "i-owner-1", "public_ip": "", "port": 22}) is True
+
+    def test_an_own_row_is_never_a_team_row(self):
+        from servonaut.services.memory.shared_view import is_own_server_of
+
+        assert is_own_server_of(self.ROW, dict(self.ROW)) is False
+
+    def test_the_mcp_target_of_a_team_reference_stays_the_team_row_for_a_private_address(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+
+        from tests.test_memory_mcp_tools import _make_memory_service, _make_tools
+
+        tools = _make_tools(memory_service=_make_memory_service(), instance_to_find=dict(self.ROW))
+        tools._merge_team_copies = AsyncMock()
+        own = {"id": "i-mine", "name": "web-1", "public_ip": "10.0.0.5", "port": 22}
+        tools._directory = MagicMock(all_instances=AsyncMock(return_value=[own]))
+        assert asyncio.run(tools._memory_target(dict(self.ROW)))["id"] == "share-1"
+        own["public_ip"] = "9.9.9.9"
+        row = {**self.ROW, "public_ip": "9.9.9.9"}
+        assert asyncio.run(tools._memory_target(row))["id"] == "i-mine"

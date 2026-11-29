@@ -1029,3 +1029,93 @@ class TestTeamSharedCompaction:
         for budget in (10, 400, 1500):
             body, _ = _build(_OWN, {"srv-a": self._big()}, byte_budget=budget)
             assert body.startswith("[SERVER MEMORY")
+
+
+class TestTeamCompactionKeepsOwnModulesTrue:
+    """Giving up team data restores the user's own modules as they would have been."""
+
+    BUDGET = 2000
+
+    @staticmethod
+    def _own_old():
+        # An own module old enough to be stale, and with a long list.
+        return {"srv-a": {"os": _make_module(
+            {"distro": "Ubuntu", "packages": [f"pkg-{i}" for i in range(STAGE1_TRIM_KEEP * 6)]},
+            age_days=30,
+        )}}
+
+    @staticmethod
+    def _team_newer():
+        # Probed far in the future, so it replaces the own module and is never stale.
+        return _shared({"os": _team_module({"distro": "Debian 12", "blob": "b" * 1500})})
+
+    def _body(self):
+        return _build(self._own_old(), {"srv-a": self._team_newer()}, byte_budget=self.BUDGET)
+
+    def test_the_restored_own_module_is_trimmed_like_the_rest(self):
+        body, telemetry = self._body()
+        assert telemetry.compaction == "stage2" and "TEAM-SHARED" not in body
+        assert "Ubuntu" in body, "the own module is kept, not dropped for its size"
+        assert "_packages_total" in body, "the restored own module is trimmed"
+        assert len(body.encode()) <= self.BUDGET
+
+    def test_the_block_reports_the_own_snapshot_time_and_stale_marker(self):
+        body, telemetry = self._body()
+        assert "[stale: snapshot is 30 days old" in body
+        assert telemetry.stale_instances == ["srv-a"]
+        assert 'snapshot_at="2030' not in body
+
+    def test_a_block_stale_only_through_its_own_data_is_not_stale_when_nothing_is_dropped(self):
+        own = {"srv-a": {"os": _make_module({"distro": "Ubuntu"}, age_days=30)}}
+        body, telemetry = _build(own, {"srv-a": self._team_newer()})
+        assert telemetry.compaction == "none" and "[stale:" not in body
+        assert telemetry.stale_instances == []
+        # Once the team data is given up, the same block is stale (see above).
+        tight, tight_telemetry = _build(own, {"srv-a": self._team_newer()}, byte_budget=900)
+        assert "TEAM-SHARED" not in tight and tight_telemetry.stale_instances == ["srv-a"]
+
+
+class TestTeamBudgetCountsWhatIsRendered:
+    def test_nested_data_is_measured_with_its_indentation(self):
+        nested = {"a": {"b": {"c": {"d": {"e": {"f": ["x"] * 40}}}}}}
+        shared = _shared({"os": _team_module(nested)})
+        compact = len(json.dumps({"os": {"observed": nested}}, sort_keys=True))
+        from servonaut.services.ai_memory_injector import _format_team_section
+
+        framing = len(_format_team_section(
+            "Team A", {}, "", boundary=_FENCE, redaction_enabled=True,
+        ).encode()) + 1
+        config = _stub_config()
+        # Room for the framing and the compact JSON, but not for the indented one.
+        config.team_memory_context_budget = lambda: framing + compact + 100
+        body, telemetry = _build({}, {"srv-a": shared}, config=config)
+        assert telemetry.team_modules == 0 and "TEAM-SHARED" not in body
+        config.team_memory_context_budget = lambda: framing + 5000
+        body, telemetry = _build({}, {"srv-a": shared}, config=config)
+        assert telemetry.team_modules == 1
+
+    def test_notices_and_markers_count_toward_the_budget(self):
+        shared = _shared({"os": _team_module({"distro": "Debian 12"})})
+        config = _stub_config()
+        config.team_memory_context_budget = lambda: 150  # the payload alone is far smaller
+        body, telemetry = _build({}, {"srv-a": shared}, config=config)
+        assert telemetry.team_modules == 0 and "TEAM-SHARED" not in body
+
+    def test_what_is_sent_never_exceeds_the_budget(self):
+        modules = {
+            name: _team_module({"v": {"a": {"b": ["x"] * 30}}})
+            for name in ("os", "services", "containers", "runtimes", "web_stack", "network")
+        }
+        config = _stub_config()
+        config.team_memory_context_budget = lambda: 3000
+        body, telemetry = _build({}, {"srv-a": _shared(modules)}, config=config)
+        assert 1 <= telemetry.team_modules < len(modules), "some, not all, fit once indentation counts"
+        sent = body[body.index("[TEAM-SHARED DATA"):body.rindex(_END) + len(_END)]
+        assert len(sent.encode()) <= 3000
+
+    def test_the_findings_notice_counts_too(self):
+        findings = {"findings": [{"id": "t1", "title": "A lead", "confidence": 0.9}], "probed_at": _NEW}
+        config = _stub_config()
+        config.team_memory_context_budget = lambda: 150
+        body, _ = _build({}, {"srv-a": _shared({"findings": findings})}, config=config)
+        assert "A lead" not in body

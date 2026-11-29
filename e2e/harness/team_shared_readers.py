@@ -46,10 +46,15 @@ SECTION_MARKER = "TEAM-SHARED DATA"
 _GUARDED_PREFIXES = ("/api/v1/memory", "/api/v1/teams", "/api/v1/keys")
 
 
-def share_teams(fake_cloud: Any) -> None:
-    """The account belongs to Ops, which lists the two shared servers."""
+def share_teams(fake_cloud: Any, *, listed: bool = True) -> None:
+    """The account belongs to Ops, which lists the two shared servers.
+
+    With ``listed=False`` the team lists no shared server at all: memory is
+    shared by grants only.
+    """
     fake_cloud.configure(plan="teams", mcp_connections=0)
-    fake_cloud.account.configure(teams=[TEAM], shared_servers={SLUG: [dict(APP_1_TWIN), dict(DB_1)]})
+    servers = [dict(APP_1_TWIN), dict(DB_1)] if listed else []
+    fake_cloud.account.configure(teams=[TEAM], shared_servers={SLUG: servers})
 
 
 def seed_team_memory(
@@ -57,8 +62,12 @@ def seed_team_memory(
     *,
     app_1_observed: Optional[Mapping[str, Any]] = None,
     findings: Optional[list[dict[str, Any]]] = None,
+    with_db: bool = True,
 ) -> None:
-    """A teammate's shared memory for both servers (the account's key must be enrolled)."""
+    """A teammate's shared memory for both servers (the account's key must be enrolled).
+
+    ``with_db=False`` shares only the account's own ``app-1``.
+    """
     key = fake_cloud.memory.enrolled_key()
     fake_cloud.memory.add_team_member(SLUG, fake_cloud.entitlements()["user_id"], key["public_key"])
     teammate = seed_incoming_share(
@@ -74,17 +83,21 @@ def seed_team_memory(
         fake_cloud, team_slug=SLUG, from_user_id=TEAMMATE_ID, instance_id=fleet.APP_1.instance_id,
         module="findings", observed={}, teammate_public_key_b64=teammate, payload={"findings": findings},
     )
-    seed_incoming_share(
-        fake_cloud, team_slug=SLUG, from_user_id=TEAMMATE_ID, instance_id=DB_1["instance_id"],
-        module="os", observed={"distro": DB_1_MARKER}, teammate_public_key_b64=teammate,
-    )
+    if with_db:
+        seed_incoming_share(
+            fake_cloud, team_slug=SLUG, from_user_id=TEAMMATE_ID, instance_id=DB_1["instance_id"],
+            module="os", observed={"distro": DB_1_MARKER}, teammate_public_key_b64=teammate,
+        )
 
 
 async def vault_account_with_team_memory(
     *, tui: Any, fake_cloud: Any, journey: Any, servonaut_cmd: list[str], signed_in_home: Any,
-    **config: Any,
+    grants_only: bool = False, **config: Any,
 ) -> Any:
     """A signed-in home with Memory Sync set up in the vault, and the team's memory shared with it.
+
+    With *grants_only* the team lists no shared server and shares memory of
+    the account's own ``app-1`` by grant alone.
 
     Memory Sync is unlocked afterwards by the vault's device key alone, which
     is how a child process (MCP server, CLI) reads the share without a
@@ -93,13 +106,13 @@ async def vault_account_with_team_memory(
     from e2e.harness.vault_custody import setup_vault
     from e2e.journeys.custody.wi12b_support import set_up_in_vault
 
-    share_teams(fake_cloud)
+    share_teams(fake_cloud, listed=not grants_only)
     signed_in_home(**config)
     setup_vault(journey, journey.ctx.sandbox, servonaut_cmd)
     async with tui() as t:
         await set_up_in_vault(t)
     assert fake_cloud.memory.enrolled_key()["custody"] == "vault"
-    seed_team_memory(fake_cloud)
+    seed_team_memory(fake_cloud, with_db=not grants_only)
     return journey.ctx.sandbox
 
 

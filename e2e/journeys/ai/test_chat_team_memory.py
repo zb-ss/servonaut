@@ -147,11 +147,13 @@ async def test_a_team_route_that_does_not_answer_costs_at_most_the_timeout(
     async with tui() as t:
         await _enrol(t)
         seed_team_memory(fake_cloud)
-        await _select_app_1(t)
-        await open_chat(t)
         mark = len(fake_cloud.requests())
+        # Held before the server is selected: selecting it already asks for the
+        # team's listing, which would otherwise be answered and cached.
         fake_cloud.hold(path)
         try:
+            await _select_app_1(t)
+            await open_chat(t)
             started = time.monotonic()
             await _ask(t, fake_cloud)
             waited = time.monotonic() - started

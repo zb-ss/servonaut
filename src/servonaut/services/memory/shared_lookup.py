@@ -31,7 +31,10 @@ from servonaut.services.memory.shared_view import (
     SharedListing,
     SharedMemory,
     combine_shared,
+    grant_candidates,
+    grant_instance_id,
     share_candidates,
+    share_rows,
 )
 
 logger = logging.getLogger(__name__)
@@ -162,6 +165,8 @@ class SharedMemoryLookup:
         self._inflight: Dict[_Key, "asyncio.Task[Any]"] = {}
         # A key that timed out is not waited for again until this time.
         self._skip_until: Dict[_Key, float] = {}
+        # When the team grant listings were last refreshed through this lookup.
+        self._grants_at: Optional[float] = None
 
     # -- configuration ---------------------------------------------------
 
@@ -183,6 +188,7 @@ class SharedMemoryLookup:
         requested: Optional[Dict[str, Any]] = None,
         *,
         timeout: Optional[float] = None,
+        wait_for_grants: bool = True,
     ) -> SharedLookup:
         """What the teams share of *target*.
 
@@ -191,8 +197,14 @@ class SharedMemoryLookup:
         ``NONE`` (no unlock, no key lookup); Memory Sync locked -> ``LOCKED``;
         then the reads, bounded by *timeout* (default :attr:`read_timeout`).
         Never raises.
+
+        A team's server list is not the only way a server is shared: a team
+        may hold a memory grant for the server's provider id without listing
+        it as a shared server. Those grant listings are matched too, see
+        :meth:`refresh_grants_soon`; *wait_for_grants* ``False`` uses only the
+        listings already held and refreshes them in the background.
         """
-        found = await self._lookup_many([(target, requested)], timeout)
+        found = await self._lookup_many([(target, requested)], timeout, None, wait_for_grants)
         return found[0]
 
     # -- several servers -------------------------------------------------
@@ -202,27 +214,68 @@ class SharedMemoryLookup:
         targets: Sequence[Dict[str, Any]],
         *,
         timeout: Optional[float] = None,
+        rows: Optional[Sequence[Dict[str, Any]]] = None,
+        wait_for_grants: bool = True,
     ) -> List[SharedLookup]:
         """One answer per target, in order, sharing one rows read, one unlock
         check and one overall deadline (default :attr:`context_timeout`).
 
         Reads run a few at a time; whatever finished by the deadline is kept.
+        *rows* replaces the read of the team-shared server rows (a caller that
+        already holds them, or knows there are none, waits for nothing);
+        *wait_for_grants* is as for :meth:`for_server`.
         """
         wait = self.context_timeout if timeout is None else timeout
-        return await self._lookup_many([(t, None) for t in targets], wait)
+        return await self._lookup_many([(t, None) for t in targets], wait, rows, wait_for_grants)
+
+    # -- grant listings ---------------------------------------------------
+
+    def has_grant_listings(self) -> bool:
+        """Whether team grant listings are held and may be used (no IO)."""
+        reader = self._reader_provider()
+        return bool(
+            reader is not None and self._can_list(reader) and self._held_listings(reader)
+        )
+
+    def refresh_grants_soon(self) -> bool:
+        """Start refreshing every team's grant listing in the background.
+
+        Never waits and never raises. It does nothing (and costs nothing)
+        without a reader, when the plan has no team memory or the user is
+        signed out, or while the last refresh is younger than the reader's
+        cache window; otherwise it is one listing request per team, which the
+        reader reuses for that window. Returns whether a refresh was started.
+        """
+        reader = self._reader_provider()
+        if reader is None or not self._can_list(reader) or not hasattr(reader, "prefetch_all"):
+            return False
+        window = _cache_window(reader)
+        if self._grants_fresh(window):
+            return False
+        try:
+            return self._grants_task(reader, window) is not None
+        except RuntimeError:  # no running loop: nothing to start it on
+            return False
 
     # -- listings ---------------------------------------------------------
 
     async def team_listings(
         self, rows: Iterable[Dict[str, Any]], *, timeout: Optional[float] = None,
+        grants: bool = False,
     ) -> SharedListings:
         """What every team in *rows* lists as shared: one request per team.
 
         Never opens a server (``reader.read`` is not called) and needs no key.
+        With *grants* the teams the user is in are listed too (one request
+        per team, reused for the cache window), so a grant for a server no
+        team lists as shared is found; it costs nothing signed out or on a
+        plan without team memory.
         """
         reader = self._reader_provider()
         if reader is None:
             return SharedListings(state=SharedState.NOT_WIRED)
+        if grants and self._can_list(reader) and hasattr(reader, "prefetch_all"):
+            return await self._all_team_listings(reader, rows, timeout)
         from servonaut.services.shared_servers import is_shared_row
 
         teams: Dict[str, str] = {}
@@ -248,6 +301,30 @@ class SharedMemoryLookup:
         return SharedListings(
             held, SharedState.UNAVAILABLE if failed else SharedState.AVAILABLE,
         )
+
+    async def _all_team_listings(
+        self, reader: Any, rows: Iterable[Dict[str, Any]], timeout: Optional[float],
+    ) -> SharedListings:
+        from servonaut.services.shared_servers import is_shared_row
+
+        extra = sorted({
+            str(row["team_slug"]) for row in rows or []
+            if isinstance(row, dict) and is_shared_row(row) and row.get("team_slug")
+        })
+        window = _cache_window(reader)
+        wait = self.read_timeout if timeout is None else timeout
+        failed = False
+        if not self._grants_fresh(window):
+            task = self._grants_task(reader, window, extra)
+            if task is None:
+                failed = True
+            else:
+                done, waiting = await self._wait([task], wait, window)
+                failed = bool(waiting) or any(self._failed(t) for t in done)
+        held = self._held_listings(reader)
+        if not held:
+            return SharedListings(state=SharedState.UNAVAILABLE if failed else SharedState.NONE)
+        return SharedListings(held, SharedState.UNAVAILABLE if failed else SharedState.AVAILABLE)
 
     # -- the sentence ------------------------------------------------------
 
@@ -276,10 +353,15 @@ class SharedMemoryLookup:
         self,
         items: Sequence[Tuple[Dict[str, Any], Optional[Dict[str, Any]]]],
         timeout: Optional[float],
+        rows: Optional[Sequence[Dict[str, Any]]] = None,
+        wait_for_grants: bool = True,
     ) -> List[SharedLookup]:
         results: List[SharedLookup] = [_NONE] * len(items)
         try:
-            return await self._resolve(items, results, self.read_timeout if timeout is None else timeout)
+            return await self._resolve(
+                items, results, self.read_timeout if timeout is None else timeout,
+                rows, wait_for_grants,
+            )
         except Exception as exc:  # noqa: BLE001 — a fallback must never fail its caller
             logger.debug("Shared memory not read (%s)", type(exc).__name__)
             return results
@@ -289,6 +371,8 @@ class SharedMemoryLookup:
         items: Sequence[Tuple[Dict[str, Any], Optional[Dict[str, Any]]]],
         results: List[SharedLookup],
         timeout: float,
+        given_rows: Optional[Sequence[Dict[str, Any]]] = None,
+        wait_for_grants: bool = True,
     ) -> List[SharedLookup]:
         reader = self._reader_provider()
         if reader is None:
@@ -300,16 +384,33 @@ class SharedMemoryLookup:
         deadline = self._clock() + max(timeout, 0.0)
         window = float(reader.cache_seconds()) if hasattr(reader, "cache_seconds") else 0.0
 
-        rows = await self._rows(deadline, window)
-        if rows is None:
-            return results
+        if given_rows is None:
+            rows = await self._rows(deadline, window)
+        else:
+            rows = list(given_rows)
+        # A server list that could not be read gives no row match at all (not
+        # even for a target that is a team row): only grants may still say.
+        rows_read = rows is not None
+        grants = await self._grants_for(reader, items, live, deadline, window, wait_for_grants)
         pending: List[_Pending] = []
         for index in live:
             target, requested = items[index]
-            candidates = share_candidates(target, rows) or (
-                share_candidates(requested, rows) if requested else []
-            )
-            if candidates and not self._candidates_opted_out(target, candidates):
+            matched: list = []
+            candidates: list = []
+            if rows_read:
+                matched = share_rows(target, rows)
+                candidates = share_candidates(target, rows)
+                if not candidates and requested:
+                    matched = share_rows(requested, rows)
+                    candidates = share_candidates(requested, rows)
+            for extra in (
+                *grant_candidates(target, grants),
+                *(grant_candidates(requested, grants) if requested else ()),
+            ):
+                if all((c.team_slug, c.instance_id) != (extra.team_slug, extra.instance_id)
+                       for c in candidates):
+                    candidates.append(extra)
+            if candidates and not self._candidates_opted_out(target, candidates, matched):
                 pending.append(_Pending(index, candidates))
         if not pending:
             return results
@@ -338,11 +439,25 @@ class SharedMemoryLookup:
                     return True
         return False
 
-    def _candidates_opted_out(self, target: Dict[str, Any], candidates: list) -> bool:
-        """Whether the real id a team files the server under is opted out."""
+    def _candidates_opted_out(
+        self, target: Dict[str, Any], candidates: list, share_rows_found: Sequence[Dict[str, Any]] = (),
+    ) -> bool:
+        """Whether the server a team shares is opted out.
+
+        Asked under the real id a team files the server under, and under every
+        id and name of the team's own share row (its record id, its recorded
+        instance id, the name the team gave it) with the user's own row of the
+        server as its twin: the same keys the MCP listing asks.
+        """
         name = str(target.get("name") or "")
         try:
-            return any(self._is_disabled(c.instance_id, name) for c in candidates)
+            if any(self._is_disabled(c.instance_id, name) for c in candidates):
+                return True
+            return any(
+                self._is_disabled(instance_id, row_name)
+                for row in share_rows_found
+                for instance_id, row_name in opt_out_keys(row, target)
+            )
         except Exception as exc:  # noqa: BLE001 — unsure means opted out
             logger.debug("Memory opt-out not checked (%s)", type(exc).__name__)
             return True
@@ -355,6 +470,66 @@ class SharedMemoryLookup:
         if task not in done or self._failed(task):
             return None
         return task.result() or []
+
+    async def _grants_for(
+        self,
+        reader: Any,
+        items: Sequence[Tuple[Dict[str, Any], Optional[Dict[str, Any]]]],
+        live: List[int],
+        deadline: float,
+        window: float,
+        wait: bool,
+    ) -> Dict[Tuple[str, str], SharedListing]:
+        """The team grant listings to match, ``{}`` when none can apply.
+
+        Only when a live target has a provider-assigned id and the plan has
+        team memory. A stale or missing listing set is refreshed (one request
+        per team) and waited for only when *wait* is set, within the deadline.
+        """
+        if not any(
+            grant_instance_id(items[i][0]) or grant_instance_id(items[i][1]) for i in live
+        ):
+            return {}
+        if not self._can_list(reader) or not hasattr(reader, "cached_listings"):
+            return {}
+        if hasattr(reader, "prefetch_all") and not self._grants_fresh(window):
+            task = self._grants_task(reader, window)
+            if wait and task is not None:
+                await self._wait([task], deadline - self._clock(), window)
+        return self._held_listings(reader)
+
+    @staticmethod
+    def _can_list(reader: Any) -> bool:
+        probe = getattr(reader, "can_list", None)
+        try:
+            return True if probe is None else bool(probe())
+        except Exception:  # noqa: BLE001 — unsure means no listing
+            return False
+
+    @staticmethod
+    def _held_listings(reader: Any) -> Dict[Tuple[str, str], SharedListing]:
+        try:
+            return dict(reader.cached_listings())
+        except Exception:  # noqa: BLE001 — a fallback must never fail its caller
+            return {}
+
+    def _grants_fresh(self, window: float) -> bool:
+        return (
+            window > 0 and self._grants_at is not None
+            and self._clock() - self._grants_at < window
+        )
+
+    def _grants_task(
+        self, reader: Any, window: float, extra: Sequence[str] = (),
+    ) -> Optional["asyncio.Task[Any]"]:
+        async def refresh() -> None:
+            if extra:
+                await reader.prefetch_all(extra_slugs=list(extra))
+            else:
+                await reader.prefetch_all()
+            self._grants_at = self._clock()
+
+        return self._task(("grants",), refresh)
 
     async def _lock_reason(self, reader: Any, deadline: float, window: float) -> Any:
         """``_OPEN`` when readable, a ``LockReason`` when locked, ``None`` when unknown."""
@@ -482,6 +657,10 @@ _OPEN = object()
 
 async def _as_coroutine(factory: Callable[[], Awaitable[Any]]) -> Any:
     return await factory()
+
+
+def _cache_window(reader: Any) -> float:
+    return float(reader.cache_seconds()) if hasattr(reader, "cache_seconds") else 0.0
 
 
 def _team_names(pending: "_Pending") -> Tuple[str, ...]:

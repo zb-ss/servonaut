@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
@@ -55,12 +55,26 @@ class _StubLookup:
 
     context_timeout = 0.2
 
-    def __init__(self, answers: List[SharedLookup], delay: float = 0.0) -> None:
+    def __init__(self, answers: List[SharedLookup], delay: float = 0.0, held: bool = False) -> None:
         self.answers = answers
         self.delay = delay
+        self.held = held
         self.calls: List[Any] = []
+        self.kwargs: List[Dict[str, Any]] = []
+        self.refreshes = 0
 
-    async def for_servers(self, targets: Any, *, timeout: Optional[float] = None) -> List[SharedLookup]:
+    def refresh_grants_soon(self) -> bool:
+        self.refreshes += 1
+        return False
+
+    def has_grant_listings(self) -> bool:
+        return self.held
+
+    async def for_servers(
+        self, targets: Any, *, timeout: Optional[float] = None, rows: Any = None,
+        wait_for_grants: bool = True,
+    ) -> List[SharedLookup]:
+        self.kwargs.append({"rows": rows, "wait_for_grants": wait_for_grants})
         self.calls.append((list(targets), timeout))
         if self.delay:
             await asyncio.sleep(self.delay)
@@ -161,7 +175,7 @@ class TestGate:
 
     def test_a_failing_lookup_never_raises(self):
         class Boom(_StubLookup):
-            async def for_servers(self, targets, *, timeout=None):
+            async def for_servers(self, targets, **kwargs):
                 raise RuntimeError("down")
 
         with _panel(Boom([])) as panel:
@@ -328,6 +342,110 @@ class TestNoTeamCostsNothing:
         assert lookup.calls == []
 
 
+class TestGrantOnlyShares:
+    """A team may share a server without listing it: the chat never waits for that."""
+
+    def test_no_team_row_and_no_held_listing_returns_at_once_and_refreshes_behind_the_turn(self):
+        lookup = _StubLookup([SharedLookup(_shared(), SharedState.AVAILABLE, teams=("Team A",))])
+        with _panel(lookup, team_row=False) as panel:
+            assert _run(panel._team_shared_for_turn(dict(_INST), "hi")) == {}
+        assert lookup.refreshes >= 1 and lookup.calls == []
+        assert panel.statuses == []
+
+    def test_held_listings_are_used_without_reading_the_server_list_or_waiting_for_a_refresh(self):
+        shared = _shared()
+        lookup = _StubLookup(
+            [SharedLookup(shared, SharedState.AVAILABLE, teams=("Team A",))], held=True,
+        )
+        with _panel(lookup, team_row=False) as panel:
+            found = _run(panel._team_shared_for_turn(dict(_INST), "hi"))
+        assert found == {"web-1": shared}
+        assert lookup.kwargs == [{"rows": [], "wait_for_grants": False}]
+
+    def test_with_team_rows_the_listing_refresh_is_still_not_waited_for(self):
+        lookup = _StubLookup([SharedLookup()])
+        with _panel(lookup) as panel:
+            _run(panel._team_shared_for_turn(dict(_INST), "hi"))
+        assert lookup.kwargs == [{"rows": None, "wait_for_grants": False}]
+        assert lookup.refreshes >= 1
+
+
+class TestGrantListingsAreWarmedEarly:
+    """Showing a server context starts the listing refresh, only where a lookup is allowed."""
+
+    def test_showing_a_server_context_starts_one_refresh_and_waits_for_nothing(self):
+        lookup = _StubLookup([])
+        with _panel(lookup, team_row=False) as panel:
+            panel._update_memory_banner()
+        assert lookup.refreshes >= 1 and lookup.calls == []
+        assert panel._maybe_push_consent_modal.call_count == 0
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"decision": "unset"}, {"decision": "denied"}, {"inject": False},
+            {"team_in_context": False}, {"tools_present": False},
+        ],
+        ids=["consent unset", "consent denied", "toggle off", "setting off", "no tools"],
+    )
+    def test_no_request_when_a_lookup_would_not_be_allowed(self, kwargs):
+        lookup = _StubLookup([])
+        with _panel(lookup, **kwargs) as panel:
+            panel._update_memory_banner()
+        assert lookup.refreshes == 0
+        panel._consent.assert_not_called()
+        # The same panel with nothing switched off does start the refresh.
+        control = _StubLookup([])
+        with _panel(control) as panel:
+            panel._update_memory_banner()
+        assert control.refreshes == 1
+
+    def test_memory_off_for_the_server_starts_nothing(self):
+        lookup = _StubLookup([])
+        with _panel(lookup) as panel:
+            panel.app.config_manager.get.return_value.memory = MemoryConfig(enabled=False)
+            panel._update_memory_banner()
+        assert lookup.refreshes == 0
+        with _panel(lookup) as panel:
+            panel._update_memory_banner()
+        assert lookup.refreshes == 1
+
+    def test_a_failing_warm_up_never_breaks_the_banner(self):
+        class Boom(_StubLookup):
+            def refresh_grants_soon(self):
+                self.refreshes += 1
+                raise RuntimeError("x")
+
+        boom = Boom([])
+        with _panel(boom) as panel:
+            panel._update_memory_banner()
+            assert panel.banner.update.called or panel.banner.add_class.called
+            assert boom.refreshes == 1, "the refresh was attempted and its failure ignored"
+
+    def test_the_real_lookup_starts_no_request_signed_out(self):
+        reader = MagicMock()
+        reader.can_list.return_value = False
+        lookup = SharedMemoryLookup(
+            lambda: reader, None, lambda: None, lambda i, n: False, lambda: (0.2, 1.0),
+        )
+
+        async def scenario(panel):
+            panel._update_memory_banner()
+            await asyncio.sleep(0.01)
+
+        with _panel(lookup) as panel:
+            _run(scenario(panel))
+        reader.prefetch_all.assert_not_called()
+        reader.can_list.return_value = True
+        reader.prefetch_all = AsyncMock()
+        lookup2 = SharedMemoryLookup(
+            lambda: reader, None, lambda: None, lambda i, n: False, lambda: (0.2, 1.0),
+        )
+        with _panel(lookup2) as panel:
+            _run(scenario(panel))
+        reader.prefetch_all.assert_awaited_once()
+
+
 class TestBannerFollowsTheLastTurn:
     def _text(self, panel) -> str:
         return " ".join(str(c.args[0]) for c in panel.banner.update.call_args_list)
@@ -389,6 +507,21 @@ class TestBannerFollowsTheLastTurn:
             }}}
             panel.app.memory_service = _StubMemory(own)
             panel._build_memory_injection(instance=dict(_INST), prompt="hi", shared={"web-1": older})
+            assert panel._team_lookups["web-1"].state is SharedState.NONE
+            assert "Using memory" not in self._text(panel)
+
+    def test_a_failing_build_does_not_keep_the_using_line(self, monkeypatch):
+        lookup = _StubLookup([SharedLookup(_shared(), SharedState.AVAILABLE, teams=("Team A",))])
+        with _panel(lookup) as panel:
+            shared = _run(panel._team_shared_for_turn(dict(_INST), "hi"))
+            assert "Using memory shared by Team A" in self._text(panel)
+            panel.banner.update.reset_mock()
+
+            def boom(**_kwargs):
+                raise RuntimeError("build failed")
+
+            monkeypatch.setattr("servonaut.services.ai_memory_injector.build_memory_context", boom)
+            assert panel._build_memory_injection(instance=dict(_INST), prompt="hi", shared=shared) == ""
             assert panel._team_lookups["web-1"].state is SharedState.NONE
             assert "Using memory" not in self._text(panel)
 
@@ -495,9 +628,9 @@ class TestByoTurn:
         order = []
 
         class Ordered(_StubLookup):
-            async def for_servers(self, targets, *, timeout=None):
+            async def for_servers(self, targets, **kwargs):
                 order.append("lookup")
-                return await super().for_servers(targets, timeout=timeout)
+                return await super().for_servers(targets, **kwargs)
 
         lookup = Ordered([SharedLookup()])
         with _panel(lookup) as panel:

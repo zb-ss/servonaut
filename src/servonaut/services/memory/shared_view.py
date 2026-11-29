@@ -109,6 +109,21 @@ class SharedMemoryReader:
             logger.debug("Shared memory lock not probed (%s)", type(exc).__name__)
             return False
 
+    def can_list(self) -> bool:
+        """Whether the signed-in plan has team memory (``False`` signed out).
+
+        Answered from what is held, without asking the service, so a caller
+        can skip listing at no cost.
+        """
+        probe = getattr(self._team_service, "is_entitled", None)
+        if probe is None:
+            return True
+        try:
+            return bool(probe())
+        except Exception as exc:  # noqa: BLE001 — a probe must never fail a read
+            logger.debug("Team memory entitlement not probed (%s)", type(exc).__name__)
+            return False
+
     def cache_seconds(self) -> float:
         """How long, in seconds, an answer of this reader is reused."""
         try:
@@ -272,7 +287,10 @@ class ShareCandidate:
 
 
 #: Name endings that say a host is only meaningful on one network.
-_LOCAL_HOST_SUFFIXES = (".local", ".localdomain", ".internal", ".lan", ".home.arpa", ".localhost")
+_LOCAL_HOST_SUFFIXES = (
+    ".local", ".localdomain", ".internal", ".lan", ".home.arpa", ".localhost",
+    ".home", ".corp", ".intranet", ".private", ".test", ".example", ".invalid", ".box",
+)
 
 
 def _matches_by_id(row: Dict[str, Any], target: Dict[str, Any]) -> bool:
@@ -303,36 +321,101 @@ def _is_identifying_address(address: Any) -> bool:
     return host != "localhost" and not host.endswith(_LOCAL_HOST_SUFFIXES)
 
 
+def is_own_server_of(share_row: Dict[str, Any], own: Dict[str, Any]) -> bool:
+    """Whether the team's *share_row* is the user's own server *own*.
+
+    The one predicate every reader of team-shared memory uses to fold a
+    team's copy into an own server: the recorded instance id is the server's
+    id, or the two rows have the same address and port and that address
+    identifies one machine (see :func:`_is_identifying_address`). Anything
+    weaker would merge another machine's memory into the user's own.
+    """
+    from servonaut.services.shared_servers import is_same_server, is_shared_row
+
+    if is_shared_row(own) or not is_same_server(share_row, own):
+        return False
+    return _matches_by_id(share_row, own) or _is_identifying_address(own.get("public_ip"))
+
+
+def own_server_for(share_row: Dict[str, Any], own_rows: Any) -> Optional[Dict[str, Any]]:
+    """The user's own row in *own_rows* that *share_row* is a copy of, else None."""
+    for own in own_rows or []:
+        if isinstance(own, dict) and is_own_server_of(share_row, own):
+            return own
+    return None
+
+
+def share_rows(target: Dict[str, Any], fleet_rows: Any) -> list:
+    """The team rows that stand for *target*: itself when it is one, else the
+    rows of *fleet_rows* that are a copy of it (see :func:`is_own_server_of`)."""
+    from servonaut.services.shared_servers import is_shared_row
+
+    if is_shared_row(target):
+        return [target]
+    return [
+        row for row in fleet_rows or []
+        if isinstance(row, dict) and is_shared_row(row) and is_own_server_of(row, target)
+    ]
+
+
 def share_candidates(target: Dict[str, Any], fleet_rows: Any) -> list:
     """The teams that may share *target*, from the rows the user lists.
 
     A team's shared row names its team and the server's real ``instance_id``.
     One of the user's own servers that a team also shares has no such row of
     its own (it is folded into the own row), so the team rows that stand for
-    it are found among *fleet_rows*. A row matched by address alone (the
-    recorded id is not the server's) counts only when the address identifies
-    one machine (see :func:`_is_identifying_address`), because what a team
-    shares is read as this server's memory.
+    it are found among *fleet_rows*, by :func:`is_own_server_of`, because what
+    a team shares is read as this server's memory.
     """
     from servonaut.services.memory.team_merge import share_identity
-    from servonaut.services.shared_servers import is_shared_row, own_twin
 
-    if is_shared_row(target):
-        rows = [target]
-    else:
-        rows = [
-            row for row in fleet_rows or []
-            if isinstance(row, dict) and is_shared_row(row)
-            and (twin := own_twin(row, [target])) is not None and twin.get("id") == target.get("id")
-            and (_matches_by_id(row, target) or _is_identifying_address(target.get("public_ip")))
-        ]
     found = []
-    for row in rows:
+    for row in share_rows(target, fleet_rows):
         slug = str(row.get("team_slug") or "")
         instance_id = share_identity(row)["instance_id"]
         if slug and instance_id:
             found.append(ShareCandidate(slug, str(row.get("team_name") or slug), instance_id))
     return found
+
+
+def grant_instance_id(row: Any) -> str:
+    """The provider-assigned id a team grant may be keyed on for *row*, else ``""``.
+
+    Only the id a cloud provider gave the server counts. A custom server's id
+    (``custom-<name>``) is made from its name, and a team share's own id is a
+    record id of the team, so neither says that a grant is this server.
+    """
+    from servonaut.services.shared_servers import is_shared_row
+
+    if not isinstance(row, dict) or is_shared_row(row) or row.get("is_custom") is True:
+        return ""
+    instance_id = str(row.get("id") or "").strip()
+    if not instance_id or instance_id.lower().startswith("custom-"):
+        return ""
+    # Records filed under a team's share (``shared``) hold a team record id. A
+    # ``custom`` provider is not excluded here: memory written before AWS had
+    # its own provider says so for EC2 ids, and a real custom server is told
+    # by its ``custom-`` id above.
+    if str(row.get("provider") or "").strip().lower() == "shared":
+        return ""
+    return instance_id
+
+
+def grant_candidates(target: Any, listings: Dict[Tuple[str, str], "SharedListing"]) -> list:
+    """The teams whose grant listing is keyed on *target*'s provider id.
+
+    *listings* is ``{(team_slug, owner's instance id): SharedListing}`` (what
+    :meth:`SharedMemoryReader.cached_listings` holds). Nothing is asked of the
+    service. Sorted by team slug.
+    """
+    instance_id = grant_instance_id(target)
+    if not instance_id:
+        return []
+    return [
+        ShareCandidate(slug, listing.team_name or slug, instance_id)
+        for (slug, listed_id), listing in sorted(listings.items())
+        if listed_id == instance_id and slug
+    ]
 
 
 def apply_display_names(instance: Dict[str, Any], app: Any) -> None:

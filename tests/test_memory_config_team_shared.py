@@ -30,6 +30,6 @@ def test_good_timeouts_are_used_and_zero_is_allowed():
     assert config.team_memory_read_wait() == 2.5
 
 
-@pytest.mark.parametrize("value, expected", [(False, False), (True, True), ("no", True), (0, True), (None, True)])
-def test_ai_context_switch_only_turns_off_on_a_real_false(value, expected):
+@pytest.mark.parametrize("value, expected", [(False, False), (True, True), ("no", False), ("false", False), (0, False), (1, False), (None, False)])
+def test_ai_context_switch_only_turns_on_for_a_real_true(value, expected):
     assert MemoryConfig(team_memory_in_ai_context=value).team_memory_ai_context_enabled() is expected
