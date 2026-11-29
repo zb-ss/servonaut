@@ -216,6 +216,7 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
 
     def on_mount(self) -> None:
         sync_compact_buttons(self)
+        self._sync_vault_picker_visibility()
         table = self.query_one("#hetzner_ssh_keys_table", DataTable)
         table.cursor_type = "row"
         table.add_columns("Name", "ID", "Fingerprint")
@@ -225,6 +226,13 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
         self._refresh()
         if self._open_add_form and inventory(self.app, "hetzner") is not None:
             self._show_form()
+
+    def _sync_vault_picker_visibility(self) -> None:
+        has_vault = getattr(self.app, "vault_command_service", None) is not None
+        try:
+            self.query_one("#btn_hetzner_ssh_pick_vault", Button).display = has_vault
+        except NoMatches:
+            pass
 
     def on_account_picker_changed(self, event: AccountPicker.Changed) -> None:
         """Another project was picked: list its keys instead."""
@@ -374,6 +382,7 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
             "#hetzner_ssh_add_form", "#hetzner_ssh_add_form_actions",
         ):
             self.query_one(sel).remove_class("hidden")
+        self._sync_vault_picker_visibility()
         self.query_one("#hetzner_ssh_input_name", Input).value = ""
         self.query_one("#hetzner_ssh_input_public_key", Input).value = ""
         self._populate_local_public_keys()
@@ -415,10 +424,12 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
         entry = self._local_pub_keys.get(str(event.value))
         if not entry:
             return
-        self._apply_picked_public_key(
+        if not self._apply_picked_public_key(
             name=str(entry.get("name") or ""),
             public_key=str(entry.get("public_key") or ""),
-        )
+        ):
+            with event.select.prevent(Select.Changed):
+                event.select.value = Select.NULL
 
     def _on_vault_pubkey_picked(self, result: Optional[dict[str, str]]) -> None:
         if not isinstance(result, dict):
@@ -428,8 +439,8 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
             public_key=str(result.get("public_key") or ""),
         )
 
-    def _apply_picked_public_key(self, *, name: str, public_key: str) -> None:
-        apply_picked_public_key(
+    def _apply_picked_public_key(self, *, name: str, public_key: str) -> bool:
+        return apply_picked_public_key(
             self,
             name_input_id="hetzner_ssh_input_name",
             pubkey_input_id="hetzner_ssh_input_public_key",

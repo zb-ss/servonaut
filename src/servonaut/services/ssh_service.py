@@ -386,6 +386,8 @@ class SSHService(SSHServiceInterface):
         if not self._ssh_dir.exists() or not self._ssh_dir.is_dir():
             return []
         from servonaut.services.bw_key_import import (
+            DEFAULT_MAX_KEY_BYTES,
+            KeyImportError,
             _fingerprint_from_public_line,
             read_key_bytes,
         )
@@ -395,9 +397,9 @@ class SSHService(SSHServiceInterface):
             if path.name.endswith("-cert.pub"):
                 continue
             try:
-                raw_bytes = read_key_bytes(path, max_bytes=16384)
+                raw_bytes = read_key_bytes(path, max_bytes=DEFAULT_MAX_KEY_BYTES)
                 text = raw_bytes.decode("utf-8")
-            except (OSError, ValueError, UnicodeDecodeError):
+            except (OSError, ValueError, UnicodeDecodeError, KeyImportError):
                 continue
             line = next(
                 (

@@ -235,6 +235,7 @@ class OVHSSHKeysScreen(WorkspaceScreen):
 
     def on_mount(self) -> None:
         sync_compact_buttons(self)
+        self._sync_vault_picker_visibility()
         table = self.query_one("#ssh_keys_table", DataTable)
         table.cursor_type = "row"
         table.add_columns("Name", "Fingerprint", "Public key")
@@ -245,6 +246,13 @@ class OVHSSHKeysScreen(WorkspaceScreen):
         self._refresh()
         if self._open_add_form and self._project_id:
             self._show_form()
+
+    def _sync_vault_picker_visibility(self) -> None:
+        has_vault = getattr(self.app, "vault_command_service", None) is not None
+        try:
+            self.query_one("#btn_ovh_ssh_pick_vault", Button).display = has_vault
+        except NoMatches:
+            pass
 
     def on_account_picker_changed(self, event: AccountPicker.Changed) -> None:
         """Another account was picked: list its project's keys instead."""
@@ -452,6 +460,7 @@ class OVHSSHKeysScreen(WorkspaceScreen):
     def _show_form(self) -> None:
         for sel in ("#add_key_form", "#add_key_form_actions"):
             self.query_one(sel).remove_class("hidden")
+        self._sync_vault_picker_visibility()
         self.query_one("#input_key_name", Input).value = ""
         self.query_one("#input_public_key", Input).value = ""
         self._local_pub_keys = populate_local_public_key_select(
@@ -489,13 +498,15 @@ class OVHSSHKeysScreen(WorkspaceScreen):
         entry = self._local_pub_keys.get(str(event.value))
         if not entry:
             return
-        apply_picked_public_key(
+        if not apply_picked_public_key(
             self,
             name_input_id="input_key_name",
             pubkey_input_id="input_public_key",
             name=str(entry.get("name") or ""),
             public_key=str(entry.get("public_key") or ""),
-        )
+        ):
+            with event.select.prevent(Select.Changed):
+                event.select.value = Select.NULL
 
     def _on_vault_pubkey_picked(self, result: Optional[dict[str, str]]) -> None:
         if not isinstance(result, dict):

@@ -1220,16 +1220,30 @@ class VaultCommandService:
         vault = await self.vaults.get_vault(vault_id)
         payload = self.items.read_item(vault, item)
         try:
-            public_key = str(payload["public_key"]).strip()
-            if not public_key:
+            raw_pub = payload.get("public_key")
+            if not isinstance(raw_pub, str) or not raw_pub.strip():
                 raise VaultUserError("this vault SSH key has no public key")
+            public_key = raw_pub.strip()
+            if "\n" in public_key or "\r" in public_key:
+                raise VaultStateError("vault SSH public key must be a single line")
+            try:
+                actual_fp = crypto.ssh_public_fingerprint(public_key)
+            except crypto.VaultCryptoError as exc:
+                raise VaultStateError("vault SSH public key is invalid") from exc
+            item_fp = item.get("public_fingerprint")
+            payload_fp = payload.get("public_fingerprint")
+            expected_fp = item_fp if isinstance(item_fp, str) and item_fp else None
+            if not expected_fp:
+                raise VaultStateError("vault SSH key item has no fingerprint")
+            if payload_fp is not None and payload_fp != expected_fp:
+                raise VaultStateError("vault SSH public key fingerprint does not match payload")
+            if actual_fp != expected_fp:
+                raise VaultStateError("vault SSH public key fingerprint does not match item metadata")
             return {
                 "item_id": item_id,
                 "name": clean_item_name(payload["name"]),
                 "public_key": public_key,
-                "fingerprint": str(
-                    item.get("public_fingerprint") or payload.get("public_fingerprint") or ""
-                ),
+                "fingerprint": actual_fp,
             }
         finally:
             payload.clear()

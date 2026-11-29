@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
+from rich.markup import escape
 from textual import work
 from textual.binding import Binding
 from textual.css.query import NoMatches
@@ -62,7 +63,7 @@ def format_local_public_key_options(
 
 
 class VaultPublicKeyPickerModal(ModalScreen[Optional[dict[str, str]]]):
-    """Pick an SSH key from a readable Vault and return only its name and public key."""
+    """Pick an SSH key from an own-server-eligible Vault and return only its name and public key."""
 
     BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
     AUTO_FOCUS = "#vault_pubkey_vault"
@@ -113,7 +114,7 @@ class VaultPublicKeyPickerModal(ModalScreen[Optional[dict[str, str]]]):
         msg = str(exc)
         if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None):
             msg = self.app.redaction_service.scrub_stream(msg)
-        return msg
+        return escape(msg)
 
     def _vault_options(self) -> list[tuple[str, str]]:
         demo = bool(getattr(self.app, "demo_mode", False))
@@ -181,16 +182,16 @@ class VaultPublicKeyPickerModal(ModalScreen[Optional[dict[str, str]]]):
         try:
             if hasattr(svc, "is_unlocked") and not svc.is_unlocked and hasattr(svc, "unlock_existing_identity"):
                 svc.unlock_existing_identity()
-            self._vaults = list(await svc.vault_choices(include_all_readable=True))
+            self._vaults = list(await svc.vault_choices())
         except Exception as exc:
-            logger.info("Failed to load readable vaults for public key picker: %s", exc)
+            logger.info("Failed to load vaults for public key picker: %s", exc)
             self._set_status(f"[$text-error]Could not read vaults: {self._safe_error(exc)}[/$text-error]")
             return
         vault_sel = self.query_one("#vault_pubkey_vault", Select)
         opts = self._vault_options()
         vault_sel.set_options(opts)
         if not opts:
-            self._set_status("[$text-warning]No readable vaults available. Set up or unlock a vault first.[/$text-warning]")
+            self._set_status("[$text-warning]No eligible vaults available. Set up or unlock a vault first.[/$text-warning]")
             return
         self._set_status("[dim]Choose a vault and SSH key.[/dim]")
         if len(opts) == 1:
@@ -297,8 +298,21 @@ def apply_picked_public_key(
     pubkey_input_id: str,
     name: str,
     public_key: str,
-) -> None:
-    """Fill the public key input and populate the key name input if blank."""
+) -> bool:
+    """Fill the public key input and populate the key name input if blank.
+
+    Returns ``False`` without modifying visible fields when demo mode is active
+    so real key stems, vault names, or ``user@host`` comments never fill inputs.
+    """
+    if bool(getattr(screen.app, "demo_mode", False)):
+        notify = getattr(screen, "notify", None) or getattr(screen.app, "notify", None)
+        if callable(notify):
+            notify(
+                "Autofilling SSH public keys is disabled in demo mode.",
+                severity="warning",
+                markup=False,
+            )
+        return False
     cleaned_key = public_key.strip()
     if cleaned_key:
         screen.query_one(f"#{pubkey_input_id}", Input).value = cleaned_key
@@ -306,3 +320,4 @@ def apply_picked_public_key(
     cleaned_name = name.strip()
     if cleaned_name and not name_input.value.strip():
         name_input.value = cleaned_name
+    return True
