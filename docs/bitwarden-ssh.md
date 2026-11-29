@@ -31,7 +31,7 @@ card instead of the picker.
 
 ## Picking a key for a server
 
-1. Open a server's actions screen and choose **Manage/Verify SSH Ref**.
+1. Open a server's actions screen and choose **Bitwarden key** (`r`; use **Verify SSH** (`v`) to probe the resolved connection).
 2. Click **Pick from vault…**.
 3. If your vault is locked, Servonaut prompts for your **master password** and
    unlocks it **for the current session only** (the session key is held in
@@ -40,6 +40,14 @@ card instead of the picker.
    select the one for this server.
 5. The reference is saved. The editor shows the item **name** (not the raw
    UUID).
+
+## Managing your Bitwarden SSH vault
+
+Open **Access & secrets → Bitwarden SSH vault** to inspect every SSH-key item in your `Servonaut` folder alongside the servers referencing it:
+
+- **Gate controls:** When signed out, click **Open login**; when on the Free tier, click **Open pricing** to upgrade to Solo/Teams; when locked, click **Unlock Bitwarden** (or cancel unlock and click it later).
+- **Manage ref (`e`):** Opens the **Bitwarden key** editor preselected on a server — if the key has `0` referencing servers, pick a server to attach it to; if `>1` servers reference it, pick which server to manage.
+- **Migrate to vault (`m`):** Launches encrypted vault import into your chosen Servonaut Vault with **Bitwarden** preselected (and your highlighted key preselected when set).
 
 ### The "Servonaut" folder
 
