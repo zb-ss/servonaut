@@ -17,7 +17,7 @@ from pathlib import PurePosixPath
 from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
 
 from servonaut.config.accounts import PROVIDER_TITLES, primary_label
-from servonaut.config.schema import MCPConfig
+from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig
 from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.mcp.db_staging import (
     DEFAULT_MAX_TOKENS as DEFAULT_STAGING_MAX_TOKENS,
@@ -39,7 +39,6 @@ from servonaut.services.accounts.headless import (
 )
 from servonaut.services.accounts.registry import UnknownAccountError
 from servonaut.services.bw_key_notice import BW_KEY_UNAVAILABLE, bw_key_notice, bw_key_reason
-from servonaut.services.ssh_ref_resolver import SSH_REF_MEMO_TTL_SECONDS as _BW_REF_MEMO_TTL_SECONDS
 from servonaut.services.api_client import ClientUpdateRequiredError, find_client_update_required
 from servonaut.services.client_identity import format_update_required_message, get_client_identity
 from servonaut.services.memory.notes import has_notes, strip_comments
@@ -372,7 +371,7 @@ class ServonautTools:
         # (own server, team slug) -> (expiry, rules row): that team's rules there.
         self._team_key_rules_memo: Dict[tuple, tuple] = {}
         # (provider, instance_id) -> (monotonic_expiry, ref-or-None). See
-        # _BW_REF_MEMO_TTL_SECONDS — holds opaque ref pointers, never keys.
+        # config ssh.bw_ref_memo_ttl_seconds — holds opaque ref pointers, never keys.
         self._bw_ref_memo: Dict[tuple, tuple] = {}
         # The in-app Bitwarden session source; None on headless surfaces,
         # where the ambient BW_SESSION applies.
@@ -4980,7 +4979,7 @@ class ServonautTools:
           lifetime is strictly per-call.
 
         The ssh-ref lookup (positive and negative results alike) is memoized
-        per target for :data:`_BW_REF_MEMO_TTL_SECONDS` so fleet-wide tools
+        per target for the config key ``ssh.bw_ref_memo_ttl_seconds`` so fleet-wide tools
         don't pay one backend GET per instance per call.
         Key material is never memoized — the ``bw`` CLI resolve and the temp
         file lifecycle stay strictly per-call.
@@ -5071,6 +5070,14 @@ class ServonautTools:
             return conn, None
         return await self._with_bw_key(conn, ref, instance)
 
+    def _bw_ref_memo_ttl(self) -> float:
+        """Seconds an SSH-ref lookup is reused (config ``ssh.bw_ref_memo_ttl_seconds``)."""
+        ssh_config = getattr(self._config_manager.get(), 'ssh', None)
+        return _seconds(
+            getattr(ssh_config, 'bw_ref_memo_ttl_seconds', None),
+            DEFAULT_BW_REF_MEMO_TTL_SECONDS,
+        )
+
     async def _ssh_ref(self, instance: Dict):
         """The memoized SSH-ref lookup for *instance* (references only, no key material).
 
@@ -5122,10 +5129,10 @@ class ServonautTools:
                 # Memoize the failure as a negative result so a degraded API
                 # costs one HTTP timeout per TTL window, not one per tool call.
                 self._bw_ref_memo[memo_key] = (
-                    now + _BW_REF_MEMO_TTL_SECONDS, None,
+                    now + self._bw_ref_memo_ttl(), None,
                 )
                 return None
-            self._bw_ref_memo[memo_key] = (now + _BW_REF_MEMO_TTL_SECONDS, ref)
+            self._bw_ref_memo[memo_key] = (now + self._bw_ref_memo_ttl(), ref)
         return ref
 
     async def _with_bw_key(self, conn: Dict, ref: Any, instance: Dict):

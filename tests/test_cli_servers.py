@@ -255,6 +255,91 @@ class TestPersonalProbeVerified:
         assert args[2] == STATUS_VERIFIED
 
 
+_COLO = {
+    "id": "custom-web-1",
+    "name": "web-1",
+    "provider": "Colo",
+    "is_custom": True,
+    "public_ip": "1.1.1.1",
+    "username": "user",
+}
+_LEGACY = {**_COLO, "provider": "Hetzner"}
+
+
+def _verify_with(monkeypatch, instance, ref_for):
+    """Run ``servers verify`` for *instance*; *ref_for* maps (provider, id) to a ref."""
+    svc = _make_services()
+    _, _, _, bw_cfg, _, _ = svc
+    bw_cfg.get_personal_instance_ref = AsyncMock(
+        side_effect=lambda provider, instance_id: ref_for.get((provider, instance_id))
+    )
+    _patch_init(monkeypatch, svc)
+    with patch("servonaut.cli.servers._load_all_instances") as load_all, \
+         patch("servonaut.cli.servers.BwResolver") as MockBwR, \
+         patch("servonaut.cli.servers.ephemeral_ssh_key") as mock_ek, \
+         patch("servonaut.cli.servers._run_ssh_probe", return_value=0):
+        load_all.return_value = [instance]
+        MockBwR.return_value.resolve_ssh_key.return_value = "PRIVATE_KEY"
+        mock_ek.return_value.__enter__ = MagicMock(return_value="/tmp/fake.pem")
+        mock_ek.return_value.__exit__ = MagicMock(return_value=False)
+        rc = handle_servers_command(_ns(instance=instance["name"]))
+    return rc, bw_cfg
+
+
+class TestPersonalProbeKeying:
+    def test_custom_server_reads_and_reports_under_custom_key(self, monkeypatch):
+        from servonaut.services.vault.personal_targets import custom_binding_id
+
+        route_id = custom_binding_id("web-1")
+        rc, bw_cfg = _verify_with(
+            monkeypatch, _COLO, {("custom", route_id): _PERSONAL_REF}
+        )
+
+        assert rc == _EXIT_SUCCESS
+        bw_cfg.get_personal_instance_ref.assert_awaited_once_with("custom", route_id)
+        bw_cfg.report_personal_instance_verify.assert_awaited_once()
+        assert bw_cfg.report_personal_instance_verify.call_args.args[:3] == (
+            "custom", route_id, STATUS_VERIFIED,
+        )
+
+    def test_legacy_ref_is_reported_under_the_legacy_key(self, monkeypatch):
+        from servonaut.services.vault.personal_targets import custom_binding_id
+
+        route_id = custom_binding_id("web-1")
+        rc, bw_cfg = _verify_with(
+            monkeypatch, _LEGACY, {("hetzner", "custom-web-1"): _PERSONAL_REF}
+        )
+
+        assert rc == _EXIT_SUCCESS
+        assert [c.args for c in bw_cfg.get_personal_instance_ref.await_args_list] == [
+            ("custom", route_id),
+            ("hetzner", "custom-web-1"),
+        ]
+        assert bw_cfg.report_personal_instance_verify.call_args.args[:3] == (
+            "hetzner", "custom-web-1", STATUS_VERIFIED,
+        )
+
+    def test_ovh_row_is_read_and_reported_under_ovh(self, monkeypatch):
+        instance = {**_PERSONAL_INSTANCE, "provider": "OVH"}
+        rc, bw_cfg = _verify_with(
+            monkeypatch, instance, {("ovh", "i-abc123"): _PERSONAL_REF}
+        )
+
+        assert rc == _EXIT_SUCCESS
+        assert bw_cfg.report_personal_instance_verify.call_args.args[:3] == (
+            "ovh", "i-abc123", STATUS_VERIFIED,
+        )
+
+    def test_unsupported_provider_makes_no_api_call(self, monkeypatch, capsys):
+        instance = {**_PERSONAL_INSTANCE, "provider": "gcp"}
+        rc, bw_cfg = _verify_with(monkeypatch, instance, {})
+
+        assert rc == _EXIT_FATAL
+        assert "No SSH ref" in capsys.readouterr().err
+        bw_cfg.get_personal_instance_ref.assert_not_awaited()
+        bw_cfg.report_personal_instance_verify.assert_not_awaited()
+
+
 class TestProbePort:
     """The probe connects to the port saved with a custom server."""
 

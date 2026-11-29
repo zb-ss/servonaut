@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import re
 import secrets
@@ -23,7 +24,11 @@ from typing import Final
 
 logger = logging.getLogger(__name__)
 
-# A startup bound; SERVONAUT_LOGIN_PATH_TIMEOUT_SECONDS overrides it.
+# A startup bound. Deliberately not in the app config: the probe runs before any
+# config is loaded (desktop shell entry and the --mcp branch of main.py), and
+# PATH repair must never wait on or fail with config loading. The environment
+# variable SERVONAUT_LOGIN_PATH_TIMEOUT_SECONDS is its override; 0 turns the
+# probe off.
 _DEFAULT_PROBE_TIMEOUT_SECONDS: Final = 3.0
 _TIMEOUT_ENV_VAR: Final = "SERVONAUT_LOGIN_PATH_TIMEOUT_SECONDS"
 
@@ -139,9 +144,13 @@ def _probe_timeout(environ: Mapping[str, str]) -> float:
     if raw is None:
         return _DEFAULT_PROBE_TIMEOUT_SECONDS
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return _DEFAULT_PROBE_TIMEOUT_SECONDS
+    # inf would remove the startup bound and nan would silently disable the probe.
+    if not math.isfinite(value):
+        return _DEFAULT_PROBE_TIMEOUT_SECONDS
+    return value
 
 
 def merge_login_path(

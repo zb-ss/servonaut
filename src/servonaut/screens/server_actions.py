@@ -32,6 +32,7 @@ from servonaut.services.ssh_host_keys import (
     identity_file_args,
     trusted_host_keys,
 )
+from servonaut.services.ssh_ref_keying import read_ref, ref_target
 from servonaut.utils.instance_resolver import is_aws_row
 from servonaut.utils.ssh_utils import run_ssh
 from servonaut.services.live_stats_service import LiveStatsError
@@ -3096,13 +3097,15 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             return
 
         conn = connection_instance(self.app, self._instance)
-        provider = conn.get("provider", "aws").lower()
-        instance_id = conn.get("id")
+        target = ref_target(conn)
 
         try:
-            existing = await self.app.bw_ssh_config_service.get_personal_instance_ref(
-                provider, instance_id
+            stored = (
+                await read_ref(self.app.bw_ssh_config_service, target)
+                if target is not None
+                else None
             )
+            existing = stored.row if stored is not None else None
         except Exception as exc:
             from servonaut.services.api_client import APIError
             if (
@@ -3171,7 +3174,6 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             return
 
         conn = connection_instance(self.app, self._instance)
-        provider = conn.get("provider", "aws").lower()
         instance_id = conn.get("id", "")
         host = (
             conn.get("public_ip")
@@ -3184,7 +3186,11 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
 
         # Check if a BW ref is stored for this instance.
         try:
-            ref_row = await bw_service.get_personal_instance_ref(provider, instance_id)
+            target = ref_target(conn)
+            stored = (
+                await read_ref(bw_service, target) if target is not None else None
+            )
+            ref_row = stored.row if stored is not None else None
         except Exception as exc:
             from servonaut.services.api_client import APIError
             if (
@@ -3203,6 +3209,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                 )
                 return
             logger.debug("SSH verify ref lookup failed: %s", exc)
+            stored = None
             ref_row = None
 
         has_ref = ref_row is not None
@@ -3245,8 +3252,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             import servonaut as _sn_pkg
             client_version = f"servonaut-cli/{getattr(_sn_pkg, '__version__', 'unknown')}"
             await bw_service.report_personal_instance_verify(
-                provider=provider,
-                instance_id=instance_id,
+                provider=stored.key.provider,
+                instance_id=stored.key.instance_id,
                 status=status,
                 checked_by_client=client_version,
                 resolution_tier=resolution_tier,

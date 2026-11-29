@@ -281,10 +281,10 @@ class BwSshConfigService(BwSshConfigServiceInterface):
              "collection_id": "uuid"?,
              "vault_url": "https://..."?}
 
-        Callers must validate ``provider`` and ``instance_id`` via
-        :mod:`servonaut.utils.validation` BEFORE calling this — server-side
-        regexes return 404 / 400 which are slower to surface as user-facing
-        errors than a local ``ValidationError``.
+        Callers obtain the key from
+        :func:`servonaut.services.ssh_ref_keying.ref_target` BEFORE calling
+        this — it validates provider and instance id locally, which surfaces
+        faster than the server-side 404 / 400.
         """
         path = f"/api/v1/me/instances/{provider}/{instance_id}/ssh-ref"
         result = await self._api.put(

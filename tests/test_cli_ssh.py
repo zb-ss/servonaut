@@ -561,6 +561,128 @@ class TestHandleSshCommand:
             resolution_tier="local",
         )
 
+    @staticmethod
+    def _connect_custom(provider, held_keys):
+        """Connect to a custom server; return (exit code, bw_service)."""
+        instance = {
+            **_make_instance("custom-web-1", "web-1", provider=provider),
+            "is_custom": True,
+        }
+        args = _make_args(instance="web-1")
+        headless, _, _ = _patch_headless(instances=[instance])
+        bw_service = headless[3]
+        bw_service.report_personal_instance_verify = AsyncMock()
+        bw_service.get_personal_instance_ref = AsyncMock(
+            side_effect=lambda p, i: {"ssh_credential_ref": {}}
+            if (p, i) in held_keys
+            else None
+        )
+        from servonaut.cli import ssh as ssh_mod
+
+        with (
+            patch.object(ssh_mod, "_init_headless_services", return_value=headless),
+            patch.object(ssh_mod, "_load_instances", return_value=[instance]),
+            patch("servonaut.services.ssh_ref_resolver.SshRefResolver") as MockResolver,
+            patch("subprocess.run", return_value=MagicMock(returncode=0)),
+        ):
+            MockResolver.return_value.resolve = AsyncMock(
+                return_value=_resolved_local("/home/user/.ssh/id_rsa")
+            )
+            rc = ssh_mod.handle_ssh_command(args)
+        return rc, bw_service
+
+    def test_custom_server_reports_under_custom_key_without_lookup(self):
+        from servonaut.services.vault.personal_targets import custom_binding_id
+
+        rc, bw_service = self._connect_custom("Colo", set())
+
+        assert rc == _EXIT_SUCCESS
+        bw_service.get_personal_instance_ref.assert_not_awaited()
+        bw_service.report_personal_instance_verify.assert_awaited_once_with(
+            "custom", custom_binding_id("web-1"), "verified",
+            checked_by_client=ANY,
+            resolution_tier="local",
+        )
+
+    def test_legacy_labelled_server_on_a_local_key_reports_under_primary(self):
+        from servonaut.services.vault.personal_targets import custom_binding_id
+
+        rc, bw_service = self._connect_custom(
+            "Hetzner", {("hetzner", "custom-web-1")}
+        )
+        assert rc == _EXIT_SUCCESS
+        bw_service.get_personal_instance_ref.assert_not_awaited()
+        bw_service.report_personal_instance_verify.assert_awaited_once_with(
+            "custom", custom_binding_id("web-1"), "verified",
+            checked_by_client=ANY,
+            resolution_tier="local",
+        )
+
+    @pytest.mark.parametrize("tier", ["ca", "vault", "team", "local"])
+    def test_non_personal_tiers_report_under_primary_without_lookup(self, tier):
+        from servonaut.cli import ssh as ssh_mod
+        from servonaut.services.vault.personal_targets import custom_binding_id
+
+        instance = {
+            **_make_instance("custom-web-1", "web-1", provider="Hetzner"),
+            "is_custom": True,
+        }
+        bw_service = MagicMock()
+        bw_service.get_personal_instance_ref = AsyncMock(
+            return_value={"ssh_credential_ref": {}}
+        )
+        bw_service.report_personal_instance_verify = AsyncMock()
+
+        asyncio.run(ssh_mod._report_successful_ssh(instance, tier, bw_service, MagicMock()))
+
+        bw_service.get_personal_instance_ref.assert_not_awaited()
+        bw_service.report_personal_instance_verify.assert_awaited_once_with(
+            "custom", custom_binding_id("web-1"), "verified",
+            checked_by_client=ANY,
+            resolution_tier=tier,
+        )
+
+    def test_personal_tier_reports_where_the_legacy_ref_is(self):
+        from servonaut.cli import ssh as ssh_mod
+
+        instance = {
+            **_make_instance("custom-web-1", "web-1", provider="Hetzner"),
+            "is_custom": True,
+        }
+        bw_service = MagicMock()
+        bw_service.get_personal_instance_ref = AsyncMock(
+            side_effect=lambda p, i: {"ssh_credential_ref": {}} if p == "hetzner" else None
+        )
+        bw_service.report_personal_instance_verify = AsyncMock()
+
+        asyncio.run(ssh_mod._report_successful_ssh(instance, "personal", bw_service, MagicMock()))
+
+        bw_service.report_personal_instance_verify.assert_awaited_once_with(
+            "hetzner", "custom-web-1", "verified",
+            checked_by_client=ANY,
+            resolution_tier="personal",
+        )
+
+    def test_report_error_does_not_change_exit_code_or_retry(self):
+        from servonaut.cli import ssh as ssh_mod
+        from servonaut.services.api_client import APIError
+
+        instance = {
+            **_make_instance("custom-web-1", "web-1", provider="Hetzner"),
+            "is_custom": True,
+        }
+        bw_service = MagicMock()
+        bw_service.get_personal_instance_ref = AsyncMock(return_value=None)
+        bw_service.report_personal_instance_verify = AsyncMock(
+            side_effect=APIError(code="boom", message="boom", status=500)
+        )
+
+        asyncio.run(
+            ssh_mod._report_successful_ssh(instance, "local", bw_service, MagicMock())
+        )
+
+        bw_service.report_personal_instance_verify.assert_awaited_once()
+
     def test_failed_connection_does_not_report_verification(self):
         args = _make_args(instance="i-abc")
         instances = [_make_instance("i-abc")]
