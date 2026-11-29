@@ -308,9 +308,9 @@ def test_two_teams_are_combined_and_both_named():
 @pytest.mark.parametrize(
     "own, expected",
     [
-        ({"id": "i-owner-1", "name": "other", "public_ip": "7.7.7.7", "port": 22}, True),
+        ({"id": "i-owner-1", "name": "other", "public_ip": "1.1.1.1", "port": 22}, True),
         ({"id": "i-mine", "name": "other", "public_ip": "9.9.9.9", "port": 22}, True),
-        ({"id": "i-mine", "name": "web-1", "public_ip": "7.7.7.7", "port": 22}, False),
+        ({"id": "i-mine", "name": "web-1", "public_ip": "1.1.1.1", "port": 22}, False),
         ({"id": "i-mine", "name": "other", "public_ip": "9.9.9.9", "port": 2222}, False),
         ({"id": "i-mine", "name": "other", "private_ip": "10.0.0.5", "port": 22}, False),
     ],

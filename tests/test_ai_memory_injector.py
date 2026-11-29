@@ -931,16 +931,28 @@ class TestTeamSharedHostilePayloads:
         assert body.lower().count("</context>") == 1
         assert len(marker) < 200
 
-    def test_secrets_in_team_payload_are_redacted(self):
-        shared = _shared({"os": _team_module({"leak": "AKIAIOSFODNN7EXAMPLE"})})
-        assert "AKIAIOSFODNN7EXAMPLE" not in _build(_OWN, {"srv-a": shared})[0]
-        assert "AKIAIOSFODNN7EXAMPLE" in _build(_OWN, {"srv-a": shared}, redaction_enabled=False)[0]
+    def test_team_payload_goes_through_the_redactor(self, monkeypatch):
+        self._stand_in_redactor(monkeypatch)
+        shared = _shared({"os": _team_module({"leak": "hide-me"})})
+        assert "hide-me" not in _build(_OWN, {"srv-a": shared})[0]
+        assert "hide-me" in _build(_OWN, {"srv-a": shared}, redaction_enabled=False)[0]
 
-    def test_the_redactor_does_not_touch_the_markers(self):
-        shared = _shared({"os": _team_module({"leak": "AKIAIOSFODNN7EXAMPLE"})})
-        body, _ = _build(_OWN, {"srv-a": shared}, boundary="AKIAIOSFODNN7EXAMPLE")
-        assert "[TEAM-SHARED DATA AKIAIOSFODNN7EXAMPLE begin" in body
-        assert "[TEAM-SHARED DATA AKIAIOSFODNN7EXAMPLE end]" in body
+    def test_the_redactor_does_not_touch_the_markers(self, monkeypatch):
+        # A boundary the redactor would rewrite, if it ever ran over a marker.
+        self._stand_in_redactor(monkeypatch)
+        shared = _shared({"os": _team_module({"leak": "hide-me"})})
+        body, _ = _build(_OWN, {"srv-a": shared}, boundary="hide-me-boundary")
+        assert "[TEAM-SHARED DATA hide-me-boundary begin" in body
+        assert "[TEAM-SHARED DATA hide-me-boundary end]" in body
+        assert "<hidden>" in body
+
+    @staticmethod
+    def _stand_in_redactor(monkeypatch):
+        """Which patterns the real redactor knows is tested with the redactor."""
+        monkeypatch.setattr(
+            "servonaut.services.ai_memory_injector.default_redactor",
+            lambda text: text.replace("hide-me", "<hidden>"),
+        )
 
 
 class TestTeamSharedFindings:
