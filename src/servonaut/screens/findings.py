@@ -28,7 +28,6 @@ Pinned invariants:
 from __future__ import annotations
 
 import logging
-import webbrowser
 from typing import Any, Dict, List, Optional, Union
 
 from rich.markup import escape
@@ -39,6 +38,7 @@ from textual.content import Content
 from textual.widgets import Button, DataTable, Footer, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._browser import open_browser_url
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens._provider_accounts import UnknownAccountError, registry_for
@@ -47,6 +47,7 @@ from servonaut.services.findings_service import (
     FINDING_STATUSES,
     DEFAULT_PAGE_SIZE,
 )
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.utils.instance_resolver import (
     AmbiguousInstanceError,
     display_name,
@@ -63,9 +64,8 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 logger = logging.getLogger(__name__)
 
 # App-level pointers (not per-render strings) — one-line patch if the
-# pricing/docs pages ever move. The server's 402 payload carries its own
+# docs page ever moves. The server's 402 payload carries its own
 # upgrade_url/doc_url which take precedence when present.
-_UPGRADE_URL = "https://servonaut.dev/pricing"
 _DOCS_URL = "https://servonaut.dev/docs/proactive-monitoring"
 
 # Severity / status → the theme style they are shown in.
@@ -893,15 +893,13 @@ class FindingsScreen(WorkspaceScreen):
     def action_open_upgrade(self) -> None:
         # The override comes from the server's 402 payload — only trust
         # it into webbrowser.open when it is a plain https URL.
-        url = self._upgrade_url_override or _UPGRADE_URL
+        url = self._upgrade_url_override or PRICING_URL
         if not url.startswith("https://"):
-            url = _UPGRADE_URL
-        webbrowser.open(url)
-        self.notify(f"Opened {url}", markup=False)
+            url = PRICING_URL
+        open_browser_url(self.notify, url)
 
     def action_open_docs(self) -> None:
-        webbrowser.open(_DOCS_URL)
-        self.notify(f"Opened {_DOCS_URL}", markup=False)
+        open_browser_url(self.notify, _DOCS_URL)
 
     def action_open_login(self) -> None:
         from servonaut.screens.login import LoginScreen

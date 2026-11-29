@@ -236,14 +236,11 @@ class DbCoverageScreen(WorkspaceScreen):
             for inst in instances:
                 real = connection_instance(self.app, inst) or inst
                 if (
-                    str(inst.get("id") or "") == target_id
-                    or str(real.get("id") or "") == target_id
+                    str(inst.get("id") or inst.get("name") or "") == target_id
+                    or str(real.get("id") or real.get("name") or "") == target_id
                 ):
                     id_matches.append(inst)
-            if len(id_matches) == 1:
-                return id_matches[0]
-            if len(id_matches) > 1:
-                return None
+            return id_matches[0] if len(id_matches) == 1 else None
 
         target_name = str(row.instance_name or "")
         if target_name:

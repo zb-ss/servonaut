@@ -23,7 +23,6 @@ Pinned design invariants:
 from __future__ import annotations
 
 import logging
-import webbrowser
 from typing import Optional
 
 from rich.markup import escape
@@ -33,6 +32,8 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._browser import open_browser_url
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.secrets_status import (
     SecretsStatusSummary,
     compute_secrets_status,
@@ -47,10 +48,9 @@ logger = logging.getLogger(__name__)
 
 
 # URLs we deep-link to from the UI. Kept here (not hardcoded across
-# the file) so a future move of the pricing page is a one-line patch.
+# the file) so a future move is a one-line patch.
 # Aligns with the "no hardcoded user-facing values" principle — these
 # are app-level pointers, not per-render strings.
-_UPGRADE_URL = "https://servonaut.dev/pricing"
 _DOCS_URL = "https://servonaut.dev/docs/secrets-management"
 _TEAM_SETTINGS_URL_TEMPLATE = "https://servonaut.dev/account/teams/{slug}/secrets"
 
@@ -715,15 +715,14 @@ class SecretsScreen(WorkspaceScreen):
             )
             return
         url = _TEAM_SETTINGS_URL_TEMPLATE.format(slug=slug)
-        webbrowser.open(url)
-        self.notify(
-            f"Opened {url} in your browser.",
-            severity="information", markup=False,
+        open_browser_url(
+            self.notify,
+            url,
+            opened_text=f"Opened {url} in your browser.",
         )
 
     def action_open_upgrade(self) -> None:
-        webbrowser.open(_UPGRADE_URL)
-        self.notify(f"Opened {_UPGRADE_URL}", markup=False)
+        open_browser_url(self.notify, PRICING_URL)
 
     def action_install_bws(self) -> None:
         self.run_worker(

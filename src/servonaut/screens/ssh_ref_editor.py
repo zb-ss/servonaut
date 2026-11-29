@@ -132,6 +132,9 @@ class SshRefEditorModal(ModalScreen[bool]):
                 if self._edit_mode:
                     existing_collection_id = existing_vault_url = ""
             else:
+                if self._edit_mode and str(self._initial_item_id) != str(existing_item_id or ""):
+                    existing_collection_id = ""
+                    existing_vault_url = ""
                 existing_item_id = self._initial_item_id
                 shown_item_id = self._initial_item_name or self._initial_item_id
         elif self._demo:

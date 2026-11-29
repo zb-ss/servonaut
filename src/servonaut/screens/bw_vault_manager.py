@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import webbrowser
 from typing import Dict, List, Optional, TYPE_CHECKING
 
 from rich.markup import escape
@@ -31,11 +30,13 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Label, Select, Static, TextArea
 
+from servonaut.screens._browser import open_browser_url
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_session_service import BwAuthState, BwSessionService
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.ssh_ref_keying import RefKey, read_ref, ref_target
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.dialogs import (
@@ -57,7 +58,6 @@ logger = logging.getLogger(__name__)
 
 _ENTITLEMENT_FEATURE = "secrets_management"
 _DEFAULT_VAULT_BASE = "https://vault.bitwarden.com"
-_UPGRADE_URL = "https://servonaut.dev/pricing"
 _VERIFIED = "verified"
 _FAILED_STATUSES = {"not_found", "auth_failed"}
 
@@ -662,11 +662,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
         self.app.push_screen(LoginScreen())
 
     def action_open_upgrade(self) -> None:
-        try:
-            webbrowser.open(_UPGRADE_URL)
-        except Exception:  # noqa: BLE001
-            pass
-        self.app.notify(f"Opened {_UPGRADE_URL}", markup=False)
+        open_browser_url(self.app.notify, PRICING_URL)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         mapping = {
@@ -709,10 +705,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
         if not url.startswith(("http://", "https://")):
             self.app.notify(f"Open this item manually: {url}", markup=False)
             return
-        try:
-            webbrowser.open(url)
-        except Exception:  # noqa: BLE001
-            self.app.notify(f"Open this URL manually: {url}", markup=False)
+        open_browser_url(self.app.notify, url)
 
     def action_edit_ref(self) -> None:
         row = self._selected_row()
