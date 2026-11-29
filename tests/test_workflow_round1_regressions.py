@@ -142,7 +142,8 @@ async def test_server_actions_share_with_team_updates_shared_fleet_handles_error
         actions = ServerActionsScreen(dict(own_row))
         await app.push_screen(actions)
         await wait_until(
-            lambda: actions.query_one("#btn_share_team", Button).display is True
+            lambda: bool(actions.query("#btn_share_team"))
+            and actions.query_one("#btn_share_team", Button).display is True
         )
 
         # Successful share resolves bastion private IP and updates shared fleet without ImportError.
@@ -164,7 +165,8 @@ async def test_server_actions_share_with_team_updates_shared_fleet_handles_error
         second_actions = ServerActionsScreen(dict(own_row))
         await app.push_screen(second_actions)
         await wait_until(
-            lambda: second_actions.query_one("#btn_share_team", Button).display is True
+            lambda: bool(second_actions.query("#btn_share_team"))
+            and second_actions.query_one("#btn_share_team", Button).display is True
         )
         assert team_svc.list_teams.await_count == calls_before_second
 
@@ -255,11 +257,16 @@ async def test_empty_fleet_cloud_settings_and_team_connections_open_real_setting
 ) -> None:
     app = _boot_offline_app(tmp_path, cached_instances=[])
     async with app.run_test(size=(160, 50)) as pilot:
-        await wait_until(lambda: isinstance(app.screen, InstanceListScreen))
+        await wait_until(
+            lambda: isinstance(app.screen, InstanceListScreen)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#empty_fleet_card"))
+        )
         assert app.screen.query_one("#empty_fleet_card").display is True
         await pilot.click("#btn_empty_cloud_settings")
         await wait_until(
             lambda: isinstance(app.screen, SettingsScreen)
+            and app.screen.is_mounted
             and app.screen._active_id == "aws"
         )
         await pilot.pause()
@@ -277,6 +284,7 @@ async def test_empty_fleet_cloud_settings_and_team_connections_open_real_setting
         teams._open_connection_settings()
         await wait_until(
             lambda: isinstance(app.screen, SettingsScreen)
+            and app.screen.is_mounted
             and app.screen._active_id == "connections"
             and bool(app.screen.query("#conn_profiles_table"))
         )
@@ -376,6 +384,7 @@ async def test_custom_server_real_service_preserves_tags_refuses_dup_and_migrate
         screen._save_server()
         await wait_until(
             lambda: app.screen.__class__.__name__ == "_CustomRenameConfirmModal"
+            and app.screen.is_mounted
             and bool(app.screen.query("#custom_rename_confirm"))
         )
         await pilot.pause()
@@ -417,7 +426,10 @@ async def test_custom_server_share_holds_button_busy_and_ignores_duplicate_press
         await pilot.press("e")
         await pilot.pause()
         screen._save_server()
-        await wait_until(lambda: screen.query_one("#btn_custom_share_team", Button).display is True)
+        await wait_until(
+            lambda: bool(screen.query("#btn_custom_share_team"))
+            and screen.query_one("#btn_custom_share_team", Button).display is True
+        )
 
         notifications: list[str] = []
         with (
@@ -425,7 +437,10 @@ async def test_custom_server_share_holds_button_busy_and_ignores_duplicate_press
             patch.object(app, "push_screen_wait", AsyncMock(return_value=None)),
         ):
             screen._share_saved_server_team()
-            await wait_until(lambda: screen.query_one("#btn_custom_share_team", Button).disabled is True)
+            await wait_until(
+                lambda: bool(screen.query("#btn_custom_share_team"))
+                and screen.query_one("#btn_custom_share_team", Button).disabled is True
+            )
             # Second trigger while busy warns instead of cancelling the active share worker.
             screen._share_saved_server_team()
             await pilot.pause()
@@ -461,13 +476,19 @@ async def test_instance_list_reloads_after_push_custom_server_and_empty_fresh_ca
         fleet = app.screen
         assert isinstance(fleet, InstanceListScreen)
         await wait_until(
-            lambda: fleet.query_one("#empty_fleet_card").display is True
+            lambda: fleet.is_mounted
+            and bool(fleet.query("#empty_fleet_card"))
+            and bool(fleet.query("#btn_empty_add_custom"))
+            and fleet.query_one("#empty_fleet_card").display is True
             and fleet.query_one("#btn_empty_add_custom", Button).region.width > 0
         )
 
         await pilot.click("#btn_empty_add_custom")
         await wait_until(
             lambda: isinstance(app.screen, CustomServersScreen)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#add_form"))
+            and bool(app.screen.query("#btn_save_server"))
             and app.screen.query_one("#add_form").display is True
             and not app.screen.query_one("#btn_save_server", Button).disabled
             and app.screen.query_one("#btn_save_server", Button).region.width > 0
@@ -476,11 +497,20 @@ async def test_instance_list_reloads_after_push_custom_server_and_empty_fresh_ca
         custom_screen.query_one("#input_name", Input).value = "web-added"
         custom_screen.query_one("#input_host", Input).value = "10.0.1.9"
         await pilot.click("#btn_save_server")
-        await wait_until(lambda: custom_screen.query_one("#custom_post_save_row").display is True)
+        await wait_until(
+            lambda: bool(custom_screen.query("#custom_post_save_row"))
+            and custom_screen.query_one("#custom_post_save_row").display is True
+        )
 
         await pilot.press("escape")
-        await wait_until(lambda: isinstance(app.screen, InstanceListScreen))
-        await wait_until(lambda: fleet.query_one(InstanceTable).row_count == 1)
+        await wait_until(
+            lambda: isinstance(app.screen, InstanceListScreen)
+            and app.screen.is_mounted
+        )
+        await wait_until(
+            lambda: bool(fleet.query(InstanceTable))
+            and fleet.query_one(InstanceTable).row_count == 1
+        )
         assert fleet.query_one("#empty_fleet_card").display is False
         table = fleet.query_one(InstanceTable)
         assert "web-added" in str(table.get_row_at(0)[1])
@@ -540,6 +570,7 @@ async def test_global_scan_confirms_server_count_uses_own_group_and_blocks_dirty
             app._run_global_scan()
             await wait_until(
                 lambda: isinstance(app.screen, GlobalScanConfirmModal)
+                and app.screen.is_mounted
                 and bool(app.screen.query("#scan_confirm_text"))
             )
             await pilot.pause()
@@ -555,6 +586,7 @@ async def test_global_scan_confirms_server_count_uses_own_group_and_blocks_dirty
             app._run_global_scan()
             await wait_until(
                 lambda: isinstance(app.screen, GlobalScanConfirmModal)
+                and app.screen.is_mounted
                 and bool(app.screen.query("#scan_confirm_run"))
             )
             await pilot.pause()
@@ -569,6 +601,7 @@ async def test_global_scan_confirms_server_count_uses_own_group_and_blocks_dirty
         app.open_settings_screen("scan")
         await wait_until(
             lambda: isinstance(app.screen, SettingsScreen)
+            and app.screen.is_mounted
             and bool(app.screen.query(ScanPanel))
             and bool(app.screen.query("#scan_default_paths_editor"))
         )
@@ -583,3 +616,34 @@ async def test_global_scan_confirms_server_count_uses_own_group_and_blocks_dirty
             await pilot.pause()
         assert not isinstance(app.screen, GlobalScanConfirmModal)
         assert any("Save your scan rule changes" in m for m in notifications)
+
+
+@pytest.mark.asyncio
+async def test_custom_servers_on_mount_skips_when_dismantled_mid_mount(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    from unittest.mock import PropertyMock
+    from textual.screen import Screen
+
+    app = _boot_offline_app(tmp_path, cached_instances=[])
+    with caplog.at_level(logging.ERROR):
+        async with app.run_test(size=(160, 50)) as pilot:
+            await wait_until(
+                lambda: isinstance(app.screen, InstanceListScreen)
+                and app.screen.is_mounted
+            )
+            screen = CustomServersScreen(open_add_form=True)
+            app.push_screen(screen)
+            await app.switch_screen(Screen())
+            await pilot.pause()
+
+            # Also guard direct mount/populate callbacks on a detached/dismantled screen.
+            detached = CustomServersScreen(open_add_form=True)
+            with patch.object(CustomServersScreen, "app", new_callable=PropertyMock, return_value=app):
+                detached.on_mount()
+                detached._populate_table()
+
+    assert app.return_code in (None, 0)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
