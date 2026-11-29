@@ -560,8 +560,10 @@ async def test_instance_list_reloads_after_push_custom_server_and_empty_fresh_ca
         )
 
         await pilot.click("#btn_empty_add_custom")
+        # The screen is current before it is composed: wait for its last widget first.
         await wait_until(
             lambda: isinstance(app.screen, CustomServersScreen)
+            and bool(app.screen.query("#btn_save_server"))
             and app.screen.query_one("#add_form").display is True
             and not app.screen.query_one("#btn_save_server", Button).disabled
             and app.screen.query_one("#btn_save_server", Button).region.width > 0
