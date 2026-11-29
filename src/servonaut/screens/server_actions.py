@@ -55,8 +55,13 @@ from servonaut.services.vault.auto_bind import MATCHED_BY_KEY_FILE, MATCHED_BY_K
 from servonaut.config.schema import (
     DEFAULT_POWER_POLL_INTERVAL_SECONDS,
     DEFAULT_POWER_POLL_TIMEOUT_SECONDS,
+    MAX_POWER_POLL_INTERVAL_SECONDS,
+    MAX_POWER_POLL_TIMEOUT_SECONDS,
+    MIN_POWER_POLL_INTERVAL_SECONDS,
+    MIN_POWER_POLL_TIMEOUT_SECONDS,
     _usable_seconds,
 )
+from servonaut.services.hetzner_service import _STATUS_MAP as _HETZNER_STATUS_MAP
 from servonaut.screens._demo_resolve import (
     connection_instance,
     display_text,
@@ -132,7 +137,7 @@ logger = logging.getLogger(__name__)
 
 # States considered transitional vs terminal during provider power operations.
 _TRANSITIONAL_POWER_STATES = frozenset({
-    "pending", "starting", "initializing", "stopping", "rebuilding", "migrating",
+    "pending", "starting", "initializing", "stopping", "rebuilding", "migrating", "deleting",
 })
 _TERMINATED_POWER_STATES = frozenset({"terminated", "shutting-down", "deleting"})
 
@@ -141,11 +146,25 @@ def _is_terminated_power_state(state: object) -> bool:
     return str(state or "").strip().lower() in _TERMINATED_POWER_STATES
 
 
+def _normalize_power_state(raw_state: object, *, is_hetzner: bool) -> Optional[str]:
+    """Lowercase *raw_state* and map raw Hetzner statuses into normalized fleet states."""
+    if not isinstance(raw_state, str) or not raw_state.strip():
+        return None
+    cleaned = raw_state.strip().lower()
+    if is_hetzner:
+        return _HETZNER_STATUS_MAP.get(cleaned, cleaned)
+    return cleaned
+
+
 def _should_continue_power_poll(op: str, state: Optional[str]) -> bool:
+    if _power_action_settled(op, state):
+        return False
     if state in _TRANSITIONAL_POWER_STATES:
         return True
-    # Stop / ACPI shutdown may report "running" briefly before transitioning.
-    return op == "stop" and state == "running"
+    # Stop / ACPI shutdown and start / power-on may report prior steady state briefly before transitioning.
+    if op == "stop" and state == "running":
+        return True
+    return op == "start" and state in {"stopped", "off"}
 
 
 def _power_action_settled(op: str, state: Optional[str]) -> bool:
@@ -1400,6 +1419,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                 ),
             )
             self.call_after_refresh(self._sync_power_buttons)
+            self._maybe_sync_transitional_power_state()
         # A team's shared server shows no instance ID; direct ssh_key rows ignore local key overrides.
         if self._instance.get('is_shared') is True or not self._instance.get('id'):
             self.query_one("#btn_copy_id").display = False
@@ -2281,6 +2301,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
     def on_screen_resume(self) -> None:
         """Refresh fleet state, buttons, and open findings count on return."""
         self.on_fleet_refreshed()
+        self._maybe_sync_transitional_power_state()
         if getattr(self.app, "findings_service", None) is not None:
             self.run_worker(self._load_findings_count(), group="findings_count", exclusive=True)
 
@@ -3072,7 +3093,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         )
 
     def _power_poll_bounds(self) -> tuple[float, float]:
-        """Return ``(interval_seconds, timeout_seconds)`` from app configuration."""
+        """Return clamped ``(interval_seconds, timeout_seconds)`` from app configuration."""
         cfg_mgr = getattr(self.app, "config_manager", None)
         cfg = None
         if cfg_mgr is not None and callable(getattr(cfg_mgr, "get", None)):
@@ -3080,15 +3101,83 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                 cfg = cfg_mgr.get()
             except Exception:  # noqa: BLE001
                 cfg = None
-        interval = _usable_seconds(
+        raw_interval = _usable_seconds(
             getattr(cfg, "power_poll_interval_seconds", None),
             DEFAULT_POWER_POLL_INTERVAL_SECONDS,
         )
-        timeout = _usable_seconds(
+        raw_timeout = _usable_seconds(
             getattr(cfg, "power_poll_timeout_seconds", None),
             DEFAULT_POWER_POLL_TIMEOUT_SECONDS,
         )
+        interval = min(
+            max(raw_interval, MIN_POWER_POLL_INTERVAL_SECONDS),
+            MAX_POWER_POLL_INTERVAL_SECONDS,
+        )
+        timeout = min(
+            max(raw_timeout, MIN_POWER_POLL_TIMEOUT_SECONDS),
+            MAX_POWER_POLL_TIMEOUT_SECONDS,
+        )
         return interval, timeout
+
+    def _maybe_sync_transitional_power_state(self) -> None:
+        """Refresh once in background when a card opens or resumes mid-transition."""
+        if not self.is_mounted or self._instance.get("is_shared") is True:
+            return
+        if not (self._instance.get("is_hetzner") is True or is_aws_row(self._instance)):
+            return
+        state = str(self._instance.get("state") or "").strip().lower()
+        if state not in _TRANSITIONAL_POWER_STATES:
+            return
+        holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
+        if any(self._busy.holds(h) for h in holds):
+            return
+        self.run_worker(
+            self._sync_transitional_power_state_once(),
+            group="sa_power_sync",
+            exclusive=True,
+        )
+
+    async def _sync_transitional_power_state_once(self) -> None:
+        """Read current provider state once without busy-holds or toasts."""
+        real = connection_instance(self.app, self._instance)
+        real_id = str(real.get("id") or "")
+        region = str(real.get("region") or "")
+        is_hetzner = self._instance.get("is_hetzner") is True
+        if not real_id:
+            return
+        try:
+            svc = row_service(self.app, real)
+        except Exception:  # noqa: BLE001
+            return
+        if svc is None:
+            return
+        reader = (
+            getattr(svc, "fetch_server_status", None)
+            if is_hetzner
+            else getattr(svc, "get_instance_state", None)
+        )
+        if not callable(reader):
+            return
+        try:
+            res = reader(real_id) if is_hetzner else reader(real_id, region)
+            if not hasattr(res, "__await__"):
+                return
+            val = await res
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Background transitional power sync failed: %s", type(exc).__name__)
+            return
+        normalized = _normalize_power_state(val, is_hetzner=is_hetzner)
+        if normalized is None or not self.is_mounted:
+            return
+        holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
+        if any(self._busy.holds(h) for h in holds):
+            return
+        if self._instance.get("state") == normalized and real.get("state") == normalized:
+            return
+        self._instance["state"] = normalized
+        real["state"] = normalized
+        self._render_server_info()
+        self._sync_power_buttons()
 
     async def _read_or_poll_power_state(
         self,
@@ -3121,7 +3210,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                     log_safe(self.app, exc),
                 )
                 return None
-            return val.strip().lower() if isinstance(val, str) and val.strip() else None
+            return _normalize_power_state(val, is_hetzner=is_hetzner)
 
         def _apply_state(state: str) -> None:
             if state == self._instance.get("state") and real.get("state") == state:
@@ -3136,18 +3225,17 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         state = await _safe_read()
-        if state is None:
-            return None
-        _apply_state(state)
+        if state is not None:
+            _apply_state(state)
 
-        while _should_continue_power_poll(op, state):
+        while state is None or _should_continue_power_poll(op, state):
             remaining = deadline - loop.time()
             if remaining <= 0:
                 break
-            await asyncio.sleep(min(interval, remaining) if interval > 0 else 0.0)
+            await asyncio.sleep(min(interval, remaining))
             next_state = await _safe_read()
             if next_state is None:
-                return None
+                continue
             state = next_state
             _apply_state(state)
         return state

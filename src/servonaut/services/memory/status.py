@@ -49,7 +49,7 @@ BUSY_BUILD_REASON = "record_busy"
 # normalised state, so one set covers every provider:
 #   AWS EC2:  stopped, stopping, terminated, shutting-down
 #             (pending / running / rebooting are probed)
-#   Hetzner:  ``off`` and ``stopping`` map to ``stopped``
+#   Hetzner:  ``off`` maps to ``stopped``; ``stopping`` stays ``stopping``
 #             (``initializing`` / ``starting`` / ``running`` / ... are probed)
 #   OVH:      VPS ``stopped``; Public Cloud ``SHUTOFF`` / ``SHELVED`` /
 #             ``SUSPENDED`` map to ``stopped``; dedicated servers have no

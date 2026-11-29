@@ -11,6 +11,7 @@ import glob
 import io
 import json
 import logging
+import math
 import os
 import re
 import stat
@@ -40,6 +41,10 @@ from .schema import (
     VoiceConfig,
     VaultConfig,
     CONFIG_VERSION,
+    MIN_POWER_POLL_INTERVAL_SECONDS,
+    MAX_POWER_POLL_INTERVAL_SECONDS,
+    MIN_POWER_POLL_TIMEOUT_SECONDS,
+    MAX_POWER_POLL_TIMEOUT_SECONDS,
 )
 from .migration import migrate_to_latest
 from .paths import normalize_config_paths
@@ -899,6 +904,16 @@ class ConfigManager:
                 warnings.append(f"{name} is not a number ({value!r}); its default is used")
             elif value < 0:
                 warnings.append(f"{name} is negative, should be >= 0")
+
+        for name, low, high in (
+            ("power_poll_interval_seconds", MIN_POWER_POLL_INTERVAL_SECONDS, MAX_POWER_POLL_INTERVAL_SECONDS),
+            ("power_poll_timeout_seconds", MIN_POWER_POLL_TIMEOUT_SECONDS, MAX_POWER_POLL_TIMEOUT_SECONDS),
+        ):
+            value = getattr(config, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                warnings.append(f"{name} is not a finite number ({value!r}); its default is used")
+            elif not (low <= value <= high):
+                warnings.append(f"{name} ({value}) outside [{low}, {high}]; clamped at runtime")
 
         # Validate SSH port in connection profiles
         for profile in config.connection_profiles:
