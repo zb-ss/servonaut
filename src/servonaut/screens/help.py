@@ -163,27 +163,43 @@ row. Highlighting part of a value with the mouse copies just that part.
 
 End-to-end encrypted SSH keys and secrets stored locally and shared with teams:
 
-- **Personal & team vaults:** Manage vaults, devices, recovery, and exposure rotation under **Access & secrets → Vault**.
-- **Server key binding:** Use `Use vault key` (`u`) on a server or `Auto-bind keys` across your fleet; host keys are pinned automatically on first verified session.
-- **SSH certificates:** Sign short-lived host/user certificates under **Access & secrets → SSH certificates**, enroll servers, and deliver KRL updates.
-- **Bitwarden Secrets:** Inspect and organize external SSH keys under **Access & secrets → Bitwarden SSH vault** and **Secrets setup**.
+- **Personal & team vaults:** Manage vaults, devices, recovery, and exposure
+  rotation under **Access & secrets → Vault**.
+- **Server key binding:** Use `Use vault key` (`u`) on a server or
+  `Auto-bind keys` across your fleet; host keys are pinned automatically on
+  first verified session.
+- **SSH certificates:** Sign short-lived host/user certificates under
+  **Access & secrets → SSH certificates**, enroll servers, and deliver KRL
+  updates.
+- **Bitwarden Secrets:** Inspect and organize external SSH keys under
+  **Access & secrets → Secrets** (`b` for **Bitwarden SSH vault**, or
+  `Ctrl+P`) and **Secrets setup**.
 
 ## Teams & shared servers
 
 Coordinate shared infrastructure between team members under **Team → Teams**:
 
 - Create teams, invite or manage members, and inspect team vault grants.
-- Share custom servers or fleet memory snapshots with a team from **Server actions**, **Fleet memory**, or **Custom servers**.
+- Share custom servers or fleet memory snapshots with a team from
+  **Server actions**, **Fleet memory**, or **Custom servers**.
 - Filter shared rows on **Instances** with the `Team` chip and bind team vault keys to shared hosts.
 
 ## Cloud providers
 
-Provision and operate instances across AWS, OVHcloud, and Hetzner under **Cloud providers**:
+Provision and operate instances across AWS, OVHcloud, and Hetzner under
+the **AWS**, **OVH**, and **Hetzner** sidebar groups:
 
-- **Managers & wizards:** List every account's servers, launch new instances, and run `Start` / `Stop` / `Reboot` / `Delete`, or press `o` / `Enter` on any row to jump to **Server actions**.
-- **Multi-account switching:** Configure additional AWS profiles, OVH accounts, and Hetzner projects in **Settings → Cloud providers**; servers display as `account/name`.
-- **Project SSH keys:** Register Hetzner or OVH SSH keys directly from `~/.ssh/*.pub` or Vault while adding keys or provisioning servers.
-- **Provider storage & networking:** Open S3 buckets, OVH DNS/IPs/Snapshots/Firewall, and storage views from **Cloud providers**.
+- **Managers & wizards:** List every account's servers, launch new instances,
+  and run `Start` / `Stop` / `Reboot` / `Delete`, or press `o` / `Enter` on
+  any row to jump to **Server actions**.
+- **Multi-account switching:** Configure additional AWS profiles, OVH
+  accounts, and Hetzner projects in **Settings → Cloud providers**; servers
+  display as `account/name`.
+- **Project SSH keys:** Register Hetzner or OVH SSH keys directly from
+  `~/.ssh/*.pub` or Vault while adding keys or provisioning servers.
+- **Provider storage & networking:** Open S3 buckets, OVH DNS, IPs, snapshots,
+  or firewall, and storage views from the **AWS**, **OVH**, and **Hetzner**
+  sidebar groups.
 
 ## Server memory & fleet sync
 
@@ -203,7 +219,9 @@ round-trip.
 | **Findings inbox (`f`)** | Triage AI-authored and scan findings across servers, with direct jump-to-remediation links. |
 | **MCP `get_server_memory` / `build_server_memory`** | Agents query cached facts first or probe on demand. |
 
-Sensitive probe output is scrubbed automatically by the redaction service before leaving the host. Configure memory defaults and opt-out overrides in **Settings → Memory**.
+Sensitive probe output is scrubbed automatically by the redaction service before
+leaving the host. Configure memory defaults and opt-out overrides in
+**Settings → Memory**.
 
 ## Custom servers
 
@@ -211,7 +229,9 @@ Add non-AWS servers from any provider (bare-metal, VPS, on-prem, etc.).
 Custom servers appear alongside cloud instances with a **Provider** column.
 All features work transparently: SSH, SCP, file browsing, commands, log viewing, AI analysis.
 
-Each custom server has: name, host, port, username, SSH key, provider label, group, and tags. Edit or rename a custom server from **Access & secrets → Custom servers** or `Edit server…` (`e`) inside **Server actions**.
+Each custom server has: name, host, port, username, SSH key, provider label,
+group, and tags. Edit or rename a custom server from **Fleet → Custom servers**
+or `Edit server…` (`e`) inside **Server actions**.
 
 ## Log viewer (tail -f)
 
@@ -224,7 +244,9 @@ nginx, apache, mysql, postgresql). Configure custom paths per instance in **Sett
 
 ## CloudTrail event browser
 
-Browse AWS CloudTrail events with filters for **Region**, **Time Range**, **Event Name**, **Username**, and **Resource Type**, or open CloudWatch log groups and top-IP insights from **Monitor**.
+Browse AWS CloudTrail events with filters for **Region**, **Time Range**,
+**Event Name**, **Username**, and **Resource Type**, or open CloudWatch log
+groups and top-IP insights from **Monitor**.
 
 Select an event row to view the full raw JSON detail.
 
@@ -259,7 +281,9 @@ servonaut --mcp-install [TARGET] # Auto-install for an agent client
 servonaut --mcp-repair           # Repoint agents left on a removed install
 ```
 
-**Tools:** `list_instances`, `run_command`, `get_logs`, `check_status`, `get_server_info`, `transfer_file`, `fleet_health_snapshot`, `get_server_memory`, and provider ops.
+**Tools:** `list_instances`, `run_command`, `get_logs`, `check_status`,
+`get_server_info`, `transfer_file`, `fleet_health_snapshot`, `get_server_memory`,
+and provider ops.
 
 Configure guard levels (`readonly`, `standard`, `dangerous`) in **Settings → MCP server**.
 Dangerous commands (`rm -rf`, `shutdown`, `reboot`, etc.) are **always blocked**, and operations log to `~/.servonaut/mcp_audit.jsonl`.
@@ -268,7 +292,8 @@ Dangerous commands (`rm -rf`, `shutdown`, `reboot`, etc.) are **always blocked**
 
 Configure bastion jump hosts and automatic instance match rules under **Settings → Connections**.
 
-**Match conditions:** `name_contains`, `name_regex`, `region`, `id`, `type_contains`, `has_public_ip`, `provider`, `account`, `group`, `tag:<key>`.
+**Match conditions:** `name_contains`, `name_regex`, `region`, `id`,
+`type_contains`, `has_public_ip`, `provider`, `account`, `group`, `tag:<key>`.
 
 `account` matches a provider account label, so one account's servers can use their own bastion.
 
@@ -278,11 +303,15 @@ Local private keys are auto-discovered in `~/.ssh/` by AWS key pair name
 (e.g., `mykey`, `mykey.pem`, `id_rsa_mykey`). Bind per-instance keys or set
 a default key in **Access & secrets → Local SSH keys** (or `Local key…` from **Server actions**).
 
-To inject keys into new Hetzner or OVH projects when creating servers, add a project key inline via **Pick from `~/.ssh/*.pub`** or **Pick public key from vault**.
+To inject keys into new Hetzner or OVH projects when creating servers, add a
+project key inline via **Pick from `~/.ssh/*.pub`** or
+**Pick public key from vault**.
 
 ## Settings & config snapshots
 
-- **Configuration:** Edit provider credentials, cache TTL (default 1 hour in `~/.servonaut/cache.json`), terminal emulator, theme (`Ctrl+P → Theme`), and scan defaults in **Settings**.
+- **Configuration:** Edit provider credentials, cache TTL (default 1 hour in
+  `~/.servonaut/cache.json`), terminal emulator, theme (`Ctrl+P → Theme`), and
+  scan defaults in **Settings**.
 - **Sync:** `~/.servonaut/config.json` stays updated when settings change.
 - **Encrypted backups:** Sync or restore settings snapshots in **Settings → Backups** (or via **Account / login** and `Ctrl+P`).
 

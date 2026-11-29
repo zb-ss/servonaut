@@ -43,7 +43,7 @@ card instead of the picker.
 
 ## Managing your Bitwarden SSH vault
 
-Open **Access & secrets → Bitwarden SSH vault** to inspect every SSH-key item in your `Servonaut` folder alongside the servers referencing it:
+Open **Access & secrets → Secrets** and press `b` for **Bitwarden SSH vault** (or open it from `Ctrl+P`) to inspect every SSH-key item in your `Servonaut` folder alongside the servers referencing it:
 
 - **Gate controls:** When signed out, click **Open login**; when on the Free tier, click **Open pricing** to upgrade to Solo/Teams; when locked, click **Unlock Bitwarden** (or cancel unlock and click it later).
 - **Manage ref (`e`):** Opens the **Bitwarden key** editor preselected on a server — if the key has `0` referencing servers, pick a server to attach it to; if `>1` servers reference it, pick which server to manage.
