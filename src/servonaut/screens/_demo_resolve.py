@@ -333,6 +333,13 @@ def replace_instances(
             )
     before = sum(1 for row in current[:first] if kept(row))
     app.instances = staying[:before] + shown_rows + staying[before:]
+    for scr in list(getattr(app, "screen_stack", None) or ()):
+        hook = getattr(scr, "on_fleet_refreshed", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 — fleet refresh notifications are best-effort
+                pass
     return app.instances
 
 
