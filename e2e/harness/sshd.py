@@ -561,6 +561,10 @@ class SshWorld:
             "    ForwardAgent no",
             "    ForwardX11 no",
             "    PermitLocalCommand no",
+            # Apple's OpenSSH defaults to $SSH_SK_PROVIDER (a library named by
+            # the environment); `internal` is the default elsewhere, so this
+            # pins the same value everywhere.
+            "    SecurityKeyProvider internal",
             "    CanonicalizeHostname no",
             "    VerifyHostKeyDNS no",
         ]

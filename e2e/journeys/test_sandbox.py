@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 
 from e2e.harness import canary
-from e2e.harness.bootstrap import CHILD_SITE_DIR, SANDBOX_USER, is_within, load_guard
-from e2e.harness.processes import require_armed
+from e2e.harness.bootstrap import CHILD_SITE_DIR, SANDBOX_SHELL, SANDBOX_USER, is_within, load_guard
+from e2e.harness.processes import armed_records, belongs_to_sandbox, require_armed, stop_sandbox_pid
 
 pytestmark = [pytest.mark.e2e_pr]
 
@@ -75,8 +75,21 @@ def test_environment_is_an_allowlist(e2e_ctx, journey):
     assert os.environ["PATH"] == str(journey.shims.directory)
     assert os.environ["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
     assert os.environ["USER"] == os.environ["LOGNAME"] == SANDBOX_USER
+    assert os.environ["SHELL"] == SANDBOX_SHELL
     present = [name for name in _MUST_BE_ABSENT if name in os.environ]
     assert present == []
+
+
+def test_children_run_the_pinned_shell_without_a_refused_spawn(journey):
+    probe = (
+        "import os, subprocess\n"
+        "done = subprocess.run([os.environ['SHELL'], '-c', 'echo ok'],"
+        " capture_output=True, text=True)\n"
+        "print(done.stdout.strip())\n"
+    )
+    completed, _pid = _run_child(journey, probe)
+    assert completed.stdout.strip() == "ok", completed.stderr
+    assert [e for e in _take_child_records(journey) if e["kind"] == "spawn"] == []
 
 
 def test_no_real_terminal_ssh_or_agent_is_reachable(journey):
@@ -87,6 +100,11 @@ def test_no_real_terminal_ssh_or_agent_is_reachable(journey):
         assert found is None or is_within(found, journey.shims.directory), name
     for tool in ("ssh", "scp", "ssh-add", "ssh-agent"):
         assert is_within(shutil.which(tool), journey.shims.directory), tool
+    if sys.platform == "darwin":
+        # Automatic detection there looks for application bundles, which a
+        # shim cannot replace; a named terminal still resolves to the fake.
+        assert TerminalService(preferred="xterm").detect_terminal() == "xterm"
+        return
     # Automatic detection can only ever find the fake terminal.
     assert TerminalService(preferred="auto").detect_terminal() == "xterm"
 
@@ -207,6 +225,61 @@ def test_child_processes_are_guarded_and_report_armed(journey):
     assert [entry["target"] for entry in _take_child_records(journey)] == ["8.8.8.8:53"]
 
 
+def test_armed_record_carries_the_command_line(journey):
+    _completed, pid = _run_child(journey, "pass")
+    records = [r for r in armed_records(journey.armed_log) if r.get("pid") == pid]
+    assert records, "the child never reported armed"
+    assert "-c" in records[0]["cmdline"]
+
+
+def test_a_dir_fd_relative_removal_below_a_protected_directory_is_refused(e2e_ctx, journey):
+    if not e2e_ctx.protected_dirs:
+        pytest.skip("no protected directory configured")
+    protected = Path(e2e_ctx.protected_dirs[0])
+    probe = (
+        "import os, sys\n"
+        "parent, name = sys.argv[1], sys.argv[2]\n"
+        "fd = os.open(parent, os.O_RDONLY)\n"
+        "try:\n"
+        "    os.remove(name + '/.servonaut/e2e-guard-probe-' + sys.argv[3], dir_fd=fd)\n"
+        "except PermissionError:\n"
+        "    print('refused')\n"
+        "except OSError as exc:\n"
+        "    print(type(exc).__name__)\n"
+    )
+    sandbox = journey.new_sandbox(f"probe-{uuid.uuid4().hex[:8]}")
+    completed = subprocess.run(
+        [sys.executable, "-c", probe, str(protected.parent), protected.name, uuid.uuid4().hex],
+        env=journey.child_env(sandbox),
+        cwd=sandbox.base,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.stdout.strip() == "refused", (completed.returncode, completed.stderr)
+    journey.guard_log.unlink(missing_ok=True)
+
+
+def test_a_relative_mutation_without_dir_fd_inside_the_sandbox_succeeds(journey):
+    probe = (
+        "import os\n"
+        "os.mkdir('rel-probe')\n"
+        "os.rmdir('rel-probe')\n"
+        "print('ok')\n"
+    )
+    sandbox = journey.new_sandbox(f"probe-{uuid.uuid4().hex[:8]}")
+    completed = subprocess.run(
+        [sys.executable, "-c", probe],
+        env=journey.child_env(sandbox),
+        cwd=sandbox.base,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert completed.stdout.strip() == "ok", (completed.returncode, completed.stderr)
+    journey.guard_log.unlink(missing_ok=True)
+
+
 def test_http_clients_in_children_are_caught(journey):
     probe = (
         "import httpx, urllib.request\n"
@@ -297,3 +370,23 @@ def test_a_redirect_to_a_missing_constant_stops_the_child(journey):
     assert "imported" not in completed.stdout
     assert "does not exist" in completed.stderr
 
+
+def test_a_sandbox_process_is_recognised_and_stopped(journey):
+    env = journey.child_env(journey.new_sandbox("subject"))
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=env,
+    )
+    try:
+        # The environment is the sandbox's only once the new program runs.
+        assert child.stdout.readline().strip() == b"ready"
+        assert belongs_to_sandbox(child.pid, journey.ctx.root)
+        assert stop_sandbox_pid(child.pid, sandbox_root=journey.ctx.root) == f"stopped pid {child.pid}"
+    finally:
+        child.kill()
+        child.wait()
+        child.stdin.close()
+        child.stdout.close()
+    assert not belongs_to_sandbox(child.pid, journey.ctx.root)
