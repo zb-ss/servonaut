@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import Any
 
@@ -23,6 +24,7 @@ from servonaut.services.vault.errors import (
     NO_LOCAL_IDENTITY,
     SSH_CA_SWITCHED_OFF,
     is_feature_disabled,
+    loggable_failure,
     vault_failure_reason,
 )
 from servonaut.widgets.action_button import ActionButton, ActionRow
@@ -62,6 +64,9 @@ def _fingerprint(public_line: str) -> str:
         return openssh_fingerprint(base64.b64decode(parts[1], validate=True))
     except Exception:
         return "invalid public key"
+
+
+logger = logging.getLogger(__name__)
 
 
 class CaEnrollmentConfirmModal(ModalScreen[str]):
@@ -224,16 +229,26 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
         serial: int,
         note: str | None = None,
         details: Mapping[str, Any] | None = None,
+        lookup_status: str = "found",
     ) -> None:
         super().__init__(classes="dialog-screen")
         self._team = team
         self._serial = serial
         self._note = note
         self._details = details
+        self._lookup_status = lookup_status
+
+    def _scrub(self, value: object) -> str:
+        """Apply demo redaction when active so the confirmation modal never leaks real identifiers."""
+        text = str(value)
+        redactor = getattr(self.app, "redaction_service", None)
+        if getattr(self.app, "demo_mode", False) and redactor is not None:
+            return str(redactor.scrub_stream(text))
+        return text
 
     def compose(self) -> ComposeResult:
         lines = [
-            f"Team: {terminal_safe(self._team)}",
+            f"Team: {terminal_safe(self._scrub(self._team))}",
             f"Certificate serial: #{self._serial}",
         ]
         if isinstance(self._details, Mapping):
@@ -241,12 +256,18 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
             principals = self._details.get("principals") or ()
             member = self._details.get("user_id")
             if key_id:
-                lines.append(f"Holder / key ID: {terminal_safe(key_id)}")
+                lines.append(f"Holder / key ID: {terminal_safe(self._scrub(key_id))}")
             if principals:
-                lines.append("Principals: " + ", ".join(map(terminal_safe, principals)))
+                lines.append(
+                    "Principals: " + ", ".join(terminal_safe(self._scrub(p)) for p in principals)
+                )
             if member is not None and not key_id:
-                lines.append(f"Member ID: {terminal_safe(member)}")
-        lines.append(f"Reason: {terminal_safe(self._note or '(none)')}")
+                lines.append(f"Member ID: {terminal_safe(self._scrub(member))}")
+        elif self._lookup_status == "failed":
+            lines.append("Could not look up who holds this certificate.")
+        elif self._lookup_status == "not_found":
+            lines.append("This serial was not found in the team's issued certificate log.")
+        lines.append(f"Reason: {terminal_safe(self._scrub(self._note or '(none)'))}")
         lines.append("Revocation adds this serial to the team KRL and cannot be undone.")
         yield SafeHeader()
         yield DialogNotificationSpace()
@@ -1168,14 +1189,31 @@ class CaScreen(WorkspaceScreen):
             return
         serial, note = choice
         details: Mapping[str, Any] | None = None
+        lookup_status = "found"
         lookup = self._service_method("ca_certificate_summary")
         if lookup is not None:
             try:
                 details = await self._call(lookup, team=team, serial=serial)
-            except Exception:
+            except Exception as exc:
                 details = None
+                lookup_status = "failed"
+                logger.warning(
+                    "Certificate holder lookup failed for serial #%s (%s)",
+                    serial,
+                    loggable_failure(exc),
+                )
+            else:
+                if not isinstance(details, Mapping):
+                    details = None
+                    lookup_status = "not_found"
         confirmed = await self.app.push_screen_wait(
-            CaRevokeConfirmModal(team=team, serial=serial, note=note, details=details)
+            CaRevokeConfirmModal(
+                team=team,
+                serial=serial,
+                note=note,
+                details=details,
+                lookup_status=lookup_status,
+            )
         )
         if not confirmed:
             return
