@@ -61,6 +61,18 @@ async def _enrol(t) -> None:
     await unlock(t)
 
 
+async def _enrol_then_share(tui, fake_cloud) -> None:
+    """Enrol in one app session, then let the teammate share, ready for the next.
+
+    The Memory Sync tab sits next to the fleet list, which asks each team what it
+    shares and keeps the answer for a while: shares added in the same session
+    would not be seen.
+    """
+    async with tui() as t:
+        await _enrol(t)
+    seed_team_memory(fake_cloud)
+
+
 async def _select_app_1(t) -> None:
     """Select app-1 (listed "app-1 · shared") in the server list, so the chat is about it."""
     from servonaut.widgets.instance_table import InstanceTable
@@ -97,9 +109,9 @@ async def test_an_unlocked_chat_sends_the_teams_memory_in_a_labelled_section(
 ):
     _prepare(seed, fake_cloud)
     use_passphrase(monkeypatch)
+    await _enrol_then_share(tui, fake_cloud)
     async with tui() as t:
         await _enrol(t)
-        seed_team_memory(fake_cloud)
         await _select_app_1(t)
         await open_chat(t)
         mark = len(fake_cloud.requests())
@@ -144,28 +156,31 @@ async def test_a_team_route_that_does_not_answer_costs_at_most_the_timeout(
     _prepare(seed, fake_cloud, memory=MemoryConfig(team_memory_context_timeout_seconds=SHORT_TIMEOUT))
     use_passphrase(monkeypatch)
     path = team_memory_list_path(SLUG)
+    await _enrol_then_share(tui, fake_cloud)
     async with tui() as t:
-        await _enrol(t)
-        seed_team_memory(fake_cloud)
-        mark = len(fake_cloud.requests())
-        # Held before the server is selected: selecting it already asks for the
-        # team's listing, which would otherwise be answered and cached.
+        answered = len(fake_cloud.statuses(path))
+        # Held from the start of the session: anything that asks for the team's
+        # listing (unlocking, selecting the server) would otherwise cache it.
         fake_cloud.hold(path)
         try:
+            await _enrol(t)
             await _select_app_1(t)
             await open_chat(t)
+            mark = len(fake_cloud.requests())  # unlocking writes; asking must not
             started = time.monotonic()
             await _ask(t, fake_cloud)
             waited = time.monotonic() - started
             body = _request_text(fake_cloud)
+            notice = _memory_banner(t)
         finally:
             fake_cloud.release(path)
         # The read was not abandoned: once the route answers it completes.
         await wait_for_async(
-            lambda: 200 in fake_cloud.statuses(path), desc="the held team route to be answered",
+            lambda: 200 in fake_cloud.statuses(path)[answered:], desc="the held team route to be answered",
         )
         await _ask(t, fake_cloud)  # the chat is healthy afterwards
 
     assert APP_1_MARKER not in body and OWN_MARKER in body
+    assert notice and "Using memory shared by" not in notice, notice  # the user was told
     assert waited < 15, waited  # bounded by the timeout, not by the held route
     assert guarded_writes_since(fake_cloud, mark) == []
