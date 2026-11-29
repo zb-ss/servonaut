@@ -176,7 +176,10 @@ async def test_sync_card_repaints_and_job_survives_navigation() -> None:
             assert not getattr(app, "_memory_manual_sync_in_progress", False)
 
             app.switch_screen(MemorySyncSetupScreen())
-            await pilot.pause()
+            await wait_until(
+                lambda: _on(app, MemorySyncSetupScreen)()
+                and bool(app.screen.query("#msync_pending_value"))
+            )
             refreshed_pending = (
                 app.screen.query_one("#msync_pending_value", Static).render().plain
             )
@@ -326,7 +329,7 @@ async def _open(app: _CustodyApp, pilot) -> None:
     screen_type = _host_screen_type(app)
 
     def drawn() -> bool:
-        if not isinstance(app.screen, screen_type):
+        if not isinstance(app.screen, screen_type) or not app.screen.is_mounted:
             return False
         ids = _ids(app)
         return (
@@ -428,7 +431,7 @@ async def test_setup_with_vault_ready_enrols_without_a_modal(host: str) -> None:
             assert body == "Your key will be kept in your vault. No passphrase needed."
             await click_action(pilot, "#msync_btn_setup")
             await wait_until(lambda: app.bootstrap_calls == 1)
-            await wait_until(lambda: "msync_key_value" in _ids(app))
+            await wait_until(lambda: {"msync_key_value", "msync_btn_disable"} <= _ids(app))
             assert app.bootstrap_calls == 1
             assert _modal_types(app).count(PassphraseEnrolModal) == 0
             assert "msync_btn_move_to_vault" not in _ids(app)
@@ -519,7 +522,7 @@ async def _type_secret(app: App, pilot, value: str, until=None) -> None:
 
 
 def _on(app: App, screen_type: type):
-    return lambda: isinstance(app.screen, screen_type)
+    return lambda: isinstance(app.screen, screen_type) and app.screen.is_mounted
 
 
 async def _start_move(app: _CustodyApp, pilot) -> None:
@@ -590,9 +593,9 @@ async def test_cancel_at_the_confirm_modal_never_starts_the_mover(host: str) -> 
             await _start_move(app, pilot)
             await _press(app, pilot, "btn_confirm_no", _on(app, _host_screen_type(app)))
             await _open(app, pilot)
+            await wait_until(lambda: "msync_btn_move_to_vault" in _ids(app))
             build.assert_not_called()
             assert mover.steps == [] and not mover.completed
-            assert "msync_btn_move_to_vault" in _ids(app)
 
 
 @pytest.mark.asyncio
@@ -607,9 +610,12 @@ async def test_cancel_at_the_recovery_prompt_changes_nothing() -> None:
             await _press(app, pilot, "btn_confirm_yes", _on(app, VaultSecretPromptModal))
             await _press(app, pilot, "vault_secret_cancel",
                          lambda: any("Nothing was changed" in m for m in app.notifications))
-            await wait_until(_on(app, MemorySyncSetupScreen))
+            await wait_until(
+                lambda: _on(app, MemorySyncSetupScreen)()
+                and "msync_btn_move_to_vault" in _ids(app)
+                and "msync_move_loading" not in _ids(app)
+            )
             assert not mover.completed
-            assert "msync_btn_move_to_vault" in _ids(app)
 
 
 @pytest.mark.asyncio
@@ -625,6 +631,11 @@ async def test_cancel_at_the_passphrase_prompt_changes_nothing() -> None:
             await _type_secret(app, pilot, "recovery-key-value", _on(app, PassphraseEnrolModal))
             await _press(app, pilot, "enrol-btn-cancel",
                          lambda: any("Move cancelled" in m for m in app.notifications))
+            await wait_until(
+                lambda: _on(app, MemorySyncSetupScreen)()
+                and "msync_btn_move_to_vault" in _ids(app)
+                and "msync_move_loading" not in _ids(app)
+            )
             assert not mover.completed
 
 
@@ -644,7 +655,11 @@ async def test_a_stopped_move_shows_the_final_text_without_markup() -> None:
             shown = [(m, kw) for m, kw in app.notified if "not] ready" in m]
             assert shown and shown[0][1].get("markup") is False
             assert shown[0][1].get("severity") == "error"
-            await wait_until(lambda: "msync_btn_move_to_vault" in _ids(app))
+            await wait_until(
+                lambda: _on(app, MemorySyncSetupScreen)()
+                and "msync_btn_move_to_vault" in _ids(app)
+                and "msync_move_loading" not in _ids(app)
+            )
 
 
 @pytest.mark.asyncio
@@ -671,7 +686,10 @@ async def test_move_shows_step_lines_and_loading_while_it_runs(host: str) -> Non
             assert "· Saving the key in your vault…" in steps
             mover.gate.set()
             await wait_until(lambda: mover.completed)
-            await wait_until(lambda: "msync_move_loading" not in _ids(app))
+            await wait_until(
+                lambda: "msync_move_loading" not in _ids(app)
+                and any(i.startswith("msync_btn_") for i in _ids(app))
+            )
 
 
 class _RefusedRotationSync(_KeySyncStub):
@@ -692,10 +710,13 @@ async def test_a_refused_rotation_restores_the_status_line() -> None:
             await _press(
                 app, pilot, "btn_confirm_yes",
                 lambda: any("cannot be changed again yet" in m for m, _ in app.notified))
-            await wait_until(lambda: "msync_btn_rotate" in _ids(app))
+            await wait_until(
+                lambda: "msync_btn_rotate" in _ids(app)
+                and bool(app.screen.query("#msync_status"))
+                and "Active" in app.screen.query_one("#msync_status", Static).render().plain
+            )
             status = app.screen.query_one("#msync_status", Static).render().plain
             assert "Rotating" not in status
-            assert "Active" in status
 
 
 class _DisableSyncStub(_KeySyncStub):
@@ -863,5 +884,47 @@ async def test_disable_holds_in_vault_mode_until_the_user_enables_it_again(host:
             assert "msync_btn_unlock_vault" not in _ids(app)
             assert "msync_btn_open_vault" not in _ids(app)
             assert app.bootstrap_calls == 0
-            await _press(app, pilot, "msync_btn_enable", lambda: app.bootstrap_calls == 1)
+            await _press(
+                app,
+                pilot,
+                "msync_btn_enable",
+                lambda: app.bootstrap_calls == 1 and "msync_btn_disable" in _ids(app),
+            )
             assert app.config_manager.memory.sync_disabled is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["pop", "switch"])
+async def test_confirm_modal_closed_while_opening_does_not_error(
+    mode: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Closing or replacing ConfirmModal before on_mount runs must not raise NoMatches."""
+    import logging
+
+    errors: list[BaseException] = []
+
+    class _ConfirmHost(App):
+        CSS_PATH = CSS_FILES
+
+    app = _ConfirmHost()
+    original = app._handle_exception
+
+    def record(error: Exception) -> None:
+        errors.append(error)
+        original(error)
+
+    app._handle_exception = record  # type: ignore[method-assign]
+    with caplog.at_level(logging.ERROR):
+        async with app.run_test(headless=True, size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.push_screen(ConfirmModal("Confirm", "Proceed?"))
+            if mode == "pop":
+                app.pop_screen()
+            else:
+                await app.switch_screen(Screen())
+            await pilot.pause()
+
+    assert errors == []
+    assert app.return_code in (None, 0)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
