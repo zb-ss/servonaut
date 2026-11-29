@@ -13,6 +13,7 @@ local program or a hostile page would.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,7 +33,7 @@ from e2e.harness.desktop import (
     upgrade_status,
     wait_until,
 )
-from e2e.harness.processes import require_armed
+from e2e.harness.processes import process_environment, require_armed
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
 
@@ -270,9 +271,18 @@ async def test_the_session_token_is_handed_out_once(desktop, seed, journey):
             assert await page.page.evaluate(_OPEN_SECOND_SOCKET) == "refused"
             # ...and it was never written anywhere a local user could read it.
             child_pid = owner.tree.pid
+            if os.path.isdir("/proc/self"):
+                process_text = [
+                    Path(f"/proc/{child_pid}/cmdline").read_bytes(),
+                    Path(f"/proc/{child_pid}/environ").read_bytes(),
+                ]
+            else:
+                # Without /proc this holds the environment and the command line.
+                process_text = [process_environment(child_pid)]
+                assert b"HOME=" in (process_text[0] or b""),"ps showed no environment for the child"
+            assert all(process_text), "the child's command line and environment are unreadable"
             for leak in (
-                Path(f"/proc/{child_pid}/cmdline").read_bytes(),
-                Path(f"/proc/{child_pid}/environ").read_bytes(),
+                *process_text,
                 page.page.url.encode(),
                 (await page.page.content()).encode(),
             ):

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from e2e.harness import agent_cleanup
-from e2e.harness.bootstrap import REPO_ROOT, load_guard
+from e2e.harness.bootstrap import REPO_ROOT, ROOT_PREFIX, load_guard
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_sshd]
 
@@ -31,7 +31,7 @@ def test_vault_journey_teardown_stops_unclosed_agent(e2e_ctx, ending, status, ke
     root = Path(record["root"])
     assert root != e2e_ctx.root
     assert root.parent == e2e_ctx.root.parent
-    assert root.name.startswith("servonaut-e2e-")
+    assert root.name.startswith(ROOT_PREFIX)
     try:
         assert record["started"] is not None, result.stdout + result.stderr
         assert Path(record["implementation"]) == repo / "src/servonaut/services/vault/ssh_agent.py"
