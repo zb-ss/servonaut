@@ -13,7 +13,11 @@ from textual.widgets import Button, DataTable
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens.memory_drift import _MemoryDriftContentMixin, compose_drift_container
 from servonaut.screens.memory_export import _MemoryExportContentMixin
-from servonaut.screens.memory_sync_setup import _MemorySyncContentMixin, compose_sync_container
+from servonaut.screens.memory_sync_setup import (
+    STATE_ACTIVE_PLAIN,
+    _MemorySyncContentMixin,
+    compose_sync_container,
+)
 from servonaut.utils.theme_text import rebuild_keeping_cursor
 
 logger = logging.getLogger(__name__)
@@ -27,10 +31,10 @@ class MemorySyncPane(_MemorySyncContentMixin, Vertical):
     def compose(self) -> ComposeResult:
         yield from compose_sync_container()
 
-    def _build_status_card(self, auth: Any, sync: Any) -> Container:
+    def _build_status_card(self, auth: Any, sync: Any, state: str = STATE_ACTIVE_PLAIN) -> Container:
         from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
-        return MemorySyncSetupScreen._build_status_card(self, auth, sync)
+        return MemorySyncSetupScreen._build_status_card(self, auth, sync, state)
 
     def _kv_row(
         self, label: str, value: str, *, value_id: Optional[str] = None
