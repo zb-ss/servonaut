@@ -9,6 +9,7 @@ Pure functions, no IO and no UI.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, List, Optional
 
@@ -21,6 +22,10 @@ TITLE_CAP = 200
 #: Most tags of one finding handed to a model, and the longest of them.
 TAG_COUNT_CAP = 10
 TAG_CAP = 40
+#: Longest timestamp or reference (``created_at``, ``superseded_by``) handed on.
+STAMP_CAP = 64
+#: Longest finding body handed to a model.
+BODY_CAP = 4000
 
 #: ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive): the opener of the tag that
 #: frames a memory block. Only the opener matters for a break-out.
@@ -58,6 +63,33 @@ def _text_or_none(value: Any) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
+def _finite_confidence(value: Any) -> Optional[float]:
+    """*value* as a finite number, or ``None`` (a finding's confidence is untrusted).
+
+    ``float()`` of a huge integer raises ``OverflowError``, and NaN or
+    Infinity must never be emitted (they are not valid JSON), so neither
+    reaches a reader.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def truncate(text: str, cap: int) -> str:
+    """*text* cut to *cap* characters, with an ellipsis when it was longer."""
+    return text if len(text) <= cap else text[: max(cap - 1, 0)].rstrip() + "…"
+
+
+def stamp_text(value: Any) -> str:
+    """A timestamp or reference as an inert one-line value of bounded length."""
+    if not isinstance(value, str):
+        return ""
+    # Neutralised first (it can lengthen the text), cut to the cap last.
+    return truncate(neutralise_context_tags(one_line(value, STAMP_CAP * 2)), STAMP_CAP)
+
+
 def shared_notes_text(module: Optional[Dict[str, Any]]) -> str:
     """The notes text of a shared ``annotations`` module (``""`` if none)."""
     if not isinstance(module, dict):
@@ -80,10 +112,7 @@ def display_record(record: Any, *, team: str = "") -> Optional[Dict[str, Any]]:
         record = {"title": record}
     if not isinstance(record, dict):
         return None
-    try:
-        confidence: Optional[float] = float(record.get("confidence"))
-    except (TypeError, ValueError):
-        confidence = None
+    confidence = _finite_confidence(record.get("confidence"))
     tags = record.get("tags")
     return {
         "id": _text_or_none(record.get("id")) or "",
@@ -123,4 +152,8 @@ def model_finding(record: Any, team: str) -> Optional[Dict[str, Any]]:
     shown["source"] = one_line(shown["source"], TAG_CAP) or "unknown"
     tags = (one_line(t, TAG_CAP) for t in shown["tags"])
     shown["tags"] = [t for t in tags if t][:TAG_COUNT_CAP]
+    shown["body"] = truncate(shown["body"], BODY_CAP)
+    for key in ("created_at", "updated_at"):
+        shown[key] = stamp_text(shown[key])
+    shown["superseded_by"] = stamp_text(shown["superseded_by"]) or None
     return shown

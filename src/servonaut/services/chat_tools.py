@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from servonaut.config.schema import MCPConfig
 from servonaut.mcp.guards import CommandGuard
 from servonaut.mcp.tool_schemas import chat_tool_list, chat_tool_names
+from servonaut.services.memory.ai_origin import servonaut_ai_call
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +187,8 @@ class ChatToolExecutor:
             return refused
 
         try:
-            result = await handler(**arguments)
+            with servonaut_ai_call():
+                result = await handler(**arguments)
         except Exception as exc:
             logger.exception("Chat tool execution error: %s", tool_name)
             return f"Error executing {tool_name}: {exc}"

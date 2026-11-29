@@ -12,6 +12,7 @@ shared copy is only ever a fallback.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import time
 from dataclasses import dataclass, field
@@ -270,13 +271,48 @@ class ShareCandidate:
     instance_id: str
 
 
+#: Name endings that say a host is only meaningful on one network.
+_LOCAL_HOST_SUFFIXES = (".local", ".localdomain", ".internal", ".lan", ".home.arpa", ".localhost")
+
+
+def _matches_by_id(row: Dict[str, Any], target: Dict[str, Any]) -> bool:
+    recorded = str(row.get("instance_id") or "")
+    return bool(recorded) and recorded == str(target.get("id") or "")
+
+
+def _is_identifying_address(address: Any) -> bool:
+    """Whether *address* names one machine anywhere: a globally routable IP
+    literal, or a fully qualified host name.
+
+    A private address exists in many networks, and a short or local name
+    (``localhost``, ``db``, ``nas.local``) names a different machine on each,
+    so an address like that never says two rows are the same server.
+    """
+    host = str(address or "").strip().lower().rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host or any(ch.isspace() for ch in host):
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if len(labels) < 2 or not all(labels) or labels[-1].isdigit():
+        return False
+    return host != "localhost" and not host.endswith(_LOCAL_HOST_SUFFIXES)
+
+
 def share_candidates(target: Dict[str, Any], fleet_rows: Any) -> list:
     """The teams that may share *target*, from the rows the user lists.
 
     A team's shared row names its team and the server's real ``instance_id``.
     One of the user's own servers that a team also shares has no such row of
     its own (it is folded into the own row), so the team rows that stand for
-    it are found among *fleet_rows*.
+    it are found among *fleet_rows*. A row matched by address alone (the
+    recorded id is not the server's) counts only when the address identifies
+    one machine (see :func:`_is_identifying_address`), because what a team
+    shares is read as this server's memory.
     """
     from servonaut.services.memory.team_merge import share_identity
     from servonaut.services.shared_servers import is_shared_row, own_twin
@@ -288,6 +324,7 @@ def share_candidates(target: Dict[str, Any], fleet_rows: Any) -> list:
             row for row in fleet_rows or []
             if isinstance(row, dict) and is_shared_row(row)
             and (twin := own_twin(row, [target])) is not None and twin.get("id") == target.get("id")
+            and (_matches_by_id(row, target) or _is_identifying_address(target.get("public_ip")))
         ]
     found = []
     for row in rows:

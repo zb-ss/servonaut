@@ -144,7 +144,8 @@ class AiChatPanel(SettingsPanel):
                 Switch(value=False, id="ai_chat_inject_server_memory"),
             )
             yield Static(
-                "Pre-flights a <CONTEXT> block of local server memory on each turn. "
+                "Pre-flights a <CONTEXT> block of local server memory on each turn, "
+                "including what your teams share of that server. "
                 "Disable for compliance scenarios where memory must not leave the local store. "
                 "Toggling this also sets the memory-inject consent decision.",
                 classes="ai-chat-help",

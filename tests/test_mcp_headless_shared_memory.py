@@ -773,3 +773,23 @@ def test_mcp_startup_hands_the_vault_runtime_to_the_builder(env: Env, monkeypatc
     vault = object()
     server._wire_headless_shared_memory(MagicMock(), env.config_manager, env.auth, vault)
     assert seen["vault"] is vault
+
+
+def test_a_server_no_team_shares_costs_no_unlock(env: Env):
+    """The key is looked up only for a server a team shares."""
+    shared = _build(env)
+    shared.check_lock = AsyncMock(return_value=None)
+    shared.reader.read = AsyncMock()
+    service = _make_memory_service(get_all_modules_return={})
+    own = {"id": "i-own-1", "name": "db-1", "public_ip": "8.8.8.8", "port": 22}
+    tools = _make_tools(memory_service=service, instance_to_find=dict(own))
+    tools._shared_server_rows = AsyncMock(return_value=[dict(SHARED_ROW)])
+    tools._memory_target = AsyncMock(side_effect=lambda row: row)
+    tools.set_shared_memory_reader(shared.reader, shared.check_lock)
+
+    out = asyncio.run(tools.get_server_memory("db-1"))
+
+    assert json.loads(out)["error"]["code"] == "missing"
+    shared.check_lock.assert_not_awaited()
+    shared.reader.read.assert_not_awaited()
+    _assert_nothing_written(env)

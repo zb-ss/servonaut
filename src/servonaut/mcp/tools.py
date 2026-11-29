@@ -48,11 +48,11 @@ from servonaut.services.memory.store import RecordLockTimeout
 from servonaut.services.memory.team_fold import absorbed_share_ids
 from servonaut.services.ovh_billing_service import usage_figures
 from servonaut.services.s3_bucket_policy import public_scope
-from servonaut.services.memory.shared_view import (
-    merge_shared,
-    share_candidates,
-    shared_source_text,
+from servonaut.services.memory.ai_origin import team_memory_withheld
+from servonaut.services.memory.shared_lookup import (
+    SharedLookup, SharedMemoryLookup, SharedState, opt_out_keys,
 )
+from servonaut.services.memory.shared_view import merge_shared
 from servonaut.services.shared_servers import (
     SharedServers, as_shared_row, fold_shared_rows, lacks_own_key, own_twin,
     team_key_fallback, team_key_target, with_team_key,
@@ -266,22 +266,8 @@ def _ovh_cloud_project_id(instance: Dict) -> str:
     return project_id if sep and project_id and instance_part else ''
 
 
-class _MergedMemory:
-    """The memory service, with one server's modules replaced by a merged set.
-
-    Lets the existing context builder render local and team-shared modules
-    together without writing the shared ones anywhere.
-    """
-
-    def __init__(self, service: Any, modules: Dict) -> None:
-        self._service = service
-        self._modules = modules
-
-    def get_all_modules(self, *_args: Any, **_kwargs: Any) -> Dict:
-        return self._modules
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._service, name)
+#: The module names a store accepts; a team's listing is trusted no further.
+_MODULE_NAME_RE = re.compile(r'^[a-z][a-z0-9_]{0,30}$')
 
 
 class ServonautTools:
@@ -500,8 +486,6 @@ class ServonautTools:
         unlocked; it never unlocks and never prompts.
         """
         if self._shared_memory_lookup is None:
-            from servonaut.services.memory.shared_lookup import SharedMemoryLookup
-
             def is_disabled(instance_id: str, instance_name: str) -> bool:
                 if self._memory_service is not None:
                     return self._memory_service.is_memory_disabled(instance_id, instance_name)
@@ -2686,27 +2670,45 @@ class ServonautTools:
         # agent a machine-readable `missing` code and a clear hint so it can
         # self-heal by calling build_server_memory.
         stored_modules = self._memory_service.get_all_modules(iid, provider)
-        shared, lock_reason = await self._shared_memory(requested, instance)
+        lookup = self.shared_memory_lookup
+        if team_memory_withheld(config.memory):
+            # Servonaut's own AI, with team memory kept out of its prompts.
+            found = SharedLookup()
+        else:
+            found = await lookup.for_server(instance, requested, timeout=lookup.read_timeout)
+        shared = found.shared
+        notice = lookup.notice(found, "mcp")
+        # Why a team's copy is missing is told once, and audited with its own
+        # reason, wherever the answer ends up.
+        shared_reason = self._shared_audit_reason(found)
         if shared is not None:
             merged = merge_shared(stored_modules, shared)
             if any(merged.get(n) is m for n, m in shared.modules.items()):
-                result = self._shared_memory_text(
-                    iid, merged, shared, format, provider=provider, name=iname,
-                )
-                self._audit.log(
-                    'get_server_memory', {'instance_id': instance_id, 'format': format},
-                    result, True,
-                )
-                if format in ("summary", "markdown"):
-                    return MCPDisplayText(result)
-                return result
+                try:
+                    result = self._shared_memory_text(
+                        iid, merged, shared, format, provider=provider, name=iname,
+                    )
+                except Exception as exc:  # noqa: BLE001 — the team part must never fail the read
+                    # Own memory only, as if no team shared the server; the
+                    # failure is logged by type (never the payload).
+                    logger.warning("Team memory not rendered (%s)", type(exc).__name__)
+                    shared, shared_reason = None, "shared_memory_render_failed"
+                    notice = ""
+                else:
+                    self._audit.log(
+                        'get_server_memory', {'instance_id': instance_id, 'format': format},
+                        result, True,
+                    )
+                    if format in ("summary", "markdown"):
+                        return MCPDisplayText(result)
+                    return result
         if not stored_modules and not self._has_notes_or_findings(iid, provider):
             hint = (
                 f"Call build_server_memory(instance_id='{iid}') to "
                 "probe the host and populate memory, then retry."
             )
             if requested.get('is_shared') is True:
-                hint = self._shared_memory_unavailable_hint(hint, lock_reason)
+                hint = self._shared_memory_unavailable_hint(hint, found)
             payload = json.dumps({
                 "error": {
                     "code": "missing",
@@ -2716,7 +2718,7 @@ class ServonautTools:
             })
             self._audit.log(
                 'get_server_memory', {'instance_id': instance_id, 'format': format},
-                payload, False, self._missing_audit_reason(requested, lock_reason),
+                payload, False, self._missing_audit_reason(requested, found),
             )
             return payload
 
@@ -2743,13 +2745,14 @@ class ServonautTools:
                         "instance_id": iid,
                         "modules": sanitized,
                         "annotations": self._notes_text(iid, provider),
+                        **({"_shared_notice": notice} if notice else {}),
                     },
                     indent=2,
                 )
             elif format == "markdown":
                 result = frame_as_untrusted(
                     await self._memory_service.get_summary(meta, max_tokens=1_000_000)
-                )
+                ) + self._notice_line(notice)
             elif format == "stack_summary":
                 # Recon projection (proactive-monitoring scan step 0):
                 # a compact JSON object describing the box's stack so the
@@ -2784,12 +2787,13 @@ class ServonautTools:
                     redaction_enabled=getattr(
                         config.memory, "redaction_enabled", True,
                     ),
+                    shared={iid: shared} if shared is not None else None,
                 )
                 result = body or "<!-- empty memory context -->"
             else:  # "summary" or anything else — default to summary
                 result = frame_as_untrusted(
                     await self._memory_service.get_summary(meta, max_tokens=1500)
-                )
+                ) + self._notice_line(notice)
         except Exception as exc:
             result = f"Error retrieving memory: {exc}"
             self._audit.log(
@@ -2800,11 +2804,16 @@ class ServonautTools:
 
         self._audit.log(
             'get_server_memory', {'instance_id': instance_id, 'format': format},
-            result, True,
+            result, True, shared_reason,
         )
         if format in ("summary", "markdown"):
             return MCPDisplayText(result)
         return result
+
+    @staticmethod
+    def _notice_line(notice: str) -> str:
+        """*notice* as a closing line of a Markdown answer (nothing when empty)."""
+        return f"\n\n_{notice}_" if notice else ""
 
     def _notes_text(self, iid: str, provider: str) -> str:
         """The record's notes as text (empty when there are none)."""
@@ -2826,49 +2835,31 @@ class ServonautTools:
             return False
 
     @staticmethod
-    def _missing_audit_reason(requested: Dict, lock_reason: Any) -> str:
-        """The audit reason for "no memory": its own code when a lock hid a shared copy."""
-        if requested.get('is_shared') is True and lock_reason is not None:
-            return f"shared_memory_locked_{getattr(lock_reason, 'value', lock_reason)}"
+    def _shared_audit_reason(found: SharedLookup) -> str:
+        """The audit reason of a team's copy that could not be read ("" when it could).
+
+        One code per cause, whichever way the answer ends (memory found or
+        missing): ``shared_memory_locked_<why>`` or ``shared_memory_unavailable``.
+        """
+        if found.state is SharedState.LOCKED and found.lock_reason is not None:
+            return f"shared_memory_locked_{getattr(found.lock_reason, 'value', found.lock_reason)}"
+        if found.state is SharedState.UNAVAILABLE:
+            return 'shared_memory_unavailable'
+        return ''
+
+    def _missing_audit_reason(self, requested: Dict, found: SharedLookup) -> str:
+        """The audit reason for "no memory": its own code when a team's copy could not be read."""
+        if requested.get('is_shared') is True:
+            return self._shared_audit_reason(found) or 'missing'
         return 'missing'
 
-    def _shared_memory_unavailable_hint(self, default: str, lock_reason: Any) -> str:
+    def _shared_memory_unavailable_hint(self, default: str, found: SharedLookup) -> str:
         """Why a team-shared server has no readable copy, for the ``missing`` hint."""
-        from servonaut.services.memory.headless_shared import (
-            NOT_WIRED_HINT, locked_hint,
-        )
+        from servonaut.services.memory.headless_shared import NOT_WIRED_HINT
 
-        if self._shared_memory_reader is None:
+        if found.state is SharedState.NOT_WIRED:
             return NOT_WIRED_HINT
-        if lock_reason is not None:
-            return locked_hint(lock_reason)
-        return default
-
-    async def _shared_memory(self, requested: Dict, target: Dict) -> Tuple[Any, Any]:
-        """``(shared, lock_reason)``: what a team shares, or None; why it is locked.
-
-        Read-only and best effort: any failure reads as nothing shared.
-        """
-        reader = self._shared_memory_reader
-        if reader is None:
-            return None, None
-        lock_reason = None
-        try:
-            if self._shared_memory_unlock is not None:
-                lock_reason = await self._shared_memory_unlock()
-                if lock_reason is not None:
-                    return None, lock_reason
-            rows = await self._shared_server_rows()
-            candidates = share_candidates(target, rows) or share_candidates(requested, rows)
-            from servonaut.services.memory.shared_view import combine_shared
-
-            return combine_shared([
-                await reader.read(c.team_slug, c.team_name, c.instance_id)
-                for c in candidates
-            ]), None
-        except Exception as exc:  # noqa: BLE001 — a fallback must never fail the tool
-            logger.debug("Shared memory not read (%s)", type(exc).__name__)
-        return None, None
+        return self.shared_memory_lookup.notice(found, "mcp") or default
 
     def _shared_memory_text(
         self, iid: str, modules: Dict, shared: Any, fmt: str,
@@ -2878,20 +2869,21 @@ class ServonautTools:
 
         The local store cannot summarise it, so the modules are rendered
         directly, through each format's own contract, and the output says
-        where the shared part comes from.
+        where the shared part comes from. Everything a teammate wrote is
+        framed as untrusted data (see ``shared_render``).
         """
-        from servonaut.services.ai_memory_injector import (
-            MEMORY_TRUST_NOTICE, frame_as_untrusted,
+        from servonaut.services.memory.shared_render import (
+            render_shared_memory_text, source_line,
         )
 
-        shown = {n for n, m in shared.modules.items() if modules.get(n) is m}
-        source = shared_source_text(shared, shared.team_name, shown=shown)
         if fmt == "stack_summary":
+            from servonaut.services.ai_memory_injector import MEMORY_TRUST_NOTICE
             from servonaut.services.memory.stack_summary import build_stack_summary
 
+            shown = {n for n, m in shared.modules.items() if modules.get(n) is m}
             summary = build_stack_summary(modules, provider=provider)
             summary["_trust_notice"] = MEMORY_TRUST_NOTICE
-            summary["source"] = source
+            summary["source"] = source_line(shared, shown)
             return json.dumps(summary)
         if fmt == "context_block":
             from servonaut.services.ai_memory_injector import (
@@ -2902,27 +2894,13 @@ class ServonautTools:
             body, _telemetry = build_memory_context(
                 instances=[InstanceScope(id=iid, name=name or iid, provider=provider)],
                 prompt="",
-                memory_service=_MergedMemory(self._memory_service, modules),
+                memory_service=self._memory_service,
                 config_memory=config.memory,
                 redaction_enabled=getattr(config.memory, "redaction_enabled", True),
+                shared={iid: shared},
             )
             return body or "<!-- empty memory context -->"
-        if fmt == "full":
-            return json.dumps({
-                "_trust_notice": MEMORY_TRUST_NOTICE,
-                "instance_id": iid,
-                "source": source,
-                "modules": {
-                    name: {k: v for k, v in mod.items() if k != "raw_output"}
-                    for name, mod in modules.items()
-                },
-            }, indent=2)
-        lines = [f"# Server memory: {iid}", f"_{source}_", ""]
-        for name in sorted(modules):
-            lines.append(f"## {name}")
-            for key, value in (modules[name].get("observed") or {}).items():
-                lines.append(f"- {key}: {value}")
-        return frame_as_untrusted("\n".join(lines)[:6000])
+        return render_shared_memory_text(iid, modules, shared, fmt)
 
     async def _run_memory_build(
         self,
@@ -3128,12 +3106,112 @@ class ServonautTools:
         else:
             result_entries = non_opted_out
 
+        extras: Dict[str, Any] = {}
+        # Servonaut's own AI lists no teammates' memory while the setting
+        # that keeps it out of its prompts is off.
+        if not stale_only and not team_memory_withheld(config.memory):
+            try:
+                result_entries, listing_state = await self._with_team_memories(
+                    result_entries, config,
+                )
+            except Exception as exc:  # noqa: BLE001 — the team part must never fail the listing
+                logger.warning("Team memory listing failed (%s)", type(exc).__name__)
+                listing_state = SharedState.UNAVAILABLE
+                extras['shared_listing'] = 'failed'
+            if listing_state is SharedState.UNAVAILABLE:
+                extras.setdefault('shared_listing', 'unavailable')
+
         result = json.dumps(result_entries, indent=2)
         self._audit.log(
             'list_server_memories', {'stale_only': stale_only},
-            result, True,
+            result, True, **extras,
         )
         return result
+
+    async def _with_team_memories(
+        self, entries: List[Dict[str, Any]], config: Any,
+    ) -> Tuple[List[Dict[str, Any]], SharedState]:
+        """*entries* with what the user's teams share: one listing per team.
+
+        An own entry whose server a team shares gains ``shared_by`` and
+        ``shared_modules``; a shared server with a listing and no entry of
+        its own gets an entry with ``source: "team"``. No server is opened,
+        so no key is needed and nothing is read per server. A team that
+        cannot be listed leaves the entries as they were. Names and module
+        names a teammate wrote are made inert first.
+        """
+        from servonaut.services.memory.shared_authored import one_line, safe_label
+        from servonaut.services.memory.team_merge import share_identity
+        from servonaut.services.shared_servers import is_shared_row
+
+        if not config.memory.enabled:
+            return entries, SharedState.NONE
+        try:
+            rows = [row for row in await self._shared_server_rows() if is_shared_row(row)]
+            own = await self._directory.all_instances() if rows else []
+        except Exception as exc:  # noqa: BLE001 — a fallback must never fail the tool
+            logger.debug("Shared listing not read (%s)", type(exc).__name__)
+            return entries, SharedState.UNAVAILABLE
+        twins = {id(row): own_twin(row, own) for row in rows}
+        rows = [
+            row for row in rows
+            if not self._share_opted_out(config, row, twins[id(row)])
+        ]
+        lookup = self.shared_memory_lookup
+        listings = await lookup.team_listings(rows, timeout=lookup.read_timeout)
+        if not listings.listings:
+            return entries, listings.state
+
+        result = [dict(entry) for entry in entries]
+        by_id = {str(entry.get('instance_id') or ''): entry for entry in result}
+        added: List[Dict[str, Any]] = []
+        for row in rows:
+            listing = listings.listings.get(
+                (str(row.get('team_slug') or ''), share_identity(row)['instance_id']),
+            )
+            if listing is None:
+                continue
+            team = safe_label(row.get('team_name') or row.get('team_slug')) or 'unnamed team'
+            modules = [m for m in listing.modules if isinstance(m, str) and _MODULE_NAME_RE.match(m)]
+            twin = twins[id(row)]
+            # The record of the user's own server; with no own server, an
+            # entry already filed under the share's own id is the one.
+            mine = by_id.get(str(twin.get('id') or '')) if twin is not None else None
+            if mine is None:
+                mine = by_id.get(str(row.get('id') or ''))
+            if mine is not None:
+                shared_by = mine.setdefault('shared_by', [])
+                if team not in shared_by:
+                    shared_by.append(team)
+                mine['shared_modules'] = sorted({*mine.get('shared_modules', []), *modules})
+                continue
+            name = safe_label(row.get('name')) or 'unnamed server'
+            entry = {
+                'instance_id': one_line(row.get('id'), 120),
+                'name': name,
+                'provider': instance_provider(row),
+                'modules': [],
+                'source': 'team',
+                'reference': f'{team}/{name}',
+                'shared_by': [team],
+                'shared_modules': sorted(modules),
+                'last_probe_at': one_line(listing.last_probe_at, 40),
+            }
+            added.append(entry)
+            by_id[entry['instance_id']] = entry
+        return result + added, listings.state
+
+    @staticmethod
+    def _share_opted_out(config: Any, row: Dict[str, Any], twin: Optional[Dict[str, Any]]) -> bool:
+        """Whether the server a shared row stands for is opted out of memory.
+
+        Opt-outs are keyed by the server's real id or name, which a shared row
+        carries as ``instance_id`` and which the user's own row of it holds.
+        """
+        return any(
+            config.memory.is_instance_disabled(instance_id, name)
+            for instance_id, name in opt_out_keys(row, twin)
+        )
 
     async def remember_server_finding(
         self,
@@ -3265,6 +3343,7 @@ class ServonautTools:
         )
         if error is not None:
             return error
+        requested = instance
         instance = await self._memory_target(instance)
 
         resolved_id = instance.get('id') or instance.get('name', instance_id)
@@ -3289,20 +3368,105 @@ class ServonautTools:
         # provenance/trust notice as a field (keeps the output valid JSON) so the
         # framing sits next to the untrusted bodies — mirrors get_server_memory.
         from servonaut.services.memory.trust_notices import FINDINGS_PROVENANCE_NOTICE
-        payload = json.dumps(
-            {
-                "_notice": FINDINGS_PROVENANCE_NOTICE,
-                "instance_id": resolved_id,
-                "count": len(findings),
-                "findings": [
-                    {k: f.get(k) for k in output_fields}
-                    for f in findings
-                ],
-            },
-            indent=2,
+        body = {
+            "_notice": FINDINGS_PROVENANCE_NOTICE,
+            "instance_id": resolved_id,
+            "count": len(findings),
+            "findings": [
+                {k: f.get(k) for k in output_fields}
+                for f in findings
+            ],
+        }
+        lookup = self.shared_memory_lookup
+        if team_memory_withheld(self._config_manager.get().memory):
+            # Servonaut's own AI, with team memory kept out of its prompts.
+            found = SharedLookup()
+        else:
+            found = await lookup.for_server(instance, requested, timeout=lookup.read_timeout)
+        extras: Dict[str, Any] = (
+            {"shared_state": found.state.value} if found.state is not SharedState.NONE else {}
         )
-        self._audit.log('recall_server_findings', args, payload, True)
+        try:
+            own_ids = self._own_finding_ids(resolved_id, provider)
+            team_fields = self._team_findings_fields(
+                found, findings, query, tags, limit, include_superseded, own_ids,
+            )
+            payload = json.dumps({**body, **team_fields}, indent=2)
+        except Exception as exc:  # noqa: BLE001 — the team part must never fail the read
+            # Own findings only, as if no team shared the server; logged by
+            # type (never the payload) and audited.
+            logger.warning("Team findings not rendered (%s)", type(exc).__name__)
+            payload = json.dumps(body, indent=2)
+            extras = {"shared_state": "failed"}
+        self._audit.log('recall_server_findings', args, payload, True, **extras)
         return payload
+
+    def _own_finding_ids(self, instance_id: str, provider: str) -> set:
+        """Ids of every finding the user holds for the server, however many a page shows."""
+        try:
+            stored = self._memory_service.list_findings(
+                instance_id, provider, include_superseded=True,
+            )
+        except Exception as exc:  # noqa: BLE001 — duplicates are then judged on what was shown
+            logger.debug("Own findings not listed (%s)", type(exc).__name__)
+            return set()
+        return {str(f.get("id")) for f in stored or [] if isinstance(f, dict) and f.get("id")}
+
+    def _team_findings_fields(
+        self,
+        found: SharedLookup,
+        own: List[Dict[str, Any]],
+        query: str,
+        tags: Optional[List[str]],
+        limit: int,
+        include_superseded: bool,
+        own_ids: Optional[set] = None,
+    ) -> Dict[str, Any]:
+        """The extra keys of a findings answer that say what teammates share.
+
+        Nothing is added when no team shares the server (or none can be asked
+        here). Teammates' findings are listed apart from the user's own, each
+        labelled with its team, ranked like the own ones and de-duplicated by
+        id. Every team's findings are read from ``found.parts``: the combined
+        view keeps one copy of each module, so it would show one team only.
+        """
+        from servonaut.services.memory.finding_rank import DEFAULT_BODY_BUDGET, rank_findings
+        from servonaut.services.memory.shared_authored import (
+            model_finding, neutralise_context_tags,
+        )
+        from servonaut.services.memory.trust_notices import TEAM_FINDINGS_NOTICE
+
+        if found.state is not SharedState.AVAILABLE:
+            note = SharedMemoryLookup.notice(found, "mcp")
+            return {"team_findings_note": note} if note else {}
+
+        seen = {str(f.get("id")) for f in own if f.get("id")} | set(own_ids or ())
+        records: List[Dict[str, Any]] = []
+        for part in found.parts:
+            module = part.modules.get("findings")
+            raw = module.get("findings") if isinstance(module, dict) else None
+            for item in raw if isinstance(raw, list) else []:
+                record = model_finding(item, part.sources.get("findings") or part.team_name)
+                if record is None or (record["id"] and record["id"] in seen):
+                    continue
+                if record["id"]:
+                    seen.add(record["id"])
+                record["tags"] = [t.lower() for t in record["tags"]]
+                for key in ("title", "body", "source", "id"):
+                    record[key] = neutralise_context_tags(record[key])
+                records.append(record)
+        records.sort(key=lambda r: r["created_at"], reverse=True)
+        left = DEFAULT_BODY_BUDGET - sum(len(f.get("body") or "") for f in own)
+        ranked, _used = rank_findings(
+            records, query=query, tags=tags, limit=limit,
+            include_superseded=include_superseded, body_budget=max(left, 0),
+        )
+        fields = ['id', 'title', 'body', 'tags', 'confidence', 'source', 'created_at', 'shared_by']
+        return {
+            "_team_notice": TEAM_FINDINGS_NOTICE,
+            "team_count": len(ranked),
+            "team_findings": [{k: r.get(k) for k in fields} for r in ranked],
+        }
 
     # ------------------------------------------------------------------
     # Hetzner Cloud tools (read + lifecycle)

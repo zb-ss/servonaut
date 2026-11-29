@@ -28,15 +28,17 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from servonaut.config.schema import DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
 from servonaut.services.memory.redaction import default_redactor
 from servonaut.services.memory.provider import instance_provider
-from servonaut.services.shared_servers import fold_shared_rows
+from servonaut.services.shared_servers import fold_shared_rows, is_shared_row
 from servonaut.services.memory.shared_authored import (
     CONTEXT_OPENER_RE,
     model_finding,
@@ -164,6 +166,15 @@ def _tokens(text: str) -> List[str]:
     return [t.lower() for t in _WORD_RE.findall(text or "")]
 
 
+def _contains_run(tokens: Sequence[str], run: Sequence[str]) -> bool:
+    """Whether *run* (non-empty) appears in *tokens* as consecutive tokens."""
+    size = len(run)
+    return size > 0 and any(
+        list(tokens[start:start + size]) == list(run)
+        for start in range(len(tokens) - size + 1)
+    )
+
+
 def select_conditional_modules(prompt: str) -> List[str]:
     """Return conditional module names whose keywords appear in *prompt*."""
     tokens = set(_tokens(prompt))
@@ -237,11 +248,18 @@ def resolve_instance_scope(
                 _add({"id": raw, "name": raw, "provider": "custom"})
 
     if candidate_instances and prompt:
-        tokens = set(_tokens(prompt))
+        prompt_tokens = _tokens(prompt)
+        tokens = set(prompt_tokens)
         for inst in candidate_instances:
             iid = (inst.get("id") or "").lower()
             iname = (inst.get("name") or "").lower()
-            if (iid and iid in tokens) or (iname and iname in tokens):
+            if is_shared_row(inst):
+                # A server only a team lists is named by someone else, so a
+                # mention of one word of its name must not pull its memory
+                # into the prompt: its id, or its whole name, must be there.
+                if (iid and iid in tokens) or _contains_run(prompt_tokens, _tokens(iname)):
+                    _add(inst)
+            elif (iid and iid in tokens) or (iname and iname in tokens):
                 _add(inst)
 
     return out
@@ -416,6 +434,10 @@ _MARKER_WORDS_RE = re.compile(r"TEAM[\s_\-]*SHARED[\s_\-]*DATA", flags=re.IGNORE
 
 _UNNAMED_TEAM = "unnamed team"
 
+#: Named in the "omitted" line of a block whose teammates' memory was left
+#: out to fit the request.
+TEAM_OMITTED = "team_memory"
+
 
 def _neutralise_markers(text: str) -> str:
     return _MARKER_WORDS_RE.sub("team-shared-data", text)
@@ -446,6 +468,17 @@ class _Block:
     findings_index: str = ""
     team_modules: Mapping[str, Dict[str, Dict[str, Any]]] = field(default_factory=dict)
     team_findings: Mapping[str, str] = field(default_factory=dict)
+    #: The user's own copies of modules a newer team copy replaced. They come
+    #: back when the teams' data is given up, so dropping it never costs the
+    #: user a module of their own.
+    displaced: Mapping[str, Dict[str, Any]] = field(default_factory=dict)
+
+    def without_team(self) -> "_Block":
+        """This block with no teammates' data and the user's own modules restored."""
+        return replace(
+            self, modules={**self.displaced, **self.modules},
+            team_modules={}, team_findings={}, displaced={},
+        )
 
     def with_modules(
         self,
@@ -458,16 +491,58 @@ class _Block:
     def has_modules(self) -> bool:
         return bool(self.modules) or any(self.team_modules.values())
 
+    @property
+    def has_team(self) -> bool:
+        return bool(self.team_modules or self.team_findings)
+
+
+#: Bounds on what one teammate-written value may carry into a prompt: the
+#: longest string, the most items of a list or keys of a mapping, and how
+#: deep values may nest. Past the depth a value is replaced by an ellipsis,
+#: so a deeply nested payload can neither fill the request nor exhaust the
+#: interpreter's recursion limit.
+TEAM_STRING_CAP = 2000
+TEAM_ITEMS_CAP = 200
+TEAM_DEPTH_CAP = 8
+
+
+def _cap_team_value(value: Any, depth: int = 0) -> Any:
+    """*value* with every string, list and mapping bounded (see the caps above)."""
+    if isinstance(value, str):
+        return value if len(value) <= TEAM_STRING_CAP else value[: TEAM_STRING_CAP - 1] + "…"
+    if isinstance(value, (list, tuple)):
+        if depth >= TEAM_DEPTH_CAP:
+            return "…"
+        return [_cap_team_value(item, depth + 1) for item in list(value)[:TEAM_ITEMS_CAP]]
+    if isinstance(value, dict):
+        if depth >= TEAM_DEPTH_CAP:
+            return "…"
+        return {
+            (key if isinstance(key, str) else str(key))[:80]: _cap_team_value(item, depth + 1)
+            for key, item in list(value.items())[:TEAM_ITEMS_CAP]
+        }
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        # A huge integer cannot be written as JSON text at all.
+        return value if value.bit_length() <= 63 else "…"
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return str(value)[:TEAM_STRING_CAP]
+
 
 def _clean_shared(shared: Any) -> Optional[SharedMemory]:
-    """*shared* with only dict modules and string stamps (it is teammate data)."""
+    """*shared* with only dict modules and string stamps (it is teammate data).
+
+    Every value is bounded by :func:`_cap_team_value`.
+    """
     if not isinstance(shared, SharedMemory) or not isinstance(shared.modules, dict):
         return None
     modules: Dict[str, Dict[str, Any]] = {}
     for name, module in shared.modules.items():
         if not isinstance(name, str) or not isinstance(module, dict):
             continue
-        cleaned = dict(module)
+        cleaned = _cap_team_value(module)
         if not isinstance(cleaned.get("probed_at"), str):
             cleaned["probed_at"] = ""
         modules[name] = cleaned
@@ -475,6 +550,83 @@ def _clean_shared(shared: Any) -> Optional[SharedMemory]:
         return None
     sources = {k: v for k, v in (shared.sources or {}).items() if isinstance(k, str)}
     return SharedMemory(shared.team_slug, shared.team_name, modules, sources)
+
+
+def team_memory_selectable(shared: Any, prompt: str) -> bool:
+    """Whether any module of *shared* could go into a prompt for *prompt*.
+
+    A cheap yes/no for what a caller tells the user ("using memory shared by
+    ..."): the modules a prompt selects (see :func:`build_memory_context`) or
+    the team's findings. Never raises.
+    """
+    try:
+        team = _clean_shared(shared)
+        if team is None:
+            return False
+        wanted = set(DEFAULT_MODULES) | set(select_conditional_modules(prompt))
+        return "findings" in team.modules or any(name in wanted for name in team.modules)
+    except Exception:  # noqa: BLE001 — a hint must never fail a send
+        return False
+
+
+def _team_for(shared: Optional[Mapping[str, SharedMemory]], instance_id: str) -> Optional[SharedMemory]:
+    """The bounded team copy for *instance_id*, or ``None`` (also on any failure)."""
+    if not shared:
+        return None
+    try:
+        return _clean_shared(shared.get(instance_id))
+    except Exception as exc:  # noqa: BLE001 — teammate data must never fail the request
+        logger.warning("memory_injector: team memory skipped (%s)", type(exc).__name__)
+        return None
+
+
+def _team_budget(config_memory: Any) -> int:
+    """Bytes of teammates' memory one request may carry (``memory.team_memory_context_max_bytes``)."""
+    budget = getattr(config_memory, "team_memory_context_budget", None)
+    try:
+        value = budget() if callable(budget) else DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+    except Exception:  # noqa: BLE001 — a stand-in config
+        value = DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 \
+        else DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+
+
+def _view_size(name: str, module: Dict[str, Any]) -> int:
+    """Bytes the agent-visible view of *module* takes in a prompt."""
+    return len(json.dumps({name: _module_view(module)}, sort_keys=True, default=str).encode("utf-8"))
+
+
+def _split_team_modules(
+    team: SharedMemory,
+    selected: Dict[str, Dict[str, Any]],
+    stored: Mapping[str, Dict[str, Any]],
+    team_label: Callable[[str], str],
+    left: int,
+) -> Tuple[Dict[str, Dict[str, Dict[str, Any]]], int, Dict[str, Dict[str, Any]]]:
+    """Move the modules of *selected* that are a team's copy into per-team sets.
+
+    A module whose view does not fit the *left* bytes of the team budget is
+    not sent; the user's own copy of it (if any) takes its place.
+    Returns ``(modules by team label, bytes left, the user's own copies the
+    team's replaced)``.
+    """
+    team_modules: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    displaced: Dict[str, Dict[str, Any]] = {}
+    for name in list(selected):
+        if team.modules.get(name) is not selected[name]:
+            continue
+        module = selected.pop(name)
+        size = _view_size(name, module)
+        if size > left:
+            if name in stored:
+                selected[name] = stored[name]
+            continue
+        left -= size
+        label = _team_label_for(team, name, team_label)
+        team_modules.setdefault(label, {})[name] = module
+        if name in stored:
+            displaced[name] = stored[name]
+    return team_modules, left, displaced
 
 
 def _team_label_for(shared: SharedMemory, name: str, team_label: Callable[[str], str]) -> str:
@@ -673,7 +825,12 @@ def build_memory_context(
             team copy has newer (or the user lacks) is taken from the team
             and put in a delimited section naming it. ``None`` leaves the
             output exactly as it is without teams. Ignored for an opted-out
-            instance and when ``memory.team_memory_in_ai_context`` is off.
+            instance. Bounded by ``memory.team_memory_context_max_bytes``
+            (see :func:`_split_team_modules`), and the first thing a request
+            that is too large gives up. The builder serves explicit reads
+            too, so it does not read ``memory.team_memory_in_ai_context``:
+            the callers that send prompts (the chat, ``servonaut ai chat``)
+            decide whether to look teams up at all.
         team_label: Maps a team name to what the model may be told (demo
             mode's stand-in). The result is made inert before use.
         boundary: Section boundary override (tests); by default a digest of a
@@ -692,8 +849,7 @@ def build_memory_context(
         return "", telemetry
     if not instances:
         return "", telemetry
-    if getattr(config_memory, "team_memory_in_ai_context", True) is False:
-        shared = None
+    team_left = _team_budget(config_memory)
 
     modules_for_prompt = list(DEFAULT_MODULES) + select_conditional_modules(prompt)
     blocks: List[_Block] = []
@@ -716,7 +872,7 @@ def build_memory_context(
                 inst.provider, inst.id, exc,
             )
             continue
-        team = _clean_shared(shared.get(inst.id)) if shared else None
+        team = _team_for(shared, inst.id)
         if not stored and team is None:
             continue
         merged = merge_shared(stored, team)
@@ -727,11 +883,16 @@ def build_memory_context(
         }
         # A team's copy is the module object itself (merge_shared never copies).
         team_modules: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        displaced: Dict[str, Dict[str, Any]] = {}
         if team is not None:
-            for name in list(selected):
-                if team.modules.get(name) is selected[name]:
-                    label = _team_label_for(team, name, team_label)
-                    team_modules.setdefault(label, {})[name] = selected.pop(name)
+            try:
+                team_modules, team_left, displaced = _split_team_modules(
+                    team, selected, stored, team_label, team_left,
+                )
+            except Exception as exc:  # noqa: BLE001 — the team part must never fail the request
+                logger.warning("memory_injector: team memory skipped (%s)", type(exc).__name__)
+                team, team_modules, displaced = None, {}, {}
+                selected = {n: stored[n] for n in modules_for_prompt if n in stored}
         snapshot_at = _oldest_probed_at({**selected, **{
             n: m for mods in team_modules.values() for n, m in mods.items()
         }})
@@ -752,17 +913,22 @@ def build_memory_context(
 
         team_findings: Dict[str, str] = {}
         if team is not None and "findings" in team.modules:
-            label = _team_label_for(team, "findings", team_label)
-            own_ids = {
-                str(f.get("id")) for f in raw_findings
-                if isinstance(f, dict) and f.get("id")
-            }
-            index = _team_findings_index(
-                team, label, own_ids, _conf_threshold,
-                _char_cap - len(findings_index),
-            )
+            try:
+                label = _team_label_for(team, "findings", team_label)
+                own_ids = {
+                    str(f.get("id")) for f in raw_findings
+                    if isinstance(f, dict) and f.get("id")
+                }
+                index = _team_findings_index(
+                    team, label, own_ids, _conf_threshold,
+                    min(_char_cap - len(findings_index), team_left),
+                )
+            except Exception as exc:  # noqa: BLE001 — see above
+                logger.warning("memory_injector: team findings skipped (%s)", type(exc).__name__)
+                index = ""
             if index:
                 team_findings[label] = index
+                team_left -= len(index.encode("utf-8"))
 
         if not selected and not team_modules and not team_findings:
             continue
@@ -774,7 +940,7 @@ def build_memory_context(
 
         blocks.append(_Block(
             inst, selected, snapshot_at, stale_days, findings_index,
-            team_modules, team_findings,
+            team_modules, team_findings, displaced,
         ))
 
     if not blocks:
@@ -795,8 +961,24 @@ def build_memory_context(
         telemetry.total_bytes = len(body.encode("utf-8"))
         return frame_as_untrusted(body), telemetry
 
+    # What teammates share goes before anything of the user's own.
+    seed: Dict[str, List[str]] = {}
+    if any(block.has_team for block in blocks):
+        seed = {b.instance.id: [TEAM_OMITTED] for b in blocks if b.has_team}
+        blocks = [b.without_team() if b.has_team else b for b in blocks]
+        blocks = [b for b in blocks if b.modules or b.findings_index]
+        telemetry.team_modules = telemetry.team_instances = 0
+        body = _render_all(blocks, telemetry, omitted_per_instance=seed,
+                           redaction_enabled=redaction_enabled, boundary=boundary)
+        if blocks and len(body.encode("utf-8")) <= byte_budget:
+            telemetry.compaction = "stage2"
+            telemetry.dropped_modules.append(TEAM_OMITTED)
+            telemetry.total_bytes = len(body.encode("utf-8"))
+            return frame_as_untrusted(body), telemetry
+
     body, omitted_per_instance = _stage2_drop_modules(
         blocks, byte_budget, redaction_enabled=redaction_enabled, boundary=boundary,
+        omitted_seed=seed,
     )
     if body and len(body.encode("utf-8")) <= byte_budget:
         telemetry.compaction = "stage2"
@@ -937,9 +1119,16 @@ def _stage2_drop_modules(
     *,
     redaction_enabled: bool = False,
     boundary: Optional[str] = None,
+    omitted_seed: Mapping[str, Sequence[str]] = {},
 ) -> Tuple[str, Dict[str, List[str]]]:
-    """Drop modules in DROP_ORDER until under budget — deepest priority first."""
-    omitted_per_instance: Dict[str, List[str]] = {b.instance.id: [] for b in blocks}
+    """Drop modules in DROP_ORDER until under budget — deepest priority first.
+
+    *omitted_seed* holds what was already left out of each instance (the
+    teammates' memory), so the "omitted" line keeps saying so.
+    """
+    omitted_per_instance: Dict[str, List[str]] = {
+        b.instance.id: list(omitted_seed.get(b.instance.id, ())) for b in blocks
+    }
     working: List[_Block] = list(blocks)
     for module_to_drop in DROP_ORDER:
         body = _render_all_minimal(working, omitted_per_instance,

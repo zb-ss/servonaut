@@ -56,6 +56,7 @@ from servonaut.config.schema import DEFAULT_CHAT_READONLY_COMMANDS
 from servonaut.mcp.audit import AuditOutcome, record_outcomes
 from servonaut.mcp.guards import check_standard_command, render_standard_command
 from servonaut.services.ai_split_turns import prompt_deadline
+from servonaut.services.memory.ai_origin import servonaut_ai_call
 from servonaut.services.team_rules import TEAM_RULE_REASON, is_team_refusal
 
 if TYPE_CHECKING:
@@ -1332,7 +1333,7 @@ class AIToolBridge(_FloorDangerousMixin):
             )
 
         try:
-            with record_outcomes() as outcomes:
+            with record_outcomes() as outcomes, servonaut_ai_call():
                 output = await handler(**accepted_args)
         except TypeError as exc:
             # Still reachable: a missing required argument, or a value of

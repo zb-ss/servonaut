@@ -1183,6 +1183,7 @@ DEFAULT_VAULT_KEY_RECHECK_SECONDS = 60.0
 DEFAULT_KEYS_ME_PER_HOUR = 20
 DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS = 3.0
 DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS = 10.0
+DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES = 24_000
 
 
 def _usable_seconds(value: Any, default: float) -> float:
@@ -1285,8 +1286,15 @@ class MemoryConfig:
             for the memory teammates share before it is sent without it.
         team_memory_read_timeout_seconds: The longest an explicit read (an MCP
             tool, ``memory show``) waits for the memory teammates share.
-        team_memory_in_ai_context: Whether memory teammates share is added to
-            the server memory handed to an AI model (labelled with the team).
+        team_memory_in_ai_context: Keeps memory teammates share out of the
+            prompts Servonaut's own AI sends (chat, ``servonaut ai chat
+            --instance``) and out of what its AI tool calls read. External MCP
+            clients that ask for it explicitly still get it.
+        team_memory_context_max_bytes: The most bytes of teammates' memory
+            (modules and finding titles, all servers together) one AI request
+            carries. A module that does not fit is left out, and when the
+            request is too large teammates' memory is dropped before any of
+            your own.
         team_memory_future_skew_seconds: How far ahead of now a team's shared
             copy may claim to have been probed before the stamp is replaced by
             the current time (so it cannot outrank a newer local snapshot).
@@ -1409,6 +1417,7 @@ class MemoryConfig:
     team_memory_context_timeout_seconds: float = DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS
     team_memory_read_timeout_seconds: float = DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS
     team_memory_in_ai_context: bool = True
+    team_memory_context_max_bytes: int = DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
 
     # Rate-limited team memory writes: catch-up wraps after an upload and the
     # servers of a bulk share (see the docstring).
@@ -1474,6 +1483,14 @@ class MemoryConfig:
     def team_memory_ai_context_enabled(self) -> bool:
         """Whether team-shared memory goes into AI context (only a real ``False`` turns it off)."""
         return self.team_memory_in_ai_context is not False
+
+    def team_memory_context_budget(self) -> int:
+        """The validated byte budget of teammates' memory in one AI request
+        (a positive whole number, else the default)."""
+        value = self.team_memory_context_max_bytes
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            return DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+        return value
 
     def keys_me_wait(self) -> int:
         """The validated key lookups per hour (a positive whole number)."""

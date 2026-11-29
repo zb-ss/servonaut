@@ -94,7 +94,10 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
                     "stack, log paths, etc.). The model uses this as "
                     "context so it can answer "
                     '"what services are running on srv-X?" instantly '
-                    "instead of running SSH commands on every turn.",
+                    "instead of running SSH commands on every turn. If a "
+                    "team shares this server with you, what your "
+                    "teammates share of it is included too, labelled with "
+                    "the team.",
                     classes="consent_para",
                 ),
                 Static(
@@ -104,6 +107,9 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
                     "  • The server forwards plaintext to the active "
                     "LLM provider (Anthropic / OpenAI / Gemini / Ollama "
                     "Cloud) for inference.\n"
+                    "  • Memory your teammates share is sent the same "
+                    "way. It is read only, never saved on this computer, "
+                    "and skipped while Memory Sync is locked.\n"
                     "  • Memory Sync (E2E encrypted) is a separate, "
                     "stricter pipe — declining this does NOT affect "
                     "Memory Sync.\n"

@@ -203,6 +203,7 @@ def _resolve_or_exit(
     args: Any,
     fleet: Any,
     use_json: bool = False,
+    fallback: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """Resolve instance from args.instance (if present), printing error on failure.
 
@@ -211,6 +212,8 @@ def _resolve_or_exit(
     cached rows and every account never listed on this machine, read once
     (see ``CachedFleet.checked_rows``); an account whose servers could not
     be checked gets a note on stderr.
+
+    *fallback* (``reference -> row or None``) is tried before "not found".
 
     Raises:
         AmbiguousInstanceError: The reference names several servers; the
@@ -226,6 +229,8 @@ def _resolve_or_exit(
     for note in checked.notes:
         print(note, file=sys.stderr)
     inst = fleet.resolve(instance_arg, rows=checked.rows)
+    if inst is None and fallback is not None:
+        inst = fallback(instance_arg)
     if inst is None:
         msg = f"Instance not found: {instance_arg!r}"
         if use_json:
@@ -436,21 +441,178 @@ def _cmd_refresh(args: Any, config: Any, memory_service: Any, inst: Dict[str, An
     return _run_async(_do_refresh())
 
 
+# ---------------------------------------------------------------------------
+# Memory a team shares (read-only)
+# ---------------------------------------------------------------------------
+
+def _headless_lookup(memory_service: Any) -> Any:
+    """A read-only lookup of team-shared memory, or ``None``.
+
+    ``None`` when the user is signed out or the plan has no Memory Sync: then
+    nothing is read and nothing extra is shown. It never uses the passphrase
+    prompting sync services; a locked Memory Sync just reads as locked.
+    """
+    try:
+        from servonaut.config.manager import ConfigManager
+        from servonaut.services.api_client import APIClient
+        from servonaut.services.auth_service import AuthService
+        from servonaut.services.memory.headless_shared import (
+            build_headless_shared_memory,
+            memory_sync_available,
+        )
+        from servonaut.services.memory.shared_lookup import SharedMemoryLookup
+
+        auth = AuthService()
+        # The sign-in and plan gate comes first: nothing else is built for a
+        # user who is signed out or whose plan has no Memory Sync.
+        if not memory_sync_available(auth):
+            return None
+        config_manager = ConfigManager()
+        # The vault runtime this run already holds, not a second one.
+        headless = build_headless_shared_memory(
+            config_manager, auth, APIClient(auth), memory_service.vault_runtime,
+        )
+        if headless is None:
+            return None
+
+        async def team_rows() -> List[Dict[str, Any]]:
+            rows, _fleet_rows = await memory_service.connection_rows()
+            return list(rows or [])
+
+        def timeouts() -> Tuple[float, float]:
+            memory = config_manager.get().memory
+            return memory.team_memory_context_wait(), memory.team_memory_read_wait()
+
+        return SharedMemoryLookup(
+            lambda: headless.reader,
+            team_rows,
+            lambda: headless.check_lock,
+            memory_service.is_memory_disabled,
+            timeouts,
+        )
+    except Exception as exc:  # noqa: BLE001 - team memory is an extra, never a failure
+        logger.debug("Team-shared memory not available (%s)", type(exc).__name__)
+        return None
+
+
+def _resolve_team_only(memory_service: Any, reference: str) -> Optional[Dict[str, Any]]:
+    """The server only a team lists that *reference* names, or ``None``.
+
+    Reads the team rows the run already holds (no extra request); a signed-out
+    user has none. Raises :class:`AmbiguousInstanceError` like any resolution.
+    """
+    from servonaut.services.shared_servers import is_shared_row
+    from servonaut.utils.instance_resolver import resolve_unique
+
+    try:
+        rows, _fleet_rows = _run_async(memory_service.connection_rows())
+    except Exception as exc:  # noqa: BLE001 - no team rows: not found as before
+        logger.debug("Team rows not read (%s)", type(exc).__name__)
+        return None
+    return resolve_unique(reference, [r for r in rows or [] if is_shared_row(r)])
+
+
+def _team_labelled(shared: Any, modules: Dict[str, Any]) -> Dict[str, Any]:
+    """*modules* with each team module marked ``shared_by`` (an inert label)."""
+    from servonaut.services.memory.shared_render import team_names
+
+    shown = {name for name, mod in shared.modules.items() if modules.get(name) is mod}
+    labels = team_names(shared, shown, lambda name: name)
+    return {
+        name: ({**mod, "shared_by": labels[name]} if name in labels else mod)
+        for name, mod in modules.items()
+    }
+
+
+async def _shared_for_show(
+    memory_service: Any, inst: Dict[str, Any],
+) -> Tuple[Any, Any]:
+    """``(lookup answer, lookup)`` for *inst*; ``(None, None)`` with no teams in play.
+
+    The answer's notice (locked, too slow) goes to stderr so stdout stays
+    parseable. Never raises.
+    """
+    lookup = _headless_lookup(memory_service)
+    if lookup is None:
+        return None, None
+    try:
+        answer = await lookup.for_server(inst)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Team-shared memory not read (%s)", type(exc).__name__)
+        return None, lookup
+    notice = lookup.notice(answer, "cli")
+    if notice:
+        print(notice, file=sys.stderr)
+    return answer, lookup
+
+
+def _team_only_unavailable(answer: Any, use_json: bool) -> int:
+    """A team's server with nothing to show: say so; the exit code is "not found"."""
+    msg = "Nothing shared by your team could be read for this server."
+    if answer is None:
+        msg = (
+            "This server is shared through a team. Reading the memory a team "
+            "shares needs you signed in to Servonaut on a plan that includes "
+            "Memory Sync."
+        )
+    if use_json:
+        print(json.dumps({"error": {"code": "not_found", "message": msg}}))
+    else:
+        print(f"Error: {msg}", file=sys.stderr)
+    return _EXIT_NOT_FOUND
+
+
 def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any]) -> int:
     """Handle ``memory show``.
 
-    When ``--stale`` is set, only data for stale modules is emitted.
+    When ``--stale`` is set, only data for stale modules is emitted, and
+    only the user's own (team copies have no staleness of ours). Otherwise,
+    memory a team shares of the server is added when it can be read
+    read-only: summary and markdown get a labelled team section, json marks
+    team modules with ``shared_by``, and ``--module`` falls back to a team's
+    copy. Notices about team memory go to stderr.
     """
+    from servonaut.services.memory.shared_lookup import SharedState
+    from servonaut.services.memory.shared_render import team_section_markdown
+    from servonaut.services.memory.shared_view import merge_shared
+    from servonaut.services.shared_servers import is_shared_row
+
     fmt = getattr(args, "format", "summary") or "summary"
     use_json = fmt == "json"
     module_filter = getattr(args, "module", None)
     stale_only = getattr(args, "stale", False)
+    team_only = is_shared_row(inst)
+
+    if team_only and stale_only:
+        # Staleness is a property of the user's own snapshot; a server only a
+        # team lists has none, so there is nothing to filter.
+        msg = (
+            "--stale applies to memory stored on this computer; this server is "
+            "only shared by a team, so it has none."
+        )
+        if use_json:
+            print(json.dumps({"error": {"code": "usage", "message": msg}}))
+        else:
+            print(f"Error: {msg}", file=sys.stderr)
+        return _EXIT_USAGE_ERROR
 
     async def _do_show() -> int:
+        iid = inst.get("id") or inst.get("name", "")
+        provider = instance_provider(inst)
+
         if module_filter:
-            iid = inst.get("id") or inst.get("name", "")
-            provider = instance_provider(inst)
-            data = memory_service.get(iid, module_filter, provider)
+            data = None if team_only else memory_service.get(iid, module_filter, provider)
+            if data is None:
+                answer, _lookup = await _shared_for_show(memory_service, inst)
+                shared = answer.shared if answer is not None else None
+                mod = shared.modules.get(module_filter) if shared is not None else None
+                if mod is not None:
+                    data = _team_labelled(shared, {module_filter: mod})[module_filter]
+                elif team_only and shared is None:
+                    # Nothing of the team's could be read at all (locked, too
+                    # slow, signed out); a team copy that was read but lacks
+                    # the module falls through to "module not found".
+                    return _team_only_unavailable(answer, use_json)
             if data is None:
                 msg = f"Module {module_filter!r} not found for {iid!r}."
                 if use_json:
@@ -458,28 +620,54 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                 else:
                     print(f"Error: {msg}", file=sys.stderr)
                 return _EXIT_NOT_FOUND
-            if use_json:
-                print(json.dumps(data, indent=2))
-            else:
-                print(json.dumps(data, indent=2))
+            print(json.dumps(data, indent=2))
             return _EXIT_SUCCESS
 
-        iid = inst.get("id") or inst.get("name", "")
-        provider = instance_provider(inst)
+        shared = None
+        answer = None
+        if not stale_only:
+            answer, _lookup = await _shared_for_show(memory_service, inst)
+            if answer is not None and answer.state is SharedState.AVAILABLE:
+                shared = answer.shared
+            if team_only and shared is None:
+                return _team_only_unavailable(answer, use_json)
 
         if fmt == "json":
-            all_modules = memory_service.get_all_modules(iid, provider)
+            all_modules = {} if team_only else memory_service.get_all_modules(iid, provider)
             if stale_only:
                 stale_names = set(memory_service.stale_modules(iid, provider))
                 all_modules = {k: v for k, v in all_modules.items() if k in stale_names}
-            print(json.dumps(all_modules, indent=2))
-        elif fmt == "markdown":
-            summary = await memory_service.get_summary(inst, max_tokens=1_000_000)
-            print(summary)
+            rendered = None
+            if shared is not None:
+                try:
+                    rendered = json.dumps(
+                        _team_labelled(shared, merge_shared(all_modules, shared)), indent=2,
+                    )
+                except Exception as exc:  # noqa: BLE001 - the team part is an extra
+                    # Own memory only; logged by type, never by payload.
+                    logger.warning("Team memory not rendered (%s)", type(exc).__name__)
+            if rendered is None:
+                if team_only:
+                    return _team_only_unavailable(answer, use_json)
+                rendered = json.dumps(all_modules, indent=2)
+            print(rendered)
         else:
-            # Default: summary
-            summary = await memory_service.get_summary(inst, max_tokens=1500)
-            print(summary)
+            tokens = 1_000_000 if fmt == "markdown" else 1500
+            text = "" if team_only else await memory_service.get_summary(inst, max_tokens=tokens)
+            if shared is not None:
+                try:
+                    own = {} if team_only else memory_service.get_all_modules(iid, provider)
+                    merged = merge_shared(own, shared)
+                    shown = {n for n, m in shared.modules.items() if merged.get(n) is m}
+                    section = team_section_markdown(shared, shown)
+                except Exception as exc:  # noqa: BLE001 - the team part is an extra
+                    logger.warning("Team memory not rendered (%s)", type(exc).__name__)
+                    section = ""
+                    if team_only:
+                        return _team_only_unavailable(answer, use_json)
+                if section:
+                    text = f"{text}\n\n{section}" if text else section
+            print(text)
         return _EXIT_SUCCESS
 
     return _run_async(_do_show())
@@ -1338,7 +1526,13 @@ def run_memory(args: Any) -> int:
     from servonaut.services.accounts.registry import UnknownAccountError
 
     try:
-        inst = _resolve_or_exit(args, fleet, use_json)
+        inst = _resolve_or_exit(
+            args, fleet, use_json,
+            fallback=(
+                (lambda reference: _resolve_team_only(memory_service, reference))
+                if memory_command == "show" else None
+            ),
+        )
     except AmbiguousInstanceError as exc:
         return _report_ambiguous(exc, use_json)
     except UnknownAccountError as exc:

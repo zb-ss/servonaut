@@ -45,7 +45,7 @@ All `servonaut ai *` commands use these exit codes:
 Send a single prompt to the AI gateway and print the response.
 
 ```
-servonaut ai chat <prompt> [--stream] [--no-tools] [--tools] [--ai-provider <name>]
+servonaut ai chat <prompt> [--stream] [--no-tools] [--tools] [--ai-provider <name>] [--instance <server> ...]
 ```
 
 **Arguments:**
@@ -57,6 +57,7 @@ servonaut ai chat <prompt> [--stream] [--no-tools] [--tools] [--ai-provider <nam
 | `--no-tools` | flag | off | Disable tool execution; server will not emit `tool_call` events. Use when you want a read-only, non-interactive chat for scripting. |
 | `--tools` | flag | off | Re-enable tool execution in buffered mode. Buffered chat defaults tools **off** — tool calls are executed by the TUI chat panel, so a headless buffered request with tools would block until the server's wall-clock cap and return no answer. `--no-tools` wins if both are given. |
 | `--ai-provider <name>` | string | from config | Override the provider for this invocation only. |
+| `--instance <server>` | string, repeatable | none | Add the stored memory of that server to the prompt, once you have accepted memory injection in the TUI. When a team shares the server and your Memory Sync is unlocked for the CLI (key kept in your vault, or "Keep unlocked for 30 days"), the memory your teammates share is added too, in a section naming the team and marked as data, not instructions. The CLI never asks for a passphrase. If Memory Sync is locked or the team's memory is not read within `memory.team_memory_context_timeout_seconds`, one line on stderr says so and the chat uses your own memory. Turn the team part off with `memory.team_memory_in_ai_context`. |
 
 **Examples:**
 

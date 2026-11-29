@@ -22,9 +22,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import threading
 import time
 from enum import Enum
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 
 from servonaut.services.memory import passphrase_store
 from servonaut.services.memory import sync_service as _sync_module
@@ -195,9 +196,9 @@ class HeadlessSharedMemory:
         remembered, expires_at = self._config_manager.read_saved_memory_remember()
         if not remembered or remember_passphrase_expired(expires_at):
             return LockReason.NOT_KEPT
-        if not await asyncio.to_thread(passphrase_store.keyring_available):
+        if not await _in_daemon_thread(passphrase_store.keyring_available):
             return LockReason.NO_KEYCHAIN
-        passphrase = await asyncio.to_thread(self._stored_passphrase)
+        passphrase = await _in_daemon_thread(self._stored_passphrase)
         if passphrase is None:
             return LockReason.NOT_KEPT
         digest = hashlib.sha256(passphrase.encode("utf-8")).hexdigest()
@@ -219,6 +220,38 @@ class HeadlessSharedMemory:
 
 #: Sentinel: the vault gave no answer, so the passphrase path decides.
 _NO_VAULT_ANSWER = object()
+
+
+async def _in_daemon_thread(func: Callable[[], Any]) -> Any:
+    """Run the blocking *func* in a daemon thread and await its result.
+
+    A keychain call can hang (a locked or unresponsive secret service). A
+    worker of ``asyncio.to_thread`` is joined when ``asyncio.run`` ends, so
+    a caller that stopped waiting (a timeout) would still be held up at exit
+    by the hung call; a daemon thread is simply left behind.
+    """
+    loop = asyncio.get_running_loop()
+    future: "asyncio.Future[Any]" = loop.create_future()
+
+    def deliver(setter: Callable[[Any], None], value: Any) -> None:
+        if not future.done():
+            setter(value)
+
+    def run() -> None:
+        try:
+            result = func()
+            args: Tuple[Callable[[Any], None], Any] = (future.set_result, result)
+        except Exception as failure:  # noqa: BLE001 - handed to the awaiting caller
+            # ``failure`` is unbound when this block ends, so it travels as an
+            # argument, not as a variable of a callback that runs later.
+            args = (future.set_exception, failure)
+        try:
+            loop.call_soon_threadsafe(deliver, *args)
+        except RuntimeError:
+            pass  # the loop has ended: nobody is waiting any more
+
+    threading.Thread(target=run, name="memory-keychain-read", daemon=True).start()
+    return await future
 
 
 async def _no_passphrase(mode: str = "unlock") -> str:
@@ -267,6 +300,18 @@ def build_read_only_key_custody(
     )
 
 
+def memory_sync_available(auth_service: Any) -> bool:
+    """Whether the user is signed in on a plan that includes Memory Sync.
+
+    The gate every shared-memory reader passes before anything is built.
+    """
+    return bool(
+        auth_service is not None
+        and auth_service.is_authenticated
+        and auth_service.has_feature(_FEATURE)
+    )
+
+
 def build_headless_shared_memory(
     config_manager: Any, auth_service: Any, api_client: Any, vault_runtime: Any = None,
 ) -> Optional[HeadlessSharedMemory]:
@@ -277,9 +322,7 @@ def build_headless_shared_memory(
     no key derivation; ``memory_service`` is deliberately not given a sync
     service, so nothing in this process starts uploading.
     """
-    if api_client is None or auth_service is None:
-        return None
-    if not auth_service.is_authenticated or not auth_service.has_feature(_FEATURE):
+    if api_client is None or not memory_sync_available(auth_service):
         return None
 
     import servonaut.services.memory.crypto as memory_crypto

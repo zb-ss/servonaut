@@ -137,6 +137,8 @@ servonaut memory show web-prod-1 --module runtimes
 servonaut memory show web-prod-1 --stale --format json
 ```
 
+When a team shares the server and Memory Sync is unlocked for the CLI (see below), `show` adds what your teammates share, read-only. Summary and markdown get a section labelled with the team; `--format json` marks each module taken from a team with `shared_by`; `--module` falls back to the team's copy when you have none. A server that only a team lists (not in your own server list) can be shown by name too. If Memory Sync is locked, or the team could not be read within `team_memory_read_timeout_seconds`, one line on stderr says so and the output is your own memory, with the same exit code. `--stale` and `export` stay limited to your own memory. The command never asks for a passphrase and changes nothing.
+
 ### `servonaut memory pin <instance> <module>.<field> <value>`
 
 Pin an operator-declared value.  The summary shows *both* observed and declared when they differ.
@@ -286,6 +288,8 @@ arch: x86_64
 ```
 
 The tag is visible to the LLM but not to the user; agents are free to reference it.  If any module is stale a small yellow banner is shown in the chat panel (debounced 2 s to avoid flicker).
+
+When a team shares the server with you, the chat also includes what your teammates share of it, in its own section labelled with the team and marked as data rather than instructions. A teammate's newer copy of a module is used in place of your own. This is covered by the same "Inject server memory into chats" setting and consent, and can be turned off separately with `memory.team_memory_in_ai_context`, which also keeps teammates' memory out of what the chat's tool calls read. At most `memory.team_memory_context_max_bytes` of it goes into one request. A team's server counts as one of yours when the team recorded your server's id, or when both have the same public IP address or fully qualified host name; a private address or a short or local name (`db`, `nas.local`) is never enough on its own, because the same one exists in many networks. The copy is read only: nothing is saved on your computer and Memory Sync is never unlocked or prompted for. While Memory Sync is locked, or a team does not answer within `memory.team_memory_context_timeout_seconds` (3 s by default), the chat uses your own memory and the banner says so. Chat requests are never held up longer than that timeout.
 
 ---
 
@@ -465,6 +469,10 @@ A key the service sends that does not match its own fingerprint cannot be confir
 | Key | Default | What it does |
 | --- | --- | --- |
 | `team_memory_cache_seconds` | `60` | How long a team's list of shared servers is reused before it is read again. |
+| `team_memory_context_timeout_seconds` | `3` | Longest an AI request (chat, `servonaut ai chat --instance`) waits for memory a team shares; past it the request goes on with your own memory. |
+| `team_memory_read_timeout_seconds` | `10` | Longest an explicit read (an MCP tool, `servonaut memory show`) waits for memory a team shares. |
+| `team_memory_in_ai_context` | `true` | Keeps memory teammates share out of the prompts Servonaut's own AI sends (the chat and `servonaut ai chat --instance`) and out of what its AI tool calls read (`get_server_memory`, `recall_server_findings`, `list_server_memories`). Your own memory is unaffected. An MCP client you connect yourself still gets team memory when it asks for it. |
+| `team_memory_context_max_bytes` | `24000` | Most bytes of teammates' memory (modules and finding titles, all servers together) one AI request carries. A module that does not fit is left out, and a request that is too large drops teammates' memory before any of your own. |
 | `team_memory_future_skew_seconds` | `300` | How far in the future a shared snapshot's date may be before it counts as now, so a wrong clock cannot outrank your own newer snapshot. |
 | `team_wrap_retry_seconds` | `5` | Wait before retrying when the service limits key uploads, or a server of a bulk share, without saying for how long. |
 | `team_wrap_max_wait_seconds` | `30` | Longest wait for a rate-limited key upload or bulk share; past it, the next sync tries again, and a bulk share stops and says how many servers were not sent. |

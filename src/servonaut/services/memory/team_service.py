@@ -650,14 +650,17 @@ class TeamMemoryService:
         """
         try:
             stamp = datetime.fromisoformat(probed_at.replace("Z", "+00:00"))
-        except ValueError:
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            stamp = stamp.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
             return ""
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
         now = datetime.now(timezone.utc)
         if stamp > now + timedelta(seconds=float(self._future_skew_provider())):
             return now.isoformat()
-        return probed_at
+        # The parsed stamp, not the received text: it carries no control
+        # character, and every stamp is UTC, so stamps compare as text.
+        return stamp.isoformat()
 
     async def share_instance(
         self,

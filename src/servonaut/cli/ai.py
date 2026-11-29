@@ -333,6 +333,55 @@ def _handle_chat(args: argparse.Namespace) -> int:
     )
 
 
+def _team_shared_for_scopes(
+    scopes: List[Any], memory_service: Any, fleet: Any, config_memory: Any,
+) -> Dict[str, Any]:
+    """What teams share of the servers in *scopes*, by scope id (read-only).
+
+    Empty (and no request made) when the user is signed out, has no Memory
+    Sync, or ``memory.team_memory_in_ai_context`` is off. Waits at most the
+    configured context timeout; a locked Memory Sync or a slow team route
+    prints one line to stderr and leaves the chat with the user's own memory.
+    Never prompts for a passphrase and never raises.
+    """
+    enabled = getattr(config_memory, "team_memory_ai_context_enabled", None)
+    if callable(enabled) and not enabled():
+        return {}
+    try:
+        from servonaut.cli.memory import _headless_lookup
+        from servonaut.services.memory.shared_lookup import SharedMemoryLookup, SharedState
+
+        lookup = _headless_lookup(memory_service)
+        if lookup is None:
+            return {}
+        targets = [_scope_row(scope, fleet) for scope in scopes]
+        answers = _run_async(lookup.for_servers(targets))
+    except Exception as exc:  # noqa: BLE001 — team memory is an extra
+        logger.debug("team memory skipped (%s)", type(exc).__name__)
+        return {}
+
+    notices: List[str] = []
+    shared: Dict[str, Any] = {}
+    for scope, answer in zip(scopes, answers):
+        if answer.state is SharedState.AVAILABLE and answer.shared is not None:
+            shared[scope.id] = answer.shared
+        notice = SharedMemoryLookup.notice(answer, "cli")
+        if notice and notice not in notices:
+            notices.append(notice)
+    for notice in notices:
+        print(notice, file=sys.stderr)
+    return shared
+
+
+def _scope_row(scope: Any, fleet: Any) -> Dict[str, Any]:
+    """The cached fleet row a ``--instance`` value names, else a bare row."""
+    try:
+        row = fleet.resolve(scope.id)
+    except Exception:  # noqa: BLE001 — unknown or ambiguous: look up as given
+        row = None
+    return row if isinstance(row, dict) else {"id": scope.id, "name": scope.name}
+
+
 def _build_cli_memory_block(prompt: str, instance_ids: List[str]) -> str:
     """Assemble a <CONTEXT> body for ``servonaut ai chat --instance …``.
 
@@ -353,7 +402,7 @@ def _build_cli_memory_block(prompt: str, instance_ids: List[str]) -> str:
     except Exception:
         return ""
     try:
-        config, memory_service, *_ = _init_headless_services()
+        config, memory_service, fleet = _init_headless_services()
     except Exception as exc:  # noqa: BLE001 — best-effort
         logger.debug("memory injector skipped (init failed): %s", exc)
         return ""
@@ -411,6 +460,8 @@ def _build_cli_memory_block(prompt: str, instance_ids: List[str]) -> str:
     if not scopes:
         return ""
 
+    shared = _team_shared_for_scopes(scopes, memory_service, fleet, config_memory)
+
     try:
         body, telemetry = build_memory_context(
             instances=scopes,
@@ -418,6 +469,7 @@ def _build_cli_memory_block(prompt: str, instance_ids: List[str]) -> str:
             memory_service=memory_service,
             config_memory=config_memory,
             redaction_enabled=getattr(config_memory, "redaction_enabled", True),
+            shared=shared or None,
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("memory injector skipped (build failed): %s", exc)

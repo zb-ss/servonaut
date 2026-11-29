@@ -12,11 +12,13 @@ import json
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from servonaut.services.memory.shared_authored import (
+    TITLE_CAP,
     model_finding,
     neutralise_context_tags,
     one_line,
     safe_label,
     shared_notes_text,
+    truncate,
 )
 from servonaut.services.memory.shared_view import SharedMemory, shared_source_text
 from servonaut.services.memory.trust_notices import (
@@ -50,8 +52,8 @@ def render_value(value: Any) -> str:
         return one_line("" if value is None else str(value), VALUE_CAP)
     try:
         encoded = json.dumps(value, default=str, sort_keys=True)
-    except (TypeError, ValueError):
-        encoded = repr(value)
+    except (TypeError, ValueError, RecursionError):
+        encoded = "(unreadable value)"
     return one_line(encoded, VALUE_CAP)
 
 
@@ -153,7 +155,7 @@ def team_section_markdown(
         lines.append(f"### {one_line(name, 40)} ({labels[name]})")
         lines.extend(_module_lines(shared.modules[name]))
     lines.extend(_authored_sections(shared.modules, labels))
-    return neutralise_context_tags("\n".join(lines))
+    return neutralise_context_tags("\n".join(lines))[:SUMMARY_CAP]
 
 
 def render_shared_summary(
@@ -194,7 +196,32 @@ def _full_module(name: str, module: Dict[str, Any], label: Optional[str]) -> Dic
         view["findings"] = [r for r in records if r is not None][:FINDINGS_CAP]
     if name == "annotations" and isinstance(view.get("content"), str):
         view["content"] = "\n".join(_quoted_notes(view["content"]))
+    observed = view.get("observed")
+    if isinstance(observed, dict):
+        view["observed"] = _bounded_observed(observed)
     return view
+
+
+def _bounded_observed(observed: Dict[str, Any]) -> Dict[str, Any]:
+    """A teammate's ``observed`` rows with the note and finding rows capped.
+
+    The note and ``finding N`` rows repeat the authored text a reader already
+    gets from ``content`` and ``findings``, so only a bounded copy is kept.
+    """
+    out: Dict[str, Any] = {}
+    findings = 0
+    for key, value in observed.items():
+        text = str(key)
+        if text.startswith("finding "):
+            findings += 1
+            if findings > FINDINGS_CAP:
+                continue
+            out[text[:80]] = one_line(value if isinstance(value, str) else "", TITLE_CAP)
+        elif text == "note":
+            out[text] = truncate(value, NOTES_CHAR_CAP) if isinstance(value, str) else value
+        else:
+            out[text[:80]] = value
+    return out
 
 
 def render_shared_full(

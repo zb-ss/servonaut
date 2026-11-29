@@ -45,6 +45,17 @@ All configuration is stored in `~/.servonaut/config.json`. The file is created a
 | `connection_profiles` | array | `[]` | SSH connection profiles (see [Connection Profiles](#connection-profiles)) |
 | `connection_rules` | array | `[]` | Rules for applying profiles (see [Connection Rules](#connection-rules)) |
 
+### Team-shared memory (`memory`)
+
+Four `memory` settings bound how memory that teammates share is read (see [Memory](memory.md)):
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `team_memory_context_timeout_seconds` | float | `3.0` | Longest an AI request (TUI chat, `servonaut ai chat --instance`) waits for team-shared memory; then the request goes on with your own memory only |
+| `team_memory_read_timeout_seconds` | float | `10.0` | Longest an explicit read (MCP tools, `servonaut memory show`) waits for team-shared memory |
+| `team_memory_in_ai_context` | bool | `true` | `false` keeps team-shared memory out of the prompts Servonaut's own AI sends (TUI chat, `servonaut ai chat --instance`) and out of what its AI tool calls read (`get_server_memory`, `recall_server_findings`, `list_server_memories`). MCP clients you connect yourself still get it when they ask |
+| `team_memory_context_max_bytes` | int | `24000` | Most bytes of team-shared memory (all servers together) one AI request carries; a module that does not fit is left out, and a request that is too large drops team-shared memory before any of your own. A value that is not a positive whole number uses the default |
+
 ## Match Conditions
 
 Match conditions are used by both scan rules and connection rules to target specific instances. All conditions in a rule are AND-ed together — every condition must match.

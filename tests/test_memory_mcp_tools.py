@@ -96,6 +96,7 @@ def _make_memory_service(
             overall_reason=None,
         )
     svc.build_report = AsyncMock(return_value=build_report_return)
+    svc.is_memory_disabled.return_value = False
 
     store = MagicMock()
     store.get_all_modules.return_value = modules_data

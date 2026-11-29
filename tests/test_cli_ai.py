@@ -1022,3 +1022,117 @@ def test_ai_chat_stream_does_not_run_an_ssh_exec_readonly_tool_call(
         capsys.readouterr().err
     )
     assert ran == []
+
+
+# ---------------------------------------------------------------------------
+# --instance with memory a team shares
+# ---------------------------------------------------------------------------
+
+
+def _team_chat_setup(monkeypatch, *, lookup, enabled=True):
+    """Wire ``_build_cli_memory_block`` to a fake store, fleet and team lookup."""
+    from types import SimpleNamespace
+
+    from servonaut.config.schema import MemoryConfig
+    import servonaut.cli.memory as cli_memory
+
+    memory = MemoryConfig()
+    memory.team_memory_in_ai_context = enabled
+    config = SimpleNamespace(
+        chat_inject_server_memory_decision="allowed",
+        chat_inject_server_memory=True,
+        memory=memory,
+    )
+    memory_service = MagicMock()
+    memory_service.list_all.return_value = []
+    memory_service.get_all_modules.return_value = {
+        "os": {"observed": {"distro": "Debian 11"}, "probed_at": "2026-01-01T00:00:00+00:00"},
+    }
+    memory_service.get.return_value = None
+    fleet = MagicMock()
+    fleet.resolve.return_value = {"id": "i-owner-1", "name": "web-1"}
+    monkeypatch.setattr(
+        cli_memory, "_init_headless_services", lambda: (config, memory_service, fleet),
+    )
+    monkeypatch.setattr(cli_memory, "_headless_lookup", lambda _svc: lookup)
+    return memory_service
+
+
+class _TeamLookup:
+    """A lookup double: returns fixed answers, counts calls."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.calls = []
+
+    async def for_servers(self, targets, *, timeout=None):
+        self.calls.append(list(targets))
+        return self.answers
+
+
+def _available():
+    from servonaut.services.memory.shared_lookup import SharedLookup, SharedState
+    from servonaut.services.memory.shared_view import SharedMemory
+
+    shared = SharedMemory("team-a", "Team A", {
+        "os": {"observed": {"distro": "Debian 12"}, "probed_at": "2026-10-20T08:00:00+00:00"},
+    })
+    return SharedLookup(shared, SharedState.AVAILABLE, teams=("Team A",))
+
+
+def test_cli_chat_instance_includes_team_section(monkeypatch, capsys):
+    lookup = _TeamLookup([_available()])
+    _team_chat_setup(monkeypatch, lookup=lookup)
+
+    body = cli_ai._build_cli_memory_block("what os?", ["i-owner-1"])
+
+    assert "Debian 12" in body and "Team A" in body
+    assert lookup.calls[0][0]["id"] == "i-owner-1"
+    assert capsys.readouterr().err == ""
+
+
+def test_cli_chat_instance_locked_prints_one_stderr_line(monkeypatch, capsys):
+    from servonaut.services.memory.headless_shared import LockReason
+    from servonaut.services.memory.shared_lookup import SharedLookup, SharedState
+
+    locked = SharedLookup(state=SharedState.LOCKED, lock_reason=LockReason.NOT_KEPT)
+    _team_chat_setup(monkeypatch, lookup=_TeamLookup([locked, locked]))
+
+    body = cli_ai._build_cli_memory_block("what os?", ["i-owner-1", "web-1"])
+
+    out, err = capsys.readouterr()
+    assert "Debian 11" in body and "Debian 12" not in body
+    assert out == "" and len(err.strip().splitlines()) == 1
+    assert "Memory Sync" in err
+
+
+def test_cli_chat_instance_signed_out_is_unchanged(monkeypatch, capsys):
+    _team_chat_setup(monkeypatch, lookup=None)
+
+    body = cli_ai._build_cli_memory_block("what os?", ["i-owner-1"])
+
+    assert "Debian 11" in body
+    assert "TEAM-SHARED" not in body
+    assert capsys.readouterr().err == ""
+
+
+def test_cli_chat_instance_setting_off_makes_no_lookup(monkeypatch):
+    lookup = _TeamLookup([_available()])
+    _team_chat_setup(monkeypatch, lookup=lookup, enabled=False)
+
+    body = cli_ai._build_cli_memory_block("what os?", ["i-owner-1"])
+
+    assert lookup.calls == [] and "Debian 12" not in body
+
+
+def test_cli_chat_instance_lookup_failure_keeps_own_memory(monkeypatch, capsys):
+    class Boom:
+        async def for_servers(self, targets, *, timeout=None):
+            raise RuntimeError("route down")
+
+    _team_chat_setup(monkeypatch, lookup=Boom())
+
+    body = cli_ai._build_cli_memory_block("what os?", ["i-owner-1"])
+
+    assert "Debian 11" in body
+    assert capsys.readouterr().err == ""

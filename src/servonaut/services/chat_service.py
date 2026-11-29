@@ -331,6 +331,8 @@ class ChatService:
         instance_name: Optional[str] = None,
         instance_provider: str = "custom",
         ai_provider: Optional[str] = None,
+        shared_memory: Any = None,
+        team_label: Optional[Callable[[str], str]] = None,
     ) -> Dict[str, Any]:
         """Append user message, run agentic loop, append final response.
 
@@ -350,6 +352,11 @@ class ChatService:
                 assistant message so the unified history view can route
                 a session to the Local tab via the last-message
                 provider tag.
+            shared_memory: What teams share of the instance (a
+                ``SharedMemory``), looked up by the caller; this service
+                does no lookup. ``None`` means nothing is added.
+            team_label: Maps a team name to what the model may be told
+                (demo mode's stand-in).
         """
         session.messages.append(
             ChatMessage(role="user", content=user_message, provider=ai_provider)
@@ -372,6 +379,8 @@ class ChatService:
                     instance_id=instance_id,
                     instance_name=instance_name,
                     instance_provider=instance_provider,
+                    shared_memory=shared_memory,
+                    team_label=team_label,
                 )
             elif self._ai_service:
                 # Fallback: no tool executor, use plain text analysis.
@@ -382,6 +391,8 @@ class ChatService:
                     instance_name=instance_name,
                     instance_provider=instance_provider,
                     prompt=user_message,
+                    shared_memory=shared_memory,
+                    team_label=team_label,
                 )
                 recent = session.messages[-self._max_history:]
                 conversation_text = self._format_conversation(recent)
@@ -426,6 +437,8 @@ class ChatService:
         instance_name: Optional[str],
         instance_provider: str,
         prompt: str = "",
+        shared_memory: Any = None,
+        team_label: Optional[Callable[[str], str]] = None,
     ) -> str:
         """Return self._system_prompt, prepended with server memory when available.
 
@@ -461,6 +474,9 @@ class ChatService:
             if not getattr(config, "chat_inject_server_memory", False):
                 return system_prompt
             config_memory = getattr(config, "memory", None)
+            team_kwargs: Dict[str, Any] = {}
+            if shared_memory is not None:
+                team_kwargs = {"shared": shared_memory, "team_label": team_label}
             block = await self._ai_service.build_server_memory_block(
                 instance_id,
                 instance_name or "",
@@ -468,6 +484,7 @@ class ChatService:
                 memory_service=self._memory_service,
                 config_memory=config_memory,
                 prompt=prompt,
+                **team_kwargs,
             )
             if block:
                 system_prompt = f"{block}\n\n{system_prompt}"
@@ -481,6 +498,8 @@ class ChatService:
         instance_id: Optional[str] = None,
         instance_name: Optional[str] = None,
         instance_provider: str = "custom",
+        shared_memory: Any = None,
+        team_label: Optional[Callable[[str], str]] = None,
     ) -> str:
         """Execute the agentic tool-use loop until text response or max iterations."""
         config = self._config_manager.get()
@@ -499,6 +518,8 @@ class ChatService:
             instance_name=instance_name,
             instance_provider=instance_provider,
             prompt=last_user_msg,
+            shared_memory=shared_memory,
+            team_label=team_label,
         )
 
         # Get tool definitions formatted for the provider

@@ -74,6 +74,10 @@ class SharedLookup:
     state: SharedState = SharedState.NONE
     lock_reason: Optional[LockReason] = None
     teams: Tuple[str, ...] = ()
+    #: What each team supplied, before the teams were combined. ``shared``
+    #: keeps one copy of each module, so a reader that needs every team's
+    #: copy of one (the findings) reads it here.
+    parts: Tuple[SharedMemory, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,6 +96,24 @@ class SharedListings:
 
 
 _NONE = SharedLookup()
+
+
+def opt_out_keys(row: Dict[str, Any], twin: Optional[Dict[str, Any]] = None) -> List[Tuple[str, str]]:
+    """The ``(id, name)`` pairs an opt-out of *row*'s server may be filed under.
+
+    A memory opt-out is keyed by the server's real id or by its name. A team's
+    row carries the real id as ``instance_id`` and its own id as ``id``; the
+    user's own row of the same server (*twin*) holds the id the opt-out is
+    usually filed under. Every reader of team-shared memory asks all of them.
+    """
+    name = str(row.get("name") or "")
+    keys = [(str(row.get("id") or ""), name)]
+    recorded = str(row.get("instance_id") or "")
+    if recorded:
+        keys.append((recorded, name))
+    if twin is not None:
+        keys.append((str(twin.get("id") or ""), str(twin.get("name") or "")))
+    return keys
 
 
 @dataclass
@@ -287,7 +309,7 @@ class SharedMemoryLookup:
             candidates = share_candidates(target, rows) or (
                 share_candidates(requested, rows) if requested else []
             )
-            if candidates:
+            if candidates and not self._candidates_opted_out(target, candidates):
                 pending.append(_Pending(index, candidates))
         if not pending:
             return results
@@ -307,13 +329,23 @@ class SharedMemoryLookup:
         for row in (target, requested):
             if not isinstance(row, dict):
                 continue
-            try:
-                if self._is_disabled(str(row.get("id") or ""), str(row.get("name") or "")):
+            for instance_id, name in opt_out_keys(row):
+                try:
+                    if self._is_disabled(instance_id, name):
+                        return True
+                except Exception as exc:  # noqa: BLE001 — unsure means opted out
+                    logger.debug("Memory opt-out not checked (%s)", type(exc).__name__)
                     return True
-            except Exception as exc:  # noqa: BLE001 — unsure means opted out
-                logger.debug("Memory opt-out not checked (%s)", type(exc).__name__)
-                return True
         return False
+
+    def _candidates_opted_out(self, target: Dict[str, Any], candidates: list) -> bool:
+        """Whether the real id a team files the server under is opted out."""
+        name = str(target.get("name") or "")
+        try:
+            return any(self._is_disabled(c.instance_id, name) for c in candidates)
+        except Exception as exc:  # noqa: BLE001 — unsure means opted out
+            logger.debug("Memory opt-out not checked (%s)", type(exc).__name__)
+            return True
 
     async def _rows(self, deadline: float, window: float) -> Optional[Sequence[Dict[str, Any]]]:
         task = self._task(("rows",), lambda: self._rows_provider())
@@ -380,6 +412,7 @@ class SharedMemoryLookup:
                 sources = tuple(dict.fromkeys([*combined.sources.values(), combined.team_name]))
                 results[p.index] = SharedLookup(
                     combined, SharedState.AVAILABLE, teams=tuple(s for s in sources if s),
+                    parts=tuple(part for part in found if part is not None and part.modules),
                 )
             elif missed:
                 results[p.index] = SharedLookup(state=SharedState.UNAVAILABLE, teams=_team_names(p))
@@ -395,12 +428,15 @@ class SharedMemoryLookup:
         per call.
         """
         loop = asyncio.get_running_loop()
+        held_until = self._skip_until.get(key)
+        if held_until is not None:
+            if held_until > self._clock():
+                return None
+            del self._skip_until[key]
         existing = self._inflight.get(key)
         if existing is not None and (existing.done() or existing.get_loop() is not loop):
             existing = None
         if existing is not None:
-            if self._skip_until.get(key, 0.0) > self._clock():
-                return None
             return existing
         task = loop.create_task(_as_coroutine(factory))
         task.add_done_callback(_consume)
@@ -409,7 +445,13 @@ class SharedMemoryLookup:
         def forget(done: "asyncio.Task[Any]", key: _Key = key) -> None:
             if self._inflight.get(key) is done:
                 del self._inflight[key]
-                self._skip_until.pop(key, None)
+                # A read that succeeded after its caller gave up has warmed
+                # the reader's cache, so the key is free again. One that
+                # failed keeps its hold: asking again at once would only
+                # make the next caller wait a whole timeout for the same
+                # failure.
+                if not self._failed(done):
+                    self._skip_until.pop(key, None)
 
         task.add_done_callback(forget)
         return task

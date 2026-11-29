@@ -45,7 +45,7 @@ import threading
 import time
 import webbrowser
 from copy import deepcopy
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from rich.markup import escape as _rich_escape
 from textual.app import ComposeResult
@@ -81,6 +81,13 @@ _BOT_MARKER_CONTENT = Content.styled("\u25c9", "bold $text-accent")
 # is set) or the :class:`AIFallbackPromptModal`. Per architect plan
 # \u00a7T10 invariants.
 _UPSTREAM_FAILURE_WINDOW_S = 60.0
+
+# A team-memory lookup that answers within this many seconds leaves the
+# thinking indicator alone (a user without a team never sees it change).
+_TEAM_STATUS_DELAY_SECONDS = 0.3
+
+# What the thinking indicator says until a turn has something better to show.
+_DEFAULT_THINKING_TEXT = "Servonaut is thinking..."
 
 # Single-character provider indicator (Risk register \u00a79). Mirrors
 # Servonaut/OpenAI/Anthropic/Gemini/oLlama. Unknown providers render '?'.
@@ -509,6 +516,10 @@ class ChatPanel(Widget):
         self._model = ""
         # Cache for stale module lookups: key → (timestamp, result)
         self._stale_cache: Dict[tuple, tuple] = {}
+        # What the last lookup of team-shared memory found, by server id:
+        # only its state, the team names and the lock reason (never the
+        # teammates' modules). The banner reads it without any IO.
+        self._team_lookups: Dict[str, Any] = {}
 
         # Wave-3 (T10) — upstream-unavailable watcher state. Stores
         # monotonic timestamps of every ``upstream_unavailable`` event;
@@ -919,6 +930,12 @@ class ChatPanel(Widget):
             banner.add_class("hidden")
             return
 
+        # What the last lookup of team-shared memory found: stored state
+        # only, never IO (this runs on every render).
+        team_line = self._team_banner_line(instance_id)
+        if team_line:
+            team_line = "\n" + team_line
+
         # Detect the "no memory yet" case first — this is the user's most
         # common trip-up: they ask a question about a server the agent has
         # never probed, and the chat answers blind.  Offer a one-click build.
@@ -932,6 +949,7 @@ class ChatPanel(Widget):
                 f"[bold]{_rich_escape(instance_id)}[/bold]. "
                 f"Build one and I can answer instantly without SSH round-trips. "
                 f"[@click=action_build_memory]Build now[/]"
+                + team_line
             )
             banner.remove_class("hidden")
             return
@@ -950,7 +968,11 @@ class ChatPanel(Widget):
             self._stale_cache[cache_key] = (now, stale)
 
         if not stale:
-            banner.add_class("hidden")
+            if team_line:
+                banner.update(team_line.lstrip("\n"))
+                banner.remove_class("hidden")
+            else:
+                banner.add_class("hidden")
             return
 
         module_list = ", ".join(_rich_escape(m) for m in stale)
@@ -958,8 +980,36 @@ class ChatPanel(Widget):
             f"[$text-warning]Memory is stale for[/$text-warning] [bold]{_rich_escape(instance_id)}[/bold] "
             f"(modules: {module_list}). "
             f"[@click=action_refresh_memory]Refresh[/]"
+            + team_line
         )
         banner.remove_class("hidden")
+
+    def _team_banner_line(self, *instance_ids: str) -> str:
+        """Markup line for the last team-memory lookup of a server, or ``""``.
+
+        Reads the stored result only. Team names are demo-redacted and then
+        escaped; the lock and timeout sentences carry no team name.
+        """
+        lookups = getattr(self, "_team_lookups", None) or {}
+        lookup = next((lookups[i] for i in instance_ids if i and i in lookups), None)
+        if lookup is None:
+            return ""
+        from servonaut.services.memory.shared_lookup import SharedMemoryLookup, SharedState
+
+        if lookup.state is SharedState.AVAILABLE:
+            label = self._team_label()
+            names = ", ".join(_rich_escape(label(n)) for n in lookup.teams if n)
+            return f"Using memory shared by {names}" if names else "Using memory shared by your team"
+        text = SharedMemoryLookup.notice(lookup, "app")
+        return _rich_escape(text) if text else ""
+
+    def _team_label(self) -> Callable[[str], str]:
+        """Maps a team name to what may be shown or sent: demo mode's stand-in."""
+        app = self.app
+        redaction = getattr(app, "redaction_service", None)
+        if getattr(app, "demo_mode", False) and redaction is not None:
+            return redaction.redact_name
+        return lambda name: name
 
     def action_refresh_memory(self) -> None:
         """Refresh stale memory for the currently active instance."""
@@ -1773,7 +1823,7 @@ class ChatPanel(Widget):
     def _thinking_content(text: str) -> Content:
         return Content.assemble(_BOT_MARKER_CONTENT, " ", literal(text, "dim italic"))
 
-    def _show_thinking(self, text: str = "Servonaut is thinking...") -> None:
+    def _show_thinking(self, text: str = _DEFAULT_THINKING_TEXT) -> None:
         """Add an animated thinking indicator with customisable text.
 
         *text* may originate from a server-controlled status string (e.g.
@@ -3684,15 +3734,32 @@ class ChatPanel(Widget):
             chat_service = self._get_chat_service()
             if chat_service is None:
                 return
-            if self._session is None:
-                self._session = chat_service.create_session()
-
             # Resolve active instance and strip any @prefix from the text.
             inst, effective_text = self._turn_target or self._resolve_active_instance(text)
+            if inst:
+                # One memory record per server: a team's copy of a server the
+                # user owns stands for the user's own row, as on the hosted path.
+                from servonaut.services.memory.team_fold import own_row_for
+                inst = own_row_for(self.app, inst) or inst
             instance_id = inst.get("id") if inst else None
             instance_name = inst.get("name") if inst else None
             memory_provider = instance_provider(inst) if inst else "custom"
 
+            # The lookup awaits, so it runs before the session is read: a
+            # session replaced meanwhile cannot receive a request built for
+            # another one.
+            team_found = (
+                await self._team_shared_for_turn(inst, effective_text, single=True)
+                if inst else {}
+            )
+            if self._session is None:
+                self._session = chat_service.create_session()
+            team_kwargs: Dict[str, Any] = {}
+            if team_found.get(str(instance_id or "")) is not None:
+                team_kwargs = {
+                    "shared_memory": team_found[str(instance_id)],
+                    "team_label": self._team_label(),
+                }
             result = await chat_service.send_message(
                 self._session,
                 effective_text,
@@ -3701,6 +3768,7 @@ class ChatPanel(Widget):
                 instance_name=instance_name,
                 instance_provider=memory_provider,
                 ai_provider=active_provider,
+                **team_kwargs,
             )
             self._total_tokens += result.get("tokens_used", 0)
             cost = result.get("estimated_cost")
@@ -3803,11 +3871,15 @@ class ChatPanel(Widget):
             self._notify_convo_reply_done(False)
             return
 
-        if self._session is None:
-            self._session = chat_service.create_session()
-
         inst, effective_text = self._turn_target or self._resolve_active_instance(text)
 
+        # The team lookup awaits, and the session may be replaced meanwhile
+        # (a conversation loaded or started): it runs before the session is
+        # read, so the message and the request body belong to one session.
+        shared = await self._team_shared_for_turn(inst, effective_text)
+
+        if self._session is None:
+            self._session = chat_service.create_session()
         self._session.messages.append(  # type: ignore[union-attr]
             ChatMessage(role="user", content=effective_text, provider="servonaut")
         )
@@ -3816,6 +3888,7 @@ class ChatPanel(Widget):
             session_messages=self._session.messages,  # type: ignore[union-attr]
             instance=inst,
             chat_service=chat_service,
+            **({"shared": shared} if shared else {}),
         )
 
         # Reset per-turn tool counter so finalise_turn can tell whether
@@ -3911,6 +3984,7 @@ class ChatPanel(Widget):
         session_messages: List[Any],
         instance: Optional[Dict[str, Any]],
         chat_service: Any,
+        shared: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Assemble the kwargs for :meth:`ServonautProvider.stream_chat`.
 
@@ -3938,6 +4012,7 @@ class ChatPanel(Widget):
         memory_block = self._build_memory_injection(
             instance=instance,
             prompt=last_user_text,
+            **({"shared": shared} if shared else {}),
         )
         if memory_block:
             api_messages = [{"role": "user", "content": memory_block}] + api_messages
@@ -3956,6 +4031,7 @@ class ChatPanel(Widget):
         *,
         instance: Optional[Dict[str, Any]],
         prompt: str,
+        shared: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Return the assembled <CONTEXT> body or empty string.
 
@@ -3969,56 +4045,23 @@ class ChatPanel(Widget):
           modal so the user gets prompted exactly when injection would
           have fired.
 
+        *shared* is what teams share, by instance id, already looked up by
+        :meth:`_team_shared_for_turn`; no lookup happens here.
+
         Catches every error so a memory-store hiccup never blocks a
         chat send — the model just falls back to today's behaviour
         (calling ``get_server_memory`` / SSH tools if it needs facts).
         """
-        try:
-            config = self.app.config_manager.get()
-        except Exception:
+        gate = self._memory_gate(instance, prompt, ask=True)
+        if gate is None:
             return ""
+        config_memory, memory_service, scopes = gate
 
-        decision = getattr(config, "chat_inject_server_memory_decision", "unset")
-        if decision == "denied":
-            return ""
+        from servonaut.services.ai_memory_injector import build_memory_context
 
-        memory_service = getattr(self.app, "memory_service", None)
-        config_memory = getattr(config, "memory", None)
-        if memory_service is None or config_memory is None:
-            return ""
-
-        from servonaut.services.ai_memory_injector import (
-            InstanceScope, build_memory_context, resolve_instance_scope,
-        )
-
-        from servonaut.services.memory.team_fold import memory_fleet_rows, own_row_for
-
-        # One block per server: a team's copy of a server the user owns
-        # stands for the user's own row.
-        if instance:
-            instance = own_row_for(self.app, instance) or instance
-        explicit: List[Dict[str, Any]] = [instance] if instance else []
-        candidates = memory_fleet_rows(self.app)
-        scopes: List[InstanceScope] = resolve_instance_scope(
-            prompt=prompt,
-            explicit=explicit,
-            candidate_instances=candidates,
-        )
-        if not scopes:
-            return ""
-
-        if decision == "unset":
-            # Don't inject — and ask. We push the modal once per in-scope
-            # turn so the user is asked exactly when it would have fired,
-            # not pre-emptively at app launch.
-            self._maybe_push_consent_modal()
-            return ""
-
-        if not getattr(config, "chat_inject_server_memory", False):
-            # decision=="allowed" but the toggle was flipped off —
-            # respect the toggle as the immediate signal.
-            return ""
-
+        team_kwargs: Dict[str, Any] = {}
+        if shared:
+            team_kwargs = {"shared": shared, "team_label": self._team_label()}
         try:
             body, telemetry = build_memory_context(
                 instances=scopes,
@@ -4028,6 +4071,7 @@ class ChatPanel(Widget):
                 redaction_enabled=getattr(
                     config_memory, "redaction_enabled", True,
                 ),
+                **team_kwargs,
             )
         except Exception as exc:
             logger.warning("memory injector failed: %s", exc)
@@ -4038,7 +4082,218 @@ class ChatPanel(Widget):
                 "memory_injector chat=servonaut %s",
                 telemetry.as_log_kv(),
             )
+        if team_kwargs and not telemetry.team_instances:
+            # Teammates' memory was left out (nothing selected, or dropped
+            # to fit the request): the banner must not say it is used.
+            self._forget_unused_team_lookups()
         return body
+
+    def _forget_unused_team_lookups(self) -> None:
+        """Turn every "using teammates' memory" banner state into "nothing"."""
+        from servonaut.services.memory.shared_lookup import SharedLookup, SharedState
+
+        stored = getattr(self, "_team_lookups", None) or {}
+        for key, lookup in list(stored.items()):
+            if lookup is not None and lookup.state is SharedState.AVAILABLE:
+                stored[key] = SharedLookup()
+        try:
+            self._update_memory_banner()
+        except Exception:  # noqa: BLE001 — the banner is only a hint
+            logger.debug("memory banner not refreshed", exc_info=True)
+
+    def _memory_gate(
+        self,
+        instance: Optional[Dict[str, Any]],
+        prompt: str,
+        *,
+        ask: bool,
+    ) -> Optional[Tuple[Any, Any, List[Any]]]:
+        """The consent gate and the in-scope servers of one hosted turn.
+
+        Returns ``(config_memory, memory_service, scopes)`` when memory may
+        be injected, else ``None``. *ask* lets an unset consent push the
+        consent modal; the team lookup passes ``False`` so it never prompts.
+        """
+        try:
+            config = self.app.config_manager.get()
+        except Exception:
+            return None
+
+        decision = getattr(config, "chat_inject_server_memory_decision", "unset")
+        if decision == "denied":
+            return None
+
+        memory_service = getattr(self.app, "memory_service", None)
+        config_memory = getattr(config, "memory", None)
+        if memory_service is None or config_memory is None:
+            return None
+
+        from servonaut.services.ai_memory_injector import resolve_instance_scope
+        from servonaut.services.memory.team_fold import memory_fleet_rows, own_row_for
+
+        # One block per server: a team's copy of a server the user owns
+        # stands for the user's own row.
+        if instance:
+            instance = own_row_for(self.app, instance) or instance
+        explicit: List[Dict[str, Any]] = [instance] if instance else []
+        candidates = memory_fleet_rows(self.app)
+        scopes = resolve_instance_scope(
+            prompt=prompt,
+            explicit=explicit,
+            candidate_instances=candidates,
+        )
+        if not scopes:
+            return None
+
+        if decision == "unset":
+            # Don't inject — and ask. We push the modal once per in-scope
+            # turn so the user is asked exactly when it would have fired,
+            # not pre-emptively at app launch.
+            if ask:
+                self._maybe_push_consent_modal()
+            return None
+
+        if not getattr(config, "chat_inject_server_memory", False):
+            # decision=="allowed" but the toggle was flipped off —
+            # respect the toggle as the immediate signal.
+            return None
+
+        return config_memory, memory_service, scopes
+
+    async def _team_shared_for_turn(
+        self,
+        instance: Optional[Dict[str, Any]],
+        prompt: str,
+        *,
+        single: bool = False,
+    ) -> Dict[str, Any]:
+        """What teams share of the servers in scope, by instance id.
+
+        Runs only when memory injection is allowed (consent given, both
+        toggles on); otherwise nothing is looked up and ``{}`` comes back.
+        Waits at most the configured context timeout, shows
+        "Reading team memory…" in the thinking indicator meanwhile, and never
+        raises: a locked, slow or failing backend gives ``{}`` and a banner
+        sentence. *single* limits the scope to *instance* (the BYO path
+        injects one server).
+        """
+        try:
+            return await self._lookup_team_shared(instance, prompt, single)
+        except Exception as exc:  # noqa: BLE001 — a send must never break on this
+            logger.debug("team memory not looked up (%s)", type(exc).__name__)
+            return {}
+        finally:
+            # Whatever happened, the banner shows this turn's outcome (or,
+            # when nothing was looked up, no team line at all).
+            try:
+                self._update_memory_banner()
+            except Exception:  # noqa: BLE001 — the banner is only a hint
+                logger.debug("memory banner not refreshed", exc_info=True)
+
+    async def _lookup_team_shared(
+        self, instance: Optional[Dict[str, Any]], prompt: str, single: bool,
+    ) -> Dict[str, Any]:
+        # Nothing of an earlier turn survives: every early return below
+        # leaves the banner with no team line.
+        stored = getattr(self, "_team_lookups", None)
+        if stored is None:
+            stored = self._team_lookups = {}
+        stored.clear()
+
+        tools = getattr(self.app, "servonaut_tools", None)
+        lookup_service = getattr(tools, "shared_memory_lookup", None)
+        if lookup_service is None:
+            return {}
+        gate = self._memory_gate(instance, prompt, ask=False)
+        if gate is None:
+            return {}
+        config_memory, _memory_service, scopes = gate
+        enabled = getattr(config_memory, "team_memory_ai_context_enabled", None)
+        if not getattr(config_memory, "enabled", True) or not callable(enabled) or not enabled():
+            return {}
+
+        from servonaut.screens._demo_resolve import connection_instance, team_rows
+
+        # The fleet the app already holds says whether any team shares a
+        # server: a user without a team waits for nothing.
+        if not team_rows(self.app):
+            return {}
+        if single:
+            if not instance:
+                return {}
+            from servonaut.services.ai_memory_injector import InstanceScope
+            scopes = [InstanceScope(
+                id=str(instance.get("id") or ""),
+                name=str(instance.get("name") or ""),
+                provider=instance_provider(instance),
+            )]
+
+        listed = [instance] if instance else []
+        listed += list(getattr(self.app, "instances", None) or [])
+        by_id = {str(r.get("id") or ""): r for r in reversed(listed) if isinstance(r, dict)}
+        targets = [
+            connection_instance(self.app, by_id[scope.id])
+            for scope in scopes if scope.id in by_id
+        ]
+        kept = [scope for scope in scopes if scope.id in by_id]
+        if not targets:
+            return {}
+
+        found = await self._await_team_lookup(lookup_service, targets)
+        if found is None:
+            return {}
+
+        from servonaut.services.ai_memory_injector import team_memory_selectable
+        from servonaut.services.memory.shared_lookup import SharedLookup, SharedState
+
+        results: Dict[str, Any] = {}
+        for scope, lookup in zip(kept, found):
+            # The banner says teammates' memory is used only when some of it
+            # can go into this prompt.
+            used = (
+                lookup.state is SharedState.AVAILABLE and lookup.shared is not None
+                and team_memory_selectable(lookup.shared, prompt)
+            )
+            state = lookup.state
+            if lookup.state is SharedState.AVAILABLE and not used:
+                state = SharedState.NONE
+            # Only what the banner needs is kept: never the teammates' modules.
+            stored[scope.id] = SharedLookup(
+                state=state, lock_reason=lookup.lock_reason,
+                teams=lookup.teams if state is not SharedState.NONE else (),
+            )
+            if used:
+                results[scope.id] = lookup.shared
+        if instance and instance.get("id") and found:
+            # The explicit server is the first scope; the row the banner
+            # looks up may be a team's copy of it under another id.
+            stored[str(instance["id"])] = stored.get(kept[0].id)
+        return results
+
+    async def _await_team_lookup(self, lookup_service: Any, targets: List[Any]) -> Optional[List[Any]]:
+        """The lookup's answers, or ``None`` when it did not finish in time.
+
+        Shows "Reading team memory…" in the thinking indicator only when the
+        lookup is really waiting on something, and puts the indicator's
+        usual text back whatever the outcome.
+        """
+        timeout = float(lookup_service.context_timeout)
+        task = asyncio.ensure_future(lookup_service.for_servers(targets, timeout=timeout))
+        changed = False
+        try:
+            done, _ = await asyncio.wait({task}, timeout=_TEAM_STATUS_DELAY_SECONDS)
+            if not done:
+                changed = True
+                self._update_thinking_status("Reading team memory…")
+                # for_servers is bounded by *timeout* itself; this is a hard
+                # stop in case a stand-in lookup is not.
+                await asyncio.wait({task}, timeout=timeout + 1.0)
+            return task.result() if task.done() else None
+        finally:
+            if not task.done():
+                task.cancel()
+            if changed:
+                self._update_thinking_status(_DEFAULT_THINKING_TEXT)
 
     def _maybe_push_consent_modal(self) -> None:
         """Push the consent modal once per session, capture the decision.

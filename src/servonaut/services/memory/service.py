@@ -1363,6 +1363,11 @@ class MemoryService(MemoryServiceInterface):
         """Use a server's Bitwarden SSH key for memory builds."""
         self._bw_keys = provider
 
+    @property
+    def vault_runtime(self) -> Any:
+        """The vault command service bound by :meth:`set_vault_runtime` (``None`` when none)."""
+        return self._vault_runtime
+
     def set_vault_runtime(self, runtime: Any, leases: Any = None) -> None:
         """Use a server's Servonaut Vault key (or SSH certificate) for every probe.
 
