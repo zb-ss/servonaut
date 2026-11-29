@@ -1055,14 +1055,13 @@ class VaultCommandService:
             cursor = next_cursor
 
     async def vault_choices(
-        self, *, team: str | None = None, include_all_readable: bool = False,
+        self, *, team: str | None = None,
     ) -> list[dict[str, str]]:
         """Vaults this user can read, as ``{"vault_id", "label"}`` for a picker.
 
         With *team*, only that team's vault. Without it (a server of the
         user's own), the personal vault first, then team vaults unless
-        ``own_server_key_refusal`` excludes them (set *include_all_readable*
-        to include every vault with a read grant).
+        ``own_server_key_refusal`` excludes them.
         """
         choices: list[tuple[int, dict[str, str]]] = []
         for vault in await self.list_vaults():
@@ -1074,8 +1073,7 @@ class VaultCommandService:
                 continue
             personal = vault.get("kind") == "personal"
             if (
-                not include_all_readable
-                and team is None
+                team is None
                 and not personal
                 and self.own_server_key_refusal(vault) is not None
             ):
@@ -1226,8 +1224,21 @@ class VaultCommandService:
             public_key = raw_pub.strip()
             if "\n" in public_key or "\r" in public_key:
                 raise VaultStateError("vault SSH public key must be a single line")
+            parts = public_key.split()
+            if len(parts) < 2 or "-cert-" in parts[0]:
+                raise VaultStateError("vault SSH public key is invalid")
             try:
-                actual_fp = crypto.ssh_public_fingerprint(public_key)
+                from cryptography.hazmat.primitives.serialization import load_ssh_public_key
+
+                load_ssh_public_key(f"{parts[0]} {parts[1]}".encode("ascii"))
+            except Exception as exc:
+                raise VaultStateError("vault SSH public key is invalid") from exc
+            comment = terminal_safe(" ".join(parts[2:])) if len(parts) > 2 else ""
+            safe_public_key = (
+                f"{parts[0]} {parts[1]} {comment}" if comment else f"{parts[0]} {parts[1]}"
+            )
+            try:
+                actual_fp = crypto.ssh_public_fingerprint(safe_public_key)
             except crypto.VaultCryptoError as exc:
                 raise VaultStateError("vault SSH public key is invalid") from exc
             item_fp = item.get("public_fingerprint")
@@ -1242,7 +1253,7 @@ class VaultCommandService:
             return {
                 "item_id": item_id,
                 "name": clean_item_name(payload["name"]),
-                "public_key": public_key,
+                "public_key": safe_public_key,
                 "fingerprint": actual_fp,
             }
         finally:
