@@ -578,12 +578,8 @@ class FleetMemoryScreen(WorkspaceScreen):
                         pass
                     except Exception:
                         logger.debug("Could not refresh Sync pane after mount unlock", exc_info=True)
-                    if (
-                        not was_configured
-                        and self._sync_is_configured()
-                        and not getattr(self, "_scanning", False)
-                    ):
-                        self._launch_populate()
+                    if not was_configured and self._sync_is_configured():
+                        self.on_memory_sync_unlocked()
 
             self.app.run_worker(
                 _unlock_then_refresh(),
@@ -606,6 +602,14 @@ class FleetMemoryScreen(WorkspaceScreen):
             table.focus(scroll_visible=False)
         else:
             self.activate_tab(self._initial_tab)
+
+    def on_memory_sync_unlocked(self) -> None:
+        """Refresh tab gates and reload merged fleet rows after Memory Sync unlocks."""
+        if not self.is_attached:
+            return
+        self.refresh_tab_gates()
+        if not getattr(self, "_scanning", False):
+            self._launch_populate()
 
     def _sync_is_configured(self) -> bool:
         sync_svc = getattr(self.app, "memory_sync_service", None)

@@ -1533,6 +1533,7 @@ class TestLogoutClearsVaultState:
             memory_key_custody=custody,
             config_manager=config_manager,
             _memory_leftovers_cleared=True,
+            _refresh_navigation_and_tab_gates=MagicMock(),
         )
         with patch("servonaut.services.memory.passphrase_store.clear_passphrase"):
             ServonautApp.on_user_logout(app)  # type: ignore[arg-type]

@@ -124,6 +124,7 @@ class _MemorySyncContentMixin:
 
     # Set while a move or rotation runs so a refresh cannot replace its card.
     _custody_busy: bool = False
+    _sync_busy: bool = False
     _render_generation: int = 0
 
     def _refresh_parent_tab_gates(self) -> None:
@@ -593,6 +594,7 @@ class _MemorySyncContentMixin:
         if not self.is_mounted:
             return
         if message is None:
+            self._sync_busy = False
             self._render_state()
             return
         self._set_busy(message)
@@ -746,19 +748,29 @@ class _MemorySyncContentMixin:
         self._set_sync_disabled(False)
         await self._do_setup()
 
+    def _notify_screen_sync_unlocked(self) -> None:
+        if not getattr(self, "is_attached", False):
+            return
+        callback = getattr(self.screen, "on_memory_sync_unlocked", None)
+        if callable(callback):
+            callback()
+
     async def _do_setup(self) -> None:
         sync = getattr(self.app, "memory_sync_service", None)
         if sync is None:
             self.app.notify("Memory sync service not available.", severity="error")
             return
         self._set_busy("Setting up Memory Sync — fetching settings, enrolling key…")
+        succeeded = False
         try:
             await self.app.bootstrap_memory_cloud()
+            succeeded = True
         except Exception as exc:
-            self._clear_busy()
             self._show_setup_error(exc)
+        finally:
+            self._clear_busy()
+        if not succeeded:
             return
-        self._clear_busy()
         if sync.is_configured:
             self.app.notify("Memory Sync is now active.", severity="information")
         else:
@@ -767,6 +779,8 @@ class _MemorySyncContentMixin:
                 severity="warning",
             )
         self._render_state()
+        if sync.is_configured:
+            self._notify_screen_sync_unlocked()
 
     def _show_setup_error(self, exc: Exception) -> None:
         """Translate the raised exception into a clear, user-facing notify.
@@ -790,6 +804,7 @@ class _MemorySyncContentMixin:
 
     def _set_busy(self, message: str) -> None:
         """Disable primary actions and show a busy indicator."""
+        self._sync_busy = True
         try:
             self.query_one("#msync_status", Static).update(
                 f"[$accent]⏳ {escape(message)}[/$accent]"
@@ -814,6 +829,7 @@ class _MemorySyncContentMixin:
                 pass
 
     def _clear_busy(self) -> None:
+        self._sync_busy = False
         for btn_id in (
             "msync_btn_setup",
             "msync_btn_sync_now",
@@ -953,13 +969,16 @@ class _MemorySyncContentMixin:
         if new_result is None:
             return
         self._set_busy("Rotating keypair — this re-derives the wrap (~1s)…")
+        succeeded = False
         try:
             await sync.rotate_keypair(old_result.passphrase, new_result.passphrase)
+            succeeded = True
         except Exception as exc:
-            self._clear_busy()
             self._show_setup_error(exc)
+        finally:
+            self._clear_busy()
+        if not succeeded:
             return
-        self._clear_busy()
         try:
             import dataclasses as _dc
             from servonaut.services.memory import passphrase_store
@@ -1261,6 +1280,8 @@ class _MemorySyncContentMixin:
             )
             return
         loop = asyncio.get_running_loop()
+        sync = getattr(self.app, "memory_sync_service", None)
+        was_configured = bool(sync is not None and getattr(sync, "is_configured", False))
         self._custody_busy = True
         self._move_lines: list[str] = []
         self._show_move_card()
@@ -1285,6 +1306,8 @@ class _MemorySyncContentMixin:
             return
         self._finish_move()
         self._notify_move_report(report)
+        if not was_configured and sync is not None and getattr(sync, "is_configured", False):
+            self._notify_screen_sync_unlocked()
 
     def _finish_move(self) -> None:
         self._custody_busy = False

@@ -1583,3 +1583,154 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
         assert pop_mock.call_count >= 1
         names = [str(fleet_table.get_row_at(r)[0]) for r in range(fleet_table.row_count)]
         assert "edge-1" in names
+
+
+@pytest.mark.asyncio
+async def test_memory_sync_pane_preserves_busy_state_across_modal_resume(tmp_path) -> None:
+    from textual.screen import ModalScreen
+    from servonaut.screens.fleet_memory import FleetMemoryScreen
+    from servonaut.widgets.memory_panes import MemorySyncPane
+
+    modal_shown = asyncio.Event()
+    finish_bootstrap = asyncio.Event()
+
+    class _StubPromptModal(ModalScreen[None]):
+        def compose(self) -> ComposeResult:
+            yield Button("Continue", id="btn-continue")
+
+        def on_mount(self) -> None:
+            modal_shown.set()
+
+        def on_button_pressed(self, event: Button.Pressed) -> None:
+            if event.button.id == "btn-continue":
+                self.dismiss(None)
+
+    sync = SimpleNamespace(
+        is_configured=False,
+        is_enrolled_locally=lambda: False,
+        get_key_material=lambda: None,
+        status=None,
+    )
+    app = _make_offline_app(
+        tmp_path,
+        auth_service=SimpleNamespace(
+            is_authenticated=True,
+            has_feature=lambda f: f == "memory_sync",
+        ),
+        memory_sync_service=sync,
+    )
+
+    async def _bootstrap() -> None:
+        await app.push_screen_wait(_StubPromptModal())
+        await finish_bootstrap.wait()
+        sync.is_configured = True
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        app.bootstrap_memory_cloud = _bootstrap  # type: ignore[method-assign]
+        screen = FleetMemoryScreen(initial_tab="sync")
+        await app.switch_screen(screen)
+        sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
+        await wait_until(
+            lambda: bool(
+                (btns := sync_pane.query("#msync_btn_setup"))
+                and btns[0].region.height > 0
+            )
+        )
+
+        await pilot.click("#msync_btn_setup")
+        await wait_until(
+            lambda: modal_shown.is_set()
+            and isinstance(app.screen, _StubPromptModal)
+            and bool(
+                (cbtns := app.screen.query("#btn-continue"))
+                and cbtns[0].region.height > 0
+            )
+        )
+
+        await pilot.click("#btn-continue")
+        await wait_until(lambda: app.screen is screen)
+        await pilot.pause()
+
+        # Enrolment is still awaiting finish_bootstrap after on_screen_resume fired.
+        status_text = str(sync_pane.query_one("#msync_status", Static).render())
+        assert "Setting up Memory Sync" in status_text
+        assert sync_pane.query_one("#msync_btn_setup", Button).disabled is True
+
+        finish_bootstrap.set()
+        await wait_until(lambda: bool(sync_pane.query("#msync_btn_sync_now")))
+        assert "Active" in str(sync_pane.query_one("#msync_status", Static).render())
+
+
+@pytest.mark.asyncio
+async def test_memory_sync_pane_unlock_reloads_fleet_rows(tmp_path) -> None:
+    from servonaut.screens.fleet_memory import FleetMemoryScreen
+    from servonaut.widgets.memory_panes import MemorySyncPane
+
+    sync = SimpleNamespace(
+        is_configured=False,
+        is_enrolled_locally=lambda: False,
+        get_key_material=lambda: None,
+        status=None,
+    )
+
+    async def _merged_fleet(hidden_ids=None) -> list[dict]:
+        rows = [
+            {
+                "id": "i-1",
+                "name": "web-1",
+                "provider": "aws",
+                "source": "local",
+                "modules": 1,
+                "drift_7d": 0,
+            }
+        ]
+        if sync.is_configured:
+            rows.append(
+                {
+                    "id": "i-remote",
+                    "name": "remote-1",
+                    "provider": "aws",
+                    "source": "cloud",
+                    "modules": 2,
+                    "drift_7d": 0,
+                }
+            )
+        return rows
+
+    app = _make_offline_app(
+        tmp_path,
+        instances=[{"id": "i-1", "name": "web-1", "provider": "aws", "public_ip": "198.51.100.1"}],
+        auth_service=SimpleNamespace(
+            is_authenticated=True,
+            has_feature=lambda f: f in {"memory_sync", "memory_drift"},
+        ),
+        memory_sync_service=sync,
+    )
+
+    async def _bootstrap() -> None:
+        sync.is_configured = True
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        app.fleet_service = SimpleNamespace(get_merged_fleet=AsyncMock(side_effect=_merged_fleet))
+        app.bootstrap_memory_cloud = _bootstrap  # type: ignore[method-assign]
+        screen = FleetMemoryScreen()
+        await app.switch_screen(screen)
+        fleet_table = screen.query_one("#fleet-memory-table", DataTable)
+        sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
+        await wait_until(lambda: fleet_table.row_count == 1)
+
+        screen.activate_tab("sync")
+        await wait_until(
+            lambda: screen._active_tab_key == "sync"
+            and bool(
+                (btns := sync_pane.query("#msync_btn_setup"))
+                and btns[0].region.height > 0
+            )
+        )
+        await pilot.click("#msync_btn_setup")
+        await wait_until(lambda: bool(sync_pane.query("#msync_btn_sync_now")))
+
+        screen.activate_tab("fleet")
+        await wait_until(lambda: screen._active_tab_key == "fleet" and fleet_table.row_count == 2)
+        names = [str(fleet_table.get_row_at(r)[0]) for r in range(fleet_table.row_count)]
+        assert "remote-1" in names

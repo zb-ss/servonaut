@@ -43,9 +43,19 @@ class MemorySyncPane(_MemorySyncContentMixin, Vertical):
 
         return MemorySyncSetupScreen._kv_row(self, label, value, value_id=value_id)
 
+    def _is_busy(self) -> bool:
+        return bool(
+            self._custody_busy
+            or self._sync_busy
+            or any(
+                w.group in ("memory_sync", "memory_custody") and w.is_running
+                for w in self.workers
+            )
+        )
+
     def activate(self, *, force_refresh: bool = False) -> None:
         """Render status/setup cards lazily when the Sync tab opens."""
-        if not self.is_attached:
+        if not self.is_attached or self._is_busy():
             return
         if force_refresh or not self._rendered:
             self._rendered = True
@@ -53,7 +63,7 @@ class MemorySyncPane(_MemorySyncContentMixin, Vertical):
 
     def refresh_state(self) -> None:
         """Re-render status cards when already active/rendered and refresh tab gates."""
-        if not self.is_attached:
+        if not self.is_attached or self._is_busy():
             return
         active = getattr(self.screen, "_active_tab_key", "fleet")
         if self._rendered or active == "sync":
@@ -61,6 +71,8 @@ class MemorySyncPane(_MemorySyncContentMixin, Vertical):
             self._render_state()
 
     def refresh_after_demo_toggle(self) -> None:
+        if self._is_busy():
+            return
         if self._rendered or getattr(self.screen, "_active_tab_key", "fleet") == "sync":
             self._rendered = True
             self._render_state()
