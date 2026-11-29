@@ -18,10 +18,13 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from typing import List, Optional
+
 from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
     Footer,
@@ -33,11 +36,54 @@ from textual.widgets.option_list import Option
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.widgets.busy_indicator import BusyIndicator
+from servonaut.widgets.dialogs import (
+    DialogActions,
+    DialogBody,
+    DialogFrame,
+    DialogNotificationSpace,
+)
 from servonaut.services import bws_onboarding as bws
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
 logger = logging.getLogger(__name__)
+
+
+class BwsInstallConfirmModal(ModalScreen[bool]):
+    """Confirm running the external package manager command to install ``bws``."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    AUTO_FOCUS = "#bws_install_cancel"
+
+    def __init__(self, command: str) -> None:
+        super().__init__(classes="dialog-screen")
+        self._command = command
+
+    def compose(self) -> ComposeResult:
+        yield SafeHeader()
+        yield DialogNotificationSpace()
+        yield DialogFrame(
+            heading=Static("[bold]Install Bitwarden Secrets CLI (bws)?[/bold]", id="bws_install_title"),
+            body=DialogBody(
+                Static(
+                    f"Servonaut will download and install bws by running:\n  {self._command}\n\nProceed?",
+                    markup=False,
+                ),
+            ),
+            actions=DialogActions(
+                Button("Cancel", id="bws_install_cancel"),
+                Button("Install bws", id="bws_install_confirm", variant="warning"),
+            ),
+            id="bws_install_modal",
+            size="compact",
+            severity="warning",
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "bws_install_confirm")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
 
 
 class SecretsSetupScreen(WorkspaceScreen):
@@ -70,6 +116,7 @@ class SecretsSetupScreen(WorkspaceScreen):
         super().__init__()
         self._read_loading = BusyWork(self, "#read_loading")
         self._selected_project_id: str = ""
+        self._installing_bws: bool = False
 
     # ------------------------------------------------------------------
     # Compose
@@ -130,13 +177,46 @@ class SecretsSetupScreen(WorkspaceScreen):
         self._render_preflight()
         self._sync_bridge_buttons()
 
-    def _sync_bridge_buttons(self, *, installed: bool | None = None) -> None:
+    def _bws_install_plan(self) -> tuple[Optional[List[str]], Optional[list[str]]]:
+        """Return ``(install_cmd, app_argv)`` when auto-install is supported in this runtime."""
+        install_cmd = bws.bws_install_command()
+        if install_cmd is None:
+            return None, None
+        from servonaut.runtime import (
+            RuntimeCapabilityError,
+            detect_runtime,
+            validate_launch_argv,
+        )
+
+        runtime = getattr(self.app, "runtime_layout", None)
+        if runtime is None:
+            runtime = detect_runtime()
+        try:
+            argv = list(
+                validate_launch_argv(
+                    runtime.current_app_argv("secrets", "install", "bws", "--yes"),
+                    runtime=runtime,
+                )
+            )
+        except RuntimeCapabilityError:
+            return None, None
+        return install_cmd, argv
+
+    def _sync_bridge_buttons(
+        self,
+        *,
+        installed: bool | None = None,
+        can_auto_install: bool | None = None,
+    ) -> None:
         if installed is None:
             installed = bws.bws_installed()
+        if can_auto_install is None:
+            install_cmd, argv = (None, None) if installed else self._bws_install_plan()
+            can_auto_install = bool(install_cmd and argv)
         auth = getattr(self.app, "auth_service", None)
         show_login = auth is None or getattr(auth, "is_authenticated", None) is False
         try:
-            self.query_one("#setup_install_bws", Button).display = not installed
+            self.query_one("#setup_install_bws", Button).display = not installed and can_auto_install
         except Exception:  # noqa: BLE001
             pass
         try:
@@ -173,6 +253,8 @@ class SecretsSetupScreen(WorkspaceScreen):
         lines = []
         entitled = self._entitled()
         installed = bws.bws_installed()
+        install_cmd, argv = (None, None) if installed else self._bws_install_plan()
+        can_auto_install = bool(install_cmd and argv)
         token_env = self._token_env()
         token_ok = bws.token_is_set(token_env)
         lines.append(
@@ -180,10 +262,13 @@ class SecretsSetupScreen(WorkspaceScreen):
             if entitled
             else "✗ Secrets management requires a Solo or Teams plan"
         )
-        lines.append(
-            f"{'✓' if installed else '✗'} bws CLI installed"
-            + ("" if installed else " — run `servonaut secrets install bws`")
-        )
+        if installed:
+            bws_line = "✓ bws CLI installed"
+        elif can_auto_install:
+            bws_line = "✗ bws CLI installed — click Install bws or run `servonaut secrets install bws`"
+        else:
+            bws_line = "✗ bws CLI installed — install bws manually and add it to PATH"
+        lines.append(bws_line)
         lines.append(
             f"{'✓' if token_ok else '✗'} {escape(token_env)} set in environment"
             + ("" if token_ok else " — export it, then List projects")
@@ -196,7 +281,7 @@ class SecretsSetupScreen(WorkspaceScreen):
             self.query_one("#setup_preflight", Static).update(text)
         except Exception:  # noqa: BLE001
             pass
-        self._sync_bridge_buttons(installed=installed)
+        self._sync_bridge_buttons(installed=installed, can_auto_install=can_auto_install)
 
     def _entitled(self) -> bool:
         guard = getattr(self.app, "entitlement_guard", None)
@@ -240,9 +325,12 @@ class SecretsSetupScreen(WorkspaceScreen):
                 group="secrets_setup", exclusive=True, name="secrets_setup_save",
             )
         elif event.button.id == "setup_install_bws":
+            if self._installing_bws:
+                return
+            self._installing_bws = True
             self.run_worker(
                 self._install_bws_worker(),
-                group="secrets_setup_bws", exclusive=True, name="secrets_setup_install_bws",
+                group="secrets_setup_bws", exclusive=False, name="secrets_setup_install_bws",
             )
         elif event.button.id == "setup_open_login":
             self._open_login()
@@ -255,45 +343,43 @@ class SecretsSetupScreen(WorkspaceScreen):
         self.app.switch_screen(LoginScreen())
 
     async def _install_bws_worker(self) -> None:
-        from servonaut.runtime import (
-            RuntimeCapabilityError,
-            detect_runtime,
-            validate_launch_argv,
-        )
-
-        with self._read_loading.running("Installing bws…"):
-            runtime = getattr(self.app, "runtime_layout", None)
-            if runtime is None:
-                runtime = detect_runtime()
-            try:
-                command = validate_launch_argv(
-                    runtime.current_app_argv("secrets", "install", "bws", "--yes"),
-                    runtime=runtime,
-                )
-            except RuntimeCapabilityError as exc:
-                self._set_status(f"Install unavailable: {exc}", error=True)
-                self.notify(str(exc), severity="error", markup=False)
+        try:
+            install_cmd, command = self._bws_install_plan()
+            if not install_cmd or not command:
+                msg = "Automatic bws install is unavailable on this platform."
+                self._set_status(msg, error=True)
+                self.notify(msg, severity="warning", markup=False)
+                self._render_preflight()
                 return
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *command,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                stdout, stderr = await proc.communicate()
-            except OSError as exc:
-                self._set_status(f"Failed to install bws: {exc}", error=True)
-                self.notify(f"Failed to install bws: {exc}", severity="error", markup=False)
+            confirmed = await self.app.push_screen_wait(
+                BwsInstallConfirmModal(" ".join(install_cmd))
+            )
+            if not confirmed:
                 return
-            if proc.returncode != 0:
-                detail = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
-                msg = detail.splitlines()[-1] if detail else f"exit code {proc.returncode}"
-                self._set_status(f"bws install failed: {msg}", error=True)
-                self.notify(f"bws install failed: {msg}", severity="error", markup=False)
-            else:
-                self._set_status("bws CLI installed.", error=False)
-                self.notify("bws CLI installed.", severity="information")
-        self._render_preflight()
+            with self._read_loading.running("Installing bws…", hold=("#setup_install_bws",)):
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        *command,
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    stdout, stderr = await proc.communicate()
+                except OSError as exc:
+                    self._set_status(f"Failed to install bws: {exc}", error=True)
+                    self.notify(f"Failed to install bws: {exc}", severity="error", markup=False)
+                    return
+                if proc.returncode != 0:
+                    detail = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
+                    msg = detail.splitlines()[-1] if detail else f"exit code {proc.returncode}"
+                    self._set_status(f"bws install failed: {msg}", error=True)
+                    self.notify(f"bws install failed: {msg}", severity="error", markup=False)
+                else:
+                    self._set_status("bws CLI installed.", error=False)
+                    self.notify("bws CLI installed.", severity="information")
+            self._render_preflight()
+        finally:
+            self._installing_bws = False
 
     def action_back(self) -> None:
         self.app.pop_screen()

@@ -121,7 +121,7 @@ class SshRefEditorModal(ModalScreen[bool]):
         # stored ref cannot be overwritten with the fake.
         redaction = getattr(self.app, "redaction_service", None)
         self._demo = bool(getattr(self.app, "demo_mode", False) and redaction)
-        if not self._edit_mode and self._initial_item_id:
+        if self._initial_item_id:
             if self._demo:
                 shown_item_id = (
                     redaction.redact_name(self._initial_item_name)
@@ -129,6 +129,8 @@ class SshRefEditorModal(ModalScreen[bool]):
                     else redaction.redact_instance_id(self._initial_item_id)
                 )
                 existing_item_id = ""
+                if self._edit_mode:
+                    existing_collection_id = existing_vault_url = ""
             else:
                 existing_item_id = self._initial_item_id
                 shown_item_id = self._initial_item_name or self._initial_item_id

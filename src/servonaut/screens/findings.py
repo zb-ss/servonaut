@@ -873,6 +873,7 @@ class FindingsScreen(WorkspaceScreen):
         self.app.run_worker(
             _restart_relay(self.app, mgr),
             exclusive=True,
+            group="findings_relay_reconnect",
             name="findings_relay_reconnect",
             exit_on_error=False,
         )
@@ -1411,10 +1412,6 @@ class FindingDetailScreen(WorkspaceScreen):
         sync_compact_buttons(self)
 
     def _open_ip_ban_settings(self) -> None:
-        opener = getattr(self.app, "open_settings_screen", None)
-        if callable(opener):
-            opener("ip_ban")
-            return
         from servonaut.screens.settings import SettingsScreen
 
         self.app.push_screen(SettingsScreen(initial_panel="ip_ban"))

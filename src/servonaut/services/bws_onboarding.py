@@ -25,9 +25,10 @@ import asyncio
 import json
 import logging
 import os
+import platform
 import shutil
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,16 @@ class BwsProject:
 def bws_installed() -> bool:
     """``True`` iff the ``bws`` CLI is resolvable on PATH."""
     return shutil.which("bws") is not None
+
+
+def bws_install_command() -> Optional[List[str]]:
+    """Return the auto-install argv for this OS/toolchain, or None when manual."""
+    plat = platform.system().lower()
+    if plat == "darwin":
+        return ["brew", "install", "bws"] if shutil.which("brew") else None
+    if plat == "linux":
+        return ["cargo", "install", "bws"] if shutil.which("cargo") else None
+    return None
 
 
 def token_is_set(token_env_var: str = DEFAULT_TOKEN_ENV_VAR) -> bool:

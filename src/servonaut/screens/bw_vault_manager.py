@@ -57,6 +57,7 @@ logger = logging.getLogger(__name__)
 
 _ENTITLEMENT_FEATURE = "secrets_management"
 _DEFAULT_VAULT_BASE = "https://vault.bitwarden.com"
+_UPGRADE_URL = "https://servonaut.dev/pricing"
 _VERIFIED = "verified"
 _FAILED_STATUSES = {"not_found", "auth_failed"}
 
@@ -118,7 +119,7 @@ class _BwRefServerPickerModal(ModalScreen[Optional[dict]]):
 
     def compose(self) -> ComposeResult:
         options = self._options()
-        initial = options[0][1] if options else Select.BLANK
+        initial = options[0][1] if options else Select.NULL
         confirm_label = "Attach key" if self._mode == "attach" else "Manage ref"
         title = "Attach Bitwarden key" if self._mode == "attach" else "Choose referencing server"
         yield SafeHeader()
@@ -126,7 +127,7 @@ class _BwRefServerPickerModal(ModalScreen[Optional[dict]]):
         yield DialogFrame(
             heading=Static(f"[bold]{title}[/bold]", id="bw_ref_picker_title"),
             body=DialogBody(
-                Static(self._intro_text(), id="bw_ref_picker_intro"),
+                Static(self._intro_text(), id="bw_ref_picker_intro", markup=False),
                 Label("Server"),
                 Select(
                     options,
@@ -144,9 +145,7 @@ class _BwRefServerPickerModal(ModalScreen[Optional[dict]]):
         )
 
     def refresh_after_demo_toggle(self) -> None:
-        self.query_one("#bw_ref_picker_intro", Static).update(
-            self.scrub_text(self._intro_text())
-        )
+        self.query_one("#bw_ref_picker_intro", Static).update(self._intro_text())
         select = self.query_one("#bw_ref_picker_select", Select)
         current = select.value
         options = self._options()
@@ -195,7 +194,7 @@ class _VaultTargetPickerModal(ModalScreen[Optional[dict]]):
 
     def compose(self) -> ComposeResult:
         options = self._options()
-        initial = options[0][1] if options else Select.BLANK
+        initial = options[0][1] if options else Select.NULL
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -307,6 +306,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
                 yield Static("", id="bw_vault_mgr_status")
                 with ActionRow(id="bw_vault_mgr_gate_actions"):
                     yield ActionButton("Open login", role="primary", id="btn_bw_vault_login")
+                    yield ActionButton("Open pricing", role="primary", id="btn_bw_vault_upgrade")
                     yield ActionButton("Unlock Bitwarden", short="Unlock", role="primary", id="btn_bw_vault_unlock")
                 with Horizontal(id="bw_vault_mgr_workspace"):
                     with Vertical(id="bw_vault_mgr_catalog"):
@@ -341,14 +341,22 @@ class BwVaultManagerScreen(WorkspaceScreen):
         super().sync_workspace_controls()
         sync_compact_buttons(self)
 
-    def _set_gate_actions(self, *, login: bool = False, unlock: bool = False) -> None:
+    def _set_gate_actions(
+        self,
+        *,
+        login: bool = False,
+        upgrade: bool = False,
+        unlock: bool = False,
+    ) -> None:
         try:
             login_btn = self.query_one("#btn_bw_vault_login", Button)
+            upgrade_btn = self.query_one("#btn_bw_vault_upgrade", Button)
             unlock_btn = self.query_one("#btn_bw_vault_unlock", Button)
             row = self.query_one("#bw_vault_mgr_gate_actions")
             login_btn.display = login
+            upgrade_btn.display = upgrade
             unlock_btn.display = unlock
-            row.display = login or unlock
+            row.display = login or upgrade or unlock
         except Exception:  # noqa: BLE001
             pass
 
@@ -358,6 +366,9 @@ class BwVaultManagerScreen(WorkspaceScreen):
         sync_compact_buttons(self)
         table = self.query_one("#bw_vault_mgr_table", DataTable)
         table.add_columns("Name", "Item ID", "Servers", "Verify")
+        self._refresh()
+
+    def on_screen_resume(self) -> None:
         self._refresh()
 
     def _set_status(self, markup: str) -> None:
@@ -382,7 +393,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
             return
         allowed, reason = guard.check(_ENTITLEMENT_FEATURE)
         if not allowed:
-            self._set_gate_actions(login=True)
+            self._set_gate_actions(upgrade=True)
             self._set_status(
                 f"[$text-warning]Upgrade required.[/$text-warning] The Bitwarden SSH vault is a Solo/Teams "
                 f"feature. [dim]{escape(reason)}[/dim]"
@@ -644,11 +655,19 @@ class BwVaultManagerScreen(WorkspaceScreen):
     def _open_login(self) -> None:
         from servonaut.screens.login import LoginScreen
 
-        self.app.push_screen(LoginScreen(), lambda _res=None: self._refresh())
+        self.app.push_screen(LoginScreen())
+
+    def action_open_upgrade(self) -> None:
+        try:
+            webbrowser.open(_UPGRADE_URL)
+        except Exception:  # noqa: BLE001
+            pass
+        self.app.notify(f"Opened {_UPGRADE_URL}", markup=False)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         mapping = {
             "btn_bw_vault_login": self._open_login,
+            "btn_bw_vault_upgrade": self.action_open_upgrade,
             "btn_bw_vault_unlock": self.action_refresh,
             "btn_bw_vault_refresh": self.action_refresh,
             "btn_bw_vault_open": self.action_open_in_bw,
@@ -981,10 +1000,21 @@ class BwVaultManagerScreen(WorkspaceScreen):
                 existing_ref = stored.row if stored is not None else None
             except Exception as exc:  # noqa: BLE001
                 logger.debug("existing ref lookup failed: %s", type(exc).__name__)
-        if existing_ref is None and initial_item_id:
+        if initial_item_id:
+            existing_item_id = ""
+            if isinstance(existing_ref, dict):
+                cred = existing_ref.get("ssh_credential_ref")
+                if isinstance(cred, dict):
+                    existing_item_id = str(cred.get("item_id") or "")
+            if existing_ref is not None and existing_item_id != initial_item_id:
+                self.app.notify(
+                    "This server already has a Bitwarden key — Save will replace it with the selected item.",
+                    severity="warning",
+                    markup=False,
+                )
             modal = SshRefEditorModal(
                 instance,
-                existing_ref=None,
+                existing_ref=existing_ref,
                 initial_item_id=initial_item_id,
                 initial_item_name=initial_item_name,
             )
