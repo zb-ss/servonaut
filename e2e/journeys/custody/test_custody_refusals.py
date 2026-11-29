@@ -32,7 +32,7 @@ import pytest
 
 from e2e.harness.fake_cloud.routes_configs import ENCRYPTION
 from e2e.harness.memory_sync import ACTIVE, open_memory_sync, status, sync_all, unlock, use_passphrase
-from e2e.harness.vault_custody import setup_vault
+from e2e.harness.vault_custody import open_config_snapshots, setup_vault
 from e2e.journeys.custody.wi12b_support import (
     live_memory_items, seed_probed_memory, settle_card,
 )
@@ -221,11 +221,6 @@ async def test_a_refused_move_leaves_the_passphrase_key_alone(
 # ---------------------------------------------------------------------------
 
 
-async def _open_snapshots(t) -> None:
-    await t.nav("nav_sync_config")
-    await t.wait_for_screen("SnapshotManagerScreen")
-
-
 def _passphrase_snapshot(fake_cloud) -> None:
     """A snapshot another device pushed under a passphrase."""
     b64 = lambda size: base64.b64encode(os.urandom(size)).decode()  # noqa: E731
@@ -240,7 +235,7 @@ async def test_a_config_push_without_the_key_item_reads_as_not_ready(tui, fake_c
     # The service finds no live config sync key item.
     monkeypatch.setattr(fake_cloud.configs, "vault_key_ids", lambda: [])
     async with tui() as t:
-        await _open_snapshots(t)
+        await open_config_snapshots(t)
         await t.wait_until(lambda: "No snapshots yet" in t.rendered_text(), desc="empty list")
         await t.press("p")
         await t.wait_for_screen("LabelInputModal")
@@ -268,7 +263,7 @@ async def test_a_config_move_the_service_cannot_verify_keeps_the_old_copies(
 
     monkeypatch.setattr(fake_cloud.configs, "push", push_without_keeping_vault_copies)
     async with tui() as t:
-        await _open_snapshots(t)
+        await open_config_snapshots(t)
         await settle_card(t, "#snap_btn_move_to_vault")
         await t.click("#snap_btn_move_to_vault")
         await t.wait_for_screen("ConfirmModal")

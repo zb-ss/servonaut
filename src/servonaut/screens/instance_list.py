@@ -2060,10 +2060,9 @@ class InstanceListScreen(WorkspaceScreen):
         is_auth = bool(auth and getattr(auth, "is_authenticated", False))
         vault_svc = getattr(self.app, "vault_command_service", None)
         bw_svc = getattr(self.app, "bw_ssh_config_service", None)
-        bw_keys = getattr(self.app, "bw_ssh_keys", None)
         if vault_svc is not None or getattr(self.app, "vault_available", False):
             return True
-        if (bw_svc is not None or bw_keys is not None) and is_auth:
+        if bw_svc is not None and is_auth:
             return True
         return self._has_team_twin(instance)
 
@@ -2359,8 +2358,6 @@ class InstanceListScreen(WorkspaceScreen):
                 )
                 if no_key_conn is None:
                     return
-                if bw_svc is None and (bw_keys := getattr(self.app, "bw_ssh_keys", None)) is not None:
-                    no_key_conn = await bw_keys.apply(no_key_conn, target) or no_key_conn
                 self._finish_ssh_launch(display, target, no_key_conn, via_team=team_via)
                 return
 
@@ -2373,14 +2370,8 @@ class InstanceListScreen(WorkspaceScreen):
             )
             if local_conn is None:
                 return
-            if (
-                target is not instance
-                and isinstance(resolved.local_key_path, str)
-                and not local_conn.get("key_path")
-            ):
+            if resolved.local_key_path and not local_conn.get("key_path"):
                 local_conn["key_path"] = resolved.local_key_path
-            if bw_svc is None and (bw_keys := getattr(self.app, "bw_ssh_keys", None)) is not None:
-                local_conn = await bw_keys.apply(local_conn, target) or local_conn
             self._finish_ssh_launch(display, target, local_conn, via_team=team_via)
         finally:
             self._ssh_connecting = False

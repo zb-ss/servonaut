@@ -85,6 +85,8 @@ def _app(runtime=None, provider=None):
     app.vault_lease_cache = VaultLeaseCache()
     app.connection_service = MagicMock(resolve_profile=MagicMock(return_value=None))
     app.ssh_service = MagicMock()
+    app.ssh_service.get_key_path.return_value = None
+    app.ssh_service.discover_key.return_value = None
     app.ssh_service.build_ssh_command.return_value = ["ssh"]
     app.terminal_service = MagicMock()
     app.terminal_service.launch_ssh_in_terminal.return_value = True
@@ -172,9 +174,14 @@ class TestUnchangedWithoutARef:
         conn, runtime = scenario
         plain = _app(runtime)
         with_provider = _app(runtime, no_ref_provider())
+        with_empty_refs = _app(runtime)
+        with_empty_refs.bw_ssh_config_service = SimpleNamespace(
+            get_personal_instance_ref=AsyncMock(return_value=None),
+        )
         _run_quick_connect(conn, plain)
         _run_quick_connect(conn, with_provider)
-        assert _built(plain) == _built(with_provider)
+        _run_quick_connect(conn, with_empty_refs)
+        assert _built(plain) == _built(with_provider) == _built(with_empty_refs)
 
     def test_log_viewer(self, scenario):
         conn, runtime = scenario
@@ -192,8 +199,18 @@ class TestBitwardenKey:
         assert _built(app)["key_path"] == BW_KEY
 
     def test_quick_connect_uses_the_key(self):
-        app = _app(None, key_provider(BW_KEY))
-        _run_quick_connect(CONN, app)
+        app = _app(None)
+        app.bw_ssh_config_service = SimpleNamespace(
+            get_personal_instance_ref=AsyncMock(
+                return_value={
+                    "ssh_credential_provider": "bitwarden_pm",
+                    "ssh_credential_ref": {"item_id": "33333333-3333-4333-8333-333333333333"},
+                }
+            )
+        )
+        with patch("servonaut.services.bw_resolver.BwResolver.resolve_ssh_key", return_value="KEY\n"), \
+                patch("servonaut.utils.ephemeral_key.persistent_bw_ssh_key", return_value=BW_KEY):
+            _run_quick_connect(CONN, app)
         assert _built(app)["key_path"] == BW_KEY
 
     def test_log_viewer_uses_the_key(self):
@@ -204,7 +221,18 @@ class TestBitwardenKey:
     def test_a_vault_lease_wins(self, tmp_path, run):
         lease = _lease(tmp_path)
         app = _app(_runtime(lease), key_provider(BW_KEY))
-        (_run_overlay if run == "overlay" else _run_quick_connect)(CONN, app)
+        if run == "overlay":
+            _run_overlay(CONN, app)
+        else:
+            app.bw_ssh_config_service = SimpleNamespace(
+                get_personal_instance_ref=AsyncMock(
+                    return_value={
+                        "ssh_credential_provider": "bitwarden_pm",
+                        "ssh_credential_ref": {"item_id": "33333333-3333-4333-8333-333333333333"},
+                    }
+                )
+            )
+            _run_quick_connect(CONN, app)
         built = _built(app)
         assert built["identity_agent"] == lease.identity_agent
         assert built["key_path"] != BW_KEY
@@ -297,16 +325,30 @@ class TestLogViewerNotice:
         assert screen._bw_key_reason == "BwSessionMissingError"
 
 
-# --- quick connect with an unreadable key -------------------------------------
+# --- quick connect with a locked Bitwarden vault ------------------------------
 
-def test_quick_connect_with_an_unreadable_key_is_as_today():
-    plain, unavailable = _app(), _app(None, unavailable_provider())
-    _run_quick_connect(CONN, plain)
-    _run_quick_connect(CONN, unavailable)
-    assert _built(plain) == _built(unavailable)
-    assert [c.args[0] for c in unavailable.notify.call_args_list] == [
-        "SSH session launched for web-1",
-    ]
+def test_quick_connect_with_locked_bitwarden_notifies_and_stops():
+    from servonaut.services.bw_resolver import BwSessionMissingError
+
+    app = _app()
+    app.bw_ssh_config_service = SimpleNamespace(
+        get_personal_instance_ref=AsyncMock(
+            return_value={
+                "ssh_credential_provider": "bitwarden_pm",
+                "ssh_credential_ref": {"item_id": "33333333-3333-4333-8333-333333333333"},
+            }
+        )
+    )
+    with patch(
+        "servonaut.services.bw_resolver.BwResolver.resolve_ssh_key",
+        side_effect=BwSessionMissingError("locked"),
+    ):
+        _run_quick_connect(CONN, app)
+    app.terminal_service.launch_ssh_in_terminal.assert_not_called()
+    assert app.notify.call_args.args[0] == (
+        "Bitwarden vault is locked. Run 'bw unlock' and export BW_SESSION, then retry."
+    )
+    assert app.notify.call_args.kwargs.get("severity") == "error"
 
 
 # --- the overlay's next command after unlocking --------------------------------
