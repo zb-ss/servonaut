@@ -20,6 +20,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from servonaut.config.manager import ConfigManager
+from servonaut.services.ai_analysis_service import AIAnalysisService
+
 from servonaut.config.schema import MCPConfig
 from servonaut.mcp.guards import CommandGuard, render_standard_command
 from servonaut.services.chat_tools import (
@@ -261,7 +264,7 @@ def test_the_plain_text_fallback_ends_the_memory_before_the_conversation(tmp_pat
         seen["text"] = text
         return {"content": "ok"}
 
-    ai = MagicMock()
+    ai = MagicMock(spec=AIAnalysisService)
     ai.analyze_text = AsyncMock(side_effect=analyze_text)
     ai.build_server_memory_block = AsyncMock(return_value="<CONTEXT>x</CONTEXT>")
     config = MagicMock()
@@ -271,7 +274,7 @@ def test_the_plain_text_fallback_ends_the_memory_before_the_conversation(tmp_pat
     config.chat_inject_server_memory_decision = "allowed"
     config.chat_inject_server_memory_version = 2  # the current wording
     config.chat_inject_server_memory = True
-    manager = MagicMock()
+    manager = MagicMock(spec=ConfigManager)
     manager.get.return_value = config
     svc = ChatService(manager, ai, None, memory_service=MagicMock())
     asyncio.run(svc.send_message(svc.create_session(), "hello", instance_id="web-1"))
@@ -289,7 +292,7 @@ def test_saved_tool_rows_are_not_sent_to_own_key_providers(tmp_path, provider):
     config.chat_history_path = str(tmp_path)
     config.chat_max_history_messages = 20
     config.chat_system_prompt = ""
-    manager = MagicMock()
+    manager = MagicMock(spec=ConfigManager)
     manager.get.return_value = config
     svc = ChatService(manager, MagicMock(), None)
     session = svc.create_session()

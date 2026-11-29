@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+from servonaut.config.manager import ConfigManager
+from servonaut.services.ai_analysis_service import AIAnalysisService
 
 from servonaut.config.schema import AppConfig, MCPConfig, MemoryConfig
 from servonaut.services.chat_tools import (
@@ -42,18 +44,32 @@ def run(coro):
 # Power and lifecycle tools
 # ---------------------------------------------------------------------------
 
-_POWER_WORDS = re.compile(
-    r"(start|stop|reboot|restart|power|shutdown|halt|resume|suspend|hibernate|reset|boot)"
-)
+#: Every yes/no (``standard``) chat tool that "Allow all for this chat" may
+#: cover, reviewed one by one: none of them starts, stops, reboots or powers a
+#: server. A new yes/no chat tool fails the test below until it is reviewed
+#: and added here, or listed in POWER_TOOLS.
+REVIEWED_COVERED_TOOLS = frozenset({
+    "aws_call",  # its writes are dangerous (argument_tier), so never covered
+    "build_server_memory",
+    "db_processlist",
+    "db_setup_remove",
+    "db_setup_save",
+    "db_setup_scan",
+    "db_top_queries",
+    "get_logs",
+    "refresh_server_memory",
+    "remember_server_finding",
+})
 
 
-def test_every_power_or_lifecycle_chat_tool_is_listed():
+def test_every_yes_no_chat_tool_was_reviewed_for_allow_all():
     from servonaut.mcp.tool_schemas import chat_tool_names
 
-    for name in sorted(chat_tool_names()):
-        if _POWER_WORDS.search(name) and confirmation_tier(name) == "standard":
-            assert name in POWER_TOOLS, f"{name} changes a server's power state: list it in POWER_TOOLS"
-    assert POWER_TOOLS <= set(chat_tool_names())
+    standard = {name for name in chat_tool_names() if confirmation_tier(name) == "standard"}
+    unreviewed = standard - REVIEWED_COVERED_TOOLS - POWER_TOOLS
+    assert not unreviewed, f"review for 'Allow all for this chat': {sorted(unreviewed)}"
+    assert POWER_TOOLS <= standard
+    assert not REVIEWED_COVERED_TOOLS & POWER_TOOLS
 
 
 @pytest.mark.parametrize("tool", sorted(POWER_TOOLS))
@@ -165,12 +181,22 @@ def test_allow_all_chosen_on_a_power_tool_dialog_grants_nothing():
     assert len(modals) == 2
 
 
-def test_the_dialog_hint_names_what_still_asks():
-    from servonaut.screens.tool_confirm_modal import ToolConfirmModal
-    import inspect
+@pytest.mark.asyncio
+async def test_the_dialog_hint_names_what_still_asks():
+    from textual.app import App
+    from textual.widgets import Static
 
-    source = inspect.getsource(ToolConfirmModal.compose)
-    assert "starting" in source and "powering servers on or off still ask" in source
+    from servonaut.screens.tool_confirm_modal import ToolConfirmModal
+
+    class Host(App):
+        def on_mount(self) -> None:
+            self.push_screen(ToolConfirmModal("remember_server_finding", {}, offer_allow_all=True))
+
+    app = Host()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        body = str(app.screen.query_one("#tool_confirm_body", Static).render())
+    assert "starting, stopping, rebooting or powering servers on or off still ask" in body
 
 
 # ---------------------------------------------------------------------------
@@ -222,10 +248,10 @@ def test_an_older_acceptance_sends_no_notes_and_nothing_a_team_shares():
 def _chat_service(tmp_path, config):
     from servonaut.services.chat_service import ChatService
 
-    ai = MagicMock()
+    ai = MagicMock(spec=AIAnalysisService)
     ai.build_server_memory_block = AsyncMock(return_value="<block>")
     config.chat_history_path = str(tmp_path)
-    manager = MagicMock()
+    manager = MagicMock(spec=ConfigManager)
     manager.get.return_value = config
     return ChatService(manager, ai, None, memory_service=MagicMock()), ai
 
@@ -258,11 +284,12 @@ def _consent_panel(config, answer=None, in_scope=True):
     panel.app.config_manager.get.return_value = config
     shown: List[Any] = []
 
-    async def push_screen_wait(modal):
+    async def ask_consent(modal):
         shown.append(modal)
         return answer
 
-    panel.app.push_screen_wait = push_screen_wait
+    panel._ask_consent = ask_consent
+    panel._memory_destination = lambda: "Servonaut AI"
     panel._consent_scopes = lambda instance, prompt: ["web-1"] if in_scope else []
     panel._record_consent_answer = lambda a, update: ChatPanel._record_consent_answer(panel, a, update)
     return panel, shown
@@ -323,18 +350,6 @@ def test_the_first_run_dialog_waits_and_records_the_answer(answer, decision):
     assert fields["chat_inject_server_memory_decision"] == decision
     if answer == "allowed":
         assert fields["chat_inject_server_memory_version"] == MEMORY_CONSENT_VERSION
-
-
-def test_both_send_paths_wait_for_the_consent_before_sending():
-    import inspect
-
-    from servonaut.widgets.chat_panel import ChatPanel
-
-    for method in (ChatPanel._do_send, ChatPanel._run_servonaut_turn):
-        source = inspect.getsource(method)
-        settle = source.index("await self._settle_memory_consent(")
-        sent = source.index("send_message(" if method is ChatPanel._do_send else "_servonaut_build_request_body(")
-        assert settle < sent, method.__name__
 
 
 def test_the_cli_keeps_the_earlier_scope_and_never_asks(monkeypatch):

@@ -18,11 +18,14 @@ from __future__ import annotations
 
 from typing import Optional
 
+from rich.markup import escape
+
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
+from servonaut.utils.markup import literal
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -36,6 +39,10 @@ class _ConsentBody(DialogBody):
 
     def allow_focus(self) -> bool:
         return VerticalScroll.allow_focus(self)
+
+
+#: The destination name of the hosted chat.
+SERVONAUT_AI = "Servonaut AI"
 
 
 class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
@@ -79,12 +86,15 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
     }
     """
 
-    def __init__(self, update: bool = False) -> None:
+    def __init__(self, update: bool = False, destination: str = "") -> None:
         """*update*: the user accepted an earlier wording (probed facts and
         findings only) and is asked about the current one. Declining then
-        keeps the earlier scope (``"denied"`` still means "not the new one")."""
+        keeps the earlier scope (``"denied"`` still means "not the new one").
+        *destination* is where the chat sends memory: ``"Servonaut AI"``, or
+        the name of the user's own provider (their own key)."""
         super().__init__()
         self._update = update
+        self._destination = destination or SERVONAUT_AI
 
     def compose(self) -> ComposeResult:
         intro = [
@@ -100,8 +110,10 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "Include notes and teammates' memory in chats?" if self._update
-                else "Send local server memory to Servonaut AI?",
+                literal(
+                    "Include notes and teammates' memory in chats?" if self._update
+                    else f"Send local server memory to {self._destination}?"
+                ),
                 id="consent_title",
             ),
             body=_ConsentBody(
@@ -122,11 +134,7 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
                 ),
                 Static(
                     "[bold]What this means in practice:[/bold]\n"
-                    "  • Memory is sent over TLS to api.servonaut.dev "
-                    "as part of the chat request.\n"
-                    "  • The server forwards plaintext to the active "
-                    "LLM provider (Anthropic / OpenAI / Gemini / Ollama "
-                    "Cloud) for inference.\n"
+                    + self._route_lines() +
                     "  • Memory your teammates share is sent the same "
                     "way. It is read only, never saved on this computer, "
                     "and skipped while Memory Sync is locked.\n"
@@ -134,14 +142,14 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
                     "stricter pipe — declining this does NOT affect "
                     "Memory Sync.\n"
                     "  • You can change this later in Settings → AI "
-                    "Provider, or run [bold]servonaut memory purge "
+                    "chat, or run [bold]servonaut memory purge "
                     "--all[/bold] to wipe everything that was probed.",
                     classes="consent_para",
                 ),
                 Static(
-                    "[dim]Press Esc to decide later — we won't ask "
-                    "again on THIS turn but the prompt will fire again "
-                    "next time an in-scope server is detected.[/dim]",
+                    "[dim]Press Esc to decide later: this turn goes out "
+                    "with what you agreed to before (nothing, if you never "
+                    "did), and you are asked again next time.[/dim]",
                     classes="consent_para",
                 ),
                 Static(
@@ -162,6 +170,22 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
             ),
             id="consent_container",
             size="large",
+        )
+
+    def _route_lines(self) -> str:
+        """Where memory goes, for this chat's destination (markup-safe)."""
+        if self._destination == SERVONAUT_AI:
+            return (
+                "  • Memory is sent over TLS to api.servonaut.dev "
+                "as part of the chat request.\n"
+                "  • The server forwards plaintext to the active "
+                "LLM provider (Anthropic / OpenAI / Gemini / Ollama "
+                "Cloud) for inference.\n"
+            )
+        name = escape(self._destination)
+        return (
+            f"  • Memory is sent with each chat request straight to {name}, "
+            "with your own API key. Servonaut's service does not see it.\n"
         )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

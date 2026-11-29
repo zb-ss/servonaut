@@ -370,9 +370,8 @@ class ServonautTools:
         # where the ambient BW_SESSION applies.
         self._bw_session_getter = None
         # (expires_at, result) of the last read of the teams' shared servers.
-        self._shared_memo: Optional[tuple[float, SharedServers]] = None
-        # Whether the last read of the teams' shared servers failed outright.
-        self._shared_rows_failed = False
+        # (expiry, what was read, whether the read failed outright).
+        self._shared_memo: Optional[tuple[float, SharedServers, bool]] = None
         # Every provider account (AccountRegistry). The single-service
         # attributes above are each provider's default account; None keeps
         # them the only account (surfaces that never build the registry).
@@ -2696,7 +2695,6 @@ class ServonautTools:
                         iid, merge, shared, format, provider=provider, name=iname,
                         meta=meta, notice=notice,
                     )
-                    result = self._scrub_shared_answer(result, format, config.memory)
                 except Exception as exc:  # noqa: BLE001 — the team part must never fail the read
                     # Own memory only, as if no team shared the server; the
                     # failure is logged by type (never the payload).
@@ -2871,24 +2869,6 @@ class ServonautTools:
             return NOT_WIRED_HINT
         return self.shared_memory_lookup.notice(found, "mcp") or default
 
-    @staticmethod
-    def _scrub_shared_answer(result: str, fmt: str, config_memory: Any) -> str:
-        """*result* with secrets redacted when ``memory.redaction_enabled`` is on.
-
-        The context block is redacted when it is built; JSON formats are
-        redacted value by value so they stay valid JSON.
-        """
-        from servonaut.services.memory.shared_render import redaction_on, scrub_output
-
-        if not redaction_on(config_memory) or fmt == "context_block":
-            return result
-        if fmt in ("full", "stack_summary"):
-            try:
-                return json.dumps(scrub_output(json.loads(result)), indent=2 if fmt == "full" else None)
-            except ValueError:
-                return scrub_output(result)
-        return scrub_output(result)
-
     def _own_authored(self, iid: str, provider: str) -> Any:
         """The user's own notes and findings of the server (empty when unreadable)."""
         from servonaut.services.memory.shared_render import OwnAuthored
@@ -2924,11 +2904,14 @@ class ServonautTools:
             MEMORY_TRUST_NOTICE, frame_as_untrusted,
         )
         from servonaut.services.memory.shared_render import (
-            render_shared_memory_text, source_line, team_authored_fields,
+            redaction_on, render_shared_memory_text, source_line, team_authored_fields,
             team_section_markdown,
         )
 
         config = self._config_manager.get()
+        # What the teams supplied is redacted here (the reader's setting); the
+        # user's own memory is shown as it is stored.
+        scrub = redaction_on(config.memory)
         if fmt == "stack_summary":
             from servonaut.services.memory.stack_summary import build_stack_summary
 
@@ -2962,6 +2945,7 @@ class ServonautTools:
             section = team_section_markdown(
                 shared, set(merge.from_team), pinned=merge.pinned, own=own,
                 threshold=getattr(config.memory, "findings_confidence_threshold", 0.6),
+                scrub=scrub,
             )
             return f"{text}\n\n{section}" if section else text
         own = self._own_authored(iid, provider)
@@ -2971,6 +2955,7 @@ class ServonautTools:
                 iid, merge.modules, shared, fmt, merge=merge, own=own,
                 threshold=getattr(config.memory, "findings_confidence_threshold", 0.6),
                 char_cap=getattr(config.memory, "findings_index_char_cap", 1200),
+                scrub=scrub,
             )
         # Only teams' notes and findings to add: the user's own answer stays.
         if fmt == "full":
@@ -2985,13 +2970,14 @@ class ServonautTools:
                 "annotations": self._notes_text(iid, provider),
                 **own.finding_fields(),
                 **({"_shared_notice": notice} if notice else {}),
-                **team_authored_fields(shared, own),
+                **team_authored_fields(shared, own, scrub=scrub),
             }, indent=2)
         tokens = 1_000_000 if fmt == "markdown" else 1500
         text = frame_as_untrusted(await self._memory_service.get_summary(meta, max_tokens=tokens))
         section = team_section_markdown(
             shared, set(), own=own, full=fmt == "markdown",
             threshold=getattr(config.memory, "findings_confidence_threshold", 0.6),
+            scrub=scrub,
         )
         if section:
             text = f"{text}\n\n{section}"
@@ -3585,11 +3571,15 @@ class ServonautTools:
             records, query=query, tags=tags, limit=limit,
             include_superseded=include_superseded, body_budget=max(left, 0),
         )
+        from servonaut.services.memory.shared_render import redaction_on, scrub_output
+
         fields = ['id', 'title', 'body', 'tags', 'confidence', 'source', 'created_at', 'shared_by']
+        listed = [{k: r.get(k) for k in fields} for r in ranked]
         return {
             "_team_notice": TEAM_FINDINGS_NOTICE,
             "team_count": len(ranked),
-            "team_findings": [{k: r.get(k) for k in fields} for r in ranked],
+            # Teammates' findings are redacted under the reader's setting.
+            "team_findings": scrub_output(listed, redaction_on(self._config_manager.get().memory)),
         }
 
     # ------------------------------------------------------------------
@@ -5507,12 +5497,21 @@ class ServonautTools:
         never wait on the team service. Each read also fetches the same
         teams' agent rules, so the rules on these rows are as fresh as they.
         """
+        return [dict(row) for row in (await self._shared_servers_read())[0].rows]
+
+    async def _shared_servers_read(self) -> tuple[SharedServers, bool]:
+        """``(what the teams share, whether reading it failed)``, kept for a minute.
+
+        A refused sign-in (401/403) is a signed-out user with nothing shared,
+        not a failure. The failure is kept with the answer it belongs to, so
+        overlapping reads never mix one call's failure with another's rows.
+        """
         now = time.monotonic()
         if self._shared_memo is not None and self._shared_memo[0] > now:
-            return [dict(row) for row in self._shared_memo[1].rows]
+            return self._shared_memo[1], self._shared_memo[2]
         team_service = self._team_service or getattr(self._vault_runtime, 'teams', None)
         found = SharedServers()
-        self._shared_rows_failed = False
+        failed = False
         if team_service is not None:
             from servonaut.services.api_client import ClientUpdateRequiredError
             from servonaut.services.shared_servers import load_shared_servers
@@ -5527,9 +5526,9 @@ class ServonautTools:
                 found.update_problems.append(str(exc))
             except Exception as exc:  # noqa: BLE001 — signed out, offline, no team plan
                 logger.debug("Team shared servers not listed (%s)", type(exc).__name__)
-                self._shared_rows_failed = True
-        self._shared_memo = (now + _SHARED_SERVERS_MEMO_TTL_SECONDS, found)
-        return [dict(row) for row in found.rows]
+                failed = getattr(exc, "status", None) not in (401, 403)
+        self._shared_memo = (now + _SHARED_SERVERS_MEMO_TTL_SECONDS, found, failed)
+        return found, failed
 
     async def _shared_server_rows_or_raise(self) -> List[Dict]:
         """:meth:`_shared_server_rows`, raising when the teams could not be read.
@@ -5538,7 +5537,8 @@ class ServonautTools:
         must read as "unavailable", never as "nothing shared".
         """
         rows = await self._shared_server_rows()
-        if self._shared_rows_failed:
+        memo = self._shared_memo
+        if memo is not None and memo[2]:
             raise SharedRowsUnavailable("the teams' shared servers could not be read")
         return rows
 

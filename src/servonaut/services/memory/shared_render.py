@@ -253,8 +253,11 @@ def team_authored_lines(
     *,
     threshold: Optional[float] = None,
     full: bool = False,
+    scrub: bool = False,
 ) -> List[str]:
     """Every team's notes and findings, one labelled section per copy.
+
+    *scrub* redacts secrets in them (``memory.redaction_enabled``).
 
     Notes already in the user's own text and findings the user holds (by
     id) are left out, and so are superseded findings and, with a
@@ -275,7 +278,7 @@ def team_authored_lines(
         listed = _finding_title_lines(records)
         if listed:
             out += ["", f"## Findings shared by {label} (unverified)", TEAM_FINDINGS_NOTICE, *listed]
-    return out
+    return scrub_output(out, scrub)
 
 
 def _own_authored_lines(
@@ -388,6 +391,7 @@ def team_section_markdown(
     own: Optional[OwnAuthored] = None,
     threshold: Optional[float] = None,
     full: bool = False,
+    scrub: bool = False,
 ) -> str:
     """Markdown of what the teams add, for a person at a terminal.
 
@@ -400,13 +404,13 @@ def team_section_markdown(
     Empty when the teams add nothing.
     """
     labels = team_names(shared, shown, label)
-    authored = team_authored_lines(shared, own, label, threshold=threshold, full=full)
+    authored = team_authored_lines(shared, own, label, threshold=threshold, full=full, scrub=scrub)
     if not labels and not authored:
         return ""
     head = [f"## {_header_line(shared, labels, label)}", f"_{TEAM_SHARED_NOTICE}_", ""]
     sections = [
         (name, [f"### {one_line(name, 40)} ({labels[name]})",
-                *_module_lines(shared.modules[name], TEAM_ITEMS_CAP),
+                *scrub_output(_module_lines(shared.modules[name], TEAM_ITEMS_CAP), scrub),
                 *_pinned_lines((pinned or {}).get(name))])
         for name in sorted(labels)
     ]
@@ -425,6 +429,7 @@ def render_shared_summary(
     threshold: float = 0.6,
     char_cap: int = 1200,
     full: bool = False,
+    scrub: bool = False,
 ) -> str:
     """The summary/markdown text of memory holding a team's part, framed as untrusted.
 
@@ -450,14 +455,14 @@ def render_shared_summary(
         suffix = f" (from {labels[name]})" if name in labels else ""
         section = [f"## {one_line(name, 40)}{suffix}"]
         if name in labels:
-            section += _module_lines(shared.modules[name], TEAM_ITEMS_CAP)
+            section += scrub_output(_module_lines(shared.modules[name], TEAM_ITEMS_CAP), scrub)
             section += _pinned_lines((pinned or {}).get(name))
         else:
             section += _module_lines(modules[name])
         sections.append((name, section))
     tail = [
         *_own_authored_lines(own, threshold, char_cap, full=full),
-        *team_authored_lines(shared, own, redact, threshold=threshold, full=full),
+        *team_authored_lines(shared, own, redact, threshold=threshold, full=full, scrub=scrub),
     ]
     return frame_as_untrusted(_assemble(head, sections, tail, full))
 
@@ -466,6 +471,7 @@ def team_authored_fields(
     shared: Optional[SharedMemory],
     own: Optional[OwnAuthored] = None,
     redact: Callable[[str], str] = _keep,
+    scrub: bool = False,
 ) -> Dict[str, Any]:
     """The JSON keys of every team's notes and findings (``{}`` when none).
 
@@ -490,6 +496,7 @@ def team_authored_fields(
         out["team_annotations"] = notes
     if findings:
         out["team_findings"] = findings
+    out = scrub_output(out, scrub)
     if out:
         out["_team_notice"] = TEAM_SHARED_NOTICE
     return out
@@ -548,8 +555,12 @@ def render_shared_full(
     redact: Callable[[str], str] = _keep,
     pinned: Optional[Dict[str, Dict[str, Any]]] = None,
     own: Optional[OwnAuthored] = None,
+    scrub: bool = False,
 ) -> str:
     """The ``full`` JSON of memory holding a team's part.
+
+    *scrub* redacts secrets in what the teams supplied (never in the user's
+    own modules, notes or findings).
 
     The existing keys are unchanged; ``shared_modules`` maps each probed
     module taken from a team to that team's label, ``pinned_by_you`` lists
@@ -568,7 +579,10 @@ def render_shared_full(
         "source": _header_line(shared, labels, redact),
         "shared_modules": labels,
         "modules": {
-            name: module_view(name, mod, labels.get(name))
+            name: (
+                scrub_output(module_view(name, mod, labels[name]), scrub) if name in labels
+                else module_view(name, mod, None)
+            )
             for name, mod in modules.items() if name not in AUTHORED_MODULES
         },
     }
@@ -578,7 +592,7 @@ def render_shared_full(
     if own is not None:
         out["annotations"] = strip_comments(notes) if notes.strip() else ""
         out.update(own.finding_fields())
-    out.update(team_authored_fields(shared, own, redact))
+    out.update(team_authored_fields(shared, own, redact, scrub))
     return json.dumps(out, indent=2, default=str)
 
 
@@ -593,6 +607,7 @@ def render_shared_memory_text(
     own: Optional[OwnAuthored] = None,
     threshold: float = 0.6,
     char_cap: int = 1200,
+    scrub: bool = False,
 ) -> str:
     """``full`` or summary text for memory in which a team's part is shown.
 
@@ -605,8 +620,9 @@ def render_shared_memory_text(
     if fmt == "full":
         return render_shared_full(
             iid, merge.modules, shared, shown, redact=redact, pinned=merge.pinned, own=own,
+            scrub=scrub,
         )
     return render_shared_summary(
         iid, merge.modules, shared, shown, redact=redact, pinned=merge.pinned, own=own,
-        threshold=threshold, char_cap=char_cap, full=fmt == "markdown",
+        threshold=threshold, char_cap=char_cap, full=fmt == "markdown", scrub=scrub,
     )

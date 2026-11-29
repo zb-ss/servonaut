@@ -539,12 +539,9 @@ class ChatService:
         if not instance_id or self._memory_service is None or self._ai_service is None:
             return ""
         config = self._config_manager.get()
-        # Tri-state consent gate — see ChatPanel._build_memory_injection
-        # for the matching path on the hosted provider.  BYO has no
-        # natural place to push a modal, so an "unset" decision
-        # silently skips and lets the BYO chat-panel UX surface the
-        # prompt the next time the hosted path runs (the consent is
-        # global, not per-provider).
+        # The consent gate (see memory_consent): the chat panel asks, and
+        # waits for the answer, before the turn reaches this service; here
+        # the decision only sets what the block may carry.
         from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
 
         scope = memory_scope(config)

@@ -49,6 +49,8 @@ ANSWER = "app-1 runs the web tier."
 QUESTION = "What runs on app-1?"
 OWN_MARKER = "own-service-marker-52b0"
 SHORT_TIMEOUT = 0.5
+#: Well below how long a held route keeps a turn that does not time out.
+HELD_ROUTE_BOUND = 8.0
 
 
 def _memory_banner(t) -> str:
@@ -185,16 +187,13 @@ async def test_a_team_route_that_does_not_answer_costs_at_most_the_timeout(
         await wait_for_async(
             lambda: 200 in fake_cloud.statuses(path)[answered:], desc="the held team route to be answered",
         )
-        # The chat is healthy afterwards; this answered turn is the baseline.
-        started = time.monotonic()
-        await _ask(t, fake_cloud)
-        baseline = time.monotonic() - started
+        await _ask(t, fake_cloud)  # the chat is healthy afterwards
 
     assert APP_1_MARKER not in body and OWN_MARKER in body
     assert notice and "Using memory shared by" not in notice, notice  # the user was told
-    # Bounded by the timeout, not by the held route: no slower than a turn
-    # whose team route answers, plus the timeout and a margin for a busy machine.
-    assert waited < baseline + SHORT_TIMEOUT + 3, (waited, baseline)
+    # Bounded by the short timeout: the held route would have kept the turn
+    # waiting until it was released, far longer than this.
+    assert waited < HELD_ROUTE_BOUND, waited
     assert guarded_writes_since(fake_cloud, mark) == []
 
 

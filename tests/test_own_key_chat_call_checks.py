@@ -15,6 +15,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from servonaut.config.manager import ConfigManager
+from servonaut.services.ai_analysis_service import AIAnalysisService
+
 from servonaut.config.schema import MCPConfig
 from servonaut.services.chat_tools import ChatToolExecutor, argument_problem
 
@@ -178,7 +181,7 @@ def test_the_chat_loop_keeps_the_declined_calls_for_one_turn(tmp_path):
     async def chat(messages, system_prompt="", tools=None):
         return next(replies)
 
-    ai = MagicMock()
+    ai = MagicMock(spec=AIAnalysisService)
     ai.chat = AsyncMock(side_effect=chat)
     config = MagicMock()
     config.ai_provider.provider = "openai"
@@ -186,7 +189,7 @@ def test_the_chat_loop_keeps_the_declined_calls_for_one_turn(tmp_path):
     config.chat_max_history_messages = 20
     config.chat_max_tool_iterations = 5
     config.chat_system_prompt = ""
-    manager = MagicMock()
+    manager = MagicMock(spec=ConfigManager)
     manager.get.return_value = config
     svc = ChatService(manager, ai, executor)
     session = svc.create_session()

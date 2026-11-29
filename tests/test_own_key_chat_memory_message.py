@@ -15,6 +15,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from servonaut.config.manager import ConfigManager
+from servonaut.services.ai_analysis_service import AIAnalysisService
+
 from servonaut.config.schema import MemoryConfig
 from servonaut.services.chat_service import (
     ChatMessage,
@@ -46,7 +49,7 @@ def _service(tmp_path, provider: str, *, custom_prompt: str = "", tool_rounds: i
         calls.append({"text": text, "system_prompt": system_prompt})
         return {"content": "done"}
 
-    ai = MagicMock()
+    ai = MagicMock(spec=AIAnalysisService)
     ai.chat = AsyncMock(side_effect=chat)
     ai.analyze_text = AsyncMock(side_effect=analyze_text)
     ai.build_server_memory_block = AsyncMock(return_value=BLOCK)
@@ -61,7 +64,7 @@ def _service(tmp_path, provider: str, *, custom_prompt: str = "", tool_rounds: i
     config.chat_inject_server_memory_version = 2  # the current wording
     config.chat_inject_server_memory = True
     config.memory = MemoryConfig(enabled=True)
-    manager = MagicMock()
+    manager = MagicMock(spec=ConfigManager)
     manager.get.return_value = config
 
     executor = None

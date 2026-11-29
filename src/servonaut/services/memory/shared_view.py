@@ -111,8 +111,9 @@ class SharedMemoryReader:
         ttl_provider: Returns how long, in seconds, an answer is reused.
         clock: Monotonic clock, replaceable in tests.
         teams_provider: Async callable returning the user's teams
-            (``[{"slug", "name"}]``); lets :meth:`prefetch_all` find grants
-            the user's server list says nothing about.
+            (``[{"slug", "name"}]``), or ``None`` when they could not be read
+            (never taken as "no teams"); lets :meth:`prefetch_all` find
+            grants the user's server list says nothing about.
     """
 
     def __init__(
@@ -199,13 +200,18 @@ class SharedMemoryReader:
         listed = False
         if self._teams_provider is not None:
             try:
-                for team in await self._teams_provider() or []:
+                answer = await self._teams_provider()
+            except Exception as exc:  # noqa: BLE001 — the team list is optional
+                logger.debug("Teams not listed for shared memory: %s", exc)
+                answer = None
+            if answer is None:
+                # Could not be read: never taken as "the user left every team".
+                ok = False
+            else:
+                for team in answer:
                     if isinstance(team, dict) and isinstance(team.get("slug"), str):
                         teams[team["slug"]] = str(team.get("name") or team["slug"])
                 listed = True
-            except Exception as exc:  # noqa: BLE001 — the team list is optional
-                logger.debug("Teams not listed for shared memory: %s", exc)
-                ok = False
         for slug in extra_slugs:
             teams.setdefault(slug, slug)
         if listed:
@@ -388,11 +394,15 @@ def is_own_server_of(share_row: Dict[str, Any], own: Dict[str, Any]) -> bool:
 
 
 def own_server_for(share_row: Dict[str, Any], own_rows: Any) -> Optional[Dict[str, Any]]:
-    """The user's own row in *own_rows* that *share_row* is a copy of, else None."""
-    for own in own_rows or []:
-        if isinstance(own, dict) and is_own_server_of(share_row, own):
-            return own
-    return None
+    """The user's own row in *own_rows* that *share_row* is a copy of, else None.
+
+    The same choice as the server list: an id match first, else the first
+    row at the same address (``shared_servers.own_twin``).
+    """
+    from servonaut.services.shared_servers import own_twin
+
+    found = own_twin(share_row, [row for row in own_rows or [] if isinstance(row, dict)])
+    return found  # type: ignore[return-value]
 
 
 def share_rows(target: Dict[str, Any], fleet_rows: Any) -> list:

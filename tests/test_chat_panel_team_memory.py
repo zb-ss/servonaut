@@ -652,3 +652,60 @@ class TestByoTurn:
             panel._session = None
             _run(panel._do_send("again"))
         assert order[-2:] == ["lookup", "session"]
+
+
+class TestConsentIsSettledBeforeSending:
+    """Both send paths ask about memory, and wait, before anything is sent."""
+
+    def test_the_own_key_turn_asks_before_sending(self):
+        order = []
+        with _panel(_StubLookup([SharedLookup()])) as panel:
+            async def settle(instance, prompt):
+                order.append("consent")
+
+            panel._settle_memory_consent = settle  # type: ignore[method-assign]
+            sent, service = TestByoTurn()._drive(panel, dict(_INST), [])
+        assert order == ["consent"] and sent["text"] == "hello"
+
+    def test_the_own_key_turn_sends_only_after_the_answer(self):
+        order = []
+        with _panel(_StubLookup([SharedLookup()])) as panel:
+            async def settle(instance, prompt):
+                order.append("consent")
+
+            panel._settle_memory_consent = settle  # type: ignore[method-assign]
+            driver = TestByoTurn()
+            sent, service = driver._drive(panel, dict(_INST), [])
+
+            async def send_message(session, text, **kwargs):
+                order.append("send")
+                return {"tokens_used": 0}
+
+            service.send_message = send_message
+            _run(panel._do_send("again"))
+        assert order[-2:] == ["consent", "send"]
+
+    def test_the_hosted_turn_asks_before_building_the_request(self):
+        from servonaut.services.chat_service import ChatSession
+
+        order = []
+        with _panel(_StubLookup([])) as panel:
+            panel._session = ChatSession()
+            panel._turn_target = None
+            panel.app.servonaut_provider = object()
+            chat_service = MagicMock()
+            panel._get_chat_service = lambda: chat_service  # type: ignore[method-assign]
+
+            async def settle(instance, prompt):
+                order.append("consent")
+
+            panel._settle_memory_consent = settle  # type: ignore[method-assign]
+
+            def build(**kw):
+                order.append("build")
+                raise _Stop
+
+            panel._servonaut_build_request_body = build  # type: ignore[method-assign]
+            with pytest.raises(_Stop):
+                _run(panel._run_servonaut_turn("hello"))
+        assert order == ["consent", "build"]

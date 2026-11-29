@@ -274,7 +274,11 @@ def _mcp(rows_fail=False, notes="", findings=(), memory_config=None, teams=None)
                         memory_config=memory_config)
     tools._shared_memory_reader = team_reader(teams if teams is not None else {})
     tools._shared_server_rows = AsyncMock(return_value=[_row("team-a", "Team A", "share-a")])
-    tools._shared_rows_failed = rows_fail
+    if rows_fail:
+        from servonaut.services.shared_servers import SharedServers
+
+        # The last read of the teams' server list failed (offline, 5xx).
+        tools._shared_memo = (float("inf"), SharedServers(), True)
     tools._memory_target = AsyncMock(side_effect=lambda row: row)
     tools._merge_team_copies = AsyncMock()
     tools._without_folded_team_copies = AsyncMock(side_effect=lambda entries: entries)

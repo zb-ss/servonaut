@@ -196,12 +196,12 @@ def _contains_run(tokens: Sequence[str], run: Sequence[str]) -> bool:
 
 
 def _names_it(prompt_tokens: Sequence[str], name: str) -> bool:
-    """Whether the prompt names a server called *name*.
+    """Whether the prompt names a team's server called *name*.
 
     A name of several words matches when they appear together. A one-word
     name matches only when it is distinctive (holds a digit or a ``-``, ``_``
     or ``.``): a plain word such as ``nginx`` or ``web`` is also what people
-    ask about, so it must not pull a server's memory into every such prompt.
+    ask about, so it must not pull teammates' memory into every such prompt.
     The server's id, or selecting the server, always works.
     """
     words = _tokens(name)
@@ -292,11 +292,13 @@ def resolve_instance_scope(
             iname = (inst.get("name") or "").lower()
             if is_shared_row(inst):
                 # A server only a team lists is named by someone else, so a
-                # mention of one word of its name must not pull its memory
-                # into the prompt: its id, or its whole name, must be there.
-                if (iid and iid in tokens) or _contains_run(prompt_tokens, _tokens(iname)):
+                # word of its name, or a plain one-word name such as
+                # "nginx", must not pull teammates' memory into the prompt:
+                # its id, or its whole distinctive name, must be there.
+                if (iid and iid in tokens) or _names_it(prompt_tokens, iname):
                     _add(inst)
-            elif (iid and iid in tokens) or _names_it(prompt_tokens, iname):
+            elif (iid and iid in tokens) or (iname and iname in tokens):
+                # The user's own server: its name as one word of the prompt.
                 _add(inst)
 
     return out

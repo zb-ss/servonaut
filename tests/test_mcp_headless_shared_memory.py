@@ -93,6 +93,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keypair_cache: dict) ->
     auth.has_feature.return_value = True
     auth.fetch_user_id = AsyncMock(return_value=USER_ID)
     auth.list_teams = AsyncMock(return_value=[{"slug": "ops", "name": "ops"}])
+    auth.list_teams_or_none = AsyncMock(return_value=[{"slug": "ops", "name": "ops"}])
 
     api = MagicMock(spec=APIClient)
 
@@ -266,6 +267,7 @@ def test_construction_makes_no_network_call_and_no_unwrap(env: Env):
     assert env.api.method_calls == []
     env.auth.fetch_user_id.assert_not_awaited()
     env.auth.list_teams.assert_not_awaited()
+    env.auth.list_teams_or_none.assert_not_awaited()
     _assert_nothing_written(env)
 
 

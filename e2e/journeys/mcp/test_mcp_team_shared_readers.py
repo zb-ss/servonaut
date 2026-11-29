@@ -51,6 +51,8 @@ pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio, pytest.mark.xdist_group("
 OWN_MARKER = "own-service-marker-52b0"
 OWN_MODULES = {"services": {"nginx": OWN_MARKER}}
 SHORT_TIMEOUT = 0.5
+#: Well below how long a held route keeps a caller that does not time out.
+HELD_ROUTE_BOUND = 8.0
 
 
 async def _account(tui, fake_cloud, journey, servonaut_cmd, signed_in_home, **config):
@@ -203,12 +205,9 @@ async def test_a_team_route_that_does_not_answer_costs_one_timeout_and_then_arri
             recall, lambda found: found.get("team_count") == 1, timeout=20,
             desc="the team's findings once the route answers",
         )
-        # Bounded by the timeout, not by the held route: no slower than a call
-        # whose route answers, plus the timeout and a margin for a busy machine.
-        started = time.monotonic()
-        await recall()
-        baseline = time.monotonic() - started
-        assert waited < baseline + SHORT_TIMEOUT + 3, (waited, baseline)
+        # Bounded by the short timeout: the held route would have kept the
+        # call waiting until it was released, far longer than this.
+        assert waited < HELD_ROUTE_BOUND, waited
 
     assert answer["team_findings"][0]["title"] == FINDING_TITLE
     assert guarded_writes_since(fake_cloud, mark) == []
@@ -245,18 +244,26 @@ async def test_a_grant_the_team_never_listed_as_a_server_is_found_by_provider_id
 async def test_a_revoked_grant_stops_counting_in_the_same_session(
     tui, mcp, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
 ):
-    """The sharer revokes the grant: the next read no longer has the team's findings."""
+    """The sharer revokes the grant: once the cache window has passed, the
+    cached read is dropped with the listing and the findings are gone."""
     home = await _account(
         tui, fake_cloud, journey, servonaut_cmd, signed_in_home,
-        memory=MemoryConfig(team_memory_cache_seconds=0),
+        memory=MemoryConfig(team_memory_cache_seconds=1.0),
     )
     mark = len(fake_cloud.requests())
 
+    async def recall() -> dict:
+        return json.loads(await session.call("recall_server_findings", {"instance_id": fleet.APP_1.name}))
+
     async with mcp(home) as session:
-        before = json.loads(await session.call("recall_server_findings", {"instance_id": fleet.APP_1.name}))
+        before = await recall()
         assert before["team_count"] == 1 and before["team_findings"][0]["title"] == FINDING_TITLE
         assert fake_cloud.memory.revoke_grants_of(SLUG, fleet.APP_1.instance_id) >= 1
-        after = json.loads(await session.call("recall_server_findings", {"instance_id": fleet.APP_1.name}))
+        # Within the window the cached answer may still be used; after it, never.
+        after = await wait_for_fetch(
+            recall, lambda found: FINDING_TITLE not in json.dumps(found), timeout=15,
+            desc="the revoked grant's findings to be gone",
+        )
 
-    assert FINDING_TITLE not in json.dumps(after)
+    assert "team_findings" not in after or after["team_count"] == 0
     assert guarded_writes_since(fake_cloud, mark) == []

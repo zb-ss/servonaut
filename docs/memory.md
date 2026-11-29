@@ -139,7 +139,7 @@ servonaut memory show web-prod-1 --stale --format json
 
 When a team shares the server and Memory Sync is unlocked for the CLI (see below), `show` adds what your teammates share, read-only:
 
-- Summary and markdown get a section labelled with the team. The summary leaves out whole modules to stay short and names them; markdown is not shortened.
+- Summary and markdown get a section labelled with the team. The summary leaves out whole modules to stay short and names them. Markdown keeps every module and your own notes in full; a teammate's notes stop at 50,000 characters, with a line saying where.
 - `--format json` marks each module taken from a team with `shared_by`, lists your own notes and findings under `_own_annotations` and `_own_findings`, and every team's under `_team_copies`.
 - `--module` falls back to the team's copy of a probed module when you have none. `--module annotations` or `--module findings` prints your own notes or findings followed by every team's (`team_annotations`, `team_findings`).
 - Notes and findings are never replaced by a team's copy: yours come first, then each team's, labelled. A team's copy of your own notes is not repeated, and a finding you already hold (same id) is listed once.
@@ -298,7 +298,7 @@ arch: x86_64
 
 The tag is visible to the LLM but not to the user; agents are free to reference it. Besides the probed modules, the block holds the titles of your agent findings and your notes (comments removed, secrets redacted when `memory.redaction_enabled` is on, at most `memory.notes_context_max_bytes`). When a request is too large, teammates' memory is dropped first, then probed modules, and your notes last.  If any module is stale a small yellow banner is shown in the chat panel (debounced 2 s to avoid flicker).
 
-**Consent versions.** If you allowed server memory in chats with an earlier version of Servonaut, that consent covered probed facts and your findings only:
+**Consent versions.** The consent to server memory in chats has a version. If the wording you accepted is an earlier one, it covers probed facts and your findings only:
 
 - Until you accept the current wording, chats (Servonaut AI and your own provider keys, and `servonaut ai chat --instance`) keep sending just those: no notes, nothing a team shares.
 - The chat asks once about the current wording. **Allow** adds your notes and teammates' memory; **Keep the earlier scope** keeps sending probed facts and findings, and you are not asked again. The CLI never asks.

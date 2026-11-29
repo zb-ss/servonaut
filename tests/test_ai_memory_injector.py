@@ -198,14 +198,22 @@ class TestResolveInstanceScope:
         )
         assert [s.id for s in scopes] == ["srv-a"]
 
-    def test_a_plain_one_word_name_does_not_match_every_prompt_with_the_word(self):
-        cands = [{"id": "srv-a", "name": "nginx", "provider": "custom"},
-                 {"id": "srv-b", "name": "billing api", "provider": "custom"}]
+    def test_an_own_server_matches_by_its_one_word_name(self):
+        cands = [{"id": "srv-a", "name": "bastion", "provider": "custom"}]
+        assert [s.id for s in resolve_instance_scope(
+            prompt="what runs on bastion?", candidate_instances=cands)] == ["srv-a"]
+
+    def test_a_team_servers_plain_one_word_name_does_not_match(self):
+        team = {"id": "share-1", "name": "nginx", "is_shared": True, "team_slug": "t",
+                "provider": "Team T"}
+        multi = {"id": "share-2", "name": "billing api", "is_shared": True, "team_slug": "t",
+                 "provider": "Team T"}
+        cands = [team, multi]
         assert resolve_instance_scope(prompt="how do I reload nginx?", candidate_instances=cands) == []
         assert [s.id for s in resolve_instance_scope(
-            prompt="is the billing api slow", candidate_instances=cands)] == ["srv-b"]
+            prompt="is the billing api slow", candidate_instances=cands)] == ["share-2"]
         assert [s.id for s in resolve_instance_scope(
-            prompt="check srv-a", candidate_instances=cands)] == ["srv-a"]
+            prompt="check share-1", candidate_instances=cands)] == ["share-1"]
 
     def test_token_match_against_id(self):
         cands = [{"id": "srv-a", "name": "alpha", "provider": "custom"}]

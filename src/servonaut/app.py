@@ -1970,7 +1970,7 @@ class ServonautApp(App):
             self.shared_memory_reader = SharedMemoryReader(
                 self.team_memory_service,
                 lambda: self.config_manager.get().memory.team_memory_cache_seconds,
-                teams_provider=self.auth_service.list_teams,
+                teams_provider=self.auth_service.list_teams_or_none,
             )
             if getattr(self, "servonaut_tools", None) is not None:
                 self.servonaut_tools.set_shared_memory_reader(self.shared_memory_reader)

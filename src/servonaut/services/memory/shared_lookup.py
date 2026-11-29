@@ -283,8 +283,13 @@ class SharedMemoryLookup:
             return SharedListings()
         wait = self.read_timeout if timeout is None else timeout
         window = reader.cache_seconds() if hasattr(reader, "cache_seconds") else 0.0
+        async def listing(slug: str, name: str) -> None:
+            if await reader.prefetch_listing(slug, name) is False:
+                # Not read: "unavailable", never "nothing shared".
+                raise _GrantListingFailed(f"team {slug!r} could not be listed")
+
         tasks = [
-            self._task(("listing", slug), lambda s=slug, n=name: reader.prefetch_listing(s, n))
+            self._task(("listing", slug), lambda s=slug, n=name: listing(s, n))
             for slug, name in sorted(teams.items())
         ]
         skipped = any(t is None for t in tasks)

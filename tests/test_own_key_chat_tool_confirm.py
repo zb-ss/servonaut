@@ -13,6 +13,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from servonaut.config.manager import ConfigManager
+from servonaut.services.ai_analysis_service import AIAnalysisService
+
 from servonaut.config.schema import MCPConfig
 from servonaut.services.ai_tool_bridge import ToolConfirmDenied
 from servonaut.services.chat_tools import ChatToolExecutor, confirmation_tier
@@ -218,7 +221,7 @@ def test_the_chat_loop_hands_the_prompt_down_and_continues_after_a_decline(tmp_p
         seen.append(messages)
         return next(replies)
 
-    ai = MagicMock()
+    ai = MagicMock(spec=AIAnalysisService)
     ai.chat = AsyncMock(side_effect=chat)
     config = MagicMock()
     config.ai_provider.provider = "openai"
@@ -226,7 +229,7 @@ def test_the_chat_loop_hands_the_prompt_down_and_continues_after_a_decline(tmp_p
     config.chat_max_history_messages = 20
     config.chat_max_tool_iterations = 5
     config.chat_system_prompt = ""
-    manager = MagicMock()
+    manager = MagicMock(spec=ConfigManager)
     manager.get.return_value = config
     svc = ChatService(manager, ai, executor)
     session = svc.create_session()
@@ -345,7 +348,7 @@ def test_the_auto_approve_setting_is_read_live_from_config():
     from servonaut.config.schema import AppConfig
 
     config = AppConfig()
-    manager = MagicMock()
+    manager = MagicMock(spec=ConfigManager)
     manager.get.return_value = config
     executor = ChatToolExecutor.from_config(_tools(), manager)
     assert executor.auto_approve_level == "readonly"  # the default

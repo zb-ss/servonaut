@@ -36,10 +36,19 @@ TEAM_STRING_CAP = 2000
 TEAM_ITEMS_CAP = 200
 TEAM_DEPTH_CAP = 8
 
-#: Characters that render as nothing: zero-width spaces and joiners, word
-#: joiner, byte-order mark, soft hyphen.
-_INVISIBLE = "\u00ad\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff"
-_GAP = f"[\\s{_INVISIBLE}]*"
+#: Characters that render as nothing or as blank: zero-width spaces and
+#: joiners, word joiner and invisible operators, byte-order mark, soft hyphen,
+#: combining grapheme joiner, Hangul fillers, Khmer inherent vowels,
+#: Mongolian variation selectors, variation selectors and the braille blank.
+_INVISIBLE = (
+    "\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180e\u180f"
+    "\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064"
+    "\u2800\u3164\ufeff\uffa0"
+    + "".join(chr(c) for c in range(0xFE00, 0xFE10))
+)
+#: Variation selectors beyond the Basic Multilingual Plane.
+_INVISIBLE_SUPPLEMENT = range(0xE0100, 0xE01F0)
+_GAP = f"[\\s{_INVISIBLE}\U000E0100-\U000E01EF]*"
 
 #: ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive, also with spaces or
 #: invisible characters between ``<``, ``/`` and the word): the opener of the
@@ -54,9 +63,34 @@ def neutralise_context_tags(text: str) -> str:
     return CONTEXT_OPENER_RE.sub(lambda m: "&lt;" + m.group(1) + "CONTEXT", text)
 
 
+_INVISIBLE_TABLE = {
+    **{ord(ch): None for ch in _INVISIBLE},
+    **{code: None for code in _INVISIBLE_SUPPLEMENT},
+}
+
+
 def strip_invisible(text: str) -> str:
     """*text* without the characters that render as nothing (see :data:`_INVISIBLE`)."""
-    return text.translate({ord(ch): None for ch in _INVISIBLE})
+    return text.translate(_INVISIBLE_TABLE)
+
+
+def clean_text(text: Any) -> str:
+    """Teammate text with only characters that show what they are.
+
+    Normalised (NFKC, so look-alike characters become the plain ones the
+    checks know), then control, format and invisible or blank characters
+    removed (line breaks and tabs kept). Used for notes, finding titles and
+    tags, and labels before they are checked or shown.
+    """
+    import unicodedata
+
+    if not isinstance(text, str):
+        return ""
+    normal = strip_invisible(unicodedata.normalize("NFKC", text))
+    return "".join(
+        ch for ch in normal
+        if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf")
+    )
 
 
 def inert_note_lines(text: Any) -> str:
@@ -71,18 +105,13 @@ def inert_note_lines(text: Any) -> str:
 
     if not isinstance(text, str):
         return ""
-    normal = unicodedata.normalize("NFKC", text)
-    normal = "".join(
-        ch for ch in normal
-        if ch in "\n\t" or (ch not in _INVISIBLE and unicodedata.category(ch) not in ("Cc", "Cf"))
-    )
-    lines = [strip_controls(line).rstrip() for line in normal.splitlines()]
+    lines = [strip_controls(line).rstrip() for line in clean_text(text).splitlines()]
     return neutralise_context_tags("\n".join(f"> {line}" for line in lines if line.strip()))
 
 
 def one_line(text: Any, cap: int) -> str:
     """*text* as a single line: controls stripped, whitespace collapsed, capped."""
-    spaced = _WHITESPACE.sub(" ", text if isinstance(text, str) else "")
+    spaced = _WHITESPACE.sub(" ", clean_text(text))
     line = strip_controls(spaced).strip()
     return line if len(line) <= cap else line[: max(cap - 1, 0)].rstrip() + "…"
 

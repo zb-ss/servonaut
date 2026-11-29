@@ -379,6 +379,6 @@ def build_headless_shared_memory(
     reader = SharedMemoryReader(
         team_service,
         lambda: memory_settings().team_memory_cache_seconds,
-        teams_provider=auth_service.list_teams,
+        teams_provider=auth_service.list_teams_or_none,
     )
     return HeadlessSharedMemory(reader, sync, config_manager)

@@ -3822,21 +3822,29 @@ class ChatPanel(Widget):
                 )
         finally:
             self._thinking = False
-            # Quitting while a tool prompt is open removes the panel's widgets
-            # before this worker finishes: there is nothing left to redraw.
-            try:
-                self._hide_thinking()
-                self._refresh_messages()
-            except NoMatches:
-                return
-            # The reply is the session's newest message by now (appended
-            # by send_message on success, or the Error placeholder the
-            # speak decision filters out).
-            spoke = self._speak_last_reply()
-            # Conversation loop: with nothing to speak the turn is over
-            # and listening resumes; with playback dispatched the speak
-            # worker owns the SPEAKING -> LISTENING edge.
-            self._notify_convo_reply_done(bool(spoke))
+            self._finish_own_key_turn()
+
+    def _finish_own_key_turn(self) -> None:
+        """Redraw after an own-key turn and hand the turn back to voice mode.
+
+        Called from ``_do_send``'s ``finally`` (no ``return`` there, so a
+        cancellation still propagates). Quitting while a tool prompt is open
+        removes the panel's widgets before the worker finishes: then there
+        is nothing left to redraw.
+        """
+        try:
+            self._hide_thinking()
+            self._refresh_messages()
+        except NoMatches:
+            return
+        # The reply is the session's newest message by now (appended by
+        # send_message on success, or the Error placeholder the speak
+        # decision filters out).
+        spoke = self._speak_last_reply()
+        # Conversation loop: with nothing to speak the turn is over and
+        # listening resumes; with playback dispatched the speak worker owns
+        # the SPEAKING -> LISTENING edge.
+        self._notify_convo_reply_done(bool(spoke))
 
     def _own_key_confirm(self, session: Any) -> Callable[[Any], Awaitable[bool]]:
         """The approval prompt for a tool call of the own-key chat turn of *session*.
@@ -4455,13 +4463,62 @@ class ChatPanel(Widget):
 
         self._consent_modal_open = True
         try:
-            answer = await self.app.push_screen_wait(MemoryInjectionConsentModal(update=update))
+            answer = await self._ask_consent(MemoryInjectionConsentModal(
+                update=update, destination=self._memory_destination(),
+            ))
         except Exception as exc:  # noqa: BLE001 — the turn goes on with what was agreed
             logger.warning("Consent dialog not shown (%s)", type(exc).__name__)
             return
         finally:
             self._consent_modal_open = False
         self._record_consent_answer(answer, update)
+
+    async def _ask_consent(self, modal: Any) -> Optional[str]:
+        """Show the consent *modal* and wait for its answer, never for ever.
+
+        The wait ends with ``None`` (nothing decided, asked again next time)
+        when ``ai_provider.tool_confirm_timeout_seconds`` pass (the dialog is
+        then closed) or when the dialog left the screen without an answer
+        (closed by navigation). A cancelled turn closes the dialog too.
+        """
+        loop = asyncio.get_running_loop()
+        answered: "asyncio.Future[Optional[str]]" = loop.create_future()
+
+        def done(answer: Optional[str]) -> None:
+            if not answered.done():
+                answered.set_result(answer)
+
+        self.app.push_screen(modal, done)
+        deadline = loop.time() + self._tool_confirm_seconds()
+        seen = False
+        try:
+            while not answered.done():
+                await asyncio.wait({answered}, timeout=0.25)
+                if answered.done():
+                    break
+                showing = modal in getattr(self.app, "screen_stack", [modal])
+                if seen and not showing:
+                    return None  # closed by navigation, without an answer
+                seen = seen or showing
+                if loop.time() >= deadline:
+                    _close_if_shown(self.app, modal)
+                    return None
+            return answered.result()
+        except asyncio.CancelledError:
+            _close_if_shown(self.app, modal)
+            raise
+
+    def _memory_destination(self) -> str:
+        """Who this chat sends memory to: Servonaut AI, or the user's own provider."""
+        from servonaut.screens.memory_consent_modal import SERVONAUT_AI
+
+        labels = {"openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google Gemini",
+                  "ollama": "Ollama"}
+        try:
+            provider = self._active_provider_name()
+        except Exception:  # noqa: BLE001 — unknown: name the hosted chat
+            provider = "servonaut"
+        return labels.get(provider, SERVONAUT_AI)
 
     def _consent_scopes(self, instance: Optional[Dict[str, Any]], prompt: str) -> List[Any]:
         """The servers whose memory this turn would carry (empty: nothing to ask)."""
@@ -5371,3 +5428,12 @@ class ChatPanel(Widget):
             group="ai_chat",
             exclusive=True,
         )
+
+
+def _close_if_shown(app: Any, modal: Any) -> None:
+    """Close *modal* if it is the active screen; never raises (see tool prompts)."""
+    try:
+        if app.screen is modal:
+            modal.dismiss(None)
+    except Exception:  # noqa: BLE001 — best-effort cleanup
+        logger.debug("Could not close the consent dialog", exc_info=True)

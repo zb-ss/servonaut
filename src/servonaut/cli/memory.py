@@ -512,8 +512,11 @@ def _resolve_team_only(memory_service: Any, reference: str) -> Optional[Dict[str
     return resolve_unique(reference, [r for r in rows or [] if is_shared_row(r)])
 
 
-def _team_labelled(shared: Any, merge: Any, own: Any = None) -> Dict[str, Any]:
+def _team_labelled(shared: Any, merge: Any, own: Any = None, scrub: bool = False) -> Dict[str, Any]:
     """The merged modules with each team module bounded and marked ``shared_by``.
+
+    *scrub* redacts secrets in what the teams supplied, never in the user's
+    own modules, notes or findings.
 
     *merge* is a ``shared_view.TeamMerge``. A team module the user pinned
     values on lists those keys under ``pinned_by_you`` (the values are the
@@ -521,7 +524,7 @@ def _team_labelled(shared: Any, merge: Any, own: Any = None) -> Dict[str, Any]:
     ``_team_copies`` (those the user does not hold already, see *own*).
     """
     from servonaut.services.memory.shared_render import (
-        _merge_of, module_view, team_authored_fields, team_names,
+        _merge_of, module_view, scrub_output, team_authored_fields, team_names,
     )
 
     if isinstance(merge, dict):
@@ -533,7 +536,7 @@ def _team_labelled(shared: Any, merge: Any, own: Any = None) -> Dict[str, Any]:
         if name not in labels:
             out[name] = mod
             continue
-        view = {**module_view(name, mod, labels[name]), "shared_by": labels[name]}
+        view = {**scrub_output(module_view(name, mod, labels[name]), scrub), "shared_by": labels[name]}
         pins = merge.pinned.get(name)
         if pins:
             view["pinned_by_you"] = sorted(str(k) for k in pins)
@@ -547,7 +550,7 @@ def _team_labelled(shared: Any, merge: Any, own: Any = None) -> Dict[str, Any]:
             out["_own_annotations"] = strip_comments(own.notes)
         if own.findings:
             out.update(own.finding_fields("_own_findings"))
-    copies = team_authored_fields(shared, own)
+    copies = team_authored_fields(shared, own, scrub=scrub)
     if copies:
         out["_team_copies"] = copies
     return out
@@ -641,6 +644,15 @@ def _scrubbed(data: Any, config: Any) -> Any:
     return scrub_output(data, redaction_on(getattr(config, "memory", None)))
 
 
+def _scrubbed_team_parts(data: Dict[str, Any], config: Any) -> Dict[str, Any]:
+    """*data* with only the teams' copies redacted (see :func:`_scrubbed`).
+
+    The user's own notes and findings are shown as they are stored.
+    """
+    team_keys = ("team_annotations", "team_findings")
+    return {key: _scrubbed(value, config) if key in team_keys else value for key, value in data.items()}
+
+
 def _findings_threshold(config: Any) -> float:
     """``memory.findings_confidence_threshold`` as a number (0.6 when unusable)."""
     value = getattr(getattr(config, "memory", None), "findings_confidence_threshold", 0.6)
@@ -706,17 +718,19 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                 else:
                     print(f"Error: {msg}", file=sys.stderr)
                 return _EXIT_NOT_FOUND
-            print(json.dumps(_scrubbed(data, config), indent=2))
+            print(json.dumps(_scrubbed_team_parts(data, config), indent=2))
             return _EXIT_SUCCESS
 
         if module_filter:
             data = None if team_only else memory_service.get(iid, module_filter, provider)
+            from_team = False
             if data is None:
                 answer, _lookup = await _shared_for_show(memory_service, inst)
                 shared = answer.shared if answer is not None else None
                 mod = shared.modules.get(module_filter) if shared is not None else None
                 if mod is not None:
                     data = _team_labelled(shared, merge_team({}, shared))[module_filter]
+                    from_team = True
                 elif team_only and shared is None:
                     # Nothing of the team's could be read at all (locked, too
                     # slow, signed out); a team copy that was read but lacks
@@ -729,7 +743,7 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                 else:
                     print(f"Error: {msg}", file=sys.stderr)
                 return _EXIT_NOT_FOUND
-            print(json.dumps(_scrubbed(data, config), indent=2))
+            print(json.dumps(_scrubbed(data, config) if from_team else data, indent=2))
             return _EXIT_SUCCESS
 
         shared = None
@@ -753,14 +767,14 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                         memory_service, iid, provider,
                     )
                     from servonaut.services.memory.shared_render import (
-                        redaction_on, scrub_output,
+                        redaction_on,
                     )
 
-                    labelled = _team_labelled(shared, merge_team(all_modules, shared), own)
-                    rendered = json.dumps(
-                        scrub_output(labelled, redaction_on(getattr(config, "memory", None))),
-                        indent=2,
+                    labelled = _team_labelled(
+                        shared, merge_team(all_modules, shared), own,
+                        scrub=redaction_on(getattr(config, "memory", None)),
                     )
+                    rendered = json.dumps(labelled, indent=2)
                 except Exception as exc:  # noqa: BLE001 - the team part is an extra
                     # Own memory only; logged by type, never by payload.
                     logger.warning("Team memory not rendered (%s)", type(exc).__name__)
@@ -779,17 +793,13 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                     own = OwnAuthored() if team_only else _own_authored_for_show(
                         memory_service, iid, provider,
                     )
-                    from servonaut.services.memory.shared_render import (
-                        redaction_on, scrub_output,
-                    )
+                    from servonaut.services.memory.shared_render import redaction_on
 
-                    section = scrub_output(
-                        team_section_markdown(
-                            shared, set(merge.from_team), pinned=merge.pinned, own=own,
-                            full=fmt == "markdown",
-                            threshold=_findings_threshold(config),
-                        ),
-                        redaction_on(getattr(config, "memory", None)),
+                    section = team_section_markdown(
+                        shared, set(merge.from_team), pinned=merge.pinned, own=own,
+                        full=fmt == "markdown",
+                        threshold=_findings_threshold(config),
+                        scrub=redaction_on(getattr(config, "memory", None)),
                     )
                 except Exception as exc:  # noqa: BLE001 - the team part is an extra
                     logger.warning("Team memory not rendered (%s)", type(exc).__name__)

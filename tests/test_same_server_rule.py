@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from servonaut.services.memory.shared_view import SharedMemoryReader
+
 from servonaut.services.memory.shared_lookup import SharedMemoryLookup, SharedState
 from servonaut.services.memory.shared_view import SharedMemory, share_candidates
 
@@ -43,7 +45,7 @@ def _team_copy() -> SharedMemory:
 
 
 def _reader():
-    reader = MagicMock()
+    reader = MagicMock(spec=SharedMemoryReader)
     reader.is_unlocked.return_value = True
     reader.cache_seconds.return_value = 60.0
     reader.can_list.return_value = False

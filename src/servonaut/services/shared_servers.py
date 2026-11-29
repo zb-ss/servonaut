@@ -173,10 +173,17 @@ def own_twin(shared: Mapping[str, Any], rows: Iterable[Any]) -> Optional[Mapping
     never the user's own, whatever their address.
     """
     row = as_shared_row(shared)
-    for own in rows:
-        if isinstance(own, Mapping) and not is_shared_row(own) and is_same_server(row, own):
+    candidates = [
+        own for own in rows
+        if isinstance(own, Mapping) and not is_shared_row(own) and is_same_server(row, own)
+    ]
+    # As the server list (fold_shared): the row whose id the team recorded
+    # first, else the first row at the same address.
+    recorded = str(row.get("instance_id") or "")
+    for own in candidates:
+        if recorded and str(own.get("id") or "") == recorded:
             return own
-    return None
+    return candidates[0] if candidates else None
 
 
 def fold_shared(
