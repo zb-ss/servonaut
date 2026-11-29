@@ -20,6 +20,7 @@ from textual.widgets import (
 )
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._demo_resolve import connection_instance
 from servonaut.services.db_coverage import (
     DbCoverageRow,
     compute_db_coverage,
@@ -224,13 +225,39 @@ class DbCoverageScreen(WorkspaceScreen):
         elif event.button.id == "db_cov_remove":
             self.action_remove()
 
-    def _instance_for_row(self, row: DbCoverageRow) -> dict:
-        for inst in list(getattr(self.app, "instances", None) or []):
-            iid = str(inst.get("id") or inst.get("name") or "")
-            iname = str(inst.get("name") or iid or "?")
-            if iid == row.instance_id or (row.instance_name and iname == row.instance_name):
-                return inst
-        return {"id": row.instance_id, "name": row.instance_name}
+    def _instance_for_row(self, row: DbCoverageRow) -> Optional[dict]:
+        instances = [
+            inst for inst in list(getattr(self.app, "instances", None) or [])
+            if isinstance(inst, dict)
+        ]
+        target_id = str(row.instance_id or "")
+        if target_id:
+            id_matches: list[dict] = []
+            for inst in instances:
+                real = connection_instance(self.app, inst) or inst
+                if (
+                    str(inst.get("id") or "") == target_id
+                    or str(real.get("id") or "") == target_id
+                ):
+                    id_matches.append(inst)
+            if len(id_matches) == 1:
+                return id_matches[0]
+            if len(id_matches) > 1:
+                return None
+
+        target_name = str(row.instance_name or "")
+        if target_name:
+            name_matches: list[dict] = []
+            for inst in instances:
+                real = connection_instance(self.app, inst) or inst
+                if (
+                    str(real.get("name") or "") == target_name
+                    or str(inst.get("name") or "") == target_name
+                ):
+                    name_matches.append(inst)
+            if len(name_matches) == 1:
+                return name_matches[0]
+        return None
 
     def action_scan_selected(self) -> None:
         """Scan DB credentials on the highlighted server."""
@@ -238,10 +265,18 @@ class DbCoverageScreen(WorkspaceScreen):
         if row is None:
             self.notify("Select a server row first.", severity="warning")
             return
+        instance = self._instance_for_row(row)
+        if instance is None:
+            self.notify(
+                "Cannot scan: server is missing or ambiguous in the current fleet. Refresh Instances first.",
+                severity="warning",
+                markup=False,
+            )
+            return
         from servonaut.screens.db_credential_scan import DbCredentialScanScreen
 
         self._refresh_on_resume = True
-        self.app.push_screen(DbCredentialScanScreen(self._instance_for_row(row)))
+        self.app.push_screen(DbCredentialScanScreen(instance))
 
     def action_scan_fleet(self) -> None:
         """Open the fleet DB-credential scan over all known instances."""
