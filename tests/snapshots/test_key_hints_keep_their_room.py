@@ -76,7 +76,7 @@ _EXPECTED = {'manager_aws-100x30': {'hinted': ['btn_aws_mgr_new', 'btn_aws_mgr_o
                                              'btn_logs', 'btn_manage_ssh_ref', 'btn_memory',
                                              'btn_scan', 'btn_scp', 'btn_ssh',
                                              'btn_use_vault_key', 'btn_verify_ssh'],
-                                  'rows': [1, 1, 1, 1, 1, 1, 1],
+                                  'rows': [1, 1, 1, 1, 1, 1, 1, 1],
                                   'short': []},
  'server_actions_custom-160x50': {'hinted': ['btn_ai_analysis', 'btn_back', 'btn_ban_ip',
                                              'btn_browse', 'btn_command', 'btn_db_creds',
@@ -84,9 +84,8 @@ _EXPECTED = {'manager_aws-100x30': {'hinted': ['btn_aws_mgr_new', 'btn_aws_mgr_o
                                              'btn_logs', 'btn_manage_ssh_ref', 'btn_memory',
                                              'btn_scan', 'btn_scp', 'btn_ssh',
                                              'btn_use_vault_key', 'btn_verify_ssh'],
-                                  'rows': [1, 1, 1, 1, 1, 1, 1],
-                                  'short': ['btn_copy_id', 'btn_copy_summary',
-                                            'btn_edit_server_details']}}
+                                  'rows': [1, 1, 1, 1, 1, 1, 1, 1],
+                                  'short': []}}
 
 _CASES = {
     "server_actions": screens._server_actions,

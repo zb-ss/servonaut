@@ -226,7 +226,7 @@ AWS = {
 
 
 @pytest.mark.parametrize("row", [VPS, HETZNER, AWS], ids=["ovh", "hetzner", "aws"])
-def test_ban_ip_prefills_the_shown_address_and_bans_the_real_one(row: dict) -> None:
+def test_ban_ip_opens_blank_and_accepts_typed_address(row: dict) -> None:
     from servonaut.screens.ip_ban import IPBanScreen
     from servonaut.screens.server_actions import ServerActionsScreen
 

@@ -156,6 +156,8 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "(display_text and demo scrub_stream), then escapes its markup."),
     AllowlistEntry("screens/key_management.py", "refresh_after_demo_toggle", "update",
                    "Clears the ssh-add listing with an empty string constant."),
+    AllowlistEntry("screens/bw_vault_manager.py", "refresh_after_demo_toggle", "update",
+                   "_intro_text() scrubs _item_name through self.scrub_text() and renders with markup=False."),
     AllowlistEntry("screens/ovh_firewall.py", "_render_title", "update",
                    "Renders the displayed row's name; the app redacts and "
                    "restores that dict in place on every demo toggle."),
