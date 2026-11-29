@@ -27,6 +27,15 @@ STAMP_CAP = 64
 #: Longest finding body handed to a model.
 BODY_CAP = 4000
 
+#: Bounds on what one teammate-written value may carry: the longest string,
+#: the most items of a list or keys of a mapping, and how deep values may
+#: nest. Past the depth a value is replaced by an ellipsis, so a deeply nested
+#: payload can neither fill an answer (indentation grows with depth) nor
+#: depend on the interpreter's recursion limit.
+TEAM_STRING_CAP = 2000
+TEAM_ITEMS_CAP = 200
+TEAM_DEPTH_CAP = 8
+
 #: ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive): the opener of the tag that
 #: frames a memory block. Only the opener matters for a break-out.
 CONTEXT_OPENER_RE = re.compile(r"<(/?)CONTEXT", flags=re.IGNORECASE)
@@ -157,3 +166,28 @@ def model_finding(record: Any, team: str) -> Optional[Dict[str, Any]]:
         shown[key] = stamp_text(shown[key])
     shown["superseded_by"] = stamp_text(shown["superseded_by"]) or None
     return shown
+
+
+def bounded_value(value: Any, depth: int = 0) -> Any:
+    """*value* with every string, list and mapping bounded (see the caps above)."""
+    if isinstance(value, str):
+        return value if len(value) <= TEAM_STRING_CAP else value[: TEAM_STRING_CAP - 1] + "…"
+    if isinstance(value, (list, tuple)):
+        if depth >= TEAM_DEPTH_CAP:
+            return "…"
+        return [bounded_value(item, depth + 1) for item in list(value)[:TEAM_ITEMS_CAP]]
+    if isinstance(value, dict):
+        if depth >= TEAM_DEPTH_CAP:
+            return "…"
+        return {
+            (key if isinstance(key, str) else str(key))[:80]: bounded_value(item, depth + 1)
+            for key, item in list(value.items())[:TEAM_ITEMS_CAP]
+        }
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        # A huge integer cannot be written as JSON text at all.
+        return value if value.bit_length() <= 63 else "…"
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return str(value)[:TEAM_STRING_CAP]

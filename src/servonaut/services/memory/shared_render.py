@@ -12,7 +12,9 @@ import json
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from servonaut.services.memory.shared_authored import (
+    TEAM_ITEMS_CAP,
     TITLE_CAP,
+    bounded_value,
     model_finding,
     neutralise_context_tags,
     one_line,
@@ -187,7 +189,8 @@ def render_shared_summary(
     return frame_as_untrusted(body)
 
 
-def _full_module(name: str, module: Dict[str, Any], label: Optional[str]) -> Dict[str, Any]:
+def module_view(name: str, module: Dict[str, Any], label: Optional[str]) -> Dict[str, Any]:
+    """One module as structured output: a team's copy normalised and bounded."""
     view = {k: v for k, v in module.items() if k != "raw_output"}
     if label is None:
         return view
@@ -196,9 +199,15 @@ def _full_module(name: str, module: Dict[str, Any], label: Optional[str]) -> Dic
         view["findings"] = [r for r in records if r is not None][:FINDINGS_CAP]
     if name == "annotations" and isinstance(view.get("content"), str):
         view["content"] = "\n".join(_quoted_notes(view["content"]))
-    observed = view.get("observed")
-    if isinstance(observed, dict):
-        view["observed"] = _bounded_observed(observed)
+    # The authored lists and notes were bounded above, by their own limits.
+    authored = {"findings": "findings", "annotations": "content"}.get(name)
+    for key, value in list(view.items()):
+        if key == authored:
+            continue
+        if key == "observed" and isinstance(value, dict):
+            view[key] = _bounded_observed(value)
+        else:
+            view[key] = bounded_value(value, 1)
     return view
 
 
@@ -210,7 +219,7 @@ def _bounded_observed(observed: Dict[str, Any]) -> Dict[str, Any]:
     """
     out: Dict[str, Any] = {}
     findings = 0
-    for key, value in observed.items():
+    for key, value in list(observed.items())[:TEAM_ITEMS_CAP]:
         text = str(key)
         if text.startswith("finding "):
             findings += 1
@@ -220,7 +229,7 @@ def _bounded_observed(observed: Dict[str, Any]) -> Dict[str, Any]:
         elif text == "note":
             out[text] = truncate(value, NOTES_CHAR_CAP) if isinstance(value, str) else value
         else:
-            out[text[:80]] = value
+            out[text[:80]] = bounded_value(value, 1)
     return out
 
 
@@ -246,7 +255,7 @@ def render_shared_full(
         "source": source_line(shared, labels, redact),
         "shared_modules": labels,
         "modules": {
-            name: _full_module(name, mod, labels.get(name)) for name, mod in modules.items()
+            name: module_view(name, mod, labels.get(name)) for name, mod in modules.items()
         },
     }, indent=2, default=str)
 

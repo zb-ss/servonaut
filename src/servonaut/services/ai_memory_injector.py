@@ -28,7 +28,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import re
 import secrets
 from dataclasses import dataclass, field, replace
@@ -41,6 +40,7 @@ from servonaut.services.memory.provider import instance_provider
 from servonaut.services.shared_servers import fold_shared_rows, is_shared_row
 from servonaut.services.memory.shared_authored import (
     CONTEXT_OPENER_RE,
+    bounded_value,
     model_finding,
     neutralise_context_tags,
     safe_label,
@@ -503,45 +503,10 @@ class _Block:
         return bool(self.team_modules or self.team_findings)
 
 
-#: Bounds on what one teammate-written value may carry into a prompt: the
-#: longest string, the most items of a list or keys of a mapping, and how
-#: deep values may nest. Past the depth a value is replaced by an ellipsis,
-#: so a deeply nested payload can neither fill the request nor exhaust the
-#: interpreter's recursion limit.
-TEAM_STRING_CAP = 2000
-TEAM_ITEMS_CAP = 200
-TEAM_DEPTH_CAP = 8
-
-
-def _cap_team_value(value: Any, depth: int = 0) -> Any:
-    """*value* with every string, list and mapping bounded (see the caps above)."""
-    if isinstance(value, str):
-        return value if len(value) <= TEAM_STRING_CAP else value[: TEAM_STRING_CAP - 1] + "…"
-    if isinstance(value, (list, tuple)):
-        if depth >= TEAM_DEPTH_CAP:
-            return "…"
-        return [_cap_team_value(item, depth + 1) for item in list(value)[:TEAM_ITEMS_CAP]]
-    if isinstance(value, dict):
-        if depth >= TEAM_DEPTH_CAP:
-            return "…"
-        return {
-            (key if isinstance(key, str) else str(key))[:80]: _cap_team_value(item, depth + 1)
-            for key, item in list(value.items())[:TEAM_ITEMS_CAP]
-        }
-    if value is None or isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        # A huge integer cannot be written as JSON text at all.
-        return value if value.bit_length() <= 63 else "…"
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    return str(value)[:TEAM_STRING_CAP]
-
-
 def _clean_shared(shared: Any) -> Optional[SharedMemory]:
     """*shared* with only dict modules and string stamps (it is teammate data).
 
-    Every value is bounded by :func:`_cap_team_value`.
+    Every value is bounded by :func:`shared_authored.bounded_value`.
     """
     if not isinstance(shared, SharedMemory) or not isinstance(shared.modules, dict):
         return None
@@ -549,7 +514,7 @@ def _clean_shared(shared: Any) -> Optional[SharedMemory]:
     for name, module in shared.modules.items():
         if not isinstance(name, str) or not isinstance(module, dict):
             continue
-        cleaned = _cap_team_value(module)
+        cleaned = bounded_value(module)
         if not isinstance(cleaned.get("probed_at"), str):
             cleaned["probed_at"] = ""
         modules[name] = cleaned

@@ -513,13 +513,14 @@ def _resolve_team_only(memory_service: Any, reference: str) -> Optional[Dict[str
 
 
 def _team_labelled(shared: Any, modules: Dict[str, Any]) -> Dict[str, Any]:
-    """*modules* with each team module marked ``shared_by`` (an inert label)."""
-    from servonaut.services.memory.shared_render import team_names
+    """*modules* with each team module bounded and marked ``shared_by``."""
+    from servonaut.services.memory.shared_render import module_view, team_names
 
     shown = {name for name, mod in shared.modules.items() if modules.get(name) is mod}
     labels = team_names(shared, shown, lambda name: name)
     return {
-        name: ({**mod, "shared_by": labels[name]} if name in labels else mod)
+        name: ({**module_view(name, mod, labels[name]), "shared_by": labels[name]}
+               if name in labels else mod)
         for name, mod in modules.items()
     }
 

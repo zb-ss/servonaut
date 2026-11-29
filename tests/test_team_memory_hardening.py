@@ -21,12 +21,12 @@ from servonaut.config.schema import (
     MemoryConfig,
 )
 from servonaut.services.ai_memory_injector import (
-    TEAM_STRING_CAP,
     InstanceScope,
     build_memory_context,
     resolve_instance_scope,
     team_memory_selectable,
 )
+from servonaut.services.memory.shared_authored import TEAM_STRING_CAP
 from servonaut.services.memory.ai_origin import (
     is_servonaut_ai_call,
     servonaut_ai_call,
@@ -724,20 +724,34 @@ class TestMcpTeamIsolation:
         assert "Debian 12" not in json.dumps(out)
         assert tools._audit.log.call_args.args[-1] == "shared_memory_render_failed"
 
-    def test_a_deeply_nested_team_value_does_not_break_the_full_format(self):
+    @pytest.mark.parametrize("levels", [300, 3000])
+    def test_a_deeply_nested_team_value_is_cut_short_in_the_full_format(self, levels):
         from tests.test_memory_mcp_shared import _tools
 
         deep: Any = "end"
-        for _ in range(3000):
+        for _ in range(levels):
             deep = {"k": deep}
         reader = MagicMock()
         reader.read = AsyncMock(return_value=SharedMemory("team-a", "Team A", {
             "os": {"observed": {"deep": deep}, "declared": {}, "probed_at": _NEW},
         }))
         local = {"os": {"observed": {"distro": "Local 13"}, "probed_at": "2020-01-01T00:00:00+00:00"}}
-        out = json.loads(run(_tools(reader, local=local).get_server_memory("web-1", format="full")))
-        # The team part could not be rendered: the answer is the own memory, whole.
-        assert out["modules"]["os"]["observed"] == {"distro": "Local 13"}
+        answer = run(_tools(reader, local=local).get_server_memory("web-1", format="full"))
+        # Cut at a fixed depth, whatever the interpreter's recursion limit is.
+        assert len(answer) < 5000, len(answer)
+        assert '"end"' not in answer
+        assert json.loads(answer)["modules"]["os"]["observed"]["deep"]
+
+    def test_a_deeply_nested_team_value_is_cut_short_in_the_cli_json(self):
+        from servonaut.cli.memory import _team_labelled
+
+        deep: Any = "end"
+        for _ in range(300):
+            deep = {"k": deep}
+        shared = SharedMemory("team-a", "Team A", {"os": {"observed": {"deep": deep}, "probed_at": _NEW}})
+        rendered = json.dumps(_team_labelled(shared, dict(shared.modules)), indent=2)
+        assert len(rendered) < 2000 and '"end"' not in rendered
+        assert '"shared_by": "Team A"' in rendered
 
     def test_a_failing_listing_leaves_the_own_entries(self, monkeypatch):
         from servonaut.mcp.tools import ServonautTools
