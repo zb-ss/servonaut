@@ -47,6 +47,8 @@ from e2e.harness.fake_cloud.teams import (
 from e2e.harness.fake_cloud.users import current_account
 
 VERIFY_STATUSES = frozenset({"verified", "not_found", "auth_failed"})
+# Providers the verify-status and verify-report routes accept.
+VERIFY_ROUTE_PROVIDERS = frozenset({"aws", "ovh", "hetzner", "custom"})
 
 _DEFAULT_TEAMS: tuple[dict[str, Any], ...] = (
     {"id": "team-ops", "slug": "ops", "name": "Ops", "role": "owner", "member_count": 2},
@@ -596,6 +598,8 @@ def add_routes(
         return web.json_response({"instances": rows})
 
     async def verify_status(request: web.Request) -> web.Response:
+        if request.match_info["provider"] not in VERIFY_ROUTE_PROVIDERS:
+            return web.json_response({"error": {"code": 404, "message": "Not found"}}, status=404)
         row = data.verify_row(request.match_info["provider"], request.match_info["instance_id"])
         if row is None:
             return web.json_response({"error": {"code": "not_found"}}, status=404)
@@ -603,6 +607,8 @@ def add_routes(
 
     async def verify_report(request: web.Request) -> web.Response:
         provider = request.match_info["provider"]
+        if provider not in VERIFY_ROUTE_PROVIDERS:
+            return web.json_response({"error": {"code": 404, "message": "Not found"}}, status=404)
         instance_id = request.match_info["instance_id"]
         body = await json_body(request)
         try:

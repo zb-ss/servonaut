@@ -12,6 +12,9 @@ CustomServersScreen #custom_servers_container {
 CustomServersScreen #custom_busy {
     margin: 0 0 1 0;
 }
+CustomServersScreen #custom_save_busy {
+    padding: 0 1;
+}
 CustomServersScreen #custom_servers_header {
     height: auto;
     color: $text;

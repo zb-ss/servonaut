@@ -30,6 +30,7 @@ from servonaut.services.connection_service import (
     profile_route,
     rule_username,
 )
+from servonaut.services.ssh_ref_keying import read_ref, ref_target
 from servonaut.services.ssh_credentials import VaultCredentialError, bastion_hop_hint, bastion_lease
 from servonaut.utils.instance_resolver import describe_candidate, match_instances, qualified_reference
 
@@ -51,7 +52,6 @@ _EXIT_AMBIGUOUS = 5
 # TUI's instance list has an editor for it on the ``k`` key.
 _ASSIGN_KEY_HINT = "in the Servonaut TUI (run `servonaut`, select the server, press k)"
 _RESOLUTION_TIERS = frozenset({"ca", "vault", "personal", "team", "local"})
-_PERSONAL_PROVIDERS = frozenset({"aws", "ovh", "hetzner"})
 
 
 # ---------------------------------------------------------------------------
@@ -94,20 +94,24 @@ async def _report_successful_ssh(
                 )
             return
 
-        provider = str(instance.get("provider", "aws") or "aws").lower()
-        instance_id = instance.get("id")
+        target = ref_target(instance)
         report = getattr(bw_ssh_config_service, "report_personal_instance_verify", None)
-        if (
-            provider in _PERSONAL_PROVIDERS
-            and isinstance(instance_id, str)
-            and instance_id
-            and callable(report)
-        ):
-            await report(
-                provider, instance_id, "verified",
-                checked_by_client=checked_by_client,
-                resolution_tier=resolution_tier,
-            )
+        if target is None or not callable(report):
+            return
+        # The service files a report on the stored ref under the key it is
+        # given, otherwise on a Vault binding under that key. Only a personal
+        # ref connection can have used a ref stored under the legacy key; any
+        # other tier reports under the primary key without a lookup.
+        key = target.primary
+        if resolution_tier == "personal" and target.legacy is not None:
+            stored = await read_ref(bw_ssh_config_service, target)
+            if stored is not None:
+                key = stored.key
+        await report(
+            key.provider, key.instance_id, "verified",
+            checked_by_client=checked_by_client,
+            resolution_tier=resolution_tier,
+        )
     except Exception as exc:  # Reporting must not change an SSH exit result.
         logger.debug("SSH verification reporting failed: %s", type(exc).__name__)
 

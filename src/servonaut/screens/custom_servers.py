@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from functools import partial
+import logging
 import os
 from pathlib import Path
 from typing import Any, Optional
@@ -37,7 +38,10 @@ from servonaut.screens._demo_resolve import (
     team_rows,
 )
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
+from servonaut.services.ssh_ref_keying import read_ref, ref_target
 from servonaut.utils.markup import cell
+
+logger = logging.getLogger(__name__)
 
 
 class _CustomRenameConfirmModal(ModalScreen[bool]):
@@ -187,6 +191,8 @@ class CustomServersScreen(WorkspaceScreen):
         self._editing_name: Optional[str] = None
         self._last_saved_name: Optional[str] = None
         self._busy = BusyWork(self, "#custom_busy")
+        # Beside Save: the line above the form scrolls out of view while editing.
+        self._save_busy = BusyWork(self, "#custom_save_busy")
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
@@ -268,6 +274,7 @@ class CustomServersScreen(WorkspaceScreen):
                             "Passed to ssh -o. Example: HostKeyAlgorithms=+ssh-rsa for legacy hosts.",
                             classes="note",
                         )
+                yield BusyIndicator(id="custom_save_busy")
                 with ActionRow(id="add_form_actions"):
                     yield ActionButton("Save", role="primary", id="btn_save_server")
                     yield ActionButton("Cancel", id="btn_cancel_form")
@@ -620,11 +627,13 @@ class CustomServersScreen(WorkspaceScreen):
 
         if editing_name and editing_name != name:
             sync_consequences = self._rename_orphan_consequences(editing_name, server, existing_old)
-            needs_vault_check = bool(
+            # Links held by the service, keyed by the server's name, take a lookup.
+            needs_remote_check = bool(
                 getattr(self.app, "vault_available", False)
                 or callable(getattr(getattr(self.app, "vault_command_service", None), "personal_binding", None))
+                or getattr(self.app, "bw_ssh_config_service", None) is not None
             )
-            if sync_consequences or needs_vault_check:
+            if sync_consequences or needs_remote_check:
                 self.run_worker(
                     self._confirm_and_commit_rename(editing_name, server, existing_old, sync_consequences),
                     group="custom_server_save",
@@ -722,8 +731,6 @@ class CustomServersScreen(WorkspaceScreen):
         old_server: Optional[CustomServer],
         base_consequences: list[str],
     ) -> None:
-        consequences = list(base_consequences)
-        vault_svc = getattr(self.app, "vault_command_service", None)
         old_row = {
             "id": f"custom-{old_name}",
             "name": old_name,
@@ -732,28 +739,14 @@ class CustomServersScreen(WorkspaceScreen):
             "public_ip": old_server.host if old_server else new_server.host,
             "private_ip": old_server.host if old_server else new_server.host,
         }
-        has_personal_lookup = callable(getattr(vault_svc, "personal_binding", None))
-        if has_personal_lookup:
-            try:
-                binding = await vault_svc.personal_binding(old_row)
-            except Exception:
-                binding = None
-                if getattr(self.app, "vault_available", False):
-                    consequences.insert(
-                        0,
-                        f"Any personal Vault key binding for '{old_name}' won't follow; rebind after renaming.",
-                    )
-            else:
-                if isinstance(binding, Mapping) and binding:
-                    consequences.insert(
-                        0,
-                        f"The personal Vault key binding for '{old_name}' won't follow; rebind after renaming.",
-                    )
-        elif getattr(self.app, "vault_available", False):
-            consequences.insert(
-                0,
-                f"Any personal Vault key binding for '{old_name}' won't follow; rebind after renaming.",
-            )
+        with self._save_busy.running("Checking linked SSH keys…", hold=("#btn_save_server",)):
+            linked_keys = [
+                await self._vault_rename_consequence(old_row),
+                await self._bw_ref_rename_consequence(old_row),
+            ]
+        if self._editing_name != old_name:
+            return  # cancelled, or another server was opened, during the lookups
+        consequences = [line for line in linked_keys if line] + base_consequences
 
         if consequences:
             confirmed = await self.app.push_screen_wait(
@@ -762,6 +755,41 @@ class CustomServersScreen(WorkspaceScreen):
             if not confirmed:
                 return
         self._commit_save_server(old_name, new_server)
+
+    async def _vault_rename_consequence(self, old_row: Mapping[str, Any]) -> Optional[str]:
+        """The warning for a personal Vault key binding, which is keyed by the server's name."""
+        old_name = old_row["name"]
+        vault_svc = getattr(self.app, "vault_command_service", None)
+        unknown = f"Any personal Vault key binding for '{old_name}' won't follow; rebind after renaming."
+        if not callable(getattr(vault_svc, "personal_binding", None)):
+            return unknown if getattr(self.app, "vault_available", False) else None
+        try:
+            binding = await vault_svc.personal_binding(old_row)
+        except Exception:  # noqa: BLE001 - unreadable is not the same as unbound
+            return unknown if getattr(self.app, "vault_available", False) else None
+        if isinstance(binding, Mapping) and binding:
+            return f"The personal Vault key binding for '{old_name}' won't follow; rebind after renaming."
+        return None
+
+    async def _bw_ref_rename_consequence(self, old_row: Mapping[str, Any]) -> Optional[str]:
+        """The warning for a Bitwarden SSH ref, which is stored under the server's name."""
+        service = getattr(self.app, "bw_ssh_config_service", None)
+        target = ref_target(old_row) if service is not None else None
+        if target is None:
+            return None
+        old_name = old_row["name"]
+        try:
+            stored = await read_ref(service, target)
+        except Exception as exc:  # noqa: BLE001 - unreadable is not the same as no ref
+            from servonaut.services.api_client import APIError
+
+            if isinstance(exc, APIError) and exc.status == 402:
+                return None  # the plan has no SSH refs
+            logger.debug("SSH ref lookup before a rename failed: %s", type(exc).__name__)
+            return f"Any Bitwarden SSH key ref for '{old_name}' won't follow; set it again after renaming."
+        if stored is None:
+            return None
+        return f"The Bitwarden SSH key ref for '{old_name}' won't follow; set it again after renaming."
 
     def _migrate_local_rename_state(self, old_name: str, new_name: str) -> None:
         """Move local-only state keyed by *old_name* / ``custom-<old_name>``."""
