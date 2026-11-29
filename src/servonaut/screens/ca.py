@@ -1221,6 +1221,8 @@ class CaScreen(WorkspaceScreen):
                 if not isinstance(details, Mapping):
                     details = None
                     lookup_status = "not_found"
+        else:
+            lookup_status = "failed"
         confirmed = await self.app.push_screen_wait(
             CaRevokeConfirmModal(
                 team=team,

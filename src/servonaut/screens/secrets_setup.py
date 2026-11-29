@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import signal
 
 from typing import List, Optional
 
@@ -47,6 +49,25 @@ from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
 logger = logging.getLogger(__name__)
+
+
+def _signal_bws_proc(proc: asyncio.subprocess.Process, sig: int) -> None:
+    """Signal *proc* and its POSIX process group so child installers exit cleanly."""
+    if os.name == "posix":
+        pid = getattr(proc, "pid", None)
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+            try:
+                os.killpg(pid, sig)
+                return
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+    try:
+        if sig == signal.SIGTERM:
+            proc.terminate()
+        else:
+            proc.kill()
+    except ProcessLookupError:
+        pass
 
 
 class BwsInstallConfirmModal(ModalScreen[bool]):
@@ -357,6 +378,7 @@ class SecretsSetupScreen(WorkspaceScreen):
             if not confirmed:
                 return
             proc: asyncio.subprocess.Process | None = None
+            extra_kwargs = {"start_new_session": True} if os.name == "posix" else {}
             with self._read_loading.running("Installing bws…", hold=("#setup_install_bws",)):
                 try:
                     proc = await asyncio.create_subprocess_exec(
@@ -364,30 +386,22 @@ class SecretsSetupScreen(WorkspaceScreen):
                         stdin=asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
+                        **extra_kwargs,
                     )
                     stdout, stderr = await proc.communicate()
                 except asyncio.CancelledError:
                     if proc is not None and proc.returncode is None:
-                        try:
-                            proc.terminate()
-                        except ProcessLookupError:
-                            pass
+                        _signal_bws_proc(proc, signal.SIGTERM)
                         try:
                             await asyncio.wait_for(proc.wait(), timeout=2.0)
                         except (asyncio.TimeoutError, ProcessLookupError):
-                            try:
-                                proc.kill()
-                            except ProcessLookupError:
-                                pass
+                            _signal_bws_proc(proc, signal.SIGKILL)
                             try:
                                 await proc.wait()
                             except ProcessLookupError:
                                 pass
                         except asyncio.CancelledError:
-                            try:
-                                proc.kill()
-                            except ProcessLookupError:
-                                pass
+                            _signal_bws_proc(proc, signal.SIGKILL)
                             raise
                     raise
                 except OSError as exc:

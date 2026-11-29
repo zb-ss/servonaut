@@ -190,8 +190,8 @@ Provision and operate instances across AWS, OVHcloud, and Hetzner under
 the **AWS**, **OVH**, and **Hetzner** sidebar groups:
 
 - **Managers & wizards:** List every account's servers, launch new instances,
-  and run `Start` / `Stop` / `Reboot` / `Delete`, or press `o` / `Enter` on
-  any row to jump to **Server actions**.
+  and run `Start` / `Stop` / `Reboot` / `Terminate` (AWS) or `Delete`
+  (OVH/Hetzner), or press `o` / `Enter` on any row to jump to **Server actions**.
 - **Multi-account switching:** Configure additional AWS profiles, OVH
   accounts, and Hetzner projects in **Settings → Cloud providers**; servers
   display as `account/name`.
@@ -246,7 +246,7 @@ nginx, apache, mysql, postgresql). Configure custom paths per instance in **Sett
 
 Browse AWS CloudTrail events with filters for **Region**, **Time Range**,
 **Event Name**, **Username**, and **Resource Type**, or open CloudWatch log
-groups and top-IP insights from **Monitor**.
+groups, top-IP insights, and CloudTrail from the **AWS** sidebar group.
 
 Select an event row to view the full raw JSON detail.
 

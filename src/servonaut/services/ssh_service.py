@@ -416,6 +416,8 @@ class SSHService(SSHServiceInterface):
             if len(parts) < 2:
                 continue
             key_type = parts[0]
+            if "-cert-" in key_type:
+                continue
             if key_type not in {"ssh-ed25519", "ssh-rsa"} and not key_type.startswith(("ecdsa-", "sk-ssh-")):
                 continue
             try:
