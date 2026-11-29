@@ -298,7 +298,8 @@ def test_list_server_memories_says_the_listing_is_unavailable():
     assert extras.get("shared_listing") == "unavailable"
 
 
-SECRET_NOTE = "Deploy key: password=hunter2hunter2"
+SECRET_VALUE = "<not-a-real-password>"
+SECRET_NOTE = f"Deploy key: password={SECRET_VALUE}"
 
 
 def _team_with_secret():
@@ -310,7 +311,7 @@ def _team_with_secret():
 @pytest.mark.parametrize("fmt", ["summary", "markdown", "full"])
 def test_team_text_in_mcp_output_is_redacted_when_redaction_is_on(fmt):
     out = run(_mcp(teams=_team_with_secret()).get_server_memory("web-1", format=fmt))
-    assert "hunter2hunter2" not in out and "<redacted:" in out
+    assert SECRET_VALUE not in out and "<redacted:" in out
     if fmt == "full":
         json.loads(out)
 
@@ -318,7 +319,7 @@ def test_team_text_in_mcp_output_is_redacted_when_redaction_is_on(fmt):
 def test_team_text_in_mcp_output_is_kept_when_redaction_is_off():
     config = MemoryConfig(enabled=True, redaction_enabled=False)
     out = run(_mcp(teams=_team_with_secret(), memory_config=config).get_server_memory("web-1"))
-    assert "hunter2hunter2" in out
+    assert SECRET_VALUE in out
 
 
 def test_team_readers_honour_an_opt_out_filed_under_the_name():
@@ -363,7 +364,7 @@ def test_cli_json_redacts_team_text(monkeypatch, capsys):
     assert _cli(monkeypatch, {"os": {"observed": {}, "probed_at": "2030-01-01T00:00:00+00:00"}},
                 format="json") == 0
     out = capsys.readouterr().out
-    assert "hunter2hunter2" not in out and "<redacted:" in out
+    assert SECRET_VALUE not in out and "<redacted:" in out
 
 
 def test_cli_chat_uses_the_fleet_name_for_the_opt_out(monkeypatch):
