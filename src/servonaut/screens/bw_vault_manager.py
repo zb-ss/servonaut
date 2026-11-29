@@ -280,6 +280,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
         self._vault_base: str = _DEFAULT_VAULT_BASE
         self._loading: bool = False
         self._import_running: bool = False
+        self._refresh_on_resume: bool = False
 
     def _service(self) -> Optional[BwSessionService]:
         return self._svc or getattr(self.app, "bw_session_service", None)
@@ -369,7 +370,9 @@ class BwVaultManagerScreen(WorkspaceScreen):
         self._refresh()
 
     def on_screen_resume(self) -> None:
-        self._refresh()
+        if self._refresh_on_resume:
+            self._refresh_on_resume = False
+            self._refresh()
 
     def _set_status(self, markup: str) -> None:
         try:
@@ -655,6 +658,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
     def _open_login(self) -> None:
         from servonaut.screens.login import LoginScreen
 
+        self._refresh_on_resume = True
         self.app.push_screen(LoginScreen())
 
     def action_open_upgrade(self) -> None:
@@ -732,7 +736,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
                 return
             self.run_worker(
                 self._pick_server_and_edit_ref(candidates, row, mode="attach"),
-                group="bw_vault_mgr",
+                group="bw_vault_edit_ref",
                 exclusive=True,
             )
             return
@@ -747,7 +751,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
                     markup=False,
                 )
                 return
-            self.run_worker(self._do_edit_ref(instance), group="bw_vault_mgr", exclusive=True)
+            self.run_worker(self._do_edit_ref(instance), group="bw_vault_edit_ref", exclusive=True)
             return
 
         resolved: list[dict] = []
@@ -765,11 +769,11 @@ class BwVaultManagerScreen(WorkspaceScreen):
             )
             return
         if len(resolved) == 1:
-            self.run_worker(self._do_edit_ref(resolved[0]), group="bw_vault_mgr", exclusive=True)
+            self.run_worker(self._do_edit_ref(resolved[0]), group="bw_vault_edit_ref", exclusive=True)
             return
         self.run_worker(
             self._pick_server_and_edit_ref(resolved, row, mode="manage"),
-            group="bw_vault_mgr",
+            group="bw_vault_edit_ref",
             exclusive=True,
         )
 
