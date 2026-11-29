@@ -13,7 +13,7 @@ from textual.screen import Screen
 from textual.widgets import Button, DataTable, Input, Select, Static
 
 from servonaut.config.manager import ConfigManager
-from servonaut.config.schema import AppConfig, CustomServer
+from servonaut.config.schema import AppConfig, ConnectionProfile, ConnectionRule, CustomServer
 from servonaut.screens.custom_servers import CustomServersScreen
 from servonaut.screens.instance_list import AddServerModal, InstanceListScreen
 from servonaut.screens.key_management import KeyManagementScreen
@@ -27,6 +27,7 @@ from servonaut.services.secrets_status import SecretsStatusSummary
 from servonaut.services.ssh_host_keys import home_relative
 from servonaut.styles import CSS_FILES
 from servonaut.widgets.sidebar import Sidebar
+from tests._async_bounds import wait_until
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -313,7 +314,7 @@ async def test_servonaut_app_auth_lifecycle_refreshes_gates_and_caches(tmp_path)
     app._cached_fleet = lambda: []  # type: ignore[method-assign]
 
     async with app.run_test(size=(160, 50)) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: isinstance(app.screen, InstanceListScreen))
         app.vault_available = True
         app.vault_update_required = True
         app._personal_vault_bound_ids = {"i-1"}
@@ -323,10 +324,8 @@ async def test_servonaut_app_auth_lifecycle_refreshes_gates_and_caches(tmp_path)
         mem_screen = FleetMemoryScreen(initial_tab="drift")
         mem_screen._drift_client_ready = False
         await app.switch_screen(mem_screen)
-        await pilot.pause()
-        await pilot.pause()
         tabs = mem_screen.query_one("#memory_tabs", TabbedContent)
-        assert tabs.active == "mem_tab_drift"
+        await wait_until(lambda: tabs.active == "mem_tab_drift")
 
         # Ending sign-in resets caches, clears _team_list_cache, switches active gated tab to fleet, and hides Drift/Export.
         app.auth_service = SimpleNamespace(
@@ -335,14 +334,15 @@ async def test_servonaut_app_auth_lifecycle_refreshes_gates_and_caches(tmp_path)
             fetch_entitlements=AsyncMock(return_value={}),
         )
         app._on_sign_in_ended()
-        await pilot.pause()
+        await wait_until(
+            lambda: tabs.active == "mem_tab_fleet"
+            and tabs.get_tab("mem_tab_drift").display is False
+            and tabs.get_tab("mem_tab_export").display is False
+        )
         assert app.vault_available is False
         assert app.vault_update_required is False
         assert app._personal_vault_bound_ids == set()
         assert cached_teams_for(app, team_svc) is None
-        assert tabs.active == "mem_tab_fleet"
-        assert tabs.get_tab("mem_tab_drift").display is False
-        assert tabs.get_tab("mem_tab_export").display is False
 
         # _refresh_entitlements_on_start also triggers _refresh_navigation_and_tab_gates.
         with patch.object(app, "_refresh_navigation_and_tab_gates") as refresh_mock:
@@ -788,7 +788,7 @@ async def test_team_management_bind_guard_matching_own_row_and_share_all_prompt(
         refuse_mock.assert_called_once()
         run_worker_mock.assert_not_called()
 
-        # Blocker #3: own_twin matches public_ip / id, NEVER private_ip alone or name alone.
+        # own_twin matches public_ip or id, NEVER private_ip alone or name alone.
         app.demo_mode = False
         assert screen._matching_own_row({"hostname": "198.51.100.9"})["id"] == "i-99"
         assert screen._matching_own_row({"hostname": "10.0.1.9"}) is None
@@ -893,12 +893,36 @@ async def test_inspector_key_badges_and_vault_settings_keywords(tmp_path) -> Non
     assert "team vault" in vault_spec.keywords
 
 
-def test_memory_sync_pane_exposes_max_drain_batches() -> None:
-    from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+@pytest.mark.asyncio
+async def test_memory_sync_pane_caps_manual_drain_at_max_drain_batches(tmp_path, monkeypatch) -> None:
+    from servonaut.screens.fleet_memory import FleetMemoryScreen
     from servonaut.widgets.memory_panes import MemorySyncPane
 
-    pane = MemorySyncPane()
-    assert pane._MAX_DRAIN_BATCHES == MemorySyncSetupScreen._MAX_DRAIN_BATCHES
+    drain_mock = AsyncMock(return_value=SimpleNamespace(accepted=["env-1"], rejected=[]))
+    app = _make_offline_app(
+        tmp_path,
+        auth_service=SimpleNamespace(is_authenticated=True, has_feature=lambda _f: True),
+        memory_sync_service=SimpleNamespace(
+            is_configured=True,
+            is_enrolled_locally=lambda: True,
+            get_key_material=lambda: b"key",
+            status=SimpleNamespace(pending_envelopes=0, last_error=None, halted_reason=None),
+            backfill_from_local_store=lambda: 0,
+            drain_now=drain_mock,
+        ),
+    )
+    monkeypatch.setattr(MemorySyncPane, "_MAX_DRAIN_BATCHES", 3)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        app.memory_service = SimpleNamespace(list_all=lambda: [])
+        screen = FleetMemoryScreen(initial_tab="sync")
+        await app.switch_screen(screen)
+        pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
+        await wait_until(lambda: pane._rendered is True)
+        with patch.object(app, "notify") as notify_mock:
+            await pane._do_sync_now()
+        assert drain_mock.await_count == 3
+        assert any("Synced 3 envelope(s)." in str(c.args[0]) for c in notify_mock.call_args_list)
 
 
 @pytest.mark.asyncio
@@ -1247,18 +1271,122 @@ async def test_instance_list_quick_ssh_team_key_bastion_hop_and_bitwarden(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_quick_ssh_team_twin_fallback_does_not_inherit_own_bastion_or_username(tmp_path) -> None:
+    from servonaut.services.ssh_ref_resolver import ResolvedSshRef
+
+    cfg = AppConfig(
+        default_username="fallback-user",
+        connection_profiles=[
+            ConnectionProfile(name="bastion-prof", bastion_host="198.51.100.1", username="ops-jump")
+        ],
+        connection_rules=[
+            ConnectionRule(
+                name="own-rule",
+                match_conditions={"id": "i-own-bastion"},
+                profile_name="bastion-prof",
+            )
+        ],
+    )
+    own_row = {
+        "id": "i-own-bastion",
+        "name": "web-1",
+        "provider": "aws",
+        "public_ip": "198.51.100.50",
+        "private_ip": "10.0.0.50",
+        "state": "running",
+    }
+    team_twin = {
+        "id": "i-team-only",
+        "name": "web-1",
+        "is_shared": True,
+        "team_slug": "ops",
+        "team_name": "Ops",
+        "public_ip": "198.51.100.50",
+        "port": 2222,
+    }
+    team_twin_no_user = dict(team_twin)
+
+    app = _make_offline_app(tmp_path, instances=[own_row])
+    app.config_manager.save(cfg)
+    app.config_manager.load()
+    app.team_service = SimpleNamespace(
+        list_teams=AsyncMock(return_value=[{"slug": "ops", "name": "Ops"}]),
+        list_shared_servers=AsyncMock(return_value=[]),
+    )
+    app.vault_command_service = SimpleNamespace(
+        is_unlocked=True,
+        take_lost_team_key=lambda _row: False,
+        close=MagicMock(),
+    )
+
+    async with app.run_test(size=(160, 50)):
+        screen = app.screen
+        assert isinstance(screen, InstanceListScreen)
+        app.terminal_service = SimpleNamespace(launch_ssh_in_terminal=MagicMock(return_value=True))
+        app.ssh_service = SimpleNamespace(build_ssh_command=MagicMock(return_value=["ssh", "target"]))
+        app._team_instances_cache = [team_twin_no_user]
+        own_profile = app.connection_service.resolve_profile(own_row)
+        assert own_profile is not None
+        assert app.connection_service.resolve_profile(team_twin_no_user) is None
+
+        base_conn = {
+            "host": "10.0.0.50",
+            "username": "ops-jump",
+            "key_path": None,
+            "proxy_args": ["-J", "jump@198.51.100.1"],
+            "port": 22,
+            "extra_options": ["-o", "ServerAliveInterval=30"],
+            "profile": own_profile,
+        }
+        ref = ResolvedSshRef(source="local", local_key_path="/keys/team-key")
+        with (
+            patch("servonaut.services.ssh_ref_resolver.SshRefResolver", return_value=SimpleNamespace(resolve=AsyncMock(return_value=ref))),
+            patch("servonaut.services.ssh_ref_resolver.resolve_target", AsyncMock(return_value=(team_twin_no_user, ref))),
+            patch("servonaut.services.ssh_credentials.bastion_lease", AsyncMock(return_value=None)),
+            patch("servonaut.services.ssh_credentials.bastion_hop_hint", return_value=None),
+            patch.object(screen, "_maybe_show_memory_prompt"),
+            patch.object(screen, "_maybe_pull_annotations"),
+        ):
+            await screen._launch_ssh(own_row, own_row, dict(base_conn))
+        call_no_user = app.ssh_service.build_ssh_command.call_args.kwargs
+        assert call_no_user["proxy_args"] == []
+        assert call_no_user["username"] == "fallback-user"
+        assert call_no_user["port"] == 2222
+
+        team_twin_with_user = {**team_twin, "username": "team-deploy"}
+        app._team_instances_cache = [team_twin_with_user]
+        with (
+            patch("servonaut.services.ssh_ref_resolver.SshRefResolver", return_value=SimpleNamespace(resolve=AsyncMock(return_value=ref))),
+            patch("servonaut.services.ssh_ref_resolver.resolve_target", AsyncMock(return_value=(team_twin_with_user, ref))),
+            patch("servonaut.services.ssh_credentials.bastion_lease", AsyncMock(return_value=None)),
+            patch("servonaut.services.ssh_credentials.bastion_hop_hint", return_value=None),
+            patch.object(screen, "_maybe_show_memory_prompt"),
+            patch.object(screen, "_maybe_pull_annotations"),
+        ):
+            app.ssh_service.build_ssh_command.reset_mock()
+            await screen._launch_ssh(own_row, own_row, dict(base_conn))
+        call_with_user = app.ssh_service.build_ssh_command.call_args.kwargs
+        assert call_with_user["proxy_args"] == []
+        assert call_with_user["username"] == "team-deploy"
+        assert call_with_user["port"] == 2222
+
+
+@pytest.mark.asyncio
 async def test_windows_platform_skips_ssh_key_permission_checks(tmp_path, monkeypatch) -> None:
     from servonaut.screens import custom_servers as cs_mod
     from servonaut.screens import key_management as km_mod
 
+    key_file = tmp_path / "id_ed25519"
+    key_file.write_text("PRIVATE KEY\n", encoding="utf-8")
     perm_mock = MagicMock(return_value=False)
 
     app = _make_offline_app(tmp_path)
     async with app.run_test(size=(160, 50)) as pilot:
-        await pilot.pause()
+        await wait_until(lambda: isinstance(app.screen, InstanceListScreen))
         app.ssh_service = SimpleNamespace(
-            list_available_keys=lambda: [("/keys/id_ed25519", "SSH Key")],
+            list_available_keys=lambda: [str(key_file)],
             check_key_permissions=perm_mock,
+            check_ssh_agent=lambda: False,
             set_key_path=lambda *_a, **_kw: None,
             get_key_path=lambda *_a, **_kw: None,
         )
@@ -1267,18 +1395,30 @@ async def test_windows_platform_skips_ssh_key_permission_checks(tmp_path, monkey
         monkeypatch.setattr(cs_mod, "os", SimpleNamespace(name="nt"))
         km = KeyManagementScreen()
         await app.switch_screen(km)
-        await pilot.pause()
-        await pilot.pause()
         avail = km.query_one("#available_keys_table", DataTable)
+        await wait_until(lambda: avail.row_count == 1)
         assert "insecure" not in str(avail.get_row_at(0)[0]).lower()
 
         cs = CustomServersScreen(open_add_form=True)
         await app.switch_screen(cs)
-        await pilot.pause()
-        await pilot.pause()
         select = cs.query_one("#select_custom_ssh_key", Select)
-        assert select is not None
+        await wait_until(lambda: len(select._options) > 1)
+        assert not any("insecure" in str(opt[0]).lower() for opt in select._options)
         assert perm_mock.call_count == 0
+
+        # Under posix with a real existing key path, both screens run check_key_permissions and flag it.
+        monkeypatch.setattr(km_mod, "os", SimpleNamespace(name="posix"))
+        monkeypatch.setattr(cs_mod, "os", SimpleNamespace(name="posix"))
+        km_posix = KeyManagementScreen()
+        await app.switch_screen(km_posix)
+        avail_posix = km_posix.query_one("#available_keys_table", DataTable)
+        await wait_until(lambda: avail_posix.row_count == 1 and "insecure permissions" in str(avail_posix.get_row_at(0)[0]))
+
+        cs_posix = CustomServersScreen(open_add_form=True)
+        await app.switch_screen(cs_posix)
+        select_posix = cs_posix.query_one("#select_custom_ssh_key", Select)
+        await wait_until(lambda: any("insecure permissions" in str(opt[0]) for opt in select_posix._options))
+        assert perm_mock.call_count == 3  # 1x KeyManagement + 2x CustomServers (_show_form refreshes select)
 
 
 @pytest.mark.asyncio
@@ -1333,9 +1473,11 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
     from servonaut.screens.fleet_memory import FleetMemoryScreen
     from servonaut.widgets.memory_panes import MemoryDriftPane, MemorySyncPane
 
-    drift_svc = SimpleNamespace(
-        list_drift=AsyncMock(return_value=[])
-    )
+    async def _slow_drift() -> list:
+        await asyncio.sleep(0)
+        return []
+
+    drift_svc = SimpleNamespace(list_drift=AsyncMock(side_effect=_slow_drift))
     app = _make_offline_app(
         tmp_path,
         instances=[{"id": "i-1", "name": "web-1", "provider": "aws", "public_ip": "198.51.100.1"}],
@@ -1352,28 +1494,50 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
     )
 
     async with app.run_test(size=(160, 50)) as pilot:
+        # Opening directly on the Drift tab loads list_drift() once even with overlapping mount/TabActivated events.
+        drift_first = FleetMemoryScreen(initial_tab="drift")
+        await app.switch_screen(drift_first)
+        first_drift_pane = drift_first.query_one("#memory_drift_pane", MemoryDriftPane)
+        await wait_until(lambda: first_drift_pane._loaded_once is True)
+        assert drift_svc.list_drift.await_count == 1
+
         screen = FleetMemoryScreen()
         await app.switch_screen(screen)
-        await pilot.pause()
-        await pilot.pause()
+        fleet_table = screen.query_one("#fleet-memory-table", DataTable)
+        tabs = screen.query_one("#memory_tabs", TabbedContent)
+        await wait_until(lambda: fleet_table.row_count == 1 and screen.focused is fleet_table)
+
+        # Marking rows survives switching between Fleet and Sync tabs.
+        fleet_table.move_cursor(row=0)
+        screen.action_toggle_mark()
+        marked_before = set(screen._marked)
+        assert marked_before
+        screen.activate_tab("sync")
+        await wait_until(lambda: screen._active_tab_key == "sync" and tabs.active == "mem_tab_sync")
+        screen.activate_tab("fleet")
+        await wait_until(lambda: screen._active_tab_key == "fleet" and tabs.active == "mem_tab_fleet")
+        assert set(screen._marked) == marked_before
 
         # Theme restyle (_render_table) does NOT mark Drift loaded before activation.
         drift_pane = screen.query_one("#memory_drift_pane", MemoryDriftPane)
         drift_pane._render_table()
         assert drift_pane._loaded_once is False
 
-        # Switching to Drift loads list_drift() exactly once (no double activation).
+        # Switching to Drift loads list_drift() once on this screen (count 1 -> 2).
+        drift_table = screen.query_one("#drift-table", DataTable)
         screen.activate_tab("drift")
-        await pilot.pause()
-        await pilot.pause()
-        assert drift_svc.list_drift.await_count == 1
-        assert drift_pane._loaded_once is True
+        await wait_until(
+            lambda: drift_pane._loaded_once is True
+            and screen._active_tab_key == "drift"
+            and tabs.active == "mem_tab_drift"
+            and screen.focused is drift_table
+        )
+        assert drift_svc.list_drift.await_count == 2
 
         # Navigation focus blocks drift_ack, drift_unack, refresh_view.
         sidebar = screen.query_one("Sidebar")
         sidebar.enter_navigation_mode()
-        await pilot.pause()
-        assert screen.navigation_focused is True
+        await wait_until(lambda: screen.navigation_focused is True)
         assert screen.check_action("drift_ack", ()) is None
         assert screen.check_action("drift_unack", ()) is None
         assert screen.check_action("refresh_view", ()) is None
@@ -1382,23 +1546,22 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
             await pilot.pause()
         ack_mock.assert_not_called()
         sidebar.exit_navigation_mode()
-        await pilot.pause()
+        await wait_until(
+            lambda: screen.navigation_focused is False and screen.focused is drift_table
+        )
 
         # Arrowing along ContentTabs keeps focus on the tab strip rather than jumping into content.
-        tabs = screen.query_one("#memory_tabs", TabbedContent)
         strip = tabs.get_child_by_type(ContentTabs)
         strip.focus()
-        await pilot.pause()
+        await wait_until(lambda: screen.focused is strip)
         await pilot.press("left")
-        await pilot.pause()
+        await wait_until(lambda: screen._active_tab_key == "sync" and tabs.active == "mem_tab_sync")
         focused = screen.focused
         assert focused is strip or (focused is not None and strip in focused.ancestors)
 
         # Clicking the Drift tab with the mouse focuses #drift-table (does not get stuck on strip).
         await pilot.click("#--content-tab-mem_tab_drift")
-        await pilot.pause()
-        await pilot.pause()
-        assert screen.focused is screen.query_one("#drift-table")
+        await wait_until(lambda: screen.focused is screen.query_one("#drift-table"))
 
         # Single merged on_screen_resume refreshes both tab gates and MemorySyncPane state.
         sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
@@ -1412,13 +1575,11 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
 
         # Returning from Sync tab to Fleet tab via nav_memory re-populates fleet rows.
         screen.activate_tab("sync")
-        await pilot.pause()
+        await wait_until(lambda: screen._active_tab_key == "sync" and tabs.active == "mem_tab_sync")
         app.instances.append({"id": "i-2", "name": "edge-1", "provider": "aws", "public_ip": "198.51.100.2"})
         with patch.object(screen, "_launch_populate", wraps=screen._launch_populate) as pop_mock:
             app.on_sidebar_navigation_requested(Sidebar.NavigationRequested("nav_memory"))
-            await pilot.pause()
-            await pilot.pause()
+            await wait_until(lambda: fleet_table.row_count == 2)
         assert pop_mock.call_count >= 1
-        fleet_table = screen.query_one("#fleet-memory-table", DataTable)
         names = [str(fleet_table.get_row_at(r)[0]) for r in range(fleet_table.row_count)]
         assert "edge-1" in names

@@ -308,7 +308,7 @@ class CustomServersScreen(WorkspaceScreen):
         ssh_svc = getattr(self.app, "ssh_service", None)
         from servonaut.services.ssh_host_keys import home_relative
 
-        keys = ssh_svc.list_available_keys() if ssh_svc is not None and hasattr(ssh_svc, "list_available_keys") else []
+        keys = ssh_svc.list_available_keys() if ssh_svc is not None else []
         options: list[tuple[str, str]] = []
         check_perms = getattr(ssh_svc, "check_key_permissions", None) if ssh_svc is not None else None
         for raw_key in keys:
@@ -845,11 +845,11 @@ class CustomServersScreen(WorkspaceScreen):
         open_btn = self.query_one("#btn_custom_open_server", Button)
         row = self.query_one("#custom_post_save_row")
         row.display = True
-        if getattr(self, "is_attached", False):
+        if self.is_attached:
             self.set_focus(open_btn)
             self.call_after_refresh(self._reveal_post_save_row)
             self.call_later(self._reveal_post_save_row)
-        if can_team and getattr(self, "is_attached", False):
+        if can_team and self.is_attached:
             self.run_worker(
                 self._probe_post_save_share_teams(),
                 group="custom_share_gate",
@@ -857,7 +857,7 @@ class CustomServersScreen(WorkspaceScreen):
             )
 
     def _reveal_post_save_row(self) -> None:
-        if not getattr(self, "is_attached", True):
+        if not self.is_attached:
             return
         row = self.query_one("#custom_post_save_row")
         if row.display:

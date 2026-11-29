@@ -35,7 +35,7 @@ from textual.content import Content
 from textual.coordinate import Coordinate
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Footer, Static, TabPane, TabbedContent
+from textual.widgets import Button, DataTable, Footer, Static, TabPane, TabbedContent, Tabs
 
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import connection_instance, real_instance_id
@@ -292,6 +292,25 @@ class FleetScanSummaryModal(ModalScreen[None]):
         self.dismiss(None)
 
 
+class _FleetTabbedContent(TabbedContent):
+    """TabbedContent hardened against stale mount and focus events from inactive tabs."""
+
+    def _on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
+        if self._is_associated_tabs(event.tabs) and event.tab.id != event.tabs.active:
+            event.prevent_default()
+            event.stop()
+
+    def _on_tab_pane_focused(self, event: TabPane.Focused) -> None:
+        focused = self.screen.focused
+        if (
+            not event.tab_pane.display
+            or focused is None
+            or event.tab_pane not in (focused, *focused.ancestors)
+        ):
+            event.prevent_default()
+            event.stop()
+
+
 # ---------------------------------------------------------------------------
 # Fleet Memory screen
 # ---------------------------------------------------------------------------
@@ -457,7 +476,7 @@ class FleetMemoryScreen(WorkspaceScreen):
                     ),
                     id="fleet-memory-context",
                 )
-                with TabbedContent(
+                with _FleetTabbedContent(
                     initial=self._TAB_IDS[self._initial_tab],
                     id="memory_tabs",
                 ):
@@ -555,8 +574,10 @@ class FleetMemoryScreen(WorkspaceScreen):
                         from servonaut.widgets.memory_panes import MemorySyncPane
 
                         self.query_one("#memory_sync_pane", MemorySyncPane).refresh_state()
-                    except Exception:
+                    except NoMatches:
                         pass
+                    except Exception:
+                        logger.debug("Could not refresh Sync pane after mount unlock", exc_info=True)
                     if (
                         not was_configured
                         and self._sync_is_configured()
@@ -638,14 +659,19 @@ class FleetMemoryScreen(WorkspaceScreen):
         pane_id = self._TAB_IDS[key]
         try:
             tabs = self.query_one("#memory_tabs", TabbedContent)
+            pane = tabs.query_one(f"#{pane_id}", TabPane)
         except NoMatches:
             return
-        # Clear focus out of any outgoing TabPane before ContentSwitcher hides it
-        # so Textual doesn't bounce TabPane.Focused back to the previous tab.
-        self._focus_tab_target(tabs, key)
+        if (
+            not self.navigation_focused
+            and self.focused is not None
+            and pane not in (self.focused, *self.focused.ancestors)
+        ):
+            self.set_focus(None)
         tabs.show_tab(pane_id)
         if tabs.active == pane_id:
             self._activate_pane(key, focus_content=True)
+            self._focus_tab_target(tabs, key)
         else:
             self._programmatic_tab_target = key
             tabs.active = pane_id
@@ -698,7 +724,11 @@ class FleetMemoryScreen(WorkspaceScreen):
             if focus_content and not self.navigation_focused:
                 try:
                     table = self.query_one("#fleet-memory-table", DataTable)
-                    self.call_after_refresh(table.focus, scroll_visible=False)
+                    self.call_after_refresh(
+                        lambda: table.focus(scroll_visible=False)
+                        if self._active_tab_key == "fleet" and not self.navigation_focused
+                        else None
+                    )
                 except NoMatches:
                     pass
         elif key == "sync":
@@ -807,8 +837,10 @@ class FleetMemoryScreen(WorkspaceScreen):
                 refresh = getattr(pane, "refresh_after_demo_toggle", None)
                 if callable(refresh):
                     refresh()
-            except Exception:
+            except NoMatches:
                 pass
+            except Exception:
+                logger.debug("Could not refresh %s after demo toggle", pane_id, exc_info=True)
 
     _SHARED_KEYS = ("source", "status", "modules", "age")
 

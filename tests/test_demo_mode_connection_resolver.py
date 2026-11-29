@@ -276,7 +276,7 @@ class TestAuthoredValuesPassThrough:
     def test_save_marks_typed_values_as_authored(self) -> None:
         from servonaut.screens.custom_servers import CustomServersScreen
 
-        screen = object.__new__(CustomServersScreen)
+        screen = CustomServersScreen()
         mock_app = MagicMock()
         mock_app.demo_mode = True
         mock_app.redaction_service = RedactionService()
@@ -306,7 +306,7 @@ class TestCustomServersRefreshRedacts:
     def test_saved_rows_are_redacted_and_snapshotted(self) -> None:
         from servonaut.screens.custom_servers import CustomServersScreen
 
-        screen = object.__new__(CustomServersScreen)
+        screen = CustomServersScreen()
         svc = RedactionService()
         mock_app = MagicMock()
         mock_app.demo_mode = True
@@ -389,7 +389,7 @@ class TestCustomServersRemoveToast:
     def test_toast_names_the_fake_row_in_demo_mode(self) -> None:
         from servonaut.screens.custom_servers import CustomServersScreen
 
-        screen = object.__new__(CustomServersScreen)
+        screen = CustomServersScreen()
         mock_app = MagicMock()
         mock_app.demo_mode = True
         mock_app.redaction_service = RedactionService()

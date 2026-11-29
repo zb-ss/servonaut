@@ -6,7 +6,7 @@ import dataclasses
 import time
 from datetime import timedelta
 import logging
-from typing import Dict, Optional, List
+from typing import Any, Dict, List, Optional
 
 from rich.cells import cell_len
 from textual.app import ComposeResult
@@ -1253,8 +1253,7 @@ class InstanceListScreen(WorkspaceScreen):
         """Refresh the cache age and the filter-driven parts of the screen."""
         # The cache age is shown once, next to the summary (see _updated_text);
         # reading it here also keeps the file off the once-a-second path.
-        cache_svc = getattr(self.app, "cache_service", None)
-        self._note_cache_age(cache_svc.get_age() if cache_svc is not None else None)
+        self._note_cache_age(self.app.cache_service.get_age())
         self._sync_filter_ui()
 
     def _note_cache_age(self, age: object) -> None:
@@ -2152,11 +2151,10 @@ class InstanceListScreen(WorkspaceScreen):
             out["username"] = (
                 (profile.username if profile else None)
                 or target.get("username")
-                or out.get("username")
                 or self.app.config_manager.get().default_username
                 or "ubuntu"
             )
-            out["port"] = target.get("port") or out.get("port")
+            out["port"] = target.get("port")
             out["extra_options"] = self.app.connection_service.get_extra_options(
                 target, profile
             )
@@ -2200,11 +2198,13 @@ class InstanceListScreen(WorkspaceScreen):
 
         if uses_rule_route or target is not source_instance:
             try:
-                out["proxy_args"] = (
-                    self.app.connection_service.get_proxy_args(profile, hop=hop)
-                    if profile
-                    else (out.get("proxy_args") or [])
-                )
+                if profile:
+                    proxy_args = self.app.connection_service.get_proxy_args(profile, hop=hop)
+                elif target is source_instance:
+                    proxy_args = out.get("proxy_args") or []
+                else:
+                    proxy_args = []
+                out["proxy_args"] = proxy_args
             except SSHRefusal as exc:
                 self.app.notify(str(exc), severity="error", markup=False)
                 return None
@@ -2241,10 +2241,8 @@ class InstanceListScreen(WorkspaceScreen):
                 else:
                     teams = []
                     try:
-                        loaded = await team_svc.list_teams()
-                        if isinstance(loaded, list):
-                            teams = loaded
-                            set_cached_teams(self.app, team_svc, teams)
+                        teams = await team_svc.list_teams()
+                        set_cached_teams(self.app, team_svc, teams)
                     except Exception as exc:
                         logging.getLogger(__name__).warning(
                             "Could not load teams list for quick SSH: %s", exc

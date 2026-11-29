@@ -224,28 +224,35 @@ def compose_drift_container(*, include_busy: bool = True, extra_classes: str = "
 class _MemoryDriftContentMixin:
     """Shared Drift event table logic used by MemoryDriftScreen and MemoryDriftPane."""
 
+    _loading_drift: bool = False
+
     def _load_drift_events(self) -> None:
+        self._loading_drift = True
         self.run_worker(
             self._do_load(),
             group="memory_drift",
             name="drift_load",
+            exclusive=True,
         )
 
     async def _do_load(self) -> None:
-        drift_service = getattr(self.app, "drift_service", None)
-        if drift_service is None:
-            self.app.notify("Drift service not available.", severity="warning")
-            return
-        with self._read_loading.running('Loading drift events…'):
-            try:
-                events = await drift_service.list_drift()
-            except Exception as exc:
-                logger.error("Failed to load drift events: %s", exc)
-                self.app.notify(f"Drift load failed: {exc}", severity="error", markup=False)
+        try:
+            drift_service = getattr(self.app, "drift_service", None)
+            if drift_service is None:
+                self.app.notify("Drift service not available.", severity="warning")
                 return
-            self._events = events
-            self._loaded_once = True
-            self._render_table()
+            with self._read_loading.running('Loading drift events…'):
+                try:
+                    events = await drift_service.list_drift()
+                except Exception as exc:
+                    logger.error("Failed to load drift events: %s", exc)
+                    self.app.notify(f"Drift load failed: {exc}", severity="error", markup=False)
+                    return
+                self._events = events
+                self._loaded_once = True
+                self._render_table()
+        finally:
+            self._loading_drift = False
 
     def _render_table(self) -> None:
         table = self.query_one("#drift-table", DataTable)

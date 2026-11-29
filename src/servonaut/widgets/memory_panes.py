@@ -71,6 +71,7 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
         self._show_unack_only: bool = False
         self._events: List[Any] = []
         self._loaded_once: bool = False
+        self._loading_drift: bool = False
         self._focus_table_after_load: bool = True
 
     def compose(self) -> ComposeResult:
@@ -124,6 +125,8 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
             self.app.push_screen(UpsellModal("memory_drift"))
             return
         self._focus_table_after_load = focus_table
+        if self._loading_drift and not force_refresh:
+            return
         if force_refresh or not self._loaded_once:
             self._load_drift_events()
         elif focus_table:
