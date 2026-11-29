@@ -77,10 +77,6 @@ class SharedLookup:
     state: SharedState = SharedState.NONE
     lock_reason: Optional[LockReason] = None
     teams: Tuple[str, ...] = ()
-    #: What each team supplied, before the teams were combined. ``shared``
-    #: keeps one copy of each module, so a reader that needs every team's
-    #: copy of one (the findings) reads it here.
-    parts: Tuple[SharedMemory, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -584,10 +580,15 @@ class SharedMemoryLookup:
                     found.append(task.result())
             combined = combine_shared(found)
             if combined is not None:
-                sources = tuple(dict.fromkeys([*combined.sources.values(), combined.team_name]))
+                sources = tuple(dict.fromkeys([
+                    *combined.sources.values(),
+                    *(copy.label for copy in combined.authored),
+                    combined.team_name,
+                ]))
+                # ``combined`` keeps one copy of each probed module and every
+                # team's notes and findings (see shared_view.authored_copies).
                 results[p.index] = SharedLookup(
                     combined, SharedState.AVAILABLE, teams=tuple(s for s in sources if s),
-                    parts=tuple(part for part in found if part is not None and part.modules),
                 )
             elif missed:
                 results[p.index] = SharedLookup(state=SharedState.UNAVAILABLE, teams=_team_names(p))

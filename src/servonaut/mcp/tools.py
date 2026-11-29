@@ -52,7 +52,9 @@ from servonaut.services.memory.ai_origin import team_memory_withheld
 from servonaut.services.memory.shared_lookup import (
     SharedLookup, SharedMemoryLookup, SharedState, opt_out_keys,
 )
-from servonaut.services.memory.shared_view import grant_instance_id, merge_shared, own_server_for
+from servonaut.services.memory.shared_view import (
+    grant_instance_id, has_team_authored, merge_team, own_server_for,
+)
 from servonaut.services.shared_servers import (
     SharedServers, as_shared_row, fold_shared_rows, lacks_own_key,
     team_key_fallback, team_key_target, with_team_key,
@@ -2682,11 +2684,12 @@ class ServonautTools:
         # reason, wherever the answer ends up.
         shared_reason = self._shared_audit_reason(found)
         if shared is not None:
-            merged = merge_shared(stored_modules, shared)
-            if any(merged.get(n) is m for n, m in shared.modules.items()):
+            merge = merge_team(stored_modules, shared)
+            if merge.from_team or has_team_authored(shared):
                 try:
-                    result = self._shared_memory_text(
-                        iid, merged, shared, format, provider=provider, name=iname,
+                    result = await self._shared_memory_text(
+                        iid, merge, shared, format, provider=provider, name=iname,
+                        meta=meta, notice=notice,
                     )
                 except Exception as exc:  # noqa: BLE001 — the team part must never fail the read
                     # Own memory only, as if no team shared the server; the
@@ -2745,6 +2748,7 @@ class ServonautTools:
                         "instance_id": iid,
                         "modules": sanitized,
                         "annotations": self._notes_text(iid, provider),
+                        "findings": self._own_authored(iid, provider).finding_rows(),
                         **({"_shared_notice": notice} if notice else {}),
                     },
                     indent=2,
@@ -2861,36 +2865,59 @@ class ServonautTools:
             return NOT_WIRED_HINT
         return self.shared_memory_lookup.notice(found, "mcp") or default
 
-    def _shared_memory_text(
-        self, iid: str, modules: Dict, shared: Any, fmt: str,
-        *, provider: str, name: str,
-    ) -> str:
-        """Memory in which at least one module is a team's shared copy.
+    def _own_authored(self, iid: str, provider: str) -> Any:
+        """The user's own notes and findings of the server (empty when unreadable)."""
+        from servonaut.services.memory.shared_render import OwnAuthored
 
-        The local store cannot summarise it, so the modules are rendered
-        directly, through each format's own contract, and the output says
-        where the shared part comes from. Everything a teammate wrote is
-        framed as untrusted data (see ``shared_render``).
-        """
-        from servonaut.services.memory.shared_render import (
-            render_shared_memory_text, source_line,
+        memory = self._memory_service
+        try:
+            notes = memory.read_annotations(iid, provider)
+            findings = memory.list_findings(iid, provider, include_superseded=False)
+        except (OSError, ValueError) as exc:
+            logger.debug("Own notes or findings not read (%s)", type(exc).__name__)
+            return OwnAuthored()
+        return OwnAuthored(
+            notes if isinstance(notes, str) else "",
+            [f for f in findings or [] if isinstance(f, dict)],
+            frozenset(self._own_finding_ids(iid, provider)),
         )
 
+    async def _shared_memory_text(
+        self, iid: str, merge: Any, shared: Any, fmt: str,
+        *, provider: str, name: str, meta: Dict[str, Any], notice: str = "",
+    ) -> str:
+        """Memory in which a team supplies a probed module, notes or findings.
+
+        The user's own part comes first: when no probed module is a team's,
+        the user's own summary (or JSON) is kept as it is and every team's
+        notes and findings follow it; otherwise the modules are rendered
+        directly, each team one labelled, the user's own pins marked as the
+        user's, then the user's notes and findings, then every team's.
+        Everything a teammate wrote is framed as untrusted data (see
+        ``shared_render``).
+        """
+        from servonaut.services.ai_memory_injector import (
+            MEMORY_TRUST_NOTICE, frame_as_untrusted,
+        )
+        from servonaut.services.memory.shared_render import (
+            render_shared_memory_text, source_line, team_authored_fields,
+            team_section_markdown,
+        )
+
+        config = self._config_manager.get()
         if fmt == "stack_summary":
-            from servonaut.services.ai_memory_injector import MEMORY_TRUST_NOTICE
             from servonaut.services.memory.stack_summary import build_stack_summary
 
-            shown = {n for n, m in shared.modules.items() if modules.get(n) is m}
-            summary = build_stack_summary(modules, provider=provider)
+            summary = build_stack_summary(merge.modules, provider=provider)
             summary["_trust_notice"] = MEMORY_TRUST_NOTICE
-            summary["source"] = source_line(shared, shown)
+            if merge.from_team:
+                summary["source"] = source_line(shared, set(merge.from_team))
             return json.dumps(summary)
         if fmt == "context_block":
             from servonaut.services.ai_memory_injector import (
                 InstanceScope, build_memory_context,
             )
 
-            config = self._config_manager.get()
             body, _telemetry = build_memory_context(
                 instances=[InstanceScope(id=iid, name=name or iid, provider=provider)],
                 prompt="",
@@ -2899,8 +2926,52 @@ class ServonautTools:
                 redaction_enabled=getattr(config.memory, "redaction_enabled", True),
                 shared={iid: shared},
             )
-            return body or "<!-- empty memory context -->"
-        return render_shared_memory_text(iid, modules, shared, fmt)
+            if body:
+                return body
+            own = self._own_authored(iid, provider)
+            if not (own.notes.strip() or own.findings):
+                return "<!-- empty memory context -->"
+            # The block has nothing to carry (no probed module, nothing new
+            # from the teams), but the user's notes or findings exist: give
+            # them as the summary does, never as "empty".
+            text = frame_as_untrusted(await self._memory_service.get_summary(meta, max_tokens=1500))
+            section = team_section_markdown(
+                shared, set(merge.from_team), pinned=merge.pinned, own=own,
+                threshold=getattr(config.memory, "findings_confidence_threshold", 0.6),
+            )
+            return f"{text}\n\n{section}" if section else text
+        own = self._own_authored(iid, provider)
+        own_has_memory = bool(merge.modules) or bool(own.notes.strip()) or bool(own.findings)
+        if merge.from_team or not own_has_memory:
+            return render_shared_memory_text(
+                iid, merge.modules, shared, fmt, merge=merge, own=own,
+                threshold=getattr(config.memory, "findings_confidence_threshold", 0.6),
+                char_cap=getattr(config.memory, "findings_index_char_cap", 1200),
+            )
+        # Only teams' notes and findings to add: the user's own answer stays.
+        if fmt == "full":
+            sanitized = {
+                n: {k: v for k, v in mod.items() if k != "raw_output"}
+                for n, mod in merge.modules.items()
+            }
+            return json.dumps({
+                "_trust_notice": MEMORY_TRUST_NOTICE,
+                "instance_id": iid,
+                "modules": sanitized,
+                "annotations": self._notes_text(iid, provider),
+                "findings": own.finding_rows(),
+                **({"_shared_notice": notice} if notice else {}),
+                **team_authored_fields(shared, own),
+            }, indent=2)
+        tokens = 1_000_000 if fmt == "markdown" else 1500
+        text = frame_as_untrusted(await self._memory_service.get_summary(meta, max_tokens=tokens))
+        section = team_section_markdown(
+            shared, set(), own=own, full=fmt == "markdown",
+            threshold=getattr(config.memory, "findings_confidence_threshold", 0.6),
+        )
+        if section:
+            text = f"{text}\n\n{section}"
+        return text + self._notice_line(notice)
 
     async def _run_memory_build(
         self,
@@ -3460,8 +3531,8 @@ class ServonautTools:
         Nothing is added when no team shares the server (or none can be asked
         here). Teammates' findings are listed apart from the user's own, each
         labelled with its team, ranked like the own ones and de-duplicated by
-        id. Every team's findings are read from ``found.parts``: the combined
-        view keeps one copy of each module, so it would show one team only.
+        id. Every copy is read (``shared_view.team_finding_items`` over the
+        labelled copies the lookup kept), never only the newest.
         """
         from servonaut.services.memory.finding_rank import DEFAULT_BODY_BUDGET, rank_findings
         from servonaut.services.memory.shared_authored import (
@@ -3473,17 +3544,13 @@ class ServonautTools:
             note = SharedMemoryLookup.notice(found, "mcp")
             return {"team_findings_note": note} if note else {}
 
+        from servonaut.services.memory.shared_view import team_finding_items
+
         seen = {str(f.get("id")) for f in own if f.get("id")} | set(own_ids or ())
         records: List[Dict[str, Any]] = []
-        for part in found.parts:
-            module = part.modules.get("findings")
-            raw = module.get("findings") if isinstance(module, dict) else None
-            for item in raw if isinstance(raw, list) else []:
-                record = model_finding(item, part.sources.get("findings") or part.team_name)
-                if record is None or (record["id"] and record["id"] in seen):
-                    continue
-                if record["id"]:
-                    seen.add(record["id"])
+        for label, item in team_finding_items(found.shared, seen):
+            record = model_finding(item, label)
+            if record is not None:
                 record["tags"] = [t.lower() for t in record["tags"]]
                 for key in ("title", "body", "source", "id"):
                     record[key] = neutralise_context_tags(record[key])

@@ -20,6 +20,9 @@ probed ``os`` module and a finding) and for db-1, a server only the team has.
 * A grant for the account's own server that the team never lists as a shared
   server is found by the server's provider id: the tools name the team, with
   one listing request for the team and no read per server.
+* When two teams share notes and findings of the same server, every copy
+  follows the user's own notes, each labelled with its team, in every format
+  and in the AI context; none replaces another.
 * In every case nothing but GET requests reach the memory, team or key routes.
 """
 
@@ -34,9 +37,10 @@ import pytest
 from servonaut.config.schema import MemoryConfig
 
 from e2e.harness import fleet
-from e2e.harness.memory_seed import seed_memory
+from e2e.harness.memory_seed import seed_memory, seed_notes
 from e2e.harness.team_shared_readers import (
-    APP_1_MARKER, DB_1_MARKER, DB_1_REFERENCE, FINDING_TITLE, SECTION_MARKER, SLUG, TEAM_NAME,
+    APP_1_MARKER, DB_1_MARKER, DB_1_REFERENCE, FINDING_TITLE, INFRA_FINDING_TITLE,
+    INFRA_NOTES_MARKER, OPS_NOTES_MARKER, SECOND_TEAM_NAME, SECTION_MARKER, SLUG, TEAM_NAME,
     gets_since, guarded_writes_since, vault_account_with_team_memory,
 )
 from e2e.harness.vault_custody import team_memory_list_path
@@ -104,6 +108,49 @@ async def test_the_tools_include_the_teams_memory_and_write_nothing(
     assert DB_1_MARKER in by_reference, by_reference
     assert DB_1_MARKER in by_id, by_id
 
+    assert guarded_writes_since(fake_cloud, mark) == []
+
+
+OWN_NOTES_MARKER = "own-notes-marker-9a3d"
+
+
+async def test_every_teams_notes_and_findings_follow_the_users_own(
+    tui, mcp, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    """Two teams share notes of app-1: none replaces the user's own or the other's."""
+    sandbox = await vault_account_with_team_memory(
+        tui=tui, fake_cloud=fake_cloud, journey=journey, servonaut_cmd=servonaut_cmd,
+        signed_in_home=signed_in_home, second_team=True,
+    )
+    seed_memory(sandbox.home, fleet.APP_1, OWN_MODULES)
+    seed_notes(sandbox.home, fleet.APP_1, annotations=f"My runbook {OWN_NOTES_MARKER}", finding="mine")
+    mark = len(fake_cloud.requests())
+
+    async with mcp(sandbox) as session:
+        summary = await session.call("get_server_memory", {"instance_id": fleet.APP_1.name})
+        full = json.loads(await session.call(
+            "get_server_memory", {"instance_id": fleet.APP_1.name, "format": "full"},
+        ))
+        block = await session.call(
+            "get_server_memory", {"instance_id": fleet.APP_1.name, "format": "context_block"},
+        )
+        recalled = json.loads(await session.call(
+            "recall_server_findings", {"instance_id": fleet.APP_1.name},
+        ))
+
+    # Own notes first, then each team's copy, labelled; the primer is gone.
+    assert summary.index(OWN_NOTES_MARKER) < summary.index(OPS_NOTES_MARKER)
+    assert f"## Notes shared by {TEAM_NAME} (unverified)" in summary
+    assert f"## Notes shared by {SECOND_TEAM_NAME} (unverified)" in summary
+    assert INFRA_NOTES_MARKER in summary and "primer" not in summary
+    assert OWN_NOTES_MARKER in full["annotations"]
+    assert {n["shared_by"] for n in full["team_annotations"]} == {TEAM_NAME, SECOND_TEAM_NAME}
+    # The AI context carries the notes too, each team in its own section.
+    assert OWN_NOTES_MARKER in block and OPS_NOTES_MARKER in block and INFRA_NOTES_MARKER in block
+    assert f'shared by team "{SECOND_TEAM_NAME}"' in block and block.count("</CONTEXT>") == 1
+    # Both teams' findings, each labelled.
+    by_title = {f["title"]: f["shared_by"] for f in recalled["team_findings"]}
+    assert by_title == {FINDING_TITLE: TEAM_NAME, INFRA_FINDING_TITLE: SECOND_TEAM_NAME}
     assert guarded_writes_since(fake_cloud, mark) == []
 
 

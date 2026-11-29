@@ -46,15 +46,67 @@ SECTION_MARKER = "TEAM-SHARED DATA"
 _GUARDED_PREFIXES = ("/api/v1/memory", "/api/v1/teams", "/api/v1/keys")
 
 
-def share_teams(fake_cloud: Any, *, listed: bool = True) -> None:
+#: A second team that shares the account's own app-1 too (notes and a finding).
+SECOND_SLUG = "infra"
+SECOND_TEAM_NAME = "Infra"
+SECOND_TEAM = {
+    "id": "team-infra", "slug": SECOND_SLUG, "name": SECOND_TEAM_NAME, "role": "member",
+    "member_count": 2,
+}
+SECOND_TEAMMATE_ID = 7002
+APP_1_SECOND_TWIN = {**APP_1_TWIN, "id": "srv-3", "name": "app-1-infra"}
+
+OPS_NOTES_MARKER = "ops-notes-marker-61e2"
+INFRA_NOTES_MARKER = "infra-notes-marker-0f4b"
+INFRA_FINDING_TITLE = "Swap is disabled on purpose"
+
+
+def share_teams(fake_cloud: Any, *, listed: bool = True, second_team: bool = False) -> None:
     """The account belongs to Ops, which lists the two shared servers.
 
     With ``listed=False`` the team lists no shared server at all: memory is
-    shared by grants only.
+    shared by grants only. With ``second_team`` the account also belongs to
+    Infra, which lists its own copy of the account's app-1.
     """
     fake_cloud.configure(plan="teams", mcp_connections=0)
     servers = [dict(APP_1_TWIN), dict(DB_1)] if listed else []
-    fake_cloud.account.configure(teams=[TEAM], shared_servers={SLUG: servers})
+    teams = [TEAM]
+    shared = {SLUG: servers}
+    if second_team:
+        teams.append(SECOND_TEAM)
+        shared[SECOND_SLUG] = [dict(APP_1_SECOND_TWIN)]
+    fake_cloud.account.configure(teams=teams, shared_servers=shared)
+
+
+def seed_team_notes(fake_cloud: Any) -> None:
+    """Ops and Infra each share notes of app-1, and Infra one finding of its own.
+
+    The account's Memory Sync key must be enrolled, and :func:`seed_team_memory`
+    must have run (it adds the account to Ops).
+    """
+    account = fake_cloud.entitlements()["user_id"]
+    key = fake_cloud.memory.enrolled_key()
+    fake_cloud.memory.add_team_member(SECOND_SLUG, account, key["public_key"])
+    seed_incoming_share(
+        fake_cloud, team_slug=SLUG, from_user_id=TEAMMATE_ID, instance_id=fleet.APP_1.instance_id,
+        module="annotations", observed={},
+        payload={"content": f"<!-- primer -->\nOps runbook {OPS_NOTES_MARKER}"},
+    )
+    infra = seed_incoming_share(
+        fake_cloud, team_slug=SECOND_SLUG, from_user_id=SECOND_TEAMMATE_ID,
+        instance_id=fleet.APP_1.instance_id, module="annotations", observed={},
+        payload={"content": f"Infra runbook {INFRA_NOTES_MARKER}"},
+    )["teammate_public_key"]
+    seed_incoming_share(
+        fake_cloud, team_slug=SECOND_SLUG, from_user_id=SECOND_TEAMMATE_ID,
+        instance_id=fleet.APP_1.instance_id, module="findings", observed={},
+        teammate_public_key_b64=infra,
+        payload={"findings": [{
+            "id": "team-finding-infra", "title": INFRA_FINDING_TITLE, "body": "verified",
+            "confidence": 0.9, "tags": ["memory"], "source": "teammate",
+            "created_at": "2026-10-02T00:00:00+00:00",
+        }]},
+    )
 
 
 def seed_team_memory(
@@ -92,7 +144,7 @@ def seed_team_memory(
 
 async def vault_account_with_team_memory(
     *, tui: Any, fake_cloud: Any, journey: Any, servonaut_cmd: list[str], signed_in_home: Any,
-    grants_only: bool = False, **config: Any,
+    grants_only: bool = False, second_team: bool = False, **config: Any,
 ) -> Any:
     """A signed-in home with Memory Sync set up in the vault, and the team's memory shared with it.
 
@@ -106,13 +158,15 @@ async def vault_account_with_team_memory(
     from e2e.harness.vault_custody import setup_vault
     from e2e.journeys.custody.wi12b_support import set_up_in_vault
 
-    share_teams(fake_cloud, listed=not grants_only)
+    share_teams(fake_cloud, listed=not grants_only, second_team=second_team)
     signed_in_home(**config)
     setup_vault(journey, journey.ctx.sandbox, servonaut_cmd)
     async with tui() as t:
         await set_up_in_vault(t)
     assert fake_cloud.memory.enrolled_key()["custody"] == "vault"
     seed_team_memory(fake_cloud, with_db=not grants_only)
+    if second_team:
+        seed_team_notes(fake_cloud)
     return journey.ctx.sandbox
 
 

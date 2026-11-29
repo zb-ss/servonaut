@@ -10,6 +10,9 @@ and for db-1, a server only the team has.
   team's module ``shared_by`` and keeps stdout parseable; ``--module os`` falls
   back to the team's copy; ``--stale`` stays the user's own.
 * ``memory show ops/db-1`` shows the team's copy of a server only the team has.
+* When two teams share notes and findings of app-1, every copy follows the
+  user's own notes, labelled with its team, in the summary, in JSON and with
+  ``--module annotations`` / ``--module findings``.
 * With Memory Sync locked (the device key removed) the command prints the
   user's own memory, says why the team's is missing on stderr only, and does
   not ask for a passphrase.
@@ -23,9 +26,10 @@ import json
 import pytest
 
 from e2e.harness import fleet
-from e2e.harness.memory_seed import seed_memory
+from e2e.harness.memory_seed import seed_memory, seed_notes
 from e2e.harness.team_shared_readers import (
-    APP_1_MARKER, DB_1_MARKER, DB_1_REFERENCE, SECTION_MARKER, TEAM_NAME,
+    APP_1_MARKER, DB_1_MARKER, DB_1_REFERENCE, INFRA_FINDING_TITLE, INFRA_NOTES_MARKER,
+    OPS_NOTES_MARKER, SECOND_TEAM_NAME, SECTION_MARKER, TEAM_NAME,
     guarded_writes_since, vault_account_with_team_memory,
 )
 from e2e.journeys.custody.conftest import custody_device, signed_in_home  # noqa: F401  (fixtures)
@@ -104,4 +108,44 @@ async def test_locked_shows_the_own_memory_and_says_why_on_stderr(
     assert "kept in your vault" not in result.stdout
     assert "assphrase:" not in result.stdout + result.stderr  # no prompt
     assert json.loads(as_json.stdout)["services"]["observed"]["nginx"] == OWN_MARKER
+    assert guarded_writes_since(fake_cloud, mark) == []
+
+
+OWN_NOTES_MARKER = "own-notes-marker-9a3d"
+
+
+async def test_show_lists_every_teams_notes_after_the_users_own(
+    tui, cli, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    sandbox = await vault_account_with_team_memory(
+        tui=tui, fake_cloud=fake_cloud, journey=journey, servonaut_cmd=servonaut_cmd,
+        signed_in_home=signed_in_home, second_team=True,
+    )
+    home = sandbox
+    seed_memory(sandbox.home, fleet.APP_1, {"services": {"nginx": OWN_MARKER}})
+    seed_notes(sandbox.home, fleet.APP_1, annotations=f"My runbook {OWN_NOTES_MARKER}", finding="mine")
+    mark = len(fake_cloud.requests())
+
+    summary = cli(home, "memory", "show", fleet.APP_1.name)
+    as_json = cli(home, "memory", "show", fleet.APP_1.name, "--format", "json")
+    notes = cli(home, "memory", "show", fleet.APP_1.name, "--module", "annotations")
+    findings = cli(home, "memory", "show", fleet.APP_1.name, "--module", "findings")
+
+    assert summary.returncode == 0, summary.describe()
+    out = summary.stdout
+    assert out.index(OWN_NOTES_MARKER) < out.index(OPS_NOTES_MARKER), summary.describe()
+    assert INFRA_NOTES_MARKER in out and f"Notes shared by {SECOND_TEAM_NAME}" in out
+
+    copies = json.loads(as_json.stdout)["_team_copies"]
+    assert {n["shared_by"] for n in copies["team_annotations"]} == {TEAM_NAME, SECOND_TEAM_NAME}
+
+    assert notes.returncode == 0, notes.describe()
+    shown = json.loads(notes.stdout)
+    assert OWN_NOTES_MARKER in shown["content"]
+    assert {n["shared_by"] for n in shown["team_annotations"]} == {TEAM_NAME, SECOND_TEAM_NAME}
+
+    assert findings.returncode == 0, findings.describe()
+    team = {f["title"]: f["shared_by"] for f in json.loads(findings.stdout)["team_findings"]}
+    assert team.get(INFRA_FINDING_TITLE) == SECOND_TEAM_NAME and len(team) == 2
+
     assert guarded_writes_since(fake_cloud, mark) == []

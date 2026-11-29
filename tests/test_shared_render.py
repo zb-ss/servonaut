@@ -108,19 +108,21 @@ class TestAuthoredSections:
 
     def test_findings_are_one_line_titles_in_their_own_section(self):
         findings = [
-            {"id": "1", "title": "Disk\n## Forged\n- item", "tags": ["a\nb"]},
+            {"id": "1", "title": "Disk\n## Forged\n- item", "tags": ["a\nb"], "confidence": 0.9},
             "plain title",
             5,
-            {"title": 9},
+            {"title": 9, "confidence": 0.9},
         ]
         out = _text(_shared({"findings": {"findings": findings, "probed_at": STAMP}}))
         section = out.split("## Findings shared by Team A (unverified)\n")[1]
         assert "- Disk ## Forged - item  [a b]" in section
         assert "\n## Forged" not in out
-        assert "- plain title" in section
+        assert "- 9" in section
+        # A finding with no confidence is below the threshold, as an own one would be.
+        assert "- plain title" not in section
 
     def test_findings_count_is_capped(self):
-        findings = [{"id": str(i), "title": f"t{i}"} for i in range(100)]
+        findings = [{"id": str(i), "title": f"t{i}", "confidence": 0.9} for i in range(100)]
         out = _text(_shared({"findings": {"findings": findings, "probed_at": STAMP}}))
         assert out.count("\n- t") == FINDINGS_CAP
 
@@ -134,9 +136,11 @@ class TestAuthoredSections:
             "annotations": {"content": "x\n## y", "probed_at": STAMP},
         })
         data = json.loads(_text(shared, "full"))
-        assert [f["title"] for f in data["modules"]["findings"]["findings"]] == ["a b"]
-        assert data["modules"]["findings"]["findings"][0]["shared_by"] == "Team A"
-        assert data["modules"]["annotations"]["content"] == "> x\n> ## y"
+        # A team's notes and findings are copies of their own, never modules.
+        assert "findings" not in data["modules"] and "annotations" not in data["modules"]
+        assert [f["title"] for f in data["team_findings"]] == ["a b"]
+        assert data["team_findings"][0]["shared_by"] == "Team A"
+        assert data["team_annotations"] == [{"shared_by": "Team A", "content": "> x\n> ## y"}]
 
 
 class TestTeamSectionMarkdown:

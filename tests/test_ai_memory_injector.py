@@ -802,13 +802,19 @@ class TestTeamSharedSections:
         assert body.count(_END) == 2
 
     def test_annotations_and_findings_are_never_emitted_as_modules(self):
+        """A team's notes go in as framed notes of that team, never as a module."""
+        from servonaut.services.memory.trust_notices import TEAM_NOTES_NOTICE
+
         shared = _shared({
             "annotations": _team_module({"note": "SECRETNOTE"}),
             "findings": _team_module({"finding 1": "x"}),
             "os": _team_module({"distro": "Debian 12"}),
         })
         body, _ = _build({}, {"srv-a": shared})
-        assert "SECRETNOTE" not in body and "annotations" not in body
+        assert '"annotations"' not in body and '"findings"' not in body
+        assert "finding 1" not in body
+        section = body.split(_begin())[1]
+        assert section.index(TEAM_NOTES_NOTICE) < section.index("SECRETNOTE")
 
     def test_a_disabled_instance_ignores_shared(self):
         body, _ = _build(

@@ -14,7 +14,7 @@ import pytest
 
 import servonaut.services.memory.crypto as crypto_module
 from servonaut.services.api_client import APIClient
-from servonaut.services.memory.shared_view import SharedMemoryReader, merge_shared
+from servonaut.services.memory.shared_view import SharedMemoryReader, merge_team
 from servonaut.services.memory.team_service import (
     KeyChangedError,
     TeamMemberKey,
@@ -88,7 +88,7 @@ class TestReplyBinding:
         local = {"os": {"observed": {"x": "local"},
                         "probed_at": (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()}}
         shared = MagicMock(modules={"os": opened})
-        assert merge_shared(local, shared)["os"]["observed"] == {"x": "local"}
+        assert merge_team(local, shared).modules["os"]["observed"] == {"x": "local"}
 
 
 class TestPathSegments:

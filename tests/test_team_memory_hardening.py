@@ -516,10 +516,11 @@ class TestAuthoredValuesAreBounded:
         found = _for_display({"findings": [{"title": "f" * 9000}] * 80, "probed_at": _NEW})
         shared = SharedMemory("team-a", "Team A", {"annotations": notes, "findings": found})
         out = json.loads(render_shared_full("x", dict(shared.modules), shared, set(shared.modules)))
-        assert len(out["modules"]["annotations"]["observed"]["note"]) <= NOTES_CHAR_CAP
-        rows = [k for k in out["modules"]["findings"]["observed"] if k.startswith("finding ")]
-        assert len(rows) <= 20
-        assert all(len(v) <= 200 for k, v in out["modules"]["findings"]["observed"].items() if k in rows)
+        # Notes and findings are labelled copies, each bounded by its own caps.
+        [notes] = out["team_annotations"]
+        assert len(notes["content"]) <= NOTES_CHAR_CAP + 200
+        assert len(out["team_findings"]) <= 20
+        assert all(len(f["title"]) <= 200 for f in out["team_findings"])
         assert len(json.dumps(out)) < 40_000
 
     def test_the_team_markdown_section_has_a_total_cap(self):

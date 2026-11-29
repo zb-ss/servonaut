@@ -95,6 +95,7 @@ _FIELD_TO_PANEL = {
     "chat_max_tool_iterations": "ai_chat",
     "chat_max_tool_rounds": "ai_chat",
     "chat_tool_guard_level": "ai_chat",
+    "chat_tool_auto_approve": "ai_chat",
     "chat_keep_tool_results": "ai_chat",
     "chat_inject_server_memory": "ai_chat",
     "chat_inject_server_memory_decision": "ai_chat",

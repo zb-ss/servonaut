@@ -9,7 +9,8 @@ their own capped, labelled sections. Nothing here reads or writes anything.
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from servonaut.services.memory.shared_authored import (
     TEAM_ITEMS_CAP,
@@ -19,18 +20,28 @@ from servonaut.services.memory.shared_authored import (
     neutralise_context_tags,
     one_line,
     safe_label,
-    shared_notes_text,
     truncate,
 )
-from servonaut.services.memory.shared_view import SharedMemory, shared_source_text
+from servonaut.services.memory.shared_view import (
+    AUTHORED_MODULES,
+    SharedMemory,
+    TeamMerge,
+    authored_copies,
+    shared_source_text,
+    team_finding_items,
+    team_notes,
+)
 from servonaut.services.memory.trust_notices import (
+    FINDINGS_PROVENANCE_NOTICE,
     MEMORY_TRUST_NOTICE,
     TEAM_FINDINGS_NOTICE,
     TEAM_SHARED_NOTICE,
 )
 
-#: Authored modules: shown as notes and findings sections, not as module rows.
-AUTHORED_MODULES = frozenset({"annotations", "findings"})
+__all__ = ["AUTHORED_MODULES", "OwnAuthored"]
+
+#: The fields of the user's own findings in structured output.
+OWN_FINDING_FIELDS = ("id", "title", "body", "tags", "confidence", "source", "created_at")
 
 #: Longest text of one value, one note section, and one summary.
 VALUE_CAP = 300
@@ -42,6 +53,34 @@ SUMMARY_CAP = 6000
 
 def _keep(name: str) -> str:
     return name
+
+
+@dataclass(frozen=True)
+class OwnAuthored:
+    """The user's own notes and findings for one server, shown before any team's.
+
+    Attributes:
+        notes: The notes file as stored (comments are removed when shown).
+        findings: The user's findings, as the store lists them.
+        finding_ids: Every id the user holds (superseded ones too), so a
+            team's copy of one is not listed again.
+    """
+
+    notes: str = ""
+    findings: Sequence[Dict[str, Any]] = ()
+    finding_ids: frozenset = field(default_factory=frozenset)
+
+    def finding_rows(self) -> List[Dict[str, Any]]:
+        """The user's own findings as structured output (the fields recall gives)."""
+        return [
+            {k: f.get(k) for k in OWN_FINDING_FIELDS}
+            for f in self.findings if isinstance(f, dict)
+        ]
+
+    @property
+    def ids(self) -> frozenset:
+        listed = {str(f.get("id")) for f in self.findings if isinstance(f, dict) and f.get("id")}
+        return frozenset(listed | set(self.finding_ids))
 
 
 def _scalar(value: Any) -> bool:
@@ -62,6 +101,7 @@ def render_value(value: Any) -> str:
 def team_names(shared: SharedMemory, shown: Optional[Iterable[str]], redact: Callable[[str], str]) -> Dict[str, str]:
     """``{module: inert team label}`` for the modules *shown* from the teams."""
     names = shared.modules if shown is None else [n for n in shown if n in shared.modules]
+    names = [n for n in names if n not in AUTHORED_MODULES]
     return {
         str(name): safe_label(redact(shared.sources.get(name) or shared.team_name)) or "unnamed team"
         for name in names
@@ -77,87 +117,243 @@ def source_line(
     )
 
 
-def _module_lines(module: Dict[str, Any]) -> List[str]:
+def _module_lines(module: Dict[str, Any], cap: Optional[int] = None) -> List[str]:
+    """One line per observed value; past *cap* values, one line says how many more."""
     observed = module.get("observed") if isinstance(module, dict) else None
     if not isinstance(observed, dict):
         return []
-    return [
+    items = list(observed.items())
+    lines = [
         f"- {one_line(str(key), 80)}: {render_value(value)}"
-        for key, value in observed.items()
+        for key, value in (items if cap is None else items[:cap])
     ]
+    if cap is not None and len(items) > cap:
+        lines.append(f"- … ({len(items) - cap} more values; the full format has them all)")
+    return lines
 
 
-def _quoted_notes(text: str) -> List[str]:
+def _quoted_notes(text: str, *, full: bool = False) -> List[str]:
+    """*text* as quoted lines; capped (and saying so) unless *full*."""
+    raw_lines = [one_line(raw, len(raw) + 1 if full else NOTES_CHAR_CAP) for raw in text.splitlines()]
+    raw_lines = [line for line in raw_lines if line]
     lines = []
     used = 0
-    for raw in text.splitlines():
-        line = one_line(raw, NOTES_CHAR_CAP)
-        if not line:
-            continue
+    for index, line in enumerate(raw_lines):
         used += len(line)
-        if len(lines) >= NOTES_LINE_CAP or used > NOTES_CHAR_CAP:
-            lines.append("> …")
+        if not full and (len(lines) >= NOTES_LINE_CAP or used > NOTES_CHAR_CAP):
+            left = len(raw_lines) - index
+            lines.append(f"> … ({left} more line{'s' if left != 1 else ''}; the markdown format has them all)")
             break
         lines.append(f"> {line}")
     return lines
 
 
-def _finding_lines(module: Dict[str, Any], label: str) -> List[str]:
-    records = module.get("findings") if isinstance(module, dict) else None
-    if not isinstance(records, list):
-        return []
-    lines = []
-    for raw in records:
-        record = model_finding(raw, label)
-        if record is None:
+def _inert_labels(labels: Iterable[str], redact: Callable[[str], str]) -> str:
+    shown = [safe_label(redact(label)) or "unnamed team" for label in labels]
+    return "; ".join(dict.fromkeys(shown)) or "unnamed team"
+
+
+def _team_finding_groups(
+    shared: SharedMemory,
+    own_ids: Iterable[str],
+    redact: Callable[[str], str],
+    threshold: Optional[float] = None,
+) -> List[Tuple[str, List[Dict[str, Any]]]]:
+    """``[(inert label, normalised findings)]`` of every team copy, de-duplicated.
+
+    Superseded findings are left out, as the user's own are; with a
+    *threshold*, so are those below it (the titles index hides the user's
+    own the same way).
+    """
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for label, raw in team_finding_items(shared, own_ids):
+        shown = safe_label(redact(label)) or "unnamed team"
+        record = model_finding(raw, shown)
+        if record is None or record["superseded_by"]:
             continue
+        if threshold is not None and (record["confidence"] or 0.0) < threshold:
+            continue
+        groups.setdefault(shown, []).append(record)
+    return list(groups.items())
+
+
+def _finding_title_lines(records: Sequence[Dict[str, Any]]) -> List[str]:
+    lines = []
+    for index, record in enumerate(records):
+        if index >= FINDINGS_CAP:
+            left = len(records) - index
+            lines.append(f"- … ({left} more; recall_server_findings lists them all)")
+            break
         tags = f"  [{', '.join(record['tags'])}]" if record["tags"] else ""
         lines.append(f"- {record['title']}{tags}")
-        if len(lines) >= FINDINGS_CAP:
-            lines.append("- …")
-            break
     return lines
 
 
-def _authored_sections(
-    modules: Dict[str, Dict[str, Any]], labels: Dict[str, str],
+def team_authored_lines(
+    shared: Optional[SharedMemory],
+    own: Optional[OwnAuthored] = None,
+    redact: Callable[[str], str] = _keep,
+    *,
+    threshold: Optional[float] = None,
+    full: bool = False,
 ) -> List[str]:
-    """The notes and findings of the modules taken from teams, each labelled."""
+    """Every team's notes and findings, one labelled section per copy.
+
+    Notes already in the user's own text and findings the user holds (by
+    id) are left out, and so are superseded findings and, with a
+    *threshold*, those below it. Notes are quoted and, unless *full*,
+    capped with a line saying so; findings are one-line titles under the
+    team findings notice.
+    """
+    if shared is None:
+        return []
+    own = own or OwnAuthored()
     out: List[str] = []
-    notes = labels.get("annotations")
-    if notes is not None:
-        quoted = _quoted_notes(shared_notes_text(modules.get("annotations")))
+    for notes in team_notes(shared, own.notes):
+        quoted = _quoted_notes(notes.text, full=full)
         if quoted:
-            out += ["", f"## Notes shared by {notes} (unverified)", *quoted]
-    found = labels.get("findings")
-    if found is not None:
-        listed = _finding_lines(modules.get("findings") or {}, found)
+            label = _inert_labels(notes.labels, redact)
+            out += ["", f"## Notes shared by {label} (unverified)", *quoted]
+    for label, records in _team_finding_groups(shared, own.ids, redact, threshold):
+        listed = _finding_title_lines(records)
         if listed:
-            out += ["", f"## Findings shared by {found} (unverified)", TEAM_FINDINGS_NOTICE, *listed]
+            out += ["", f"## Findings shared by {label} (unverified)", TEAM_FINDINGS_NOTICE, *listed]
     return out
+
+
+def _own_authored_lines(
+    own: Optional[OwnAuthored], threshold: float, char_cap: int, *, full: bool = False,
+) -> List[str]:
+    """The user's own notes and findings index, as the own summary shows them.
+
+    Unless *full*, notes longer than :data:`NOTES_CHAR_CAP` are cut with a
+    line saying so.
+    """
+    from servonaut.services.memory.notes import notes_for_display
+
+    if own is None:
+        return []
+    out: List[str] = []
+    notes = notes_for_display(own.notes if isinstance(own.notes, str) else "")
+    if notes:
+        out += ["", "## Annotations"]
+        if full or len(notes) <= NOTES_CHAR_CAP:
+            out.append(notes)
+        else:
+            out += [truncate(notes, NOTES_CHAR_CAP),
+                    "_(notes cut to fit the summary; the markdown format has them all)_"]
+    from servonaut.services.ai_memory_injector import render_findings_index
+
+    index = render_findings_index(list(own.findings), threshold, char_cap)
+    if index:
+        out += ["", "## Findings", FINDINGS_PROVENANCE_NOTICE, index]
+    return out
+
+
+def _pinned_lines(pins: Optional[Dict[str, Any]]) -> List[str]:
+    """The user's own pinned values on a team's module, said to be the user's."""
+    lines = []
+    for key, entry in (pins or {}).items():
+        value = entry.get("value") if isinstance(entry, dict) else entry
+        lines.append(f"- {one_line(str(key), 80)} (pinned by you): {render_value(value)}")
+    return lines
+
+
+def _header_line(
+    shared: SharedMemory, labels: Dict[str, str], redact: Callable[[str], str],
+) -> str:
+    """Where the teams' part comes from: the probed modules, else the authors."""
+    line = source_line(shared, labels, redact) if labels else ""
+    if line:
+        return line
+    names = [c.label for name in sorted(AUTHORED_MODULES) for c in authored_copies(shared, name)]
+    return f"Shared by {_inert_labels(names, redact)}" if names else ""
+
+
+def _merge_of(modules: Dict[str, Dict[str, Any]], shared: SharedMemory) -> TeamMerge:
+    """A :class:`TeamMerge` for *modules* that hold a team's module objects as such."""
+    from_team = {
+        n: shared.sources.get(n) or shared.team_name
+        for n, m in shared.modules.items()
+        if n not in AUTHORED_MODULES and modules.get(n) is m
+    }
+    return TeamMerge(modules, from_team)
+
+
+def _fit_modules(
+    sections: List[Tuple[str, List[str]]], room: Optional[int],
+) -> Tuple[List[str], List[str]]:
+    """``(lines, omitted module names)``: whole module sections while they fit *room*.
+
+    ``None`` means no limit. A module that does not fit is named, never cut.
+    """
+    lines: List[str] = []
+    omitted: List[str] = []
+    used = 0
+    for name, section in sections:
+        size = sum(len(line) + 1 for line in section)
+        if room is not None and used + size > room:
+            omitted.append(name)
+            continue
+        lines.extend(section)
+        used += size
+    return lines, omitted
+
+
+def _omitted_line(names: List[str]) -> List[str]:
+    if not names:
+        return []
+    shown = ", ".join(one_line(n, 40) for n in names)
+    return ["", f"_(omitted to fit the summary: {shown}; the markdown and full formats have them)_"]
+
+
+def _assemble(
+    head: List[str], module_sections: List[Tuple[str, List[str]]], tail: List[str], full: bool,
+) -> str:
+    """*head*, the modules that fit, then *tail* (notes and findings, always kept).
+
+    The summary keeps every notes and findings section (each has its own
+    cap) and gives the modules what is left of :data:`SUMMARY_CAP`, naming
+    any module it leaves out. ``full`` (the markdown format) keeps all.
+    """
+    reserved = sum(len(line) + 1 for line in head + tail) + 200
+    room = None if full else max(SUMMARY_CAP - reserved, 0)
+    modules, omitted = _fit_modules(module_sections, room)
+    return neutralise_context_tags("\n".join(head + modules + _omitted_line(omitted) + tail))
 
 
 def team_section_markdown(
     shared: SharedMemory,
     shown: Optional[Iterable[str]] = None,
     label: Callable[[str], str] = _keep,
+    *,
+    pinned: Optional[Dict[str, Dict[str, Any]]] = None,
+    own: Optional[OwnAuthored] = None,
+    threshold: Optional[float] = None,
+    full: bool = False,
 ) -> str:
-    """Markdown of the modules *shown* from the teams, for a person at a terminal.
+    """Markdown of what the teams add, for a person at a terminal.
 
-    *label* maps a team name to what may be shown (demo mode). Empty when no
-    module is shown from a team.
+    The probed modules *shown* from the teams (default: all), then every
+    team's notes and findings (those the user does not hold already, see
+    *own*). *label* maps a team name to what may be shown (demo mode).
+    *pinned* holds the user's own pinned values on a team's module, which
+    are marked as the user's. Notes and findings are never cut to fit:
+    modules are left out first, by name. *full* (markdown) keeps it all.
+    Empty when the teams add nothing.
     """
     labels = team_names(shared, shown, label)
-    if not labels:
+    authored = team_authored_lines(shared, own, label, threshold=threshold, full=full)
+    if not labels and not authored:
         return ""
-    lines = [f"## {source_line(shared, labels, label)}", f"_{TEAM_SHARED_NOTICE}_", ""]
-    for name in sorted(labels):
-        if name in AUTHORED_MODULES:
-            continue
-        lines.append(f"### {one_line(name, 40)} ({labels[name]})")
-        lines.extend(_module_lines(shared.modules[name]))
-    lines.extend(_authored_sections(shared.modules, labels))
-    return neutralise_context_tags("\n".join(lines))[:SUMMARY_CAP]
+    head = [f"## {_header_line(shared, labels, label)}", f"_{TEAM_SHARED_NOTICE}_", ""]
+    sections = [
+        (name, [f"### {one_line(name, 40)} ({labels[name]})",
+                *_module_lines(shared.modules[name], TEAM_ITEMS_CAP),
+                *_pinned_lines((pinned or {}).get(name))])
+        for name in sorted(labels)
+    ]
+    return _assemble(head, sections, authored, full)
 
 
 def render_shared_summary(
@@ -167,26 +363,79 @@ def render_shared_summary(
     shown: Iterable[str],
     *,
     redact: Callable[[str], str] = _keep,
+    pinned: Optional[Dict[str, Dict[str, Any]]] = None,
+    own: Optional[OwnAuthored] = None,
+    threshold: float = 0.6,
+    char_cap: int = 1200,
+    full: bool = False,
 ) -> str:
-    """The summary/markdown text of memory holding a team's modules, framed as untrusted."""
+    """The summary/markdown text of memory holding a team's part, framed as untrusted.
+
+    The modules (each team one labelled, the user's pins marked as the
+    user's), then the user's own notes and findings (*own*), then every
+    team's notes and findings. The summary gives modules what is left of
+    :data:`SUMMARY_CAP` after the notes and findings and names any module it
+    leaves out; *full* (markdown) keeps everything, notes uncut.
+    """
     from servonaut.services.ai_memory_injector import frame_as_untrusted
 
     labels = team_names(shared, shown, redact)
-    lines = [
+    head = [
         f"# Server memory: {one_line(iid, 120)}",
-        f"_{source_line(shared, labels, redact)}_",
+        f"_{_header_line(shared, labels, redact)}_",
         f"_{TEAM_SHARED_NOTICE}_",
         "",
     ]
+    sections: List[Tuple[str, List[str]]] = []
     for name in sorted(modules):
-        if name in AUTHORED_MODULES and name in labels:
+        if name in AUTHORED_MODULES:
             continue
         suffix = f" (from {labels[name]})" if name in labels else ""
-        lines.append(f"## {one_line(name, 40)}{suffix}")
-        lines.extend(_module_lines(modules[name]))
-    lines.extend(_authored_sections(modules, labels))
-    body = neutralise_context_tags("\n".join(lines))[:SUMMARY_CAP]
-    return frame_as_untrusted(body)
+        section = [f"## {one_line(name, 40)}{suffix}"]
+        if name in labels:
+            section += _module_lines(shared.modules[name], TEAM_ITEMS_CAP)
+            section += _pinned_lines((pinned or {}).get(name))
+        else:
+            section += _module_lines(modules[name])
+        sections.append((name, section))
+    tail = [
+        *_own_authored_lines(own, threshold, char_cap, full=full),
+        *team_authored_lines(shared, own, redact, threshold=threshold, full=full),
+    ]
+    return frame_as_untrusted(_assemble(head, sections, tail, full))
+
+
+def team_authored_fields(
+    shared: Optional[SharedMemory],
+    own: Optional[OwnAuthored] = None,
+    redact: Callable[[str], str] = _keep,
+) -> Dict[str, Any]:
+    """The JSON keys of every team's notes and findings (``{}`` when none).
+
+    ``team_annotations``: ``[{"shared_by", "content"}]`` with the notes
+    quoted and capped; ``team_findings``: normalised, capped findings, each
+    with its ``shared_by``. Both leave out what the user holds already.
+    """
+    if shared is None:
+        return {}
+    own = own or OwnAuthored()
+    notes = [
+        {"shared_by": _inert_labels(n.labels, redact), "content": "\n".join(_quoted_notes(n.text))}
+        for n in team_notes(shared, own.notes)
+    ]
+    findings = [
+        record
+        for _label, records in _team_finding_groups(shared, own.ids, redact)
+        for record in records[:FINDINGS_CAP]
+    ]
+    out: Dict[str, Any] = {}
+    if notes:
+        out["team_annotations"] = notes
+    if findings:
+        out["team_findings"] = findings
+    if out:
+        out["_team_notice"] = TEAM_SHARED_NOTICE
+    return out
 
 
 def module_view(name: str, module: Dict[str, Any], label: Optional[str]) -> Dict[str, Any]:
@@ -240,24 +489,40 @@ def render_shared_full(
     shown: Iterable[str],
     *,
     redact: Callable[[str], str] = _keep,
+    pinned: Optional[Dict[str, Dict[str, Any]]] = None,
+    own: Optional[OwnAuthored] = None,
 ) -> str:
-    """The ``full`` JSON of memory holding a team's modules.
+    """The ``full`` JSON of memory holding a team's part.
 
-    The existing keys are unchanged; ``shared_modules`` maps each module taken
-    from a team to that team's label, ``_team_notice`` frames it, and a team's
-    findings and notes are normalised and capped.
+    The existing keys are unchanged; ``shared_modules`` maps each probed
+    module taken from a team to that team's label, ``pinned_by_you`` lists
+    the user's own pinned keys kept on such a module, ``annotations`` holds
+    the user's own notes, and ``team_annotations`` / ``team_findings`` every
+    team's (see :func:`team_authored_fields`), under ``_team_notice``.
     """
+    from servonaut.services.memory.notes import strip_comments
+
     labels = team_names(shared, shown, redact)
-    return json.dumps({
+    notes = own.notes if own is not None and isinstance(own.notes, str) else ""
+    out: Dict[str, Any] = {
         "_trust_notice": MEMORY_TRUST_NOTICE,
         "_team_notice": TEAM_SHARED_NOTICE,
         "instance_id": iid,
-        "source": source_line(shared, labels, redact),
+        "source": _header_line(shared, labels, redact),
         "shared_modules": labels,
         "modules": {
-            name: module_view(name, mod, labels.get(name)) for name, mod in modules.items()
+            name: module_view(name, mod, labels.get(name))
+            for name, mod in modules.items() if name not in AUTHORED_MODULES
         },
-    }, indent=2, default=str)
+    }
+    pins = {n: sorted(str(k) for k in p) for n, p in (pinned or {}).items() if n in labels and p}
+    if pins:
+        out["pinned_by_you"] = pins
+    if own is not None:
+        out["annotations"] = strip_comments(notes) if notes.strip() else ""
+        out["findings"] = own.finding_rows()
+    out.update(team_authored_fields(shared, own, redact))
+    return json.dumps(out, indent=2, default=str)
 
 
 def render_shared_memory_text(
@@ -267,13 +532,24 @@ def render_shared_memory_text(
     fmt: str,
     *,
     redact: Callable[[str], str] = _keep,
+    merge: Optional[TeamMerge] = None,
+    own: Optional[OwnAuthored] = None,
+    threshold: float = 0.6,
+    char_cap: int = 1200,
 ) -> str:
-    """``full`` or summary text for memory in which a team's copy is shown.
+    """``full`` or summary text for memory in which a team's part is shown.
 
-    The modules shown from the team are those *modules* holds as the team's
-    own objects (the result of ``merge_shared``).
+    *merge* (from ``merge_team``) says which probed modules come from a team
+    and which of the user's pins were kept on them; without it, the modules
+    *modules* holds as the team's own objects are the team's.
     """
-    shown = {n for n, m in shared.modules.items() if modules.get(n) is m}
+    merge = merge if merge is not None else _merge_of(modules, shared)
+    shown = set(merge.from_team)
     if fmt == "full":
-        return render_shared_full(iid, modules, shared, shown, redact=redact)
-    return render_shared_summary(iid, modules, shared, shown, redact=redact)
+        return render_shared_full(
+            iid, merge.modules, shared, shown, redact=redact, pinned=merge.pinned, own=own,
+        )
+    return render_shared_summary(
+        iid, merge.modules, shared, shown, redact=redact, pinned=merge.pinned, own=own,
+        threshold=threshold, char_cap=char_cap, full=fmt == "markdown",
+    )

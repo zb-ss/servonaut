@@ -66,21 +66,29 @@ def notes_renderable(
     preview_lines: int,
     can_edit: bool,
     redact: Redact = Redact(),
+    team_notes: Sequence[Tuple[Any, str]] = (),
 ) -> Text:
-    """The Notes panel: the user's notes, then a team's, or how to add some.
+    """The Notes panel: the user's notes, then each team's, or how to add some.
 
-    Each part shows at most *preview_lines* lines, then how many more there
-    are. A bare template counts as no notes.
+    *team_notes* holds every team's notes as ``(label or labels, text)``;
+    *shared* / *shared_by* add one more. Each part shows at most
+    *preview_lines* lines, then how many more there are. A bare template
+    counts as no notes.
     """
     own_text = notes_for_display(own)
-    shared_text = notes_for_display(shared)
+    copies = [*team_notes, *([(shared_by, shared)] if shared else [])]
     out = Text()
     if own_text:
         out.append_text(_preview(redact.text(own_text), preview_lines, can_edit))
-    if shared_text:
+    for label, text in copies:
+        shared_text = notes_for_display(text)
+        if not shared_text:
+            continue
         if out.plain:
             out.append("\n\n")
-        out.append(f"Shared by {redact.name(shared_by)} (read-only)\n", style="dim italic")
+        labels = [label] if isinstance(label, str) else list(label)
+        named = ", ".join(redact.name(name) for name in labels)
+        out.append(f"Shared by {named} (read-only)\n", style="dim italic")
         out.append_text(_preview(redact.text(shared_text), preview_lines, False))
     if not out.plain:
         message = "No notes yet. Press a to add some." if can_edit else "No notes shared."

@@ -472,12 +472,12 @@ class TestBannerFollowsTheLastTurn:
 
     def test_the_stored_state_keeps_no_decrypted_modules(self):
         lookup = _StubLookup([SharedLookup(
-            _shared(), SharedState.AVAILABLE, teams=("Team A",), parts=(_shared(),),
+            _shared(), SharedState.AVAILABLE, teams=("Team A",),
         )])
         with _panel(lookup) as panel:
             _run(panel._team_shared_for_turn(dict(_INST), "hi"))
             stored = panel._team_lookups["web-1"]
-        assert stored.shared is None and stored.parts == ()
+        assert stored.shared is None
         assert stored.state is SharedState.AVAILABLE and stored.teams == ("Team A",)
 
     def test_the_banner_says_using_only_when_a_module_can_be_sent(self):

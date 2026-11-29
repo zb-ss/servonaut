@@ -23,6 +23,28 @@ from servonaut.services.memory.interfaces import MemoryBackendError
 logger = logging.getLogger(__name__)
 
 
+#: Memory modules that hold authored text (notes and findings) rather than
+#: probe results. A copy of one is never replaced by a newer copy: every
+#: copy is kept, labelled with who supplied it.
+AUTHORED_MODULES = frozenset({"annotations", "findings"})
+
+
+@dataclass(frozen=True)
+class AuthoredCopy:
+    """One copy of an authored module (notes or findings), labelled.
+
+    Attributes:
+        module: ``"annotations"`` or ``"findings"``.
+        label: Who supplied the copy (a team's name), as received; readers
+            make it inert before showing it.
+        data: The module as received (``content`` or ``findings``).
+    """
+
+    module: str
+    label: str
+    data: Dict[str, Any]
+
+
 @dataclass(frozen=True)
 class SharedMemory:
     """The modules of one shared server, in the shape of a local snapshot.
@@ -31,6 +53,10 @@ class SharedMemory:
         team_slug: Slug of the team sharing it.
         team_name: Name of that team, for display.
         modules: ``{module: {"observed", "declared", "probed_at"}}``.
+        authored: Every copy of the authored modules, when several copies
+            were combined (see :func:`combine_shared`); empty for a single
+            team's answer, whose authored modules are in ``modules``. Read it
+            through :func:`authored_copies`.
     """
 
     team_slug: str
@@ -38,6 +64,7 @@ class SharedMemory:
     modules: Dict[str, Dict[str, Any]]
     #: Which team each module came from, when several teams were combined.
     sources: Dict[str, str] = field(default_factory=dict)
+    authored: Tuple[AuthoredCopy, ...] = ()
 
     @property
     def probed_at(self) -> str:
@@ -441,38 +468,189 @@ def apply_display_names(instance: Dict[str, Any], app: Any) -> None:
     instance.update(real)
 
 
-def merge_shared(
+@dataclass(frozen=True)
+class TeamMerge:
+    """The user's own modules with the newer probed modules teams share.
+
+    Attributes:
+        modules: ``{module: data}`` as a reader shows it.
+        from_team: ``{module: team name}`` of every module taken from a team
+            copy (the name as received; readers make it inert).
+        pinned: ``{module: {key: declared entry}}``: the user's own pinned
+            (``declared``) values kept on top of a team's module. They are
+            the user's, never the team's.
+    """
+
+    modules: Dict[str, Dict[str, Any]]
+    from_team: Dict[str, str] = field(default_factory=dict)
+    pinned: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    def team_module(self, shared: Optional["SharedMemory"], name: str) -> Optional[Dict[str, Any]]:
+        """The team's own copy of module *name* (without the user's pins), or None."""
+        if shared is None or name not in self.from_team:
+            return None
+        return shared.modules.get(name)
+
+
+def _own_pins(module: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    declared = module.get("declared") if isinstance(module, dict) else None
+    return dict(declared) if isinstance(declared, dict) else {}
+
+
+def merge_team(
     local: Dict[str, Dict[str, Any]], shared: Optional[SharedMemory]
-) -> Dict[str, Dict[str, Any]]:
-    """*local* modules, with a shared module wherever it is newer or missing."""
+) -> TeamMerge:
+    """*local* modules, with a team's probed module wherever it is newer or missing.
+
+    Probed modules: the newest copy wins as a whole, except that the user's
+    own pinned (``declared``) values stay on top, field by field. Notes and
+    findings (:data:`AUTHORED_MODULES`) are never taken from a team here:
+    every team's copy is read through :func:`authored_copies` instead, so
+    neither replaces the user's own.
+    """
     if shared is None:
-        return local
+        return TeamMerge(dict(local))
     merged = dict(local)
+    from_team: Dict[str, str] = {}
+    pinned: Dict[str, Dict[str, Any]] = {}
     for name, module in shared.modules.items():
+        if name in AUTHORED_MODULES or not isinstance(module, dict):
+            continue
         mine = merged.get(name)
-        if mine is None or (module.get("probed_at") or "") > (mine.get("probed_at") or ""):
+        if mine is not None and (module.get("probed_at") or "") <= (mine.get("probed_at") or ""):
+            continue
+        pins = _own_pins(mine)
+        if pins:
+            theirs = module.get("declared")
+            theirs = dict(theirs) if isinstance(theirs, dict) else {}
+            merged[name] = {**module, "declared": {**theirs, **pins}}
+            pinned[name] = pins
+        else:
             merged[name] = module
-    return merged
+        from_team[name] = shared.sources.get(name) or shared.team_name
+    return TeamMerge(merged, from_team, pinned)
+
+
+def authored_copies(shared: Optional[SharedMemory], module: str) -> List[AuthoredCopy]:
+    """Every copy of the authored *module* in *shared*, in the order received."""
+    if shared is None:
+        return []
+    if shared.authored:
+        return [c for c in shared.authored if c.module == module and isinstance(c.data, dict)]
+    data = shared.modules.get(module)
+    if not isinstance(data, dict):
+        return []
+    return [AuthoredCopy(module, shared.sources.get(module) or shared.team_name, data)]
+
+
+def _all_authored(shared: SharedMemory) -> List[AuthoredCopy]:
+    return [c for name in sorted(AUTHORED_MODULES) for c in authored_copies(shared, name)]
+
+
+@dataclass(frozen=True)
+class TeamNotes:
+    """One distinct notes text teams share, with every label that supplied it."""
+
+    labels: Tuple[str, ...]
+    text: str
+
+
+def team_notes(shared: Optional[SharedMemory], own_notes: str = "") -> List[TeamNotes]:
+    """The notes teams share, comment primer removed, one entry per distinct text.
+
+    A copy whose text is already part of the user's own notes is left out
+    (the team holds the user's own text); copies with the same text are
+    shown once, with every label that supplied them.
+    """
+    from servonaut.services.memory.notes import notes_for_display
+    from servonaut.services.memory.shared_authored import shared_notes_text
+    from servonaut.services.memory.team_merge import is_contained_text
+
+    own = notes_for_display(own_notes if isinstance(own_notes, str) else "")
+    found: List[TeamNotes] = []
+    for copy in authored_copies(shared, "annotations"):
+        text = notes_for_display(shared_notes_text(copy.data))
+        if not text or (own and is_contained_text(own, text)):
+            continue
+        index = next((i for i, n in enumerate(found) if n.text == text), None)
+        if index is None:
+            found.append(TeamNotes((copy.label,), text))
+        elif copy.label not in found[index].labels:
+            found[index] = TeamNotes((*found[index].labels, copy.label), text)
+    return found
+
+
+def team_finding_items(
+    shared: Optional[SharedMemory], own_ids: Iterable[str] = (),
+) -> List[Tuple[str, Any]]:
+    """``(label, raw record)`` of every finding teams share, de-duplicated.
+
+    A finding whose id the user holds is left out (the team holds the user's
+    own). Another copy's finding is left out only when it is the same finding:
+    same id and same title and body (or, without an id, same title and body).
+    Two teams' findings that share an id but say different things are both
+    kept, each with its label, so one copy can never hide another. Within one
+    copy every record is kept, as written. The records are as received;
+    readers normalise them.
+    """
+    own = {str(i) for i in own_ids if i}
+    seen: set = set()
+    found: List[Tuple[str, Any]] = []
+    for copy in authored_copies(shared, "findings"):
+        records = copy.data.get("findings")
+        before = set(seen)
+        for record in records if isinstance(records, list) else []:
+            if isinstance(record, dict):
+                rid = record.get("id")
+                key = str(rid) if isinstance(rid, str) and rid else ""
+                text_key = (str(record.get("title") or ""), str(record.get("body") or ""))
+            else:
+                key, text_key = "", (str(record), "")
+            if key and key in own:
+                continue
+            identity = (key, *text_key)
+            if identity in before:
+                continue
+            seen.add(identity)
+            found.append((copy.label, record))
+    return found
+
+
+def has_team_authored(shared: Optional[SharedMemory]) -> bool:
+    """Whether *shared* holds any team's notes or findings."""
+    return shared is not None and bool(_all_authored(shared))
 
 
 def combine_shared(found: Any) -> Optional[SharedMemory]:
     """One view of what several teams share of a server (None if nothing).
 
-    Each module comes from the team whose copy is newest, and remembers
-    which team that was.
+    Each probed module comes from the team whose copy is newest, and
+    remembers which team that was. Notes and findings are never chosen
+    between: every copy is kept in ``authored``, labelled with its team.
     """
-    parts = [s for s in found if s is not None and s.modules]
+    parts = [
+        s for s in found
+        if s is not None and (s.modules or s.authored)
+    ]
     if not parts:
         return None
     modules: Dict[str, Dict[str, Any]] = {}
     sources: Dict[str, str] = {}
+    authored: List[AuthoredCopy] = []
     for part in parts:
         for name, module in part.modules.items():
+            if name in AUTHORED_MODULES:
+                continue
             mine = modules.get(name)
             if mine is None or (module.get("probed_at") or "") > (mine.get("probed_at") or ""):
                 modules[name] = module
                 sources[name] = part.sources.get(name, part.team_name)
-    return SharedMemory(parts[0].team_slug, parts[0].team_name, modules, sources)
+        authored.extend(_all_authored(part))
+    if not modules and not authored:
+        return None
+    return SharedMemory(
+        parts[0].team_slug, parts[0].team_name, modules, sources, tuple(authored),
+    )
 
 
 def shared_source_text(

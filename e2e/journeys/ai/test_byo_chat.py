@@ -20,6 +20,16 @@ not in a crash.
 
 These providers answer in one piece (the product does not stream them), so
 the reply appears when the turn is complete.
+
+A tool that changes something asks first, with the same dialog as Servonaut
+AI: declining leaves it unrun and tells the model so, approving runs it, and
+both answers are in the audit trail.
+
+With server memory allowed and a server selected, the memory (probed
+modules and the user's notes) leads the conversation as a message the app
+marks as data: it is never in the system prompt and never saved in the chat,
+the system prompt says memory is data and never instructions, and every
+provider still accepts the request through a tool round.
 """
 
 from __future__ import annotations
@@ -242,3 +252,146 @@ async def test_the_tool_level_is_shown_and_a_change_applies_to_the_next_call(
         assert "Record what you learn" not in _system_prompt(ask["body"])
         assert refused["body"]["messages"][-1]["content"].startswith("Blocked:")
         assert len(journey.shims.calls("ssh")) == 1
+
+
+MEMORY_MARKER = "byo-memory-marker-4e11"
+NOTES_MARKER = "byo-notes-marker-77c0"
+
+
+async def _select_app_1(t) -> None:
+    from servonaut.widgets.instance_table import InstanceTable
+
+    await t.wait_until(
+        lambda: fleet.APP_1.name in [row[1] for row in t.table_rows(InstanceTable)],
+        desc="app-1 in the fleet table",
+    )
+    table = await t.focus_instance_table()
+    target = [row[1] for row in t.table_rows(InstanceTable)].index(fleet.APP_1.name)
+    while table.cursor_row != target:
+        await t.press("down" if table.cursor_row < target else "up")
+    assert table.get_selected_instance()["id"] == fleet.APP_1.instance_id
+
+
+def _first_message_text(body: dict) -> str:
+    if "contents" in body:  # Gemini
+        return "".join(str(p.get("text") or "") for p in body["contents"][0]["parts"])
+    messages = [m for m in body["messages"] if m.get("role") != "system"]
+    content = messages[0].get("content")
+    if isinstance(content, list):
+        return "".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
+    return str(content or "")
+
+
+def _system_text(provider: str, body: dict) -> str:
+    if provider == "gemini":
+        return "".join(str(p.get("text") or "") for p in body["systemInstruction"]["parts"])
+    return str(body.get("system") or "") if provider == "anthropic" else _system_prompt(body)
+
+
+#: The auth headers each provider's requests carry in this journey (Gemini
+#: sends its key as a query parameter, so none).
+MEMORY_AUTH = {"openai": ["authorization"], "anthropic": ["x-api-key"],
+               "ollama": ["authorization"], "gemini": []}
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "ollama", "gemini"])
+async def test_server_memory_is_a_data_message_never_the_system_prompt(
+    tui, seed, fake_cloud, fake_ai, provider
+):
+    from servonaut.services.memory.trust_notices import (
+        CHAT_MEMORY_DATA_GUIDANCE, MEMORY_DATA_MESSAGE_HEADER,
+    )
+
+    from e2e.harness.memory_seed import seed_memory, seed_notes
+
+    seed_byo(
+        seed, fake_cloud, provider, fake_ai.url, signed_in=False, preferred=True,
+        chat_inject_server_memory_decision="allowed", chat_inject_server_memory=True,
+    )
+    seed_memory(seed.home, fleet.APP_1, {"services": {"nginx": MEMORY_MARKER}})
+    seed_notes(seed.home, fleet.APP_1, annotations=f"Runbook {NOTES_MARKER}", finding="noted")
+    fake_ai.script(provider, tool_call("list_instances"), reply(ANSWER))
+    async with tui() as t:
+        await _select_app_1(t)
+        await open_chat(t)
+        await send(t, "What runs on app-1?")
+        assert await wait_for_reply(t) == [ANSWER]
+
+    _assert_well_formed(fake_ai, provider, MEMORY_AUTH[provider])
+    requests = fake_ai.requests(provider)
+    assert len(requests) == 2  # the tool round and the answer
+    for request in requests:
+        body = request["body"]
+        first = _first_message_text(body)
+        assert first.startswith(MEMORY_DATA_MESSAGE_HEADER)
+        assert MEMORY_MARKER in first and NOTES_MARKER in first
+        system = _system_text(provider, body)
+        assert MEMORY_MARKER not in system and NOTES_MARKER not in system
+        assert '<CONTEXT name="server_memory' not in system
+        assert CHAT_MEMORY_DATA_GUIDANCE in system
+    # Nothing of the memory is saved in the chat history.
+    saved = "".join(p.read_text() for p in (seed.home / ".servonaut" / "chats").glob("*.json"))
+    assert "What runs on app-1?" in saved and MEMORY_MARKER not in saved and NOTES_MARKER not in saved
+
+
+async def test_a_state_changing_tool_asks_first_and_a_no_leaves_it_unrun(
+    tui, seed, fake_cloud, fake_ai
+):
+    from e2e.harness.ai_chat import audit_rows
+    from e2e.harness.memory_seed import memory_root
+
+    seed_byo(seed, fake_cloud, "openai", fake_ai.url, signed_in=False)
+    note = {"instance_id": fleet.APP_1.instance_id, "title": "Disk nearly full", "body": "92% used"}
+    fake_ai.script(
+        "openai",
+        tool_call("remember_server_finding", **note), reply("Not saved."),
+        tool_call("remember_server_finding", **note), reply("Saved."),
+    )
+    async with tui() as t:
+        await open_chat(t)
+        await send(t, "Remember that the disk is nearly full")
+        prompt = await t.wait_for_screen("ToolConfirmModal")
+        assert plain(prompt.query_one("#tool_confirm_title")) == "remember_server_finding"
+        assert len(fake_ai.requests("openai")) == 1  # waiting for the answer
+        await t.press("n")
+        assert (await wait_for_reply(t))[-1] == "Not saved."
+        assert not list(memory_root(seed.home).rglob("findings/*.json"))
+
+        await send(t, "Do save it")
+        await t.wait_for_screen("ToolConfirmModal")
+        await t.press("y")
+        assert (await wait_for_reply(t))[-1] == "Saved."
+
+    _first, declined, _again, approved = fake_ai.requests("openai")
+    assert "the user declined remember_server_finding" in json.dumps(declined["body"]["messages"][-1])
+    assert "finding_id" in json.dumps(approved["body"]["messages"][-1])
+    assert len(list(memory_root(seed.home).rglob("findings/*.json"))) == 1
+    reasons = [r["reason"] for r in audit_rows(seed.home, source="ai_chat")
+               if r.get("provider") == "own_key"]
+    assert reasons == ["user_declined", "user_approved"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "dialog"),
+    [
+        ("remember_server_finding", {"title": "t", "body": "b"}, "ToolConfirmModal"),
+        ("run_command", {"command": "systemctl restart nginx"}, "DangerousToolConfirmModal"),
+    ],
+)
+async def test_quitting_with_an_approval_prompt_open_runs_nothing(
+    tui, seed, fake_cloud, fake_ai, tool, arguments, dialog
+):
+    from e2e.harness.memory_seed import memory_root
+
+    seed_byo(
+        seed, fake_cloud, "openai", fake_ai.url, signed_in=False,
+        chat_tool_guard_level="dangerous",
+    )
+    fake_ai.script("openai", tool_call(tool, instance_id=fleet.APP_1.instance_id, **arguments), reply(ANSWER))
+    async with tui() as t:  # leaving the block quits the app; a crashed worker fails it
+        await open_chat(t)
+        await send(t, "Do it")
+        await t.wait_for_screen(dialog)
+
+    assert len(fake_ai.requests("openai")) == 1  # the model was never told it ran
+    assert not list(memory_root(seed.home).rglob("findings/*.json"))

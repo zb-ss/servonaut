@@ -970,10 +970,9 @@ class AIAnalysisService(AIAnalysisServiceInterface):
 
         This produces the same envelope used by the hosted Servonaut chat
         path (see :mod:`servonaut.services.ai_memory_injector`) so the
-        format is identical regardless of which provider is active.  The
-        difference is *placement*: BYO providers prepend the block to the
-        system prompt (which we control), while the hosted path injects
-        as a synthetic user message.
+        format is identical regardless of which provider is active. Both
+        paths send it as a leading data message in the conversation, never
+        in the system prompt (see ``chat_service.with_memory_message``).
 
         Returns None when memory is unavailable / disabled / opted-out
         or no modules are stored.

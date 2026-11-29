@@ -28,6 +28,20 @@ _GUARD_OPTIONS = [
     ("Dangerous", "dangerous"),
 ]
 
+# Shown under the auto-approve select when it lets tools run unasked.
+_AUTO_APPROVE_WARNINGS = {
+    "standard": (
+        "Warning: tools that change servers or memory then run without asking "
+        "(dangerous ones still need RUN). Server data and teammates' notes in "
+        "the prompt could trigger them with nobody checking."
+    ),
+    "dangerous": (
+        "Warning: every tool the guard level allows then runs without asking, "
+        "dangerous ones included. Server data and teammates' notes in the "
+        "prompt could trigger them with nobody checking."
+    ),
+}
+
 # Human-readable summary shown near the dangerous guard warning.
 _DANGEROUS_WARNING = (
     "Warning: 'dangerous' allows destructive tool calls from the chat panel."
@@ -46,6 +60,7 @@ class AiChatPanel(SettingsPanel):
     - chat_max_tool_iterations   — int, max agentic tool calls per turn (local)
     - chat_max_tool_rounds       — Optional[int], max tool rounds for hosted AI
     - chat_tool_guard_level      — select: readonly / standard / dangerous
+    - chat_tool_auto_approve     — select: readonly / standard / dangerous
     - chat_keep_tool_results     — bool switch
     - chat_inject_server_memory  — bool switch; also promotes
                                    chat_inject_server_memory_decision
@@ -129,6 +144,28 @@ class AiChatPanel(SettingsPanel):
                 ),
             )
             yield Static("", id="ai_chat_guard_warning", classes="ai-chat-warning")
+            yield Static(
+                "Which tools the model is offered with your own provider keys. "
+                "Read-only tools run at once; anything that changes a server or "
+                "memory asks you first (yes/no, or typing RUN for a dangerous "
+                "tool), as with Servonaut AI, unless the setting below allows it.",
+                classes="ai-chat-help",
+            )
+            yield setting_row(
+                "Run without asking up to",
+                Select(
+                    _GUARD_OPTIONS,
+                    value="readonly",
+                    allow_blank=False,
+                    id="ai_chat_tool_auto_approve",
+                ),
+            )
+            yield Static("", id="ai_chat_auto_approve_warning", classes="ai-chat-warning")
+            yield Static(
+                "Read-only asks before anything that changes state. Never allows "
+                "a tool the guard level above does not; blocked commands stay blocked.",
+                classes="ai-chat-help",
+            )
         with Vertical(classes="settings-form-section settings-analysis-section"):
             yield Static("Context & history", classes="ai-chat-section-header")
             yield setting_row(
@@ -144,8 +181,9 @@ class AiChatPanel(SettingsPanel):
                 Switch(value=False, id="ai_chat_inject_server_memory"),
             )
             yield Static(
-                "Pre-flights a <CONTEXT> block of local server memory on each turn, "
-                "including what your teams share of that server. "
+                "Pre-flights a <CONTEXT> block of local server memory on each turn "
+                "(probed facts, your notes and agent findings), including what your "
+                "teams share of that server. "
                 "Disable for compliance scenarios where memory must not leave the local store. "
                 "Toggling this also sets the memory-inject consent decision.",
                 classes="ai-chat-help",
@@ -183,6 +221,10 @@ class AiChatPanel(SettingsPanel):
         if guard not in ("readonly", "standard", "dangerous"):
             guard = "standard"
         self.query_one("#ai_chat_tool_guard_level", Select).value = guard
+        auto = getattr(config, "chat_tool_auto_approve", "readonly")
+        if auto not in ("readonly", "standard", "dangerous"):
+            auto = "readonly"
+        self.query_one("#ai_chat_tool_auto_approve", Select).value = auto
 
         self.query_one("#ai_chat_keep_tool_results", Switch).value = bool(
             config.chat_keep_tool_results
@@ -192,6 +234,7 @@ class AiChatPanel(SettingsPanel):
         )
 
         self._refresh_guard_warning(guard)
+        self._refresh_auto_approve_warning(auto)
         self._snapshot_now()
 
     def current_values(self) -> Dict[str, Any]:
@@ -213,6 +256,9 @@ class AiChatPanel(SettingsPanel):
             ).value.strip(),
             "chat_tool_guard_level": str(
                 self.query_one("#ai_chat_tool_guard_level", Select).value
+            ),
+            "chat_tool_auto_approve": str(
+                self.query_one("#ai_chat_tool_auto_approve", Select).value
             ),
             "chat_keep_tool_results": self.query_one(
                 "#ai_chat_keep_tool_results", Switch
@@ -304,6 +350,9 @@ class AiChatPanel(SettingsPanel):
         )
         if guard_level not in ("readonly", "standard", "dangerous"):
             guard_level = "standard"
+        auto_approve = str(self.query_one("#ai_chat_tool_auto_approve", Select).value)
+        if auto_approve not in ("readonly", "standard", "dangerous"):
+            auto_approve = "readonly"
 
         chat_keep_tool_results = self.query_one(
             "#ai_chat_keep_tool_results", Switch
@@ -320,6 +369,7 @@ class AiChatPanel(SettingsPanel):
             "chat_max_tool_iterations": chat_max_tool_iterations,
             "chat_max_tool_rounds": chat_max_tool_rounds,
             "chat_tool_guard_level": guard_level,
+            "chat_tool_auto_approve": auto_approve,
             "chat_keep_tool_results": chat_keep_tool_results,
             "chat_inject_server_memory": chat_inject_server_memory,
         }
@@ -353,6 +403,8 @@ class AiChatPanel(SettingsPanel):
         self._dirty_watch()
         if event.select.id == "ai_chat_tool_guard_level":
             self._refresh_guard_warning(str(event.value))
+        elif event.select.id == "ai_chat_tool_auto_approve":
+            self._refresh_auto_approve_warning(str(event.value))
 
     def on_switch_changed(self, event: Switch.Changed) -> None:
         """Refresh the dirty marker on any Switch change."""
@@ -365,6 +417,15 @@ class AiChatPanel(SettingsPanel):
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
+
+    def _refresh_auto_approve_warning(self, level: str) -> None:
+        """Show the warning for an auto-approve level that runs tools unasked."""
+        try:
+            warning = self.query_one("#ai_chat_auto_approve_warning", Static)
+        except Exception:
+            return
+        text = _AUTO_APPROVE_WARNINGS.get(level, "")
+        warning.update(f"[$text-warning]{escape(text)}[/$text-warning]" if text else "")
 
     def _refresh_guard_warning(self, guard_level: str) -> None:
         """Show or hide the dangerous-guard warning text."""

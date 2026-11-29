@@ -45,9 +45,10 @@ import threading
 import time
 import webbrowser
 from copy import deepcopy
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from rich.markup import escape as _rich_escape
+from textual.css.query import NoMatches
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, Horizontal, VerticalScroll
@@ -510,6 +511,9 @@ class ChatPanel(Widget):
     def __init__(self, **kwargs) -> None:
         super().__init__(id="chat-panel", **kwargs)
         self._session = None  # type: Optional[object]
+        # The own-key chat session whose standard tool calls the user allowed
+        # all at once ("Allow all for this chat"); never saved.
+        self._tools_allowed_for = None  # type: Optional[object]
         self._thinking = False
         self._total_tokens = 0
         self._total_cost = 0.0
@@ -648,6 +652,7 @@ class ChatPanel(Widget):
     def on_unmount(self) -> None:
         """Drop a live capture so closing the panel can't leave the mic open."""
         self._collapsed = True
+        self._tools_allowed_for = None
         self._voice_generation += 1
         # Unconditional: a panel closed while the model was still decoding
         # has no capture to cancel but does have a timer to stop — and a
@@ -682,6 +687,7 @@ class ChatPanel(Widget):
         of scheduling the fatal repaint.
         """
         self._collapsed = True
+        self._tools_allowed_for = None
         self._voice_generation += 1
         self._restore_content_focus()
         screen = self.screen if self.is_attached else None
@@ -715,6 +721,7 @@ class ChatPanel(Widget):
         screen.clear_selection()
         screen.selections = remaining
         self._collapsed = True
+        self._tools_allowed_for = None
         self._voice_generation += 1
         self._speak_seq += 1
         self._turn_muted = True
@@ -3797,6 +3804,7 @@ class ChatPanel(Widget):
                 instance_name=instance_name,
                 instance_provider=memory_provider,
                 ai_provider=active_provider,
+                confirm_tool=self._own_key_confirm(self._session),
                 **team_kwargs,
             )
             self._total_tokens += result.get("tokens_used", 0)
@@ -3811,9 +3819,14 @@ class ChatPanel(Widget):
                     ChatMessage(role="assistant", content=f"Error: {exc}")
                 )
         finally:
-            self._hide_thinking()
             self._thinking = False
-            self._refresh_messages()
+            # Quitting while a tool prompt is open removes the panel's widgets
+            # before this worker finishes: there is nothing left to redraw.
+            try:
+                self._hide_thinking()
+                self._refresh_messages()
+            except NoMatches:
+                return
             # The reply is the session's newest message by now (appended
             # by send_message on success, or the Error placeholder the
             # speak decision filters out).
@@ -3822,6 +3835,59 @@ class ChatPanel(Widget):
             # and listening resumes; with playback dispatched the speak
             # worker owns the SPEAKING -> LISTENING edge.
             self._notify_convo_reply_done(bool(spoke))
+
+    def _own_key_confirm(self, session: Any) -> Callable[[Any], Awaitable[bool]]:
+        """The approval prompt for a tool call of the own-key chat turn of *session*.
+
+        The same dialogs as the Servonaut AI chat (yes/no, or a typed
+        confirmation for a dangerous tool), pushed from the send worker.
+        When the chat moved to another session before or while asking, the
+        answer does not count and the tool does not run.
+        """
+        from servonaut.screens.tool_confirm_modal import build_modal_confirm
+        from servonaut.services.ai_tool_bridge import ToolConfirmDenied
+        from servonaut.services.chat_tools import ALLOW_ALL_FOR_CHAT, APPROVED_FOR_CHAT
+
+        ask = build_modal_confirm(self.app, offer_allow_all=True, requester="The AI model")
+        moved_on = "the chat moved to another conversation"
+
+        async def confirm(call: Any) -> Any:
+            if self._session is not session:
+                raise ToolConfirmDenied(moved_on, reason="session_changed")
+            # "Allow all for this chat" covers later standard calls of this
+            # session only (never a dangerous one); it lives in memory only.
+            if call.guard_level == "standard" and getattr(self, "_tools_allowed_for", None) is session:
+                return APPROVED_FOR_CHAT
+            wait = self._tool_confirm_seconds()
+            try:
+                # The prompt closes itself when the wait is over.
+                answer = await asyncio.wait_for(ask(call), timeout=wait)
+            except asyncio.TimeoutError:
+                raise ToolConfirmDenied(
+                    f"no answer within {wait:g} s", reason="confirm_timeout",
+                ) from None
+            if self._session is not session:
+                raise ToolConfirmDenied(moved_on, reason="session_changed")
+            if answer == ALLOW_ALL_FOR_CHAT and call.guard_level == "standard":
+                self._tools_allowed_for = session
+            return answer
+
+        return confirm
+
+    def _tool_confirm_seconds(self) -> float:
+        """How long a tool prompt waits (``ai_provider.tool_confirm_timeout_seconds``)."""
+        import math
+
+        try:
+            value = self.app.config_manager.get().ai_provider.tool_confirm_timeout_seconds
+        except Exception:  # noqa: BLE001 — a stand-in config
+            value = None
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value <= 0:
+            from servonaut.services.ai_tool_bridge import _DEFAULT_CONFIRM_TIMEOUT_SECONDS
+
+            return float(_DEFAULT_CONFIRM_TIMEOUT_SECONDS)
+        return float(value)
 
     # ------------------------------------------------------------------
     # Servonaut streaming path (T5 + T6 + T8 + T10)

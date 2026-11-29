@@ -3,8 +3,9 @@
 Covers:
   - ``AIAnalysisService.build_server_memory_block``: injects memory block,
     respects opt-out, handles ``get_summary`` raising.
-  - ``ChatService.send_message``: ``<server_memory>`` tag present in captured
-    ``system_prompt`` when ``instance_id`` is passed; absent on opt-out.
+  - ``ChatService.send_message``: the memory block leads the conversation as
+    a marked data message when ``instance_id`` is passed (never in
+    ``system_prompt``); absent from everything sent on opt-out.
   - ``ChatPanel._parse_at_prefix``: @prefix resolution and no-prefix pass-through.
   - ``ChatPanel._update_memory_banner``: stale / clean / no-service / opt-out paths.
 """
@@ -12,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -20,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import pytest
 
 from servonaut.config.schema import MemoryConfig
+from servonaut.services.memory.trust_notices import MEMORY_DATA_MESSAGE_HEADER
 from servonaut.services.ai_analysis_service import AIAnalysisService
 from servonaut.services.memory.service import MemoryService
 from servonaut.services.memory.store import MemoryStore
@@ -183,7 +186,10 @@ class TestBuildServerMemoryBlock:
 # ---------------------------------------------------------------------------
 
 class TestChatServiceMemoryInjection:
-    """Verify that the memory block reaches ai_service.chat(system_prompt=...)."""
+    """Verify that the memory block reaches the model as the leading data message.
+
+    It is never in ``system_prompt`` (that only says memory is data).
+    """
 
     @pytest.fixture(autouse=True)
     def _isolate_chat_history(self, tmp_path_factory):
@@ -204,6 +210,14 @@ class TestChatServiceMemoryInjection:
 
         async def fake_chat(messages, system_prompt="", tools=None):
             captured["system_prompt"] = system_prompt
+            # Everything the model is sent, to prove a block is absent anywhere.
+            captured["everything"] = system_prompt + json.dumps(messages)
+            first = messages[0] if messages else {}
+            content = first.get("content")
+            blocks = content if isinstance(content, list) else [{"text": content or ""}]
+            captured["memory"] = "".join(
+                str(b.get("text") or "") for b in blocks if isinstance(b, dict)
+            ) if MEMORY_DATA_MESSAGE_HEADER in str(content) else ""
             return {
                 "content": "OK",
                 "tool_calls": [],
@@ -286,8 +300,9 @@ class TestChatServiceMemoryInjection:
         )
 
         assert "system_prompt" in captured
-        assert '<CONTEXT name="server_memory:i-abc"' in captured["system_prompt"]
-        assert "Ubuntu" in captured["system_prompt"]
+        assert '<CONTEXT name="server_memory:i-abc"' in captured["memory"]
+        assert "Ubuntu" in captured["memory"]
+        assert '<CONTEXT name="server_memory' not in captured["system_prompt"]
 
     def test_no_memory_block_when_memory_disabled(self, tmp_path: Path) -> None:
         memory_service = MagicMock()
@@ -310,7 +325,7 @@ class TestChatServiceMemoryInjection:
             )
         )
 
-        assert '<CONTEXT' not in captured.get("system_prompt", "")
+        assert '<CONTEXT' not in captured["everything"]
 
     def test_no_memory_block_when_instance_opted_out(self) -> None:
         memory_service = MagicMock()
@@ -333,7 +348,7 @@ class TestChatServiceMemoryInjection:
             )
         )
 
-        assert '<CONTEXT' not in captured.get("system_prompt", "")
+        assert '<CONTEXT' not in captured["everything"]
 
     def test_call_succeeds_when_memory_load_raises(self) -> None:
         memory_service = MagicMock()
@@ -352,7 +367,7 @@ class TestChatServiceMemoryInjection:
             )
         )
         assert result["content"] == "OK"
-        assert '<CONTEXT' not in captured.get("system_prompt", "")
+        assert '<CONTEXT' not in captured["everything"]
 
     def test_no_memory_block_when_no_instance_id(self) -> None:
         memory_service = MagicMock()
@@ -366,7 +381,7 @@ class TestChatServiceMemoryInjection:
         session = ChatSession()
         self._run(chat_service.send_message(session, "hello"))
 
-        assert '<CONTEXT' not in captured.get("system_prompt", "")
+        assert '<CONTEXT' not in captured["everything"]
 
     def test_no_memory_block_when_chat_inject_toggled_off(self) -> None:
         """Setting ``decision="denied"`` short-circuits BYO too."""
@@ -389,7 +404,7 @@ class TestChatServiceMemoryInjection:
                 instance_id="i-abc",
             )
         )
-        assert '<CONTEXT' not in captured.get("system_prompt", "")
+        assert '<CONTEXT' not in captured["everything"]
 
     def test_no_memory_block_when_consent_unset(self) -> None:
         """BYO must skip injection when the consent decision is "unset"
@@ -412,7 +427,7 @@ class TestChatServiceMemoryInjection:
                 session, "hi", instance_id="i-abc",
             )
         )
-        assert '<CONTEXT' not in captured.get("system_prompt", "")
+        assert '<CONTEXT' not in captured["everything"]
 
 
 # ---------------------------------------------------------------------------

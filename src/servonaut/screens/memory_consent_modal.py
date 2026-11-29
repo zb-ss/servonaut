@@ -91,13 +91,14 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
                     "Servonaut can pre-fill every chat turn with a "
                     "snapshot of what your CLI has probed locally about "
                     "the server in scope (OS, runtimes, services, web "
-                    "stack, log paths, etc.). The model uses this as "
-                    "context so it can answer "
+                    "stack, log paths, etc.), together with your notes "
+                    "and the agent findings saved for it. The model uses "
+                    "this as context so it can answer "
                     '"what services are running on srv-X?" instantly '
                     "instead of running SSH commands on every turn. If a "
                     "team shares this server with you, what your "
-                    "teammates share of it is included too, labelled with "
-                    "the team.",
+                    "teammates share of it (their notes and findings "
+                    "included) is added too, labelled with the team.",
                     classes="consent_para",
                 ),
                 Static(

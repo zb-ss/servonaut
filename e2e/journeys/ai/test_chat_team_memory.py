@@ -13,6 +13,8 @@ to put server memory into the chat.
 * When the team route does not answer, the chat waits at most the configured
   timeout, the reply arrives without the team's data, and the read is allowed
   to finish afterwards.
+* When two teams share notes and findings of app-1, the request carries the
+  user's own notes and every team's, each team in its own labelled section.
 * In every case nothing but GET requests reach the memory, team or key routes.
 """
 
@@ -27,10 +29,12 @@ from servonaut.config.schema import MemoryConfig
 from e2e.harness import fleet
 from e2e.harness.ai_chat import open_chat, panel, plain, seed_hosted, send, wait_for_reply
 from e2e.harness.fake_cloud.chat_script import ChatTurn, token, usage
-from e2e.harness.memory_seed import seed_memory
+from e2e.harness.memory_seed import seed_memory, seed_notes
 from e2e.harness.memory_sync import PASSPHRASE_ENV, open_memory_sync, unlock, use_passphrase
 from e2e.harness.team_shared_readers import (
-    APP_1_MARKER, SECTION_MARKER, SLUG, TEAM_NAME, guarded_writes_since, seed_team_memory, share_teams,
+    APP_1_MARKER, INFRA_FINDING_TITLE, INFRA_NOTES_MARKER, OPS_NOTES_MARKER, SECOND_TEAM_NAME,
+    SECTION_MARKER, SLUG, TEAM_NAME, guarded_writes_since, seed_team_memory, seed_team_notes,
+    share_teams,
 )
 from e2e.harness.vault_custody import team_memory_list_path
 from e2e.harness.waits import wait_for_async
@@ -183,4 +187,36 @@ async def test_a_team_route_that_does_not_answer_costs_at_most_the_timeout(
     assert APP_1_MARKER not in body and OWN_MARKER in body
     assert notice and "Using memory shared by" not in notice, notice  # the user was told
     assert waited < 15, waited  # bounded by the timeout, not by the held route
+    assert guarded_writes_since(fake_cloud, mark) == []
+
+
+OWN_NOTES_MARKER = "own-notes-marker-9a3d"
+
+
+async def test_the_chat_sends_every_teams_notes_after_the_users_own(
+    tui, seed, fake_cloud, monkeypatch,
+):
+    share_teams(fake_cloud, second_team=True)
+    seed_hosted(seed, fake_cloud, **ALLOWED)
+    seed_memory(seed.home, fleet.APP_1, {"services": {"nginx": OWN_MARKER}})
+    seed_notes(seed.home, fleet.APP_1, annotations=f"My runbook {OWN_NOTES_MARKER}", finding="mine")
+    use_passphrase(monkeypatch)
+    async with tui() as t:
+        await _enrol(t)
+    # Shared after that session: the team listing it read is cached.
+    seed_team_memory(fake_cloud)
+    seed_team_notes(fake_cloud)
+    async with tui() as t:
+        await _enrol(t)
+        await _select_app_1(t)
+        await open_chat(t)
+        mark = len(fake_cloud.requests())
+        await _ask(t, fake_cloud)
+        body = _request_text(fake_cloud)
+
+    assert body.index(OWN_NOTES_MARKER) < body.index(SECTION_MARKER)
+    assert OPS_NOTES_MARKER in body and INFRA_NOTES_MARKER in body and INFRA_FINDING_TITLE in body
+    assert f'shared by team \\"{TEAM_NAME}\\"' in body
+    assert f'shared by team \\"{SECOND_TEAM_NAME}\\"' in body
+    assert "primer" not in body
     assert guarded_writes_since(fake_cloud, mark) == []

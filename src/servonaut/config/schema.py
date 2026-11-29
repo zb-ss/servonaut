@@ -1184,6 +1184,8 @@ DEFAULT_KEYS_ME_PER_HOUR = 20
 DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS = 3.0
 DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS = 10.0
 DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES = 24_000
+#: Most bytes of one server's notes (own, or one team's copy) in an AI request.
+DEFAULT_NOTES_CONTEXT_MAX_BYTES = 4_000
 
 
 def _usable_seconds(value: Any, default: float) -> float:
@@ -1295,6 +1297,11 @@ class MemoryConfig:
             carries. A module that does not fit is left out, and when the
             request is too large teammates' memory is dropped before any of
             your own.
+        notes_context_max_bytes: The most bytes of one server's notes that
+            one AI request carries: your own notes, and each team's copy
+            (which also counts against ``team_memory_context_max_bytes``).
+            Longer notes are cut. Notes are given up late when a request is
+            too large: after teammates' memory and every probed module.
         team_memory_future_skew_seconds: How far ahead of now a team's shared
             copy may claim to have been probed before the stamp is replaced by
             the current time (so it cannot outrank a newer local snapshot).
@@ -1418,6 +1425,7 @@ class MemoryConfig:
     team_memory_read_timeout_seconds: float = DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS
     team_memory_in_ai_context: bool = True
     team_memory_context_max_bytes: int = DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+    notes_context_max_bytes: int = DEFAULT_NOTES_CONTEXT_MAX_BYTES
 
     # Rate-limited team memory writes: catch-up wraps after an upload and the
     # servers of a bulk share (see the docstring).
@@ -1495,6 +1503,14 @@ class MemoryConfig:
         value = self.team_memory_context_max_bytes
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             return DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+        return value
+
+    def notes_context_budget(self) -> int:
+        """The validated byte cap of one server's notes in one AI request
+        (a positive whole number, else the default)."""
+        value = self.notes_context_max_bytes
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            return DEFAULT_NOTES_CONTEXT_MAX_BYTES
         return value
 
     def keys_me_wait(self) -> int:
@@ -1816,6 +1832,12 @@ class AppConfig:
     # providers use ``chat_max_tool_iterations`` above instead.
     chat_max_tool_rounds: Optional[int] = None
     chat_tool_guard_level: str = "standard"  # readonly, standard, dangerous
+    # Own-key chat: the highest tool tier that runs without asking
+    # (readonly asks for everything that changes state; standard runs
+    # state-changing tools unasked but still wants the typed RUN for a
+    # dangerous one; dangerous runs everything the guard level allows).
+    # Never widens chat_tool_guard_level. Invalid values mean "readonly".
+    chat_tool_auto_approve: str = "readonly"
     # When True (default), tool-result rows are persisted in the local
     # chat session so they re-appear when the session is reloaded — useful
     # for debugging "what did the model see?". Toggle off if the noise

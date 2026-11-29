@@ -512,17 +512,84 @@ def _resolve_team_only(memory_service: Any, reference: str) -> Optional[Dict[str
     return resolve_unique(reference, [r for r in rows or [] if is_shared_row(r)])
 
 
-def _team_labelled(shared: Any, modules: Dict[str, Any]) -> Dict[str, Any]:
-    """*modules* with each team module bounded and marked ``shared_by``."""
-    from servonaut.services.memory.shared_render import module_view, team_names
+def _team_labelled(shared: Any, merge: Any, own: Any = None) -> Dict[str, Any]:
+    """The merged modules with each team module bounded and marked ``shared_by``.
 
-    shown = {name for name, mod in shared.modules.items() if modules.get(name) is mod}
-    labels = team_names(shared, shown, lambda name: name)
-    return {
-        name: ({**module_view(name, mod, labels[name]), "shared_by": labels[name]}
-               if name in labels else mod)
-        for name, mod in modules.items()
-    }
+    *merge* is a ``shared_view.TeamMerge``. A team module the user pinned
+    values on lists those keys under ``pinned_by_you`` (the values are the
+    user's own). Every team's notes and findings follow under
+    ``_team_copies`` (those the user does not hold already, see *own*).
+    """
+    from servonaut.services.memory.shared_render import (
+        _merge_of, module_view, team_authored_fields, team_names,
+    )
+
+    if isinstance(merge, dict):
+        # Modules that hold the team's module objects themselves.
+        merge = _merge_of(merge, shared)
+    labels = team_names(shared, set(merge.from_team), lambda name: name)
+    out: Dict[str, Any] = {}
+    for name, mod in merge.modules.items():
+        if name not in labels:
+            out[name] = mod
+            continue
+        view = {**module_view(name, mod, labels[name]), "shared_by": labels[name]}
+        pins = merge.pinned.get(name)
+        if pins:
+            view["pinned_by_you"] = sorted(str(k) for k in pins)
+        out[name] = view
+    if own is not None:
+        from servonaut.services.memory.notes import has_notes, strip_comments
+
+        # The user's own notes and findings, under their own keys: the team
+        # copies leave out what the user holds, so nothing may vanish.
+        if has_notes(own.notes):
+            out["_own_annotations"] = strip_comments(own.notes)
+        if own.findings:
+            out["_own_findings"] = own.finding_rows()
+    copies = team_authored_fields(shared, own)
+    if copies:
+        out["_team_copies"] = copies
+    return out
+
+
+def _own_authored_for_show(memory_service: Any, iid: str, provider: str) -> Any:
+    """The user's own notes and findings of the server (empty when unreadable)."""
+    from servonaut.services.memory.shared_render import OwnAuthored
+
+    try:
+        notes = memory_service.read_annotations(iid, provider)
+        findings = memory_service.list_findings(iid, provider, include_superseded=True)
+    except (OSError, ValueError) as exc:
+        logger.debug("Own notes or findings not read (%s)", type(exc).__name__)
+        return OwnAuthored()
+    records = [f for f in findings or [] if isinstance(f, dict)]
+    return OwnAuthored(
+        notes if isinstance(notes, str) else "",
+        [f for f in records if not f.get("superseded_by")],
+        frozenset(str(f.get("id")) for f in records if f.get("id")),
+    )
+
+
+def _authored_module_view(own: Any, module: str, shared: Any) -> Optional[Dict[str, Any]]:
+    """``--module annotations|findings``: the user's own copy, then every team's.
+
+    ``None`` when neither the user nor a team has any.
+    """
+    from servonaut.services.memory.notes import has_notes, strip_comments
+    from servonaut.services.memory.shared_render import team_authored_fields
+
+    data: Dict[str, Any] = {}
+    if module == "annotations" and has_notes(own.notes):
+        data["content"] = strip_comments(own.notes)
+    if module == "findings" and own.findings:
+        data["findings"] = list(own.findings)
+    copies = team_authored_fields(shared, own) if shared is not None else {}
+    key = "team_annotations" if module == "annotations" else "team_findings"
+    if copies.get(key):
+        data[key] = copies[key]
+        data["_team_notice"] = copies["_team_notice"]
+    return data or None
 
 
 async def _shared_for_show(
@@ -563,6 +630,14 @@ def _team_only_unavailable(answer: Any, use_json: bool) -> int:
     return _EXIT_NOT_FOUND
 
 
+def _findings_threshold(config: Any) -> float:
+    """``memory.findings_confidence_threshold`` as a number (0.6 when unusable)."""
+    value = getattr(getattr(config, "memory", None), "findings_confidence_threshold", 0.6)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.6
+    return float(value)
+
+
 def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any]) -> int:
     """Handle ``memory show``.
 
@@ -574,8 +649,8 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
     copy. Notices about team memory go to stderr.
     """
     from servonaut.services.memory.shared_lookup import SharedState
-    from servonaut.services.memory.shared_render import team_section_markdown
-    from servonaut.services.memory.shared_view import merge_shared
+    from servonaut.services.memory.shared_render import OwnAuthored, team_section_markdown
+    from servonaut.services.memory.shared_view import AUTHORED_MODULES, merge_team
     from servonaut.services.shared_servers import is_shared_row
 
     fmt = getattr(args, "format", "summary") or "summary"
@@ -601,6 +676,28 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
         iid = inst.get("id") or inst.get("name", "")
         provider = instance_provider(inst)
 
+        if module_filter in AUTHORED_MODULES:
+            # Notes and findings: the user's own, then every team's copy.
+            answer, _lookup = await _shared_for_show(memory_service, inst)
+            shared = answer.shared if answer is not None else None
+            own = OwnAuthored() if team_only else _own_authored_for_show(memory_service, iid, provider)
+            try:
+                data = _authored_module_view(own, module_filter, shared)
+            except Exception as exc:  # noqa: BLE001 - the team part is an extra
+                logger.warning("Team memory not rendered (%s)", type(exc).__name__)
+                data = _authored_module_view(own, module_filter, None)
+            if data is None and team_only and shared is None:
+                return _team_only_unavailable(answer, use_json)
+            if data is None:
+                msg = f"Module {module_filter!r} not found for {iid!r}."
+                if use_json:
+                    print(json.dumps({"error": {"code": "not_found", "message": msg}}))
+                else:
+                    print(f"Error: {msg}", file=sys.stderr)
+                return _EXIT_NOT_FOUND
+            print(json.dumps(data, indent=2))
+            return _EXIT_SUCCESS
+
         if module_filter:
             data = None if team_only else memory_service.get(iid, module_filter, provider)
             if data is None:
@@ -608,7 +705,7 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                 shared = answer.shared if answer is not None else None
                 mod = shared.modules.get(module_filter) if shared is not None else None
                 if mod is not None:
-                    data = _team_labelled(shared, {module_filter: mod})[module_filter]
+                    data = _team_labelled(shared, merge_team({}, shared))[module_filter]
                 elif team_only and shared is None:
                     # Nothing of the team's could be read at all (locked, too
                     # slow, signed out); a team copy that was read but lacks
@@ -641,8 +738,11 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
             rendered = None
             if shared is not None:
                 try:
+                    own = OwnAuthored() if team_only else _own_authored_for_show(
+                        memory_service, iid, provider,
+                    )
                     rendered = json.dumps(
-                        _team_labelled(shared, merge_shared(all_modules, shared)), indent=2,
+                        _team_labelled(shared, merge_team(all_modules, shared), own), indent=2,
                     )
                 except Exception as exc:  # noqa: BLE001 - the team part is an extra
                     # Own memory only; logged by type, never by payload.
@@ -657,10 +757,16 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
             text = "" if team_only else await memory_service.get_summary(inst, max_tokens=tokens)
             if shared is not None:
                 try:
-                    own = {} if team_only else memory_service.get_all_modules(iid, provider)
-                    merged = merge_shared(own, shared)
-                    shown = {n for n, m in shared.modules.items() if merged.get(n) is m}
-                    section = team_section_markdown(shared, shown)
+                    own_modules = {} if team_only else memory_service.get_all_modules(iid, provider)
+                    merge = merge_team(own_modules, shared)
+                    own = OwnAuthored() if team_only else _own_authored_for_show(
+                        memory_service, iid, provider,
+                    )
+                    section = team_section_markdown(
+                        shared, set(merge.from_team), pinned=merge.pinned, own=own,
+                        full=fmt == "markdown",
+                        threshold=_findings_threshold(config),
+                    )
                 except Exception as exc:  # noqa: BLE001 - the team part is an extra
                     logger.warning("Team memory not rendered (%s)", type(exc).__name__)
                     section = ""

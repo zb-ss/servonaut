@@ -38,10 +38,12 @@ from servonaut.services.shared_servers import own_twin
 from servonaut.services.memory.shared_view import (
     apply_display_names,
     combine_shared,
-    merge_shared,
+    merge_team,
     share_candidates,
     shared_source_text,
     shared_with_text,
+    team_finding_items,
+    team_notes,
 )
 from servonaut.screens.memory_authored import (
     AUTHORED_MODULES,
@@ -51,15 +53,12 @@ from servonaut.screens.memory_authored import (
     finding_rows,
     findings_heading,
     notes_renderable,
-    shared_findings,
-    shared_notes_text,
 )
 from servonaut.services.memory.ai_summary_service import summary_error_message
-from servonaut.services.memory.notes import notes_for_display, notes_template
+from servonaut.services.memory.notes import notes_template
 from servonaut.services.memory.trust_notices import FINDINGS_READER_NOTICE
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.memory.store import RecordLockTimeout
-from servonaut.services.memory.team_merge import is_contained_text
 from servonaut.services.memory.status import (
     STATUS_FRESH,
     STATUS_NONE,
@@ -782,17 +781,16 @@ class MemoryScreen(WorkspaceScreen):
             return
 
         local_modules = all_modules
+        merge = merge_team(local_modules, self._shared)
         # Notes and findings have their own panels (see _render_authored).
         all_modules = {
-            name: module for name, module in merge_shared(local_modules, self._shared).items()
+            name: module for name, module in merge.modules.items()
             if name not in AUTHORED_MODULES
         }
         # Modules shown from the team's copy: their text is the owner's, so
-        # it is drawn literally (never as markup).
-        shared_names = {
-            name for name, module in (self._shared.modules.items() if self._shared else ())
-            if all_modules.get(name) is module
-        }
+        # it is drawn literally (never as markup). The user's own pinned
+        # values on one stay the user's (``merge.pinned``).
+        shared_names = set(merge.from_team) & set(all_modules)
         in_use = bool(shared_names)
         self._show_shared_source(self._shared, shared_names)
 
@@ -862,12 +860,15 @@ class MemoryScreen(WorkspaceScreen):
                     decl_str = self.app.redaction_service.scrub_stream(decl_str)
 
                 literal = module_name in shared_names
+                source = "Team-shared memory" if literal else "This device"
+                if literal and key in merge.pinned.get(module_name, {}):
+                    source += " (the declared value is your own pin)"
                 self._record_details[f"{module_name}::{key}"] = (
                     f"{module_name} / {key}\n\n"
                     f"Observed\n{obs_str}\n\n"
                     f"Declared\n{decl_str}\n\n"
                     f"Last probed\n{probed_at_str or '—'}\n\n"
-                    f"Source\n{'Team-shared memory' if literal else 'This device'}"
+                    f"Source\n{source}"
                 )
                 # The table shows one line of each value, ended with an ellipsis
                 # when cut; the detail pane below has the whole value.
@@ -927,21 +928,26 @@ class MemoryScreen(WorkspaceScreen):
             return
         section.remove_class("hidden")
         own_notes, own_findings = self._read_own_authored(memory_service, instance_id, provider)
-        modules = self._shared.modules if self._shared is not None else {}
-        notes_shared = shared_notes_text(modules.get("annotations"))
-        if is_contained_text(notes_for_display(own_notes), notes_for_display(notes_shared)):
-            notes_shared = ""  # the team holds the user's own notes
         redact = Redact.for_app(self.app)
+        # Every team's notes, each labelled; a copy of the user's own text is
+        # left out (see shared_view.team_notes).
+        shared_notes = [
+            (copy.labels, copy.text) for copy in team_notes(self._shared, own_notes)
+        ]
         self.query_one("#memory-notes", Static).update(notes_renderable(
-            own_notes, notes_shared, self._shared_team("annotations"),
+            own_notes,
             preview_lines=int(self._memory_setting("notes_preview_lines", 12)),
             can_edit=not self._read_only,
             redact=redact,
+            team_notes=shared_notes,
         ))
         own_ids = {record["id"] for record in own_findings if record["id"]}
         team_findings = [
-            record for record in shared_findings(modules.get("findings"), self._shared_team("findings"))
-            if not record["id"] or record["id"] not in own_ids
+            record for record in (
+                display_record(raw, team=label)
+                for label, raw in team_finding_items(self._shared, own_ids)
+            )
+            if record is not None
         ]
         self._render_findings(own_findings, team_findings, redact)
 
@@ -999,13 +1005,6 @@ class MemoryScreen(WorkspaceScreen):
         records = findings if isinstance(findings, list) else []
         shown = (display_record(record) for record in records)
         return notes, [record for record in shown if record is not None]
-
-    def _shared_team(self, module: str) -> str:
-        """The team a shared *module* came from (redacted where it is shown)."""
-        shared = self._shared
-        if shared is None:
-            return ""
-        return shared.sources.get(module) or shared.team_name
 
     def _memory_setting(self, name: str, default: Any) -> Any:
         """A ``memory`` setting, or *default* when unset or of another type."""

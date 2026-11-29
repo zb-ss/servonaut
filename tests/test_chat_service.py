@@ -435,7 +435,10 @@ def test_agentic_loop_tool_then_text(tmp_path: Path) -> None:
     assert result["tokens_used"] == 90  # 50 + 40
     assert result["tools_used"] == ["list_instances"]
     assert len(session.messages) == 2  # user + final assistant
-    executor.execute.assert_called_once_with("list_instances", {}, executor.execute.call_args[0][2] if executor.execute.call_args else None)
+    executor.execute.assert_called_once()
+    assert executor.execute.call_args.args[:2] == ("list_instances", {})
+    # The loop hands the session's prompt (none here) and id down to the executor.
+    assert executor.execute.call_args.kwargs["confirm"] is None
 
 
 def test_agentic_loop_no_tools_text_only(tmp_path: Path) -> None:

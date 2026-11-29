@@ -34,7 +34,10 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from servonaut.config.schema import DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+from servonaut.config.schema import (
+    DEFAULT_NOTES_CONTEXT_MAX_BYTES,
+    DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES,
+)
 from servonaut.services.memory.redaction import default_redactor
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.shared_servers import fold_shared_rows, is_shared_row
@@ -45,11 +48,22 @@ from servonaut.services.memory.shared_authored import (
     neutralise_context_tags,
     safe_label,
 )
-from servonaut.services.memory.shared_view import SharedMemory, merge_shared
+from servonaut.services.memory.shared_view import (
+    AUTHORED_MODULES,
+    AuthoredCopy,
+    SharedMemory,
+    authored_copies,
+    has_team_authored,
+    merge_team,
+    team_finding_items,
+    team_notes,
+)
 from servonaut.services.memory.trust_notices import (
     MEMORY_TRUST_NOTICE,
     FINDINGS_PROVENANCE_NOTICE,
+    NOTES_PROVENANCE_NOTICE,
     TEAM_FINDINGS_NOTICE,
+    TEAM_NOTES_NOTICE,
     TEAM_SHARED_NOTICE,
 )
 
@@ -136,6 +150,8 @@ class InjectorTelemetry:
     #: Counts only (never names): modules and instances taken from teams.
     team_modules: int = 0
     team_instances: int = 0
+    #: How many teams' notes went in (counts only).
+    team_notes: int = 0
 
     def as_log_kv(self) -> str:
         parts = [
@@ -149,9 +165,11 @@ class InjectorTelemetry:
             parts.append(f"dropped_instances={','.join(self.dropped_instances)}")
         if self.stale_instances:
             parts.append(f"stale={','.join(self.stale_instances)}")
-        if self.team_modules:
+        if self.team_instances:
             parts.append(f"team_modules={self.team_modules}")
             parts.append(f"team_instances={self.team_instances}")
+        if self.team_notes:
+            parts.append(f"team_notes={self.team_notes}")
         return " ".join(parts)
 
 
@@ -472,19 +490,27 @@ class _Block:
     #: back when the teams' data is given up, so dropping it never costs the
     #: user a module of their own.
     displaced: Mapping[str, Dict[str, Any]] = field(default_factory=dict)
+    #: The user's own notes (comments removed, capped).
+    notes: str = ""
+    #: Each team's notes, keyed by the (inert) label, like ``team_findings``.
+    team_notes: Mapping[str, str] = field(default_factory=dict)
+    #: The user's own pinned (``declared``) values on a module a team's copy
+    #: supplied: shown in the user's part, never in the team's section.
+    own_pins: Mapping[str, Dict[str, Any]] = field(default_factory=dict)
 
     def without_team(self) -> "_Block":
         """This block with no teammates' data and the user's own modules restored.
 
         The snapshot time and the stale marker are worked out again from the
         modules that are left: they were the team copies' while those were in.
+        The user's own notes and findings stay.
         """
         modules = {**self.displaced, **self.modules}
         snapshot_at = _oldest_probed_at(modules)
         return replace(
             self, modules=modules, snapshot_at=snapshot_at,
             stale_days=_stale_age_days(snapshot_at),
-            team_modules={}, team_findings={}, displaced={},
+            team_modules={}, team_findings={}, team_notes={}, displaced={}, own_pins={},
         )
 
     def with_modules(
@@ -496,11 +522,12 @@ class _Block:
 
     @property
     def has_modules(self) -> bool:
-        return bool(self.modules) or any(self.team_modules.values())
+        """Whether the block still has anything to send (modules or notes)."""
+        return bool(self.modules) or any(self.team_modules.values()) or bool(self.notes)
 
     @property
     def has_team(self) -> bool:
-        return bool(self.team_modules or self.team_findings)
+        return bool(self.team_modules or self.team_findings or self.team_notes)
 
 
 def _clean_shared(shared: Any) -> Optional[SharedMemory]:
@@ -512,16 +539,22 @@ def _clean_shared(shared: Any) -> Optional[SharedMemory]:
         return None
     modules: Dict[str, Dict[str, Any]] = {}
     for name, module in shared.modules.items():
-        if not isinstance(name, str) or not isinstance(module, dict):
+        if not isinstance(name, str) or not isinstance(module, dict) or name in AUTHORED_MODULES:
             continue
         cleaned = bounded_value(module)
         if not isinstance(cleaned.get("probed_at"), str):
             cleaned["probed_at"] = ""
         modules[name] = cleaned
-    if not modules:
+    authored = tuple(
+        AuthoredCopy(copy.module, copy.label if isinstance(copy.label, str) else "",
+                     bounded_value(copy.data))
+        for name in sorted(AUTHORED_MODULES)
+        for copy in authored_copies(shared, name)
+    )
+    if not modules and not authored:
         return None
     sources = {k: v for k, v in (shared.sources or {}).items() if isinstance(k, str)}
-    return SharedMemory(shared.team_slug, shared.team_name, modules, sources)
+    return SharedMemory(shared.team_slug, shared.team_name, modules, sources, authored)
 
 
 def team_memory_selectable(shared: Any, prompt: str) -> bool:
@@ -536,7 +569,7 @@ def team_memory_selectable(shared: Any, prompt: str) -> bool:
         if team is None:
             return False
         wanted = set(DEFAULT_MODULES) | set(select_conditional_modules(prompt))
-        return "findings" in team.modules or any(name in wanted for name in team.modules)
+        return has_team_authored(team) or any(name in wanted for name in team.modules)
     except Exception:  # noqa: BLE001 — a hint must never fail a send
         return False
 
@@ -563,6 +596,45 @@ def _team_budget(config_memory: Any) -> int:
         else DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
 
 
+def _notes_budget(config_memory: Any) -> int:
+    """Bytes of one server's notes one request may carry (``memory.notes_context_max_bytes``)."""
+    budget = getattr(config_memory, "notes_context_budget", None)
+    try:
+        value = budget() if callable(budget) else DEFAULT_NOTES_CONTEXT_MAX_BYTES
+    except Exception:  # noqa: BLE001 — a stand-in config
+        value = DEFAULT_NOTES_CONTEXT_MAX_BYTES
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 \
+        else DEFAULT_NOTES_CONTEXT_MAX_BYTES
+
+
+#: Ends notes that were cut to fit the notes budget.
+_NOTES_CUT = "\n…(notes cut to fit)"
+
+
+def _cap_bytes(text: str, limit: int) -> str:
+    """*text* cut to at most *limit* UTF-8 bytes, marked when it was cut."""
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    room = max(limit - len(_NOTES_CUT.encode("utf-8")), 0)
+    return raw[:room].decode("utf-8", "ignore").rstrip() + _NOTES_CUT
+
+
+def _own_notes(memory_service: Any, inst: "InstanceScope", limit: int) -> Tuple[str, str]:
+    """``(raw notes, notes for the model)`` of *inst*: comments removed, capped."""
+    from servonaut.services.memory.notes import notes_for_display
+
+    try:
+        raw = memory_service.read_annotations(inst.id, inst.provider)
+    except Exception as exc:  # noqa: BLE001 — notes are an extra; never fail the request
+        logger.debug("memory_injector: notes not read (%s)", type(exc).__name__)
+        return "", ""
+    if not isinstance(raw, str):
+        return "", ""
+    shown = notes_for_display(raw)
+    return raw, (_cap_bytes(shown, limit) if shown else "")
+
+
 def _section_size(
     label: str,
     modules: Dict[str, Dict[str, Any]],
@@ -570,6 +642,7 @@ def _section_size(
     *,
     boundary: str,
     redaction_enabled: bool,
+    notes: str = "",
 ) -> int:
     """Bytes one team's section takes in the prompt, as it is rendered.
 
@@ -577,11 +650,11 @@ def _section_size(
     redaction pass, and the line break that joins it to the rest), so the
     team budget counts what is sent. ``0`` for a team with nothing to show.
     """
-    if not modules and not findings_index:
+    if not modules and not findings_index and not notes:
         return 0
     section = _format_team_section(
         label, modules, findings_index,
-        boundary=boundary, redaction_enabled=redaction_enabled,
+        boundary=boundary, redaction_enabled=redaction_enabled, notes=notes,
     )
     return len(section.encode("utf-8")) + 1
 
@@ -595,10 +668,15 @@ def _split_team_modules(
     *,
     boundary: str,
     redaction_enabled: bool,
+    from_team: Iterable[str] = (),
+    pins: Optional[Mapping[str, Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Dict[str, Dict[str, Any]]], int, Dict[str, Dict[str, Any]]]:
     """Move the modules of *selected* that are a team's copy into per-team sets.
 
-    A module that does not fit the *left* bytes of the team budget (counted
+    *from_team* names the modules a team's copy supplied (see
+    ``merge_team``). The team's section gets the team's own copy, without
+    the user's pinned values (*pins*): those stay in the user's part. A
+    module that does not fit the *left* bytes of the team budget (counted
     as the section renders it, see :func:`_section_size`) is not sent; the
     user's own copy of it (if any) takes its place.
     Returns ``(modules by team label, bytes left, the user's own copies the
@@ -606,10 +684,12 @@ def _split_team_modules(
     """
     team_modules: Dict[str, Dict[str, Dict[str, Any]]] = {}
     displaced: Dict[str, Dict[str, Any]] = {}
+    supplied = set(from_team)
     for name in list(selected):
-        if team.modules.get(name) is not selected[name]:
+        if name not in supplied or not isinstance(team.modules.get(name), dict):
             continue
-        module = selected.pop(name)
+        selected.pop(name)
+        module = _without_pins(team.modules[name], (pins or {}).get(name))
         label = _team_label_for(team, name, team_label)
         held = team_modules.get(label, {})
         grown = {**held, name: module}
@@ -629,8 +709,15 @@ def _split_team_modules(
     return team_modules, left, displaced
 
 
-def _team_label_for(shared: SharedMemory, name: str, team_label: Callable[[str], str]) -> str:
-    raw = shared.sources.get(name) or shared.team_name
+def _without_pins(module: Dict[str, Any], pins: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """*module* without the ``declared`` keys the user pinned (they are the user's)."""
+    if not pins or not isinstance(module.get("declared"), dict):
+        return module
+    declared = {k: v for k, v in module["declared"].items() if k not in pins}
+    return {**module, "declared": declared}
+
+
+def _label_text(raw: Any, team_label: Callable[[str], str]) -> str:
     try:
         shown = team_label(raw if isinstance(raw, str) else "")
     except Exception:  # noqa: BLE001 — a bad stand-in must not fail the request
@@ -638,33 +725,30 @@ def _team_label_for(shared: SharedMemory, name: str, team_label: Callable[[str],
     return _neutralise_markers(safe_label(shown)) or _UNNAMED_TEAM
 
 
-def _team_findings_index(
-    shared: SharedMemory,
-    label: str,
-    own_ids: set,
-    threshold: float,
-    char_budget: int,
-) -> str:
-    """The titles-only index of the findings the team shares, inert and capped.
+def _team_label_for(shared: SharedMemory, name: str, team_label: Callable[[str], str]) -> str:
+    return _label_text(shared.sources.get(name) or shared.team_name, team_label)
 
-    De-duplicated by id against the user's own findings, held to the same
-    confidence threshold, and limited to the index characters the user's own
-    findings left over.
+
+def _team_finding_records(
+    shared: SharedMemory,
+    own_ids: set,
+    team_label: Callable[[str], str],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """``{inert label: findings}`` of every team copy, de-duplicated by id.
+
+    Findings the user holds, and second copies of one already listed, are
+    left out (see ``shared_view.team_finding_items``).
     """
-    module = shared.modules.get("findings")
-    if not isinstance(module, dict) or not isinstance(module.get("findings"), list):
-        return ""
-    if char_budget <= 0:
-        return ""
-    records = []
-    for raw in module["findings"]:
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for raw_label, raw in team_finding_items(shared, own_ids):
+        label = _label_text(raw_label, team_label)
         record = model_finding(raw, label)
-        if record is None or (record["id"] and record["id"] in own_ids):
+        if record is None:
             continue
         record["title"] = _neutralise_markers(record["title"])
         record["tags"] = [_neutralise_markers(t) for t in record["tags"]]
-        records.append(record)
-    return _render_findings_index(records, threshold, char_budget)
+        grouped.setdefault(label, []).append(record)
+    return grouped
 
 
 def _format_team_section(
@@ -674,6 +758,7 @@ def _format_team_section(
     *,
     boundary: str,
     redaction_enabled: bool,
+    notes: str = "",
 ) -> str:
     """One team's delimited section.
 
@@ -685,6 +770,8 @@ def _format_team_section(
     payload_parts: List[str] = []
     if findings_index:
         payload_parts.append(f"{TEAM_FINDINGS_NOTICE}\n{findings_index}")
+    if notes:
+        payload_parts.append(f"{TEAM_NOTES_NOTICE}\n{notes}")
     view = {name: _module_view(raw) for name, raw in modules.items()}
     view = {k: v for k, v in view.items() if v}
     if view:
@@ -749,10 +836,16 @@ def _format_block(
             f"{block.findings_index}"
         )
         body_parts.append(findings_block)
+    if block.notes:
+        body_parts.append(f"{NOTES_PROVENANCE_NOTICE}\n{block.notes}")
 
     payload = {name: _module_view(raw) for name, raw in block.modules.items()}
+    for name, pins in block.own_pins.items():
+        if pins:
+            # The user's own pinned values on a module a team's copy supplied.
+            payload.setdefault(name, {})["declared"] = _strip_nulls(dict(pins))
     payload = {k: v for k, v in payload.items() if v}
-    has_team = bool(block.team_modules or block.team_findings)
+    has_team = block.has_team
     if payload or not has_team:
         body_parts.append(json.dumps(payload, indent=2, sort_keys=True, default=str))
     body = "\n".join(body_parts)
@@ -770,8 +863,9 @@ def _format_block(
                 block.team_findings.get(label, ""),
                 boundary=fence,
                 redaction_enabled=redaction_enabled,
+                notes=block.team_notes.get(label, ""),
             )
-            for label in sorted({*block.team_modules, *block.team_findings})
+            for label in sorted({*block.team_modules, *block.team_findings, *block.team_notes})
         ]
         body = "\n".join(part for part in [body, *sections] if part)
 
@@ -807,7 +901,11 @@ def build_memory_context(
 
     Returns the concatenated ``<CONTEXT>`` blocks plus a telemetry row.
     Empty body when no instances qualify (memory disabled, opted out,
-    no modules stored, or empty input).
+    no modules or notes stored, or empty input). The user's own notes go
+    in every block (comments removed, capped by
+    ``memory.notes_context_max_bytes``), after the findings index; when the
+    request is too large they are given up last, after teammates' memory
+    and every probed module.
 
     Args:
         instances: In-scope instances for this turn (caller resolves).
@@ -821,9 +919,13 @@ def build_memory_context(
             passes through ``default_redactor`` so secrets that slipped
             past the prober's redaction get masked before injection.
         shared: What teams share, by instance id (``scope.id``), already
-            looked up by the caller; this function does no IO. A module a
-            team copy has newer (or the user lacks) is taken from the team
-            and put in a delimited section naming it. ``None`` leaves the
+            looked up by the caller; this function does no IO. A probed
+            module a team copy has newer (or the user lacks) is taken from
+            the team and put in a delimited section naming it; the user's
+            own pinned values on it stay in the user's part. Every team's
+            notes and findings go in that team's section too (never in
+            place of the user's own: copies of the user's notes and findings
+            the user holds are left out). ``None`` leaves the
             output exactly as it is without teams. Ignored for an opted-out
             instance. Bounded by ``memory.team_memory_context_max_bytes``
             (see :func:`_split_team_modules`), and the first thing a request
@@ -850,6 +952,7 @@ def build_memory_context(
     if not instances:
         return "", telemetry
     team_left = _team_budget(config_memory)
+    notes_limit = _notes_budget(config_memory)
 
     modules_for_prompt = list(DEFAULT_MODULES) + select_conditional_modules(prompt)
     blocks: List[_Block] = []
@@ -873,27 +976,32 @@ def build_memory_context(
             )
             continue
         team = _team_for(shared, inst.id)
-        if not stored and team is None:
+        raw_notes, notes = _own_notes(memory_service, inst, notes_limit)
+        if not stored and team is None and not notes:
             continue
-        merged = merge_shared(stored, team)
+        merge = merge_team(stored, team)
         selected = {
-            name: merged[name]
+            name: merge.modules[name]
             for name in modules_for_prompt
-            if name in merged
+            if name in merge.modules
         }
-        # A team's copy is the module object itself (merge_shared never copies).
         team_modules: Dict[str, Dict[str, Dict[str, Any]]] = {}
         displaced: Dict[str, Dict[str, Any]] = {}
+        own_pins: Dict[str, Dict[str, Any]] = {}
+        fence = _boundary_for(inst.id, boundary)
         if team is not None:
             try:
                 team_modules, team_left, displaced = _split_team_modules(
                     team, selected, stored, team_label, team_left,
-                    boundary=_boundary_for(inst.id, boundary),
+                    boundary=fence,
                     redaction_enabled=redaction_enabled,
+                    from_team=merge.from_team, pins=merge.pinned,
                 )
+                sent = {n for mods in team_modules.values() for n in mods}
+                own_pins = {n: p for n, p in merge.pinned.items() if n in sent}
             except Exception as exc:  # noqa: BLE001 — the team part must never fail the request
                 logger.warning("memory_injector: team memory skipped (%s)", type(exc).__name__)
-                team, team_modules, displaced = None, {}, {}
+                team, team_modules, displaced, own_pins = None, {}, {}, {}
                 selected = {n: stored[n] for n in modules_for_prompt if n in stored}
         snapshot_at = _oldest_probed_at({**selected, **{
             n: m for mods in team_modules.values() for n, m in mods.items()
@@ -914,43 +1022,41 @@ def build_memory_context(
         )
 
         team_findings: Dict[str, str] = {}
-        if team is not None and "findings" in team.modules:
+        team_note_texts: Dict[str, str] = {}
+        if team is not None:
             try:
-                label = _team_label_for(team, "findings", team_label)
-                own_ids = {
-                    str(f.get("id")) for f in raw_findings
-                    if isinstance(f, dict) and f.get("id")
-                }
-                index = _team_findings_index(
-                    team, label, own_ids, _conf_threshold,
-                    min(_char_cap - len(findings_index), team_left),
+                own_ids = _own_finding_ids(memory_service, inst, raw_findings)
+                team_findings, team_left = _fit_team_findings(
+                    team, team_modules, own_ids, team_label,
+                    _conf_threshold, _char_cap - len(findings_index), team_left,
+                    boundary=fence, redaction_enabled=redaction_enabled,
                 )
             except Exception as exc:  # noqa: BLE001 — see above
                 logger.warning("memory_injector: team findings skipped (%s)", type(exc).__name__)
-                index = ""
-            if index:
-                held = team_modules.get(label, {})
-                fence = _boundary_for(inst.id, boundary)
-                size = _section_size(
-                    label, held, index, boundary=fence, redaction_enabled=redaction_enabled,
-                ) - _section_size(
-                    label, held, "", boundary=fence, redaction_enabled=redaction_enabled,
+                team_findings = {}
+            try:
+                team_note_texts, team_left = _fit_team_notes(
+                    team, raw_notes, team_modules, team_findings, team_label,
+                    notes_limit, team_left,
+                    boundary=fence, redaction_enabled=redaction_enabled,
                 )
-                if size <= team_left:
-                    team_findings[label] = index
-                    team_left -= size
+            except Exception as exc:  # noqa: BLE001 — see above
+                logger.warning("memory_injector: team notes skipped (%s)", type(exc).__name__)
+                team_note_texts = {}
 
-        if not selected and not team_modules and not team_findings:
+        if not selected and not notes and not team_modules and not team_findings \
+                and not team_note_texts:
             continue
         if stale_days is not None:
             telemetry.stale_instances.append(inst.id)
-        if team_modules or team_findings:
+        if team_modules or team_findings or team_note_texts:
             telemetry.team_instances += 1
             telemetry.team_modules += sum(len(m) for m in team_modules.values())
+            telemetry.team_notes += len(team_note_texts)
 
         blocks.append(_Block(
             inst, selected, snapshot_at, stale_days, findings_index,
-            team_modules, team_findings, displaced,
+            team_modules, team_findings, displaced, notes, team_note_texts, own_pins,
         ))
 
     if not blocks:
@@ -976,7 +1082,7 @@ def build_memory_context(
     if any(block.has_team for block in blocks):
         seed = {b.instance.id: [TEAM_OMITTED] for b in blocks if b.has_team}
         blocks = [b.without_team() if b.has_team else b for b in blocks]
-        blocks = [b for b in blocks if b.modules or b.findings_index]
+        blocks = [b for b in blocks if b.modules or b.findings_index or b.notes]
         telemetry.team_modules = telemetry.team_instances = 0
         # Stale is judged on the modules that are left, not the teams' copies.
         telemetry.stale_instances = [b.instance.id for b in blocks if b.stale_days is not None]
@@ -1012,7 +1118,111 @@ def build_memory_context(
     return frame_as_untrusted(body), telemetry
 
 
-def _render_findings_index(
+def _own_finding_ids(memory_service: Any, inst: "InstanceScope", listed: Any) -> set:
+    """Every id the user holds for *inst* (superseded ones too), for de-duplication."""
+    ids = {str(f.get("id")) for f in listed or [] if isinstance(f, dict) and f.get("id")}
+    try:
+        everything = memory_service.list_findings(inst.id, inst.provider, include_superseded=True)
+    except Exception:  # noqa: BLE001 — duplicates are then judged on what was listed
+        return ids
+    if isinstance(everything, list):
+        ids |= {str(f.get("id")) for f in everything if isinstance(f, dict) and f.get("id")}
+    return ids
+
+
+def _grown_size(
+    label: str,
+    modules: Dict[str, Dict[str, Any]],
+    before: Tuple[str, str],
+    after: Tuple[str, str],
+    *,
+    boundary: str,
+    redaction_enabled: bool,
+) -> int:
+    """Extra bytes of a team's section when its ``(findings, notes)`` go from *before* to *after*."""
+    def size(parts: Tuple[str, str]) -> int:
+        return _section_size(
+            label, modules, parts[0], notes=parts[1],
+            boundary=boundary, redaction_enabled=redaction_enabled,
+        )
+    return size(after) - size(before)
+
+
+def _fit_team_findings(
+    team: SharedMemory,
+    team_modules: Mapping[str, Dict[str, Dict[str, Any]]],
+    own_ids: set,
+    team_label: Callable[[str], str],
+    threshold: float,
+    char_budget: int,
+    left: int,
+    *,
+    boundary: str,
+    redaction_enabled: bool,
+) -> Tuple[Dict[str, str], int]:
+    """``({label: findings index}, bytes left)`` of every team copy that fits.
+
+    Each label's titles-only index is held to the confidence threshold, to
+    the index characters the user's own findings left over (shared by all
+    teams), and to the *left* bytes of the team budget.
+    """
+    found: Dict[str, str] = {}
+    for label, records in sorted(_team_finding_records(team, own_ids, team_label).items()):
+        if char_budget <= 0:
+            break
+        index = _render_findings_index(records, threshold, min(char_budget, left))
+        if not index:
+            continue
+        size = _grown_size(
+            label, team_modules.get(label, {}), ("", ""), (index, ""),
+            boundary=boundary, redaction_enabled=redaction_enabled,
+        )
+        if size > left:
+            continue
+        found[label] = index
+        left -= size
+        char_budget -= len(index)
+    return found, left
+
+
+def _fit_team_notes(
+    team: SharedMemory,
+    own_raw_notes: str,
+    team_modules: Mapping[str, Dict[str, Dict[str, Any]]],
+    team_findings: Mapping[str, str],
+    team_label: Callable[[str], str],
+    notes_limit: int,
+    left: int,
+    *,
+    boundary: str,
+    redaction_enabled: bool,
+) -> Tuple[Dict[str, str], int]:
+    """``({label: notes}, bytes left)`` of every team's notes that fit.
+
+    Notes already in the user's own text are left out; each copy is cut to
+    *notes_limit* bytes and must fit the *left* bytes of the team budget.
+    """
+    found: Dict[str, str] = {}
+    for shared_notes in team_notes(team, own_raw_notes):
+        label = "; ".join(dict.fromkeys(
+            _label_text(raw, team_label) for raw in shared_notes.labels
+        )) or _UNNAMED_TEAM
+        text = _cap_bytes(shared_notes.text, notes_limit)
+        held = found.get(label, "")
+        grown = f"{held}\n\n{text}" if held else text
+        size = _grown_size(
+            label, team_modules.get(label, {}),
+            (team_findings.get(label, ""), held), (team_findings.get(label, ""), grown),
+            boundary=boundary, redaction_enabled=redaction_enabled,
+        )
+        if size > left:
+            continue
+        found[label] = grown
+        left -= size
+    return found, left
+
+
+def render_findings_index(
     findings: List[Dict[str, Any]],
     threshold: float,
     char_cap: int,
@@ -1124,10 +1334,18 @@ def _without_module(block: _Block, module: str) -> Tuple[_Block, bool]:
         label: {k: v for k, v in mods.items() if k != module}
         for label, mods in block.team_modules.items()
     }
-    # A team left with no module keeps its section only for its findings.
-    teams = {label: mods for label, mods in teams.items() if mods or label in block.team_findings}
+    # A team left with no module keeps its section only for its findings and notes.
+    teams = {
+        label: mods for label, mods in teams.items()
+        if mods or label in block.team_findings or label in block.team_notes
+    }
     held = module in block.modules or any(module in mods for mods in block.team_modules.values())
-    return replace(block, modules=own, team_modules=teams), held
+    pins = {k: v for k, v in block.own_pins.items() if k != module}
+    return replace(block, modules=own, team_modules=teams, own_pins=pins), held
+
+
+#: Named in the "omitted" line of a block whose own notes were left out.
+NOTES_OMITTED = "notes"
 
 
 def _stage2_drop_modules(
@@ -1157,6 +1375,15 @@ def _stage2_drop_modules(
             if held:
                 working[index] = reduced
                 omitted_per_instance[block.instance.id].append(module_to_drop)
+    body = _render_all_minimal(working, omitted_per_instance,
+                               redaction_enabled=redaction_enabled, boundary=boundary)
+    if len(body.encode("utf-8")) <= byte_budget:
+        return body, omitted_per_instance
+    # The user's own notes are worth more than any probed module: they go last.
+    for index, block in enumerate(working):
+        if block.notes:
+            working[index] = replace(block, notes="")
+            omitted_per_instance[block.instance.id].append(NOTES_OMITTED)
     body = _render_all_minimal(working, omitted_per_instance,
                                redaction_enabled=redaction_enabled, boundary=boundary)
     return body, omitted_per_instance
@@ -1218,3 +1445,7 @@ def _render_all_minimal(
         for block in blocks
     ]
     return "\n\n".join(rendered)
+
+
+#: The name the injector used before the helper was shared with other renderers.
+_render_findings_index = render_findings_index
