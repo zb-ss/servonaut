@@ -295,7 +295,7 @@ When a team shares the server with you, the chat also includes what your teammat
 
 ## Memory Sync
 
-Memory Sync (the **Memory Sync** entry in the sidebar) backs up your server memory to Servonaut, encrypted on your computer before it leaves, so the service only ever holds ciphertext. A Memory Sync key does the encrypting. Where that key is kept decides how you unlock it.
+Memory Sync (the **Sync** tab in **Fleet memory**) backs up your server memory to Servonaut, encrypted on your computer before it leaves, so the service only ever holds ciphertext. A Memory Sync key does the encrypting. Where that key is kept decides how you unlock it.
 
 ### One unlock: the key is kept in your vault
 

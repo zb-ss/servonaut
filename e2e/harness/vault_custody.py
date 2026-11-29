@@ -38,6 +38,18 @@ def setup_vault(journey: Any, home: Any, servonaut_cmd: list[str]) -> tuple[Any,
     return setup, recovery_key
 
 
+async def open_config_snapshots(t: Any) -> None:
+    """Open SnapshotManagerScreen via Account -> Manage config snapshots."""
+    await t.nav("nav_login")
+    await t.wait_for_screen("LoginScreen")
+    await t.wait_until(
+        lambda: t.on_screen("#btn_login_sync_config").display,
+        desc="config snapshots link",
+    )
+    await t.click("#btn_login_sync_config")
+    await t.wait_for_screen("SnapshotManagerScreen")
+
+
 def seed_incoming_share(
     fake_cloud: Any,
     *,
