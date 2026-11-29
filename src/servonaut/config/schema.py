@@ -650,6 +650,31 @@ class RelayConfig:
     ai_tool_auto_approve: str = "standard"
 
 
+# Defaults of the ``ssh.bw_*`` config keys (Bitwarden SSH key and ref timings).
+DEFAULT_BW_REF_MEMO_TTL_SECONDS = 60.0
+DEFAULT_BW_FAILED_REF_LOOKUP_MEMO_SECONDS = 15.0
+DEFAULT_BW_REF_LOOKUP_TIMEOUT_SECONDS = 5.0
+DEFAULT_BW_KEY_FILE_TTL_SECONDS = 600.0
+
+# Accepted (minimum, maximum) of each ``ssh.bw_*`` timing, in seconds.
+BW_SSH_TIMING_RANGES_SECONDS = {
+    'bw_ref_memo_ttl_seconds': (1.0, 3600.0),
+    'bw_failed_ref_lookup_memo_seconds': (1.0, 600.0),
+    'bw_ref_lookup_timeout_seconds': (0.5, 60.0),
+    'bw_key_file_ttl_seconds': (10.0, 86400.0),
+    'bw_superseded_key_grace_seconds': (10.0, 86400.0),
+}
+
+
+def _seconds_in_range(value: Any, minimum: float, maximum: float) -> bool:
+    """True for a finite, non-bool number within ``minimum``..``maximum``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    # No math.isfinite(): it overflows on a huge int, and NaN and infinity
+    # already fail the range comparison.
+    return minimum <= value <= maximum
+
+
 @dataclass
 class SSHConfig:
     """SSH keepalive and connection timeout settings.
@@ -676,6 +701,22 @@ class SSHConfig:
             block for minutes on an unreachable host.
         listing_allowance_seconds: Extra time for a file-browser listing after
             the initial connection deadline. May be zero; must be finite.
+        bw_ref_memo_ttl_seconds: How long a server's SSH-ref lookup, hit or
+            miss, is reused by the in-app Bitwarden key provider and the MCP
+            tools. Only the opaque ref pointer is remembered, never key
+            material. Range 1 to 3600.
+        bw_failed_ref_lookup_memo_seconds: How long a ref lookup that the
+            Servonaut API failed is not retried, so a degraded API does not
+            cost a timeout per connection. Range 1 to 600.
+        bw_ref_lookup_timeout_seconds: The longest one Servonaut API ref
+            lookup or roll-up read may take before the key provider treats
+            it as failed. Range 0.5 to 60.
+        bw_key_file_ttl_seconds: How often the key provider reads a key
+            through ``bw`` again. It is a re-read interval, not a bound on
+            time on disk. Range 10 to 86400.
+        bw_superseded_key_grace_seconds: How long a key file replaced by a
+            rotated key is kept. None (the default) means the same as
+            ``bw_key_file_ttl_seconds``. Range 10 to 86400.
         host_key_checking: How host keys are verified (one of
             ``HOST_KEY_CHECKING_MODES``). ``accept-new`` records a host's
             key on first connect and refuses a changed one; ``yes`` accepts
@@ -699,6 +740,11 @@ class SSHConfig:
     # Live monitoring needs time for both the handshake and the remote sample.
     live_stats_timeout_seconds: float = 20.0
     live_stats_interval_seconds: float = 3.0
+    bw_ref_memo_ttl_seconds: float = DEFAULT_BW_REF_MEMO_TTL_SECONDS
+    bw_failed_ref_lookup_memo_seconds: float = DEFAULT_BW_FAILED_REF_LOOKUP_MEMO_SECONDS
+    bw_ref_lookup_timeout_seconds: float = DEFAULT_BW_REF_LOOKUP_TIMEOUT_SECONDS
+    bw_key_file_ttl_seconds: float = DEFAULT_BW_KEY_FILE_TTL_SECONDS
+    bw_superseded_key_grace_seconds: Optional[float] = None
     host_key_checking: str = DEFAULT_HOST_KEY_CHECKING
     team_options: List[dict] = field(default_factory=list)
     team_options_checked: bool = False
@@ -710,6 +756,18 @@ class SSHConfig:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
             logger.warning('SSHConfig: invalid listing allowance; using the default')
             self.listing_allowance_seconds = self.__dataclass_fields__['listing_allowance_seconds'].default
+        for name, (minimum, maximum) in BW_SSH_TIMING_RANGES_SECONDS.items():
+            timing = getattr(self, name)
+            if timing is None and name == 'bw_superseded_key_grace_seconds':
+                continue
+            if not _seconds_in_range(timing, minimum, maximum):
+                logger.warning('SSHConfig: invalid %s; using the default', name)
+                setattr(self, name, self.__dataclass_fields__[name].default)
+
+    def bw_superseded_key_grace(self) -> float:
+        """Seconds a superseded Bitwarden key file is kept: the explicit value, else the key re-read interval."""
+        grace = self.bw_superseded_key_grace_seconds
+        return self.bw_key_file_ttl_seconds if grace is None else grace
 
 
 @dataclass

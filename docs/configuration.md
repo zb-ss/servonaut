@@ -450,6 +450,30 @@ File browsers allow `ssh.connect_timeout` plus `ssh.listing_allowance_seconds`
 for each remote listing. The listing allowance defaults to `15.0` seconds;
 increase it for large or slow directories. It may be zero and must be finite.
 
+## Bitwarden SSH key timings
+
+These fields of the `ssh` object tune how Bitwarden SSH key references are
+looked up and how long key files are kept (see the Bitwarden SSH guide):
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `bw_ref_memo_ttl_seconds` | `60.0` | How long a server's SSH key reference lookup (found or not) is reused by the app and the MCP server; 1 to 3600 |
+| `bw_failed_ref_lookup_memo_seconds` | `15.0` | How long a failed reference lookup is not retried; 1 to 600 |
+| `bw_ref_lookup_timeout_seconds` | `5.0` | Longest wait for one reference lookup before connecting without the Bitwarden key; 0.5 to 60 |
+| `bw_key_file_ttl_seconds` | `600.0` | How often a key is read from Bitwarden again; 10 to 86400 |
+| `bw_superseded_key_grace_seconds` | `null` | How long the file of a rotated key is kept; `null` means the same as `bw_key_file_ttl_seconds`; 10 to 86400 |
+
+The interactive app (its screens and its memory, log and scan services) reads
+all five fields. The MCP server reads only
+`bw_ref_memo_ttl_seconds`, which also sets how long a failed lookup is
+remembered there; its key files are written per call, so the other fields do
+not apply to it. The `servonaut` command-line commands read none of them.
+
+Existing configurations receive the defaults automatically. A value outside
+its range, or not a number, is replaced by the default with a warning in the
+log. The app reads the values when it starts, so restart it after changing
+them.
+
 ## Custom Servers
 
 Non-AWS servers (DigitalOcean, Hetzner, bare-metal, shared hosting, etc.) live under `custom_servers`. They show up in the instance list alongside AWS instances and use the same SSH/SCP/log-viewer UI.

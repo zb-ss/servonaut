@@ -953,12 +953,13 @@ class ServonautApp(App):
             logger.debug("BwSessionService init skipped: %s", e)
 
         try:
-            from servonaut.services.bw_ssh_keys import BwSshKeyProvider
+            from servonaut.services.bw_ssh_keys import BwSshKeyProvider, provider_timings
             self.bw_ssh_keys = BwSshKeyProvider(
                 ref_service=lambda: getattr(self, "bw_ssh_config_service", None),
                 team_service=lambda: getattr(self, "team_service", None),
                 ssh_service=self.ssh_service,
                 session_getter=self._bw_session_token,
+                **provider_timings(self.config_manager.get().ssh),
             )
         except Exception as e:
             logger.debug("BwSshKeyProvider init skipped: %s", e)
@@ -4568,13 +4569,18 @@ class ServonautApp(App):
         except Exception as exc:
             logger.debug("Failed to load SSH verify status sidecar: %s", exc)
             return
-        by_key = {
-            (r.get("provider"), r.get("instance_id")): r
-            for r in rows
-        }
+        from servonaut.services.ssh_ref_keying import ref_target, rollup_index
+
+        by_key = rollup_index(rows)
         for inst in self.instances:
-            sidecar = by_key.get(
-                (inst.get("provider", "aws").lower(), inst.get("id"))
+            target = ref_target(self.connection_instance(inst))
+            sidecar = next(
+                (
+                    by_key[key]
+                    for key in (target.keys if target is not None else ())
+                    if key in by_key
+                ),
+                None,
             )
             if sidecar:
                 inst["ssh_verify_status"] = sidecar.get("ssh_verify_status")
