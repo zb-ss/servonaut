@@ -337,6 +337,8 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
             return themed_text(self.app, state, "$text-warning")
         if s in {"pending", "starting", "stopping", "rebuilding"}:
             return themed_text(self.app, state, "$text-accent")
+        if s == "deleting":
+            return themed_text(self.app, state, "dim")
         if s == "error":
             return themed_text(self.app, state, "$text-error")
         return Text(inert_text(state))
