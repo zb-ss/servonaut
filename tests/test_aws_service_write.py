@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import MagicMock, patch, call
 
+import boto3
+from moto import mock_aws
 import pytest
 
 from servonaut.services.aws_service import AWSService, AWSError, AWSNotConfiguredError
@@ -439,3 +441,31 @@ class TestListSecurityGroups:
             result = asyncio.run(aws_service.list_security_groups("us-east-1"))
         assert result[0]["group_id"] == "sg-0abc12345678def90"
         assert result[0]["group_name"] == "web-sg"
+
+
+class TestGetInstanceState:
+
+    def test_reads_running_stopped_and_terminated_via_moto(self, aws_service) -> None:
+        with mock_aws():
+            ec2 = boto3.client("ec2", region_name="us-east-1")
+            instance_id = ec2.run_instances(MinCount=1, MaxCount=1)["Instances"][0]["InstanceId"]
+
+            assert asyncio.run(aws_service.get_instance_state(instance_id, "us-east-1")) == "running"
+
+            ec2.stop_instances(InstanceIds=[instance_id])
+            assert asyncio.run(aws_service.get_instance_state(instance_id, "us-east-1")) == "stopped"
+
+            ec2.terminate_instances(InstanceIds=[instance_id])
+            assert asyncio.run(aws_service.get_instance_state(instance_id, "us-east-1")) == "terminated"
+
+    def test_empty_reservations_returns_none(self, aws_service) -> None:
+        mock_ec2 = MagicMock()
+        mock_ec2.describe_instances.return_value = {"Reservations": []}
+        with patch("boto3.client", return_value=mock_ec2):
+            assert asyncio.run(aws_service.get_instance_state("i-0abc12345678def90", "us-east-1")) is None
+
+    def test_validates_instance_id_and_region(self, aws_service) -> None:
+        with pytest.raises(ValueError, match="instance ID"):
+            asyncio.run(aws_service.get_instance_state("bad-id", "us-east-1"))
+        with pytest.raises(ValueError, match="region"):
+            asyncio.run(aws_service.get_instance_state("i-0abc12345678def90", "notaregion"))

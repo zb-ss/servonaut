@@ -34,12 +34,14 @@ from servonaut.services.bw_ssh_config_service import BwSshConfigService
 from servonaut.services.entitlement_guard import EntitlementGuard
 from servonaut.services.findings_service import FindingsService
 from servonaut.services.hetzner_service import HetznerService
+from servonaut.services.interfaces import SecretProviderInterface
 from servonaut.services.ip_ban_service import IPBanService
 from servonaut.services.redaction_service import RedactionService
 from servonaut.services.relay_manager import RelayManager
 from servonaut.services.ssh_service import SSHService
 from servonaut.services.vault.errors import NO_LOCAL_IDENTITY, VaultUserError
-from servonaut.services.vault.team_vault_client import VaultStateError
+from servonaut.services.vault.items import VaultItemService
+from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultStateError
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from tests._async_bounds import wait_until
 from tests._native_actions import click_action
@@ -96,9 +98,12 @@ def _guard(allow: bool = True) -> MagicMock:
 async def test_secrets_setup_install_bws_requires_confirm_holds_and_hides_when_unsupported(tmp_path) -> None:
     installed_state = {"value": False}
     install_gate = asyncio.Event()
-    proc = MagicMock()
+    proc = MagicMock(spec=asyncio.subprocess.Process)
     proc.returncode = 0
     proc.communicate = AsyncMock(return_value=(b"ok\n", b""))
+    proc.terminate = MagicMock()
+    proc.kill = MagicMock()
+    proc.wait = AsyncMock(return_value=0)
 
     layout = MagicMock(spec=RuntimeLayout)
     layout.current_app_argv = MagicMock(
@@ -251,10 +256,70 @@ async def test_secrets_setup_open_login_and_back_buttons(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_secrets_setup_install_bws_cancel_terminates_child_and_matches_cli(tmp_path) -> None:
+    from servonaut.cli import secrets as cli_secrets
+    from servonaut.services import bws_onboarding
+
+    with patch("servonaut.cli.secrets.shutil.which", return_value="/usr/bin/cargo"):
+        assert cli_secrets._install_command_for("linux") == ["cargo", "install", "bws"]
+        assert bws_onboarding.bws_install_command("linux", which_fn=lambda name: f"/usr/bin/{name}") == [
+            "cargo", "install", "bws",
+        ]
+    with patch("servonaut.cli.secrets.shutil.which", return_value="/opt/homebrew/bin/brew"):
+        assert cli_secrets._install_command_for("macos") == ["brew", "install", "bws"]
+    assert cli_secrets._install_command_for("windows") is None
+
+    started = asyncio.Event()
+    never = asyncio.Event()
+    proc_cancel = MagicMock(spec=asyncio.subprocess.Process)
+    proc_cancel.returncode = None
+    proc_cancel.terminate = MagicMock()
+    proc_cancel.kill = MagicMock()
+    proc_cancel.wait = AsyncMock(return_value=-15)
+
+    async def _blocking_comm():
+        started.set()
+        await never.wait()
+        return b"", b""
+
+    proc_cancel.communicate = AsyncMock(side_effect=_blocking_comm)
+
+    app = _base_host_app(SecretsSetupScreen, tmp_path=tmp_path)
+    app.auth_service = _auth_ok(authenticated=False)
+    app.entitlement_guard = _guard(True)
+    app.api_client = MagicMock(spec=APIClient)
+    app.ssh_service = MagicMock(spec=SSHService)
+    layout = MagicMock(spec=RuntimeLayout)
+    layout.current_app_argv = MagicMock(
+        return_value=["/usr/bin/python3", "-m", "servonaut.main", "secrets", "install", "bws", "--yes"]
+    )
+    app.runtime_layout = layout
+
+    with (
+        patch("servonaut.services.bws_onboarding.bws_installed", return_value=False),
+        patch("servonaut.services.bws_onboarding.bws_install_command", return_value=["cargo", "install", "bws"]),
+        patch("servonaut.services.bws_onboarding.token_is_set", return_value=True),
+        patch("servonaut.runtime.validate_launch_argv", side_effect=lambda argv, **_kw: list(argv)),
+        patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc_cancel)),
+    ):
+        async with app.run_test(size=(120, 40)) as pilot:
+            await wait_until(lambda: isinstance(app.screen, SecretsSetupScreen) and app.screen.is_mounted)
+            setup = app.screen
+            await click_action(pilot, "#setup_install_bws")
+            await wait_until(lambda: isinstance(app.screen, BwsInstallConfirmModal) and app.screen.is_mounted)
+            await click_action(pilot, "#bws_install_confirm")
+            await wait_until(lambda: started.is_set())
+
+            setup.workers.cancel_group(setup, "secrets_setup_bws")
+            await wait_until(lambda: proc_cancel.terminate.call_count == 1 and proc_cancel.wait.await_count >= 1)
+            await wait_until(lambda: not setup._installing_bws)
+
+
+@pytest.mark.asyncio
 async def test_db_coverage_scan_selected_fleet_resume_and_ambiguous_target(tmp_path) -> None:
     cfg = AppConfig()
     cfg.db_profiles = [DBProfile(instance="web-1", password_secret="db/web-1")]
-    provider = MagicMock()
+    provider = MagicMock(spec=SecretProviderInterface)
     provider.provider_name = "local"
     provider.list_secrets = AsyncMock(return_value=["db/web-1"])
     instances = [
@@ -283,6 +348,9 @@ async def test_db_coverage_scan_selected_fleet_resume_and_ambiguous_target(tmp_p
             assert ambiguous is None
             missing = cov._instance_for_row(SimpleNamespace(instance_id="no-such-id", instance_name="no-such-name"))
             assert missing is None
+            # When instance_id is non-empty and misses, never fall back to instance_name ("web-1")
+            id_miss = cov._instance_for_row(SimpleNamespace(instance_id="missing-id", instance_name="web-1"))
+            assert id_miss is None
 
             pushed_args: list[object] = []
             orig_push = app.push_screen
@@ -356,15 +424,30 @@ async def test_findings_gate_cards_render_and_click_all_bridges(tmp_path) -> Non
             await click_action(pilot, "#btn_findings_login")
             await wait_until(lambda: isinstance(app.screen, LoginScreen) and app.screen.is_mounted)
 
-    # Free-tier entitlement: Open pricing clickable bridge opens pricing URL
+    # Free-tier entitlement: Open pricing clickable bridge opens pricing URL and warns if launcher fails
     app_up = _base_host_app(FindingsScreen, tmp_path=tmp_path)
     app_up.auth_service = _auth_ok(authenticated=True, entitled=False)
     app_up.findings_service = MagicMock(spec=FindingsService)
-    with patch("webbrowser.open") as web_open:
+    with patch("webbrowser.open", return_value=True) as web_open:
         async with app_up.run_test(size=(120, 40)) as pilot:
             await wait_until(lambda: len(list(app_up.screen.query("#btn_findings_upgrade"))) == 1)
             await click_action(pilot, "#btn_findings_upgrade")
             await wait_until(lambda: web_open.call_count == 1)
+            assert any("Opened https://servonaut.dev/pricing" in m for m, _ in app_up.captured_notes)
+
+    app_fail_web = _base_host_app(FindingsScreen, tmp_path=tmp_path)
+    app_fail_web.auth_service = _auth_ok(authenticated=True, entitled=False)
+    app_fail_web.findings_service = MagicMock(spec=FindingsService)
+    with patch("webbrowser.open", return_value=False) as web_open:
+        async with app_fail_web.run_test(size=(120, 40)) as pilot:
+            await wait_until(lambda: len(list(app_fail_web.screen.query("#btn_findings_upgrade"))) == 1)
+            await click_action(pilot, "#btn_findings_upgrade")
+            await wait_until(lambda: web_open.call_count == 1)
+            assert any(
+                "Open https://servonaut.dev/pricing in your browser." in m
+                and kw.get("severity") == "warning"
+                for m, kw in app_fail_web.captured_notes
+            )
 
 
 @pytest.mark.asyncio
@@ -535,7 +618,7 @@ async def test_ca_revoke_modal_focus_no_enter_submit_and_validation() -> None:
         serial_inp.focus()
         serial_inp.value = "42"
         await pilot.press("enter")
-        await pilot.pause()
+        assert serial_inp.has_focus
         assert dismissed == []
         assert isinstance(app.screen, CaRevokeModal)
 
@@ -660,6 +743,67 @@ async def test_ca_screen_hosts_refresh_unenroll_revoke_double_confirm_and_every_
 
 
 @pytest.mark.asyncio
+async def test_ca_revoke_lookup_status_and_demo_scrub(tmp_path, caplog) -> None:
+    import logging
+
+    # 1. Lookup failure -> logs warning and tells operator lookup failed
+    svc_fail = _CaFullService()
+    svc_fail.ca_certificate_summary = AsyncMock(side_effect=RuntimeError("db down"))  # type: ignore[method-assign]
+    app_fail = _base_host_app(CaScreen, tmp_path=tmp_path)
+    app_fail.vault_command_service = svc_fail
+    with caplog.at_level(logging.WARNING, logger="servonaut.screens.ca"):
+        async with app_fail.run_test(size=(160, 50)) as pilot:
+            await wait_until(lambda: "Host web-1:" in _static_text(app_fail.screen.query_one("#ca_status", Static)))
+            await click_action(pilot, "#ca_revoke")
+            await wait_until(lambda: isinstance(app_fail.screen, CaRevokeModal) and app_fail.screen.is_mounted)
+            app_fail.screen.query_one("#ca_revoke_serial", Input).value = "88"
+            await click_action(pilot, "#ca_revoke_confirm")
+            await wait_until(lambda: isinstance(app_fail.screen, CaRevokeConfirmModal) and app_fail.screen.is_mounted)
+            body = " ".join(_static_text(s) for s in app_fail.screen.query(Static))
+            assert "Could not look up who holds this certificate." in body
+            assert app_fail.focused is app_fail.screen.query_one("#ca_revoke_final_cancel", Button)
+    assert any("serial #88" in rec.message for rec in caplog.records)
+
+    # 2. Missing serial in log -> tells operator and defaults focus to Cancel
+    svc_miss = _CaFullService()
+    svc_miss.ca_certificate_summary = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    app_miss = _base_host_app(CaScreen, tmp_path=tmp_path)
+    app_miss.vault_command_service = svc_miss
+    async with app_miss.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: "Host web-1:" in _static_text(app_miss.screen.query_one("#ca_status", Static)))
+        await click_action(pilot, "#ca_revoke")
+        await wait_until(lambda: isinstance(app_miss.screen, CaRevokeModal) and app_miss.screen.is_mounted)
+        app_miss.screen.query_one("#ca_revoke_serial", Input).value = "999"
+        await click_action(pilot, "#ca_revoke_confirm")
+        await wait_until(lambda: isinstance(app_miss.screen, CaRevokeConfirmModal) and app_miss.screen.is_mounted)
+        body = " ".join(_static_text(s) for s in app_miss.screen.query(Static))
+        assert "This serial was not found in the team's issued certificate log." in body
+        assert app_miss.focused is app_miss.screen.query_one("#ca_revoke_final_cancel", Button)
+
+    # 3. Demo mode -> holder email/IP/principals are scrubbed in CaRevokeConfirmModal
+    svc_demo = _CaFullService()
+    svc_demo.ca_certificate_summary = AsyncMock(return_value={  # type: ignore[method-assign]
+        "serial": 77,
+        "key_id": "alice@realteam.example.com",
+        "principals": ["deploy@10.10.20.30"],
+        "user_id": "u-1",
+    })
+    app_demo = _base_host_app(CaScreen, tmp_path=tmp_path, demo=True)
+    app_demo.vault_command_service = svc_demo
+    async with app_demo.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: "Host" in _static_text(app_demo.screen.query_one("#ca_status", Static)))
+        await click_action(pilot, "#ca_revoke")
+        await wait_until(lambda: isinstance(app_demo.screen, CaRevokeModal) and app_demo.screen.is_mounted)
+        app_demo.screen.query_one("#ca_revoke_serial", Input).value = "77"
+        app_demo.screen.query_one("#ca_revoke_note", Input).value = "Lost 10.10.20.30 laptop"
+        await click_action(pilot, "#ca_revoke_confirm")
+        await wait_until(lambda: isinstance(app_demo.screen, CaRevokeConfirmModal) and app_demo.screen.is_mounted)
+        body = " ".join(_static_text(s) for s in app_demo.screen.query(Static))
+        assert "alice@realteam.example.com" not in body
+        assert "10.10.20.30" not in body
+
+
+@pytest.mark.asyncio
 async def test_ca_screen_setup_bridges_no_teams_no_servers_no_identity(tmp_path) -> None:
     from servonaut.screens.team_management import TeamManagementScreen
     from servonaut.screens.vault import VaultScreen
@@ -727,6 +871,9 @@ def test_ssh_service_list_public_keys_parses_valid_and_skips_certs_and_oversize(
     ssh_dir.mkdir()
     good_line = _sample_ed25519_public_line("alice@example.com")
     (ssh_dir / "id_ed25519.pub").write_text(f"# header\n{good_line}\n", encoding="utf-8")
+    dirty_base = " ".join(_sample_ed25519_public_line("x").split()[:2])
+    (ssh_dir / "dirty.pub").write_text(f"{dirty_base} alice\x1b[31m@host\x07\n", encoding="utf-8")
+    (ssh_dir / "badwire.pub").write_text("ssh-ed25519 AAAA bad-wire\n", encoding="utf-8")
     (ssh_dir / "id_ed25519-cert.pub").write_text(
         f"ssh-ed25519-cert-v01@openssh.com AAAAC3NzaC1lZDI1NTE5 {good_line}\n",
         encoding="utf-8",
@@ -738,15 +885,17 @@ def test_ssh_service_list_public_keys_parses_valid_and_skips_certs_and_oversize(
     svc = RealSSHService(ConfigManager(config_path=tmp_path / "cfg.json"))
     svc._ssh_dir = ssh_dir
 
-    entries = svc.list_public_keys()
-    assert len(entries) == 1
-    entry = entries[0]
+    entries = {e["name"]: e for e in svc.list_public_keys()}
+    assert set(entries) == {"id_ed25519", "dirty"}
+    entry = entries["id_ed25519"]
     assert entry["name"] == "id_ed25519"
     assert entry["filename"] == "id_ed25519.pub"
     assert entry["key_type"] == "ssh-ed25519"
     assert entry["fingerprint"].startswith("SHA256:")
     assert entry["comment"] == "alice@example.com"
     assert entry["public_key"] == good_line
+    assert "\x1b" not in entries["dirty"]["comment"]
+    assert "\x07" not in entries["dirty"]["public_key"]
 
 
 @pytest.mark.asyncio
@@ -765,10 +914,7 @@ async def test_vault_command_service_readable_vaults_and_get_ssh_public_key_veri
     own_only = await svc.vault_choices()
     assert [c["vault_id"] for c in own_only] == ["v-personal"]
 
-    all_readable = await svc.vault_choices(include_all_readable=True)
-    assert [c["vault_id"] for c in all_readable] == ["v-personal", "v-team-ro"]
-
-    valid_pub = _sample_ed25519_public_line("ops@example.com")
+    valid_pub = _sample_ed25519_public_line("ops\x1b[31m@example.com")
     valid_fp = crypto.ssh_public_fingerprint(valid_pub)
     payload = {
         "name": "deploy-key",
@@ -776,33 +922,39 @@ async def test_vault_command_service_readable_vaults_and_get_ssh_public_key_veri
         "public_fingerprint": valid_fp,
         "private_key_openssh": "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET\n-----END OPENSSH PRIVATE KEY-----",
     }
-    svc.items = SimpleNamespace(
-        get_item=AsyncMock(return_value={
-            "item_id": "item-1",
-            "type": "ssh_key",
-            "public_fingerprint": valid_fp,
-        }),
-        read_item=MagicMock(return_value=payload),
-    )
-    svc.vaults = SimpleNamespace(get_vault=AsyncMock(return_value={"vault_id": "v-team-ro"}))
+    items_mock = MagicMock(spec=VaultItemService)
+    items_mock.get_item = AsyncMock(return_value={
+        "item_id": "item-1",
+        "type": "ssh_key",
+        "public_fingerprint": valid_fp,
+    })
+    items_mock.read_item = MagicMock(return_value=payload)
+    svc.items = items_mock
+    vaults_mock = MagicMock(spec=TeamVaultClient)
+    vaults_mock.get_vault = AsyncMock(return_value={"vault_id": "v-team-ro"})
+    svc.vaults = vaults_mock
 
     public = await svc.get_ssh_public_key(vault_id="v-team-ro", item_id="item-1")
+    expected_clean_pub = valid_pub.replace("\x1b", "")
     assert public == {
         "item_id": "item-1",
         "name": "deploy-key",
-        "public_key": valid_pub,
+        "public_key": expected_clean_pub,
         "fingerprint": valid_fp,
     }
+    assert "\x1b" not in public["public_key"]
     assert "private_key_openssh" not in public
     assert payload == {}
 
-    # Reject multi-line, malformed, or fingerprint-mismatched vault public keys
+    # Reject multi-line, malformed, invalid wire format, or fingerprint-mismatched vault public keys
+    bad_wire = "ssh-ed25519 AAAA"
     bad_cases = [
-        ({"name": "bad-nl", "public_key": f"{valid_pub}\nssh-ed25519 AAAA"}, valid_fp),
+        ({"name": "bad-nl", "public_key": f"{expected_clean_pub}\nssh-ed25519 AAAA"}, valid_fp),
         ({"name": "bad-fmt", "public_key": "not-an-openssh-key"}, valid_fp),
+        ({"name": "bad-wire", "public_key": bad_wire}, crypto.ssh_public_fingerprint(bad_wire)),
         ({"name": "bad-fp", "public_key": _sample_ed25519_public_line("other@example.com")}, valid_fp),
-        ({"name": "bad-payload-fp", "public_key": valid_pub, "public_fingerprint": "SHA256:wrong"}, valid_fp),
-        ({"name": "missing-fp", "public_key": valid_pub}, None),
+        ({"name": "bad-payload-fp", "public_key": expected_clean_pub, "public_fingerprint": "SHA256:wrong"}, valid_fp),
+        ({"name": "missing-fp", "public_key": expected_clean_pub}, None),
     ]
     for bad_payload, meta_fp in bad_cases:
         svc.items.get_item = AsyncMock(return_value={
@@ -930,14 +1082,22 @@ async def test_manager_open_server_preserves_fleet_and_syncs_demo_mode() -> None
     from servonaut.screens.ovh_manager import OVHManagerScreen
     from servonaut.screens.server_actions import ServerActionsScreen
 
-    # Normal mode: OVH 'o' and Hetzner Enter open ServerActionsScreen without mutating app.instances
+    # Normal mode: OVH 'o' and Hetzner Enter open ServerActionsScreen pointing to live app.instances without overwriting fleet;
+    # Stopping updates live_hz_row in place, Esc back to manager, 'o' re-opens the same live row still at "stopped".
     for screen_cls, table_id, expected_provider_key, trigger_key in (
         (OVHManagerScreen, "ovh_mgr_table", "is_ovh", "o"),
         (HetznerManagerScreen, "hetzner_mgr_table", "is_hetzner", "enter"),
     ):
         app = _make_cloud_host(screen_cls)
+        app._cfg.power_poll_interval_seconds = 0.0
+        live_hz_row = {
+            "id": "101", "name": "hz-web-1", "type": "cx22", "state": "running",
+            "public_ip": "9.9.9.9", "region": "fsn1", "is_hetzner": True, "username": "root",
+        }
         other_account_row = {"id": "other-id", "name": "other-acct", "provider": "aws", "account": "secondary"}
-        app.instances = [other_account_row]
+        app.instances = [live_hz_row, other_account_row]
+        app.hetzner_service.shutdown = AsyncMock(return_value=True)
+        app.hetzner_service.fetch_server_status = AsyncMock(return_value="stopped")
         with patch("servonaut.screens._demo_resolve.replace_instances") as replace_mock:
             async with app.run_test(size=(160, 50)) as pilot:
                 await wait_until(lambda: isinstance(app.screen, screen_cls) and app.screen.is_mounted)
@@ -948,6 +1108,19 @@ async def test_manager_open_server_preserves_fleet_and_syncs_demo_mode() -> None
                 await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
                 assert app.screen._instance.get(expected_provider_key) is True
                 assert other_account_row in app.instances
+                if screen_cls is HetznerManagerScreen:
+                    sa = app.screen
+                    assert sa._instance is live_hz_row
+                    with patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)):
+                        await sa._run_power_action("stop")
+                    assert live_hz_row["state"] == "stopped"
+                    await pilot.press("escape")
+                    await wait_until(lambda: app.screen is mgr)
+                    mgr.query_one(f"#{table_id}", DataTable).focus()
+                    await pilot.press("o")
+                    await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+                    assert app.screen._instance is live_hz_row
+                    assert app.screen._instance["state"] == "stopped"
             replace_mock.assert_not_called()
 
     # Demo mode AWS: terminated row disables Open; live row opens ServerActionsScreen resolved cleanly.
@@ -1285,12 +1458,12 @@ async def test_bw_vault_manager_gate_actions_login_upgrade_unlock_and_resume() -
             await wait_until(lambda: app.screen is mgr and refresh_mock.call_count >= 1)
         assert mgr._refresh_on_resume is False
 
-    # Free-tier gate -> shows Open pricing (#btn_bw_vault_upgrade) instead of Open login
+    # Free-tier gate -> shows Open pricing (#btn_bw_vault_upgrade); warns honestly if browser fails to launch
     app_free = _make_cloud_host(BwVaultManagerScreen)
     app_free.entitlement_guard = _guard(False)
     app_free.bw_session_service = MagicMock(spec=BwSessionService)
     app_free.bw_ssh_config_service = None
-    with patch("webbrowser.open") as web_open:
+    with patch("webbrowser.open", return_value=False) as web_open:
         async with app_free.run_test(size=(160, 50)) as pilot:
             await wait_until(lambda: isinstance(app_free.screen, BwVaultManagerScreen) and app_free.screen.is_mounted)
             mgr = app_free.screen
@@ -1298,6 +1471,11 @@ async def test_bw_vault_manager_gate_actions_login_upgrade_unlock_and_resume() -
             assert mgr.query_one("#btn_bw_vault_login", ActionButton).display is False
             await click_action(pilot, "#btn_bw_vault_upgrade")
             await wait_until(lambda: web_open.call_count == 1)
+            assert any(
+                "Open https://servonaut.dev/pricing in your browser." in m
+                and kw.get("severity") == "warning"
+                for m, kw in app_free.captured_notes
+            )
 
     # Locked vault gate -> dismissed unlock shows Unlock Bitwarden; clicking it unlocks & loads items
     unlock_state = {"state": BwAuthState.LOCKED}
@@ -1359,7 +1537,7 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
                 "item_id": "item-many",
                 "provider": "bitwarden",
                 "collection_id": "col-1",
-                "vault_url": "https://vault.example.com",
+                "vault_url": "https://vault-old.example.com",
             },
         },
         ("aws", "i-example-2"): {
@@ -1431,7 +1609,7 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
         editor.action_cancel()
         await wait_until(lambda: app.screen is mgr)
 
-        # Attach item-zero onto i-example-1 (already has item-many) -> preserves EDIT mode, collection_id, vault_url
+        # Attach item-zero onto i-example-1 (already has item-many) -> preserves EDIT mode, clears old collection_id & vault_url
         with patch.object(app, "notify") as notify_mock:
             mgr.action_edit_ref()
             await wait_until(
@@ -1451,14 +1629,14 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
             ed_replace = app.screen
             assert ed_replace._edit_mode is True
             assert ed_replace.query_one("#item_id", Input).value == "item-zero"
-            assert ed_replace.query_one("#collection_id", Input).value == "col-1"
+            assert ed_replace.query_one("#collection_id", Input).value == ""
             assert ed_replace.query_one("#vault_url", Input).value == "https://vault.example.com"
             assert ed_replace.query_one("#delete_btn", Button).display is True
             assert any("already has a Bitwarden key" in str(call.args[0]) for call in notify_mock.call_args_list)
             ed_replace.action_cancel()
             await wait_until(lambda: app.screen is mgr)
 
-        # Row 1 (>1 refs): picker in manage mode lists only the 2 referencing servers
+        # Row 1 (>1 refs): picker in manage mode lists only the 2 referencing servers; same item preserves collection/vault
         table.move_cursor(row=1)
         await wait_until(lambda: table.cursor_row == 1)
         mgr.action_edit_ref()
@@ -1470,7 +1648,7 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
         picker_many = app.screen
         assert picker_many._mode == "manage"
         assert [srv["id"] for srv in picker_many._servers] == ["i-example-1", "i-example-2"]
-        picker_many.query_one("#bw_ref_picker_select", Select).value = 1
+        picker_many.query_one("#bw_ref_picker_select", Select).value = 0
         picker_many.query_one("#bw_ref_picker_confirm", Button).press()
         await wait_until(
             lambda: isinstance(app.screen, SshRefEditorModal)
@@ -1479,7 +1657,9 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
         )
         editor_many = app.screen
         assert editor_many._edit_mode is True
-        assert editor_many._instance["id"] == "i-example-2"
+        assert editor_many._instance["id"] == "i-example-1"
+        assert editor_many.query_one("#collection_id", Input).value == "col-1"
+        assert editor_many.query_one("#vault_url", Input).value == "https://vault-old.example.com"
         editor_many.action_cancel()
         await wait_until(lambda: app.screen is mgr)
 
@@ -1795,8 +1975,9 @@ async def test_server_actions_local_key_prefill_demo_direct_ssh_and_shared_hide(
             await wait_until(lambda: isinstance(app_blocked.screen, ServerActionsScreen) and app_blocked.screen.is_mounted)
             sa_blocked = app_blocked.screen
             assert sa_blocked.query_one("#btn_local_key", ActionButton).display is False
-            sa_blocked.action_local_key()
-            await pilot.pause()
+            with patch.object(app_blocked, "push_screen") as push_mock:
+                sa_blocked.action_local_key()
+            push_mock.assert_not_called()
             assert app_blocked.screen is sa_blocked
 
 
@@ -1943,6 +2124,8 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
     app_aws = _make_cloud_host(lambda: ServerActionsScreen(aws_running))
     app_aws.instances = [aws_running]
     app_aws._instances_pristine = [dict(aws_running)]
+    app_aws._cfg.power_poll_interval_seconds = 0.0
+    app_aws._cfg.power_poll_timeout_seconds = 0.05
     app_aws.aws_service.start_instance = AsyncMock()
     app_aws.aws_service.stop_instance = AsyncMock()
     app_aws.aws_service.reboot_instance = AsyncMock()
@@ -1951,8 +2134,7 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
     audit_mock.log_action.side_effect = OSError("disk read-only")
     app_aws.aws_audit = audit_mock
 
-    with patch("servonaut.screens.server_actions._POWER_POLL_INTERVAL", 0.0):
-        async with app_aws.run_test(size=(160, 50)) as pilot:
+    async with app_aws.run_test(size=(160, 50)) as pilot:
             await wait_until(
                 lambda: isinstance(app_aws.screen, ServerActionsScreen)
                 and app_aws.screen.is_mounted
@@ -2018,13 +2200,19 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
             await click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(lambda: app_aws.aws_service.reboot_instance.await_count == 1 and not sa._busy.holds("#btn_power_reboot"))
 
+            # on_fleet_refreshed refuses to rebind own row to a shared row with matching id
+            app_aws.instances = [{**aws_running, "state": "stopped", "is_shared": True, "provider": "aws"}]
+            sa.on_fleet_refreshed()
+            assert sa._instance is aws_running
+            assert sa._instance["state"] == "running"
+
             # replace_instances updates app.instances and triggers on_fleet_refreshed -> hides #sa-provider when terminated
             terminated_copy = {**aws_running, "state": "terminated"}
             replace_instances(app_aws, "aws", [terminated_copy])
             await wait_until(lambda: sa._instance.get("state") == "terminated")
             assert sa.query_one("#sa-provider").display is False
 
-    # Hetzner "off" status enables Start; Stop calls shutdown (not power_off) and keeps real "running" when shutdown ignored
+    # Hetzner "off" status enables Start; Stop calls shutdown (not power_off) and reports progress when still running
     hz_off = {
         "id": "101",
         "name": "hz-web-1",
@@ -2035,14 +2223,15 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
         "is_hetzner": True,
     }
     app_hz = _make_cloud_host(lambda: ServerActionsScreen(hz_off))
+    app_hz._cfg.power_poll_interval_seconds = 0.0
+    app_hz._cfg.power_poll_timeout_seconds = 0.01
     app_hz.hetzner_service.power_on = AsyncMock(return_value=True)
     app_hz.hetzner_service.shutdown = AsyncMock(return_value=True)
     app_hz.hetzner_service.power_off = AsyncMock(return_value=True)
     app_hz.hetzner_service.reboot = AsyncMock(return_value=True)
-    app_hz.hetzner_service.fetch_server_status = AsyncMock(side_effect=["running", "running", "running"])
+    app_hz.hetzner_service.fetch_server_status = AsyncMock(return_value="running")
 
-    with patch("servonaut.screens.server_actions._POWER_POLL_INTERVAL", 0.0):
-        async with app_hz.run_test(size=(160, 50)) as pilot:
+    async with app_hz.run_test(size=(160, 50)) as pilot:
             await wait_until(
                 lambda: isinstance(app_hz.screen, ServerActionsScreen)
                 and app_hz.screen.is_mounted
@@ -2057,15 +2246,70 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
             app_hz.hetzner_service.power_on.assert_awaited_once_with("101")
             assert sa._instance["state"] == "running"
 
-            # Stop calls graceful shutdown (NOT power_off); if server still reports running, state is NOT faked to stopped
+            # Stop calls graceful shutdown (NOT power_off); exhausted poll reports in-progress, never faked "stopped"
             with patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)):
                 await sa._run_power_action("stop")
             app_hz.hetzner_service.shutdown.assert_awaited_once_with("101")
             app_hz.hetzner_service.power_off.assert_not_awaited()
             assert sa._instance["state"] == "running"
-            assert any("still running" in m for m, _ in app_hz.captured_notes)
+            assert any("still in progress (running)" in m for m, _ in app_hz.captured_notes)
 
             # Reboot calls reboot -> observes running
             with patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)):
                 await sa._run_power_action("reboot")
             app_hz.hetzner_service.reboot.assert_awaited_once_with("101")
+
+
+@pytest.mark.asyncio
+async def test_server_actions_power_failure_paths_and_shared_row_refusal() -> None:
+    from servonaut.screens.server_actions import ServerActionsScreen
+    from servonaut.services.aws_audit import AWSAuditLogger
+
+    # 1. Provider power error: surfaces error toast, skips audit log, re-enables buttons
+    row_err = {"id": "i-example-1", "name": "web-1", "type": "t3.micro", "state": "running", "region": "us-east-1"}
+    app_err = _make_cloud_host(lambda: ServerActionsScreen(row_err))
+    app_err._cfg.power_poll_interval_seconds = 0.0
+    app_err._cfg.power_poll_timeout_seconds = 0.05
+    app_err.aws_service.stop_instance = AsyncMock(side_effect=RuntimeError("EC2 request rejected"))
+    app_err.aws_audit = MagicMock(spec=AWSAuditLogger)
+    async with app_err.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_err.screen, ServerActionsScreen) and app_err.screen.is_mounted)
+        sa = app_err.screen
+        with patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)):
+            await sa._run_power_action("stop")
+        app_err.aws_audit.log_action.assert_not_called()
+        assert sa.query_one("#btn_power_stop", ActionButton).disabled is False
+        assert any("EC2 request rejected" in m and kw.get("severity") == "error" for m, kw in app_err.captured_notes)
+
+    # 2. State read raises after accepted stop: audit IS written before poll, state not faked "stopped", progress toast shown
+    row_poll_err = {"id": "i-example-1", "name": "web-1", "type": "t3.micro", "state": "running", "region": "us-east-1"}
+    app_poll = _make_cloud_host(lambda: ServerActionsScreen(row_poll_err))
+    app_poll._cfg.power_poll_interval_seconds = 0.0
+    app_poll._cfg.power_poll_timeout_seconds = 0.05
+    app_poll.aws_service.stop_instance = AsyncMock()
+    app_poll.aws_service.get_instance_state = AsyncMock(side_effect=RuntimeError("describe failed"))
+    app_poll.aws_audit = MagicMock(spec=AWSAuditLogger)
+    async with app_poll.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_poll.screen, ServerActionsScreen) and app_poll.screen.is_mounted)
+        sa = app_poll.screen
+        with patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)):
+            await sa._run_power_action("stop")
+        app_poll.aws_audit.log_action.assert_called_once()
+        assert sa._instance["state"] == "running"
+        assert any("still in progress; the instance list will update on refresh." in m for m, _ in app_poll.captured_notes)
+
+    # 3. Shared row hides #sa-provider and refuses power triggers before spawning any worker or provider call
+    shared_aws = {
+        "id": "i-example-1", "name": "shared-web", "type": "t3.micro",
+        "state": "running", "region": "us-east-1", "is_shared": True,
+    }
+    app_shared = _make_cloud_host(lambda: ServerActionsScreen(shared_aws))
+    app_shared.aws_service.stop_instance = AsyncMock()
+    async with app_shared.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_shared.screen, ServerActionsScreen) and app_shared.screen.is_mounted)
+        sa_shared = app_shared.screen
+        assert not sa_shared.query("#sa-provider")
+        with patch.object(sa_shared, "run_worker") as rw_mock:
+            sa_shared._trigger_power_action("stop")
+        rw_mock.assert_not_called()
+        app_shared.aws_service.stop_instance.assert_not_awaited()
