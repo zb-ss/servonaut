@@ -356,6 +356,7 @@ class SecretsSetupScreen(WorkspaceScreen):
             )
             if not confirmed:
                 return
+            proc: asyncio.subprocess.Process | None = None
             with self._read_loading.running("Installing bws…", hold=("#setup_install_bws",)):
                 try:
                     proc = await asyncio.create_subprocess_exec(
@@ -365,6 +366,30 @@ class SecretsSetupScreen(WorkspaceScreen):
                         stderr=asyncio.subprocess.PIPE,
                     )
                     stdout, stderr = await proc.communicate()
+                except asyncio.CancelledError:
+                    if proc is not None and proc.returncode is None:
+                        try:
+                            proc.terminate()
+                        except ProcessLookupError:
+                            pass
+                        try:
+                            await asyncio.wait_for(proc.wait(), timeout=2.0)
+                        except (asyncio.TimeoutError, ProcessLookupError):
+                            try:
+                                proc.kill()
+                            except ProcessLookupError:
+                                pass
+                            try:
+                                await proc.wait()
+                            except ProcessLookupError:
+                                pass
+                        except asyncio.CancelledError:
+                            try:
+                                proc.kill()
+                            except ProcessLookupError:
+                                pass
+                            raise
+                    raise
                 except OSError as exc:
                     self._set_status(f"Failed to install bws: {exc}", error=True)
                     self.notify(f"Failed to install bws: {exc}", severity="error", markup=False)

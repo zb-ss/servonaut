@@ -49,6 +49,7 @@ import subprocess
 import sys
 from typing import List, Optional
 
+from servonaut.services import bws_onboarding
 from servonaut.services.plan_labels import PRICING_URL
 
 logger = logging.getLogger(__name__)
@@ -89,14 +90,7 @@ def _detect_platform() -> str:
     script. Returns one of: ``"macos"``, ``"linux"``, ``"windows"``,
     or ``"unknown"``.
     """
-    system = platform.system().lower()
-    if system == "darwin":
-        return "macos"
-    if system == "linux":
-        return "linux"
-    if system == "windows":
-        return "windows"
-    return "unknown"
+    return bws_onboarding.detect_bws_platform(platform.system)
 
 
 def _bws_path() -> Optional[str]:
@@ -139,16 +133,7 @@ def _install_command_for(plat: str) -> Optional[List[str]]:
     that future Bitwarden security advisories couldn't easily call
     back from.
     """
-    if plat == "macos":
-        if shutil.which("brew") is None:
-            return None
-        return ["brew", "install", "bws"]
-    if plat == "linux":
-        if shutil.which("cargo") is None:
-            return None
-        return ["cargo", "install", "bws"]
-    # windows / unknown → manual.
-    return None
+    return bws_onboarding.bws_install_command(plat, which_fn=shutil.which)
 
 
 # ---------------------------------------------------------------------------

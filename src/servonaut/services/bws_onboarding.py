@@ -28,7 +28,7 @@ import os
 import platform
 import shutil
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -57,13 +57,34 @@ def bws_installed() -> bool:
     return shutil.which("bws") is not None
 
 
-def bws_install_command() -> Optional[List[str]]:
+_PLATFORM_MAP = {
+    "darwin": "macos",
+    "linux": "linux",
+    "windows": "windows",
+}
+
+
+def detect_bws_platform(
+    system_fn: Optional[Callable[[], str]] = None,
+) -> str:
+    """Return normalized OS key ('macos', 'linux', 'windows', 'unknown')."""
+    raw = (system_fn or platform.system)().strip().lower()
+    return _PLATFORM_MAP.get(raw, "unknown")
+
+
+def bws_install_command(
+    plat: Optional[str] = None,
+    *,
+    system_fn: Optional[Callable[[], str]] = None,
+    which_fn: Optional[Callable[[str], Optional[str]]] = None,
+) -> Optional[List[str]]:
     """Return the auto-install argv for this OS/toolchain, or None when manual."""
-    plat = platform.system().lower()
-    if plat == "darwin":
-        return ["brew", "install", "bws"] if shutil.which("brew") else None
-    if plat == "linux":
-        return ["cargo", "install", "bws"] if shutil.which("cargo") else None
+    resolved = plat if plat is not None else detect_bws_platform(system_fn)
+    which = which_fn or shutil.which
+    if resolved == "macos":
+        return ["brew", "install", "bws"] if which("brew") else None
+    if resolved == "linux":
+        return ["cargo", "install", "bws"] if which("cargo") else None
     return None
 
 
