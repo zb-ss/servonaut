@@ -1,0 +1,126 @@
+"""Authored memory a team shares (notes and findings), normalised for use.
+
+A teammate's notes and findings are written by someone else and are not
+validated on the way in, so nothing here takes a record's shape on trust:
+wrong types become empty values, and text meant for a model or a one-line
+label is reduced to something that cannot forge structure around it.
+
+Pure functions, no IO and no UI.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional
+
+from servonaut.utils.terminal_output import strip_controls
+
+#: Longest one-line label (a team name) that may be shown or sent to a model.
+LABEL_CAP = 80
+#: Longest finding title handed to a model.
+TITLE_CAP = 200
+#: Most tags of one finding handed to a model, and the longest of them.
+TAG_COUNT_CAP = 10
+TAG_CAP = 40
+
+#: ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive): the opener of the tag that
+#: frames a memory block. Only the opener matters for a break-out.
+CONTEXT_OPENER_RE = re.compile(r"<(/?)CONTEXT", flags=re.IGNORECASE)
+
+_WHITESPACE = re.compile(r"\s+")
+
+
+def neutralise_context_tags(text: str) -> str:
+    """*text* with ``<CONTEXT`` and ``</CONTEXT`` made inert (``&lt;CONTEXT``)."""
+    return CONTEXT_OPENER_RE.sub(lambda m: "&lt;" + m.group(1) + "CONTEXT", text)
+
+
+def one_line(text: Any, cap: int) -> str:
+    """*text* as a single line: controls stripped, whitespace collapsed, capped."""
+    spaced = _WHITESPACE.sub(" ", text if isinstance(text, str) else "")
+    line = strip_controls(spaced).strip()
+    return line if len(line) <= cap else line[: max(cap - 1, 0)].rstrip() + "…"
+
+
+def safe_label(text: Any, cap: int = LABEL_CAP) -> str:
+    """*text* (a team name) as an inert one-line label.
+
+    Control and bidirectional characters are removed (terminal escapes, line
+    breaks), whitespace is collapsed, ``<CONTEXT`` is neutralised, and quotes
+    and brackets are replaced so the label cannot close a quoted attribute or
+    be read as markup or a bracketed marker.
+    """
+    line = one_line(text, cap)
+    line = line.replace('"', "'").replace("`", "'").replace("[", "(").replace("]", ")")
+    return neutralise_context_tags(line)
+
+
+def _text_or_none(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
+
+
+def shared_notes_text(module: Optional[Dict[str, Any]]) -> str:
+    """The notes text of a shared ``annotations`` module (``""`` if none)."""
+    if not isinstance(module, dict):
+        return ""
+    content = module.get("content")
+    if not isinstance(content, str):
+        observed = module.get("observed")
+        content = observed.get("note") if isinstance(observed, dict) else None
+    return content if isinstance(content, str) else ""
+
+
+def display_record(record: Any, *, team: str = "") -> Optional[Dict[str, Any]]:
+    """*record* in the shape the panels read, or ``None`` when it is not a finding.
+
+    Findings a team shares are written by someone else and not validated on
+    the way in, so every field is checked: wrong types become empty values
+    instead of breaking the screen.
+    """
+    if isinstance(record, str) and record.strip():
+        record = {"title": record}
+    if not isinstance(record, dict):
+        return None
+    try:
+        confidence: Optional[float] = float(record.get("confidence"))
+    except (TypeError, ValueError):
+        confidence = None
+    tags = record.get("tags")
+    return {
+        "id": _text_or_none(record.get("id")) or "",
+        "title": str(record.get("title") or "") or "(untitled)",
+        "body": record.get("body") if isinstance(record.get("body"), str) else "",
+        "source": _text_or_none(record.get("source")) or "unknown",
+        "confidence": confidence,
+        "tags": [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else [],
+        "created_at": _text_or_none(record.get("created_at")) or "",
+        "updated_at": _text_or_none(record.get("updated_at")) or "",
+        "superseded_by": _text_or_none(record.get("superseded_by")),
+        "shared_by": team,
+    }
+
+
+def shared_findings(module: Optional[Dict[str, Any]], team: str) -> List[Dict[str, Any]]:
+    """The findings of a shared ``findings`` module, as display records."""
+    if not isinstance(module, dict) or not isinstance(module.get("findings"), list):
+        return []
+    found = (display_record(record, team=team) for record in module["findings"])
+    return [record for record in found if record is not None]
+
+
+def model_finding(record: Any, team: str) -> Optional[Dict[str, Any]]:
+    """A teammate's finding as a record that is safe to hand to a model.
+
+    Returns ``None`` when *record* is not a finding. The title is one line of
+    at most :data:`TITLE_CAP` characters; tags are short strings (at most
+    :data:`TAG_COUNT_CAP` of them); the body stays a string (the caller caps
+    it); ``shared_by`` is the team's label.
+    """
+    shown = display_record(record, team=safe_label(team))
+    if shown is None:
+        return None
+    shown["title"] = one_line(shown["title"], TITLE_CAP) or "(untitled)"
+    shown["id"] = one_line(shown["id"], TAG_CAP * 2)
+    shown["source"] = one_line(shown["source"], TAG_CAP) or "unknown"
+    tags = (one_line(t, TAG_CAP) for t in shown["tags"])
+    shown["tags"] = [t for t in tags if t][:TAG_COUNT_CAP]
+    return shown

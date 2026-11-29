@@ -373,6 +373,26 @@ def test_a_wrap_shared_by_a_teammate_keeps_the_key_in_use(fake_cloud, account):
     assert fake_cloud.memory.key_in_use(uid, fp1)
 
 
+def test_an_incoming_share_can_carry_authored_text(fake_cloud, account):
+    from e2e.harness.vault_custody import seed_incoming_share
+    from servonaut.services.memory.crypto import decrypt_envelope
+
+    _, public, _ = _pair()
+    fake_cloud.memory.seed_vault_custody_key(public_key_b64=public)
+    teammate_private, teammate_public, _ = _pair()
+    findings = [{"id": "f1", "title": "Disk fills nightly", "confidence": 0.9}]
+    seed_incoming_share(
+        fake_cloud, team_slug=TEAM, from_user_id=2, instance_id="db-1", module="findings",
+        observed={}, teammate_public_key_b64=teammate_public, payload={"findings": findings},
+    )
+    sealed = fake_cloud.memory.envelopes("db-1", "findings")[0]
+    opened = json.loads(decrypt_envelope(
+        sealed, self_user_id=2, self_private_key=teammate_private,
+        self_public_key=base64.b64decode(teammate_public),
+    ))
+    assert opened["findings"] == findings and opened["module"] == "findings"
+
+
 def test_pruning_keeps_the_newest_envelope_and_honours_the_age(fake_cloud, account):
     _, public, _ = _pair()
     fake_cloud.memory.seed_vault_custody_key(public_key_b64=public)

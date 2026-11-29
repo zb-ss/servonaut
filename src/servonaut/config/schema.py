@@ -1181,6 +1181,8 @@ DEFAULT_TEAM_WRAP_MAX_WAIT_SECONDS = 30.0
 DEFAULT_CUSTODY_CHECK_INTERVAL_HOURS = 24.0
 DEFAULT_VAULT_KEY_RECHECK_SECONDS = 60.0
 DEFAULT_KEYS_ME_PER_HOUR = 20
+DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS = 3.0
+DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS = 10.0
 
 
 def _usable_seconds(value: Any, default: float) -> float:
@@ -1279,6 +1281,12 @@ class MemoryConfig:
         team_memory_cache_seconds: How long the list of servers a team shares
             is reused before the Servonaut service is asked again. ``0`` asks
             every time.
+        team_memory_context_timeout_seconds: The longest an AI request waits
+            for the memory teammates share before it is sent without it.
+        team_memory_read_timeout_seconds: The longest an explicit read (an MCP
+            tool, ``memory show``) waits for the memory teammates share.
+        team_memory_in_ai_context: Whether memory teammates share is added to
+            the server memory handed to an AI model (labelled with the team).
         team_memory_future_skew_seconds: How far ahead of now a team's shared
             copy may claim to have been probed before the stamp is replaced by
             the current time (so it cannot outrank a newer local snapshot).
@@ -1398,6 +1406,9 @@ class MemoryConfig:
     # How long a team's list of shared servers is reused (see above).
     team_memory_cache_seconds: float = 60.0
     team_memory_future_skew_seconds: float = 300.0
+    team_memory_context_timeout_seconds: float = DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS
+    team_memory_read_timeout_seconds: float = DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS
+    team_memory_in_ai_context: bool = True
 
     # Rate-limited team memory writes: catch-up wraps after an upload and the
     # servers of a bulk share (see the docstring).
@@ -1445,6 +1456,24 @@ class MemoryConfig:
         return _usable_seconds(
             self.vault_key_recheck_seconds, DEFAULT_VAULT_KEY_RECHECK_SECONDS
         )
+
+    def team_memory_context_wait(self) -> float:
+        """The validated seconds an AI request waits for team-shared memory."""
+        return _usable_seconds(
+            self.team_memory_context_timeout_seconds,
+            DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS,
+        )
+
+    def team_memory_read_wait(self) -> float:
+        """The validated seconds an explicit read waits for team-shared memory."""
+        return _usable_seconds(
+            self.team_memory_read_timeout_seconds,
+            DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS,
+        )
+
+    def team_memory_ai_context_enabled(self) -> bool:
+        """Whether team-shared memory goes into AI context (only a real ``False`` turns it off)."""
+        return self.team_memory_in_ai_context is not False
 
     def keys_me_wait(self) -> int:
         """The validated key lookups per hour (a positive whole number)."""

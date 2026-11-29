@@ -100,6 +100,21 @@ class SharedMemoryReader:
     def _fresh(self, stamped_at: float) -> bool:
         return self._clock() - stamped_at < float(self._ttl_provider() or 0.0)
 
+    def is_unlocked(self) -> bool:
+        """Whether the memory key is at hand to open what teams share."""
+        try:
+            return bool(self._team_service.is_unlocked())
+        except Exception as exc:  # noqa: BLE001 — a probe must never fail a read
+            logger.debug("Shared memory lock not probed (%s)", type(exc).__name__)
+            return False
+
+    def cache_seconds(self) -> float:
+        """How long, in seconds, an answer of this reader is reused."""
+        try:
+            return max(float(self._ttl_provider() or 0.0), 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
     def cached_listings(self) -> Dict[Tuple[str, str], SharedListing]:
         """Every listing held, keyed by ``(team_slug, owner's instance id)``."""
         return dict(self._listings)

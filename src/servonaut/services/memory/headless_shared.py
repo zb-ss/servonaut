@@ -48,34 +48,45 @@ class LockReason(str, Enum):
     NO_KEYCHAIN = "no_keychain"
     UNLOCK_FAILED = "unlock_failed"
     VAULT_LOCKED = "vault_locked"
+    #: The app holds the key and is locked; this process cannot unlock it.
+    LOCKED_IN_APP = "locked_in_app"
 
 
+#: What the hints call the process that reads, unless the caller names another.
+DEFAULT_SURFACE = "Servonaut's MCP server"
+
+# ``{surface}`` stands mid-sentence, ``{Surface}`` at the start of one and
+# ``{again}`` is the short second mention.
 _HINTS = {
     LockReason.NOT_SET_UP: (
         "This server is shared through a team. To read the memory the team "
         f"shares, set up Memory Sync in the Servonaut app and choose {_LABEL}. "
-        "Servonaut's MCP server then reads it without a restart."
+        "{Surface} then reads it without a restart."
     ),
     LockReason.NOT_KEPT: (
         "This server is shared through a team, and Memory Sync is locked for "
-        "Servonaut's MCP server. Unlock Memory Sync in the Servonaut app and "
-        f"choose {_LABEL}; the MCP server then reads it without a restart."
+        "{surface}. Unlock Memory Sync in the Servonaut app and "
+        f"choose {_LABEL}; {{again}} then reads it without a restart."
     ),
     LockReason.NO_KEYCHAIN: (
-        "This server is shared through a team, but Servonaut's MCP server "
+        "This server is shared through a team, but {surface} "
         "cannot unlock Memory Sync on this computer because no OS keychain is "
         "available. Read the shared memory in the Servonaut app."
     ),
     LockReason.UNLOCK_FAILED: (
-        "This server is shared through a team, and Servonaut's MCP server "
+        "This server is shared through a team, and {surface} "
         "could not unlock Memory Sync. Unlock it again in the Servonaut app "
         f"and choose {_LABEL}."
     ),
     LockReason.VAULT_LOCKED: (
         "This server is shared through a team, and the Memory Sync key is "
         "kept in your vault. Unlock your vault or add this device to it so "
-        "Servonaut's MCP server can read the shared memory, or set "
+        "{surface} can read the shared memory, or set "
         "SERVONAUT_VAULT_DEVICE_KEY on a computer without a keychain."
+    ),
+    LockReason.LOCKED_IN_APP: (
+        "Memory Sync is locked. Unlock it under Memory Sync to include what "
+        "your team shares."
     ),
 }
 
@@ -86,9 +97,17 @@ NOT_WIRED_HINT = (
 )
 
 
-def locked_hint(reason: LockReason) -> str:
-    """The ``get_server_memory`` hint for a shared server that cannot be read."""
-    return _HINTS[reason]
+def locked_hint(reason: LockReason, surface: str = DEFAULT_SURFACE) -> str:
+    """The hint for a shared server whose memory cannot be read.
+
+    Args:
+        reason: Why Memory Sync is locked.
+        surface: What is reading, named in the hint (the MCP server unless
+            the caller is the CLI or another process).
+    """
+    capitalised = surface[:1].upper() + surface[1:]
+    again = "the MCP server" if surface == DEFAULT_SURFACE else surface
+    return _HINTS[reason].format(surface=surface, Surface=capitalised, again=again)
 
 
 class HeadlessSharedMemory:

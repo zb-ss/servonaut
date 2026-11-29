@@ -48,12 +48,16 @@ def seed_incoming_share(
     observed: Mapping[str, Any],
     to_user_id: Optional[int] = None,
     teammate_public_key_b64: Optional[str] = None,
+    payload: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, str]:
     """A teammate's memory for *instance_id*, readable by the account through a grant.
 
     The account must already have a Memory Sync key on the fake (enrolled, or
     ``seed_vault_custody_key``). The teammate is added to *team_slug* with a
-    generated key unless *teammate_public_key_b64* is given. Returns the
+    generated key unless *teammate_public_key_b64* is given. *payload* adds
+    keys to the sealed record next to ``observed`` (``{"findings": [...]}`` for
+    a ``findings`` module, ``{"content": "..."}`` for ``annotations``), so a
+    journey can share authored text as well as probe results. Returns the
     envelope id and the teammate's public key.
     """
     import nacl.public
@@ -69,7 +73,8 @@ def seed_incoming_share(
         teammate_public_key_b64 = base64.b64encode(bytes(nacl.public.PrivateKey.generate().public_key)).decode()
     memory.add_team_member(team_slug, from_user_id, teammate_public_key_b64, name="Teammate")
 
-    plaintext = json.dumps({"module": module, "instance_id": instance_id, "observed": dict(observed)}).encode()
+    record = {"module": module, "instance_id": instance_id, "observed": dict(observed), **dict(payload or {})}
+    plaintext = json.dumps(record).encode()
     envelope = encrypt_envelope(
         plaintext,
         self_public_key=base64.b64decode(teammate_public_key_b64),
@@ -82,6 +87,16 @@ def seed_incoming_share(
         team_slug, from_user_id, instance_id, module, envelope, recipient_wrap,
     )
     return {"envelope_id": envelope_id, "teammate_public_key": teammate_public_key_b64}
+
+
+def team_memory_list_path(team_slug: str) -> str:
+    """The route a team's list of shared servers is read from.
+
+    Pass it to ``fake_cloud.hold(path)`` to keep that answer waiting until
+    ``fake_cloud.release(path)``, so a journey decides when the team route
+    answers.
+    """
+    return f"/api/v1/teams/{team_slug}/memory"
 
 
 # ---------------------------------------------------------------------------

@@ -317,6 +317,7 @@ class ServonautTools:
         self._team_merge = team_merge
         self._shared_memory_reader = shared_memory_reader
         self._shared_memory_unlock = None
+        self._shared_memory_lookup = None
         self._aws_service = aws_service
         self._custom_server_service = custom_server_service
         self._cache_service = cache_service
@@ -488,6 +489,38 @@ class ServonautTools:
         """
         self._shared_memory_reader = reader
         self._shared_memory_unlock = unlock
+
+    @property
+    def shared_memory_lookup(self):
+        """The read-only lookup of team-shared memory every surface uses.
+
+        Built on first use with late-bound callables, so a reader or unlock
+        pushed in later (or replaced in a test) is the one it asks. Without
+        an unlock of its own (the app) it only reads whether Memory Sync is
+        unlocked; it never unlocks and never prompts.
+        """
+        if self._shared_memory_lookup is None:
+            from servonaut.services.memory.shared_lookup import SharedMemoryLookup
+
+            def is_disabled(instance_id: str, instance_name: str) -> bool:
+                if self._memory_service is not None:
+                    return self._memory_service.is_memory_disabled(instance_id, instance_name)
+                return self._config_manager.get().memory.is_instance_disabled(
+                    instance_id, instance_name,
+                )
+
+            def timeouts() -> Tuple[float, float]:
+                memory = self._config_manager.get().memory
+                return memory.team_memory_context_wait(), memory.team_memory_read_wait()
+
+            self._shared_memory_lookup = SharedMemoryLookup(
+                lambda: self._shared_memory_reader,
+                lambda: self._shared_server_rows(),
+                lambda: self._shared_memory_unlock,
+                is_disabled,
+                timeouts,
+            )
+        return self._shared_memory_lookup
 
     def set_secret_provider(self, provider) -> None:
         """Bind/rebind the active secret store used by the DB tools.

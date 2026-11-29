@@ -25,19 +25,30 @@ are deterministic functions of the inputs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+import secrets
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from servonaut.services.memory.redaction import default_redactor
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.shared_servers import fold_shared_rows
+from servonaut.services.memory.shared_authored import (
+    CONTEXT_OPENER_RE,
+    model_finding,
+    neutralise_context_tags,
+    safe_label,
+)
+from servonaut.services.memory.shared_view import SharedMemory, merge_shared
 from servonaut.services.memory.trust_notices import (
     MEMORY_TRUST_NOTICE,
     FINDINGS_PROVENANCE_NOTICE,
+    TEAM_FINDINGS_NOTICE,
+    TEAM_SHARED_NOTICE,
 )
 
 logger = logging.getLogger("servonaut.ai_memory_injector")
@@ -120,6 +131,9 @@ class InjectorTelemetry:
     dropped_modules: List[str] = field(default_factory=list)
     dropped_instances: List[str] = field(default_factory=list)
     stale_instances: List[str] = field(default_factory=list)
+    #: Counts only (never names): modules and instances taken from teams.
+    team_modules: int = 0
+    team_instances: int = 0
 
     def as_log_kv(self) -> str:
         parts = [
@@ -133,6 +147,9 @@ class InjectorTelemetry:
             parts.append(f"dropped_instances={','.join(self.dropped_instances)}")
         if self.stale_instances:
             parts.append(f"stale={','.join(self.stale_instances)}")
+        if self.team_modules:
+            parts.append(f"team_modules={self.team_modules}")
+            parts.append(f"team_instances={self.team_instances}")
         return " ".join(parts)
 
 
@@ -361,13 +378,10 @@ def frame_as_untrusted(body: str) -> str:
     return f"{MEMORY_TRUST_NOTICE}\n\n{body}"
 
 
-#: Matches ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive).  Used to
-#: neutralise envelope-breakout attempts in payload data — see
-#: :func:`_neutralise_context_tags`.  The pattern intentionally matches
-#: only the opener of a tag (``<`` followed by optional ``/`` and the
-#: literal word ``CONTEXT``); the trailing ``>`` and any attributes are
-#: irrelevant to the breakout.
-_CONTEXT_OPENER_RE = re.compile(r"<(/?)CONTEXT", flags=re.IGNORECASE)
+#: Matches ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive); see
+#: :func:`servonaut.services.memory.shared_authored.neutralise_context_tags`,
+#: the implementation, which team-authored text shares.
+_CONTEXT_OPENER_RE = CONTEXT_OPENER_RE
 
 
 def _neutralise_context_tags(text: str) -> str:
@@ -383,20 +397,168 @@ def _neutralise_context_tags(text: str) -> str:
     LLMs so the content is still readable; the literal tag character
     is just no longer present.
     """
-    return _CONTEXT_OPENER_RE.sub(
-        lambda m: "&lt;" + m.group(1) + "CONTEXT", text,
+    return neutralise_context_tags(text)
+
+
+
+
+# ---------------------------------------------------------------------------
+# Team-shared sections
+# ---------------------------------------------------------------------------
+
+#: Per-process secret behind the section boundary: a teammate who writes the
+#: payload cannot predict the marker that closes their section.
+_PROCESS_SECRET = secrets.token_bytes(16)
+
+#: The words of the section markers, in any spacing or case. Payload text
+#: holding them is rewritten so it can never read as a marker.
+_MARKER_WORDS_RE = re.compile(r"TEAM[\s_\-]*SHARED[\s_\-]*DATA", flags=re.IGNORECASE)
+
+_UNNAMED_TEAM = "unnamed team"
+
+
+def _neutralise_markers(text: str) -> str:
+    return _MARKER_WORDS_RE.sub("team-shared-data", text)
+
+
+def _boundary_for(instance_id: str, boundary: Optional[str]) -> str:
+    """The section boundary: *boundary* when given (tests), else a digest of
+    the per-process secret and the instance id."""
+    if boundary:
+        return boundary
+    digest = hashlib.sha256(_PROCESS_SECRET + instance_id.encode("utf-8", "replace"))
+    return digest.hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class _Block:
+    """One instance on its way to a ``<CONTEXT>`` block.
+
+    ``modules`` are the user's own; ``team_modules`` and ``team_findings`` are
+    keyed by the team's (already inert) label, so provenance survives every
+    compaction stage.
+    """
+
+    instance: InstanceScope
+    modules: Dict[str, Dict[str, Any]]
+    snapshot_at: Optional[datetime]
+    stale_days: Optional[int]
+    findings_index: str = ""
+    team_modules: Mapping[str, Dict[str, Dict[str, Any]]] = field(default_factory=dict)
+    team_findings: Mapping[str, str] = field(default_factory=dict)
+
+    def with_modules(
+        self,
+        modules: Dict[str, Dict[str, Any]],
+        team_modules: Mapping[str, Dict[str, Dict[str, Any]]],
+    ) -> "_Block":
+        return replace(self, modules=modules, team_modules=team_modules)
+
+    @property
+    def has_modules(self) -> bool:
+        return bool(self.modules) or any(self.team_modules.values())
+
+
+def _clean_shared(shared: Any) -> Optional[SharedMemory]:
+    """*shared* with only dict modules and string stamps (it is teammate data)."""
+    if not isinstance(shared, SharedMemory) or not isinstance(shared.modules, dict):
+        return None
+    modules: Dict[str, Dict[str, Any]] = {}
+    for name, module in shared.modules.items():
+        if not isinstance(name, str) or not isinstance(module, dict):
+            continue
+        cleaned = dict(module)
+        if not isinstance(cleaned.get("probed_at"), str):
+            cleaned["probed_at"] = ""
+        modules[name] = cleaned
+    if not modules:
+        return None
+    sources = {k: v for k, v in (shared.sources or {}).items() if isinstance(k, str)}
+    return SharedMemory(shared.team_slug, shared.team_name, modules, sources)
+
+
+def _team_label_for(shared: SharedMemory, name: str, team_label: Callable[[str], str]) -> str:
+    raw = shared.sources.get(name) or shared.team_name
+    try:
+        shown = team_label(raw if isinstance(raw, str) else "")
+    except Exception:  # noqa: BLE001 — a bad stand-in must not fail the request
+        shown = ""
+    return _neutralise_markers(safe_label(shown)) or _UNNAMED_TEAM
+
+
+def _team_findings_index(
+    shared: SharedMemory,
+    label: str,
+    own_ids: set,
+    threshold: float,
+    char_budget: int,
+) -> str:
+    """The titles-only index of the findings the team shares, inert and capped.
+
+    De-duplicated by id against the user's own findings, held to the same
+    confidence threshold, and limited to the index characters the user's own
+    findings left over.
+    """
+    module = shared.modules.get("findings")
+    if not isinstance(module, dict) or not isinstance(module.get("findings"), list):
+        return ""
+    if char_budget <= 0:
+        return ""
+    records = []
+    for raw in module["findings"]:
+        record = model_finding(raw, label)
+        if record is None or (record["id"] and record["id"] in own_ids):
+            continue
+        record["title"] = _neutralise_markers(record["title"])
+        record["tags"] = [_neutralise_markers(t) for t in record["tags"]]
+        records.append(record)
+    return _render_findings_index(records, threshold, char_budget)
+
+
+def _format_team_section(
+    label: str,
+    modules: Dict[str, Dict[str, Any]],
+    findings_index: str,
+    *,
+    boundary: str,
+    redaction_enabled: bool,
+) -> str:
+    """One team's delimited section.
+
+    Payload text is neutralised and redacted on its own (so a redactor cannot
+    touch the markers), then wrapped in markers built from the secret
+    boundary. The label is already inert.
+    """
+    parts: List[str] = [TEAM_SHARED_NOTICE]
+    payload_parts: List[str] = []
+    if findings_index:
+        payload_parts.append(f"{TEAM_FINDINGS_NOTICE}\n{findings_index}")
+    view = {name: _module_view(raw) for name, raw in modules.items()}
+    view = {k: v for k, v in view.items() if v}
+    if view:
+        payload_parts.append(json.dumps(view, indent=2, sort_keys=True, default=str))
+    payload = _neutralise_context_tags(_neutralise_markers("\n".join(payload_parts)))
+    if redaction_enabled:
+        payload = default_redactor(payload)
+    parts.append(payload)
+    return (
+        f'[TEAM-SHARED DATA {boundary} begin: shared by team "{label}"]\n'
+        + "\n".join(parts)
+        + f"\n[TEAM-SHARED DATA {boundary} end]"
     )
 
 
+# ---------------------------------------------------------------------------
+# Block rendering
+# ---------------------------------------------------------------------------
+
+
 def _format_block(
-    instance: InstanceScope,
-    modules: Dict[str, Dict[str, Any]],
+    block: _Block,
     *,
-    snapshot_at: Optional[datetime],
-    stale_days: Optional[int],
     omitted_modules: Iterable[str] = (),
     redaction_enabled: bool = False,
-    findings_index: str = "",
+    boundary: Optional[str] = None,
 ) -> str:
     """Render one ``<CONTEXT>`` block for a single instance.
 
@@ -404,17 +566,21 @@ def _format_block(
     the **payload text only** — the envelope headers are byte-stable
     so a redactor false-positive can never corrupt the framing.
 
-    When *findings_index* is non-empty it is prepended BEFORE the JSON
-    payload, prefixed with :data:`FINDINGS_PROVENANCE_NOTICE`, and passes
+    When the block's findings index is non-empty it is prepended BEFORE the
+    JSON payload, prefixed with :data:`FINDINGS_PROVENANCE_NOTICE`, and passes
     through the same neutralisation + redaction pipeline as the JSON body.
     The outer :data:`MEMORY_TRUST_NOTICE` framing applied at
     :func:`build_memory_context` return time covers findings too.
+
+    Memory teams share follows the user's own JSON, one delimited section per
+    team (see :func:`_format_team_section`).
     """
-    snapshot_str = (snapshot_at or datetime.now(timezone.utc)).isoformat()
+    instance = block.instance
+    snapshot_str = (block.snapshot_at or datetime.now(timezone.utc)).isoformat()
     body_parts: List[str] = []
-    if stale_days is not None:
+    if block.stale_days is not None:
         body_parts.append(
-            f"[stale: snapshot is {stale_days} days old; "
+            f"[stale: snapshot is {block.stale_days} days old; "
             f"consider refreshing memory]"
         )
     omitted = list(omitted_modules)
@@ -425,21 +591,37 @@ def _format_block(
 
     # Findings index — rendered BEFORE the JSON payload so the model sees
     # agent-authored leads before the raw probed data.
-    if findings_index:
+    if block.findings_index:
         findings_block = (
             f"{FINDINGS_PROVENANCE_NOTICE}\n"
-            f"{findings_index}"
+            f"{block.findings_index}"
         )
         body_parts.append(findings_block)
 
-    payload = {name: _module_view(raw) for name, raw in modules.items()}
+    payload = {name: _module_view(raw) for name, raw in block.modules.items()}
     payload = {k: v for k, v in payload.items() if v}
-    body_parts.append(json.dumps(payload, indent=2, sort_keys=True, default=str))
+    has_team = bool(block.team_modules or block.team_findings)
+    if payload or not has_team:
+        body_parts.append(json.dumps(payload, indent=2, sort_keys=True, default=str))
     body = "\n".join(body_parts)
 
     body = _neutralise_context_tags(body)
     if redaction_enabled:
         body = default_redactor(body)
+
+    if has_team:
+        fence = _boundary_for(instance.id, boundary)
+        sections = [
+            _format_team_section(
+                label,
+                block.team_modules.get(label, {}),
+                block.team_findings.get(label, ""),
+                boundary=fence,
+                redaction_enabled=redaction_enabled,
+            )
+            for label in sorted({*block.team_modules, *block.team_findings})
+        ]
+        body = "\n".join(part for part in [body, *sections] if part)
 
     # Defense-in-depth: instance.id is operator/control-plane chosen (not host
     # attacker controlled), but neutralise breakout tokens so a self-chosen id
@@ -465,6 +647,9 @@ def build_memory_context(
     config_memory: Any,
     byte_budget: int = DEFAULT_BYTE_BUDGET,
     redaction_enabled: bool = True,
+    shared: Optional[Mapping[str, SharedMemory]] = None,
+    team_label: Callable[[str], str] = lambda name: name,
+    boundary: Optional[str] = None,
 ) -> Tuple[str, InjectorTelemetry]:
     """Assemble the synthetic-message body for one chat turn.
 
@@ -483,6 +668,16 @@ def build_memory_context(
         redaction_enabled: When True (default), every emitted block
             passes through ``default_redactor`` so secrets that slipped
             past the prober's redaction get masked before injection.
+        shared: What teams share, by instance id (``scope.id``), already
+            looked up by the caller; this function does no IO. A module a
+            team copy has newer (or the user lacks) is taken from the team
+            and put in a delimited section naming it. ``None`` leaves the
+            output exactly as it is without teams. Ignored for an opted-out
+            instance and when ``memory.team_memory_in_ai_context`` is off.
+        team_label: Maps a team name to what the model may be told (demo
+            mode's stand-in). The result is made inert before use.
+        boundary: Section boundary override (tests); by default a digest of a
+            per-process secret and the instance id.
 
     Returns:
         ``(body, telemetry)``.  ``body`` is empty when nothing was
@@ -497,11 +692,11 @@ def build_memory_context(
         return "", telemetry
     if not instances:
         return "", telemetry
+    if getattr(config_memory, "team_memory_in_ai_context", True) is False:
+        shared = None
 
     modules_for_prompt = list(DEFAULT_MODULES) + select_conditional_modules(prompt)
-    # Block tuple: (inst, selected_modules, snapshot_at, stale_days, findings_index)
-    blocks: List[Tuple[InstanceScope, Dict[str, Dict[str, Any]],
-                       Optional[datetime], Optional[int], str]] = []
+    blocks: List[_Block] = []
 
     _conf_threshold = getattr(config_memory, "findings_confidence_threshold", 0.6)
     _char_cap = getattr(config_memory, "findings_index_char_cap", 1200)
@@ -521,19 +716,26 @@ def build_memory_context(
                 inst.provider, inst.id, exc,
             )
             continue
-        if not stored:
+        team = _clean_shared(shared.get(inst.id)) if shared else None
+        if not stored and team is None:
             continue
+        merged = merge_shared(stored, team)
         selected = {
-            name: stored[name]
+            name: merged[name]
             for name in modules_for_prompt
-            if name in stored
+            if name in merged
         }
-        if not selected:
-            continue
-        snapshot_at = _oldest_probed_at(selected)
+        # A team's copy is the module object itself (merge_shared never copies).
+        team_modules: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        if team is not None:
+            for name in list(selected):
+                if team.modules.get(name) is selected[name]:
+                    label = _team_label_for(team, name, team_label)
+                    team_modules.setdefault(label, {})[name] = selected.pop(name)
+        snapshot_at = _oldest_probed_at({**selected, **{
+            n: m for mods in team_modules.values() for n, m in mods.items()
+        }})
         stale_days = _stale_age_days(snapshot_at)
-        if stale_days is not None:
-            telemetry.stale_instances.append(inst.id)
 
         # Fetch findings for this instance; guard so a service lacking the
         # method (e.g. a minimal mock) degrades gracefully to no findings.
@@ -548,31 +750,53 @@ def build_memory_context(
             raw_findings, _conf_threshold, _char_cap
         )
 
-        blocks.append((inst, selected, snapshot_at, stale_days, findings_index))
+        team_findings: Dict[str, str] = {}
+        if team is not None and "findings" in team.modules:
+            label = _team_label_for(team, "findings", team_label)
+            own_ids = {
+                str(f.get("id")) for f in raw_findings
+                if isinstance(f, dict) and f.get("id")
+            }
+            index = _team_findings_index(
+                team, label, own_ids, _conf_threshold,
+                _char_cap - len(findings_index),
+            )
+            if index:
+                team_findings[label] = index
+
+        if not selected and not team_modules and not team_findings:
+            continue
+        if stale_days is not None:
+            telemetry.stale_instances.append(inst.id)
+        if team_modules or team_findings:
+            telemetry.team_instances += 1
+            telemetry.team_modules += sum(len(m) for m in team_modules.values())
+
+        blocks.append(_Block(
+            inst, selected, snapshot_at, stale_days, findings_index,
+            team_modules, team_findings,
+        ))
 
     if not blocks:
         return "", telemetry
 
     body = _render_all(blocks, telemetry, omitted_per_instance={},
-                      redaction_enabled=redaction_enabled)
+                      redaction_enabled=redaction_enabled, boundary=boundary)
     if len(body.encode("utf-8")) <= byte_budget:
         telemetry.compaction = "none"
         telemetry.total_bytes = len(body.encode("utf-8"))
         return frame_as_untrusted(body), telemetry
 
-    blocks = [
-        (inst, _apply_stage1(mods), s, sd, fi)
-        for inst, mods, s, sd, fi in blocks
-    ]
+    blocks = [_apply_stage1(block) for block in blocks]
     body = _render_all(blocks, telemetry, omitted_per_instance={},
-                      redaction_enabled=redaction_enabled)
+                      redaction_enabled=redaction_enabled, boundary=boundary)
     if len(body.encode("utf-8")) <= byte_budget:
         telemetry.compaction = "stage1"
         telemetry.total_bytes = len(body.encode("utf-8"))
         return frame_as_untrusted(body), telemetry
 
     body, omitted_per_instance = _stage2_drop_modules(
-        blocks, byte_budget, redaction_enabled=redaction_enabled,
+        blocks, byte_budget, redaction_enabled=redaction_enabled, boundary=boundary,
     )
     if body and len(body.encode("utf-8")) <= byte_budget:
         telemetry.compaction = "stage2"
@@ -584,7 +808,7 @@ def build_memory_context(
         return frame_as_untrusted(body), telemetry
 
     body, dropped_inst_ids = _stage3_drop_instances(
-        blocks, byte_budget, redaction_enabled=redaction_enabled,
+        blocks, byte_budget, redaction_enabled=redaction_enabled, boundary=boundary,
     )
     telemetry.compaction = "truncated"
     telemetry.dropped_instances.extend(dropped_inst_ids)
@@ -646,33 +870,21 @@ def _render_findings_index(
     return "\n".join(lines) if lines else ""
 
 
-# Block tuple shape used throughout the pipeline:
-# (instance, selected_modules, snapshot_at, stale_days, findings_index)
-_BlockTuple = Tuple[
-    InstanceScope,
-    Dict[str, Dict[str, Any]],
-    Optional[datetime],
-    Optional[int],
-    str,
-]
-
-
 def _render_all(
-    blocks: Sequence[_BlockTuple],
+    blocks: Sequence[_Block],
     telemetry: InjectorTelemetry,
     *,
     omitted_per_instance: Dict[str, List[str]],
     redaction_enabled: bool = False,
+    boundary: Optional[str] = None,
 ) -> str:
     rendered: List[str] = []
-    for inst, mods, snapshot_at, stale_days, findings_index in blocks:
+    for block in blocks:
         rendered.append(_format_block(
-            inst, mods,
-            snapshot_at=snapshot_at,
-            stale_days=stale_days,
-            omitted_modules=omitted_per_instance.get(inst.id, ()),
+            block,
+            omitted_modules=omitted_per_instance.get(block.instance.id, ()),
             redaction_enabled=redaction_enabled,
-            findings_index=findings_index,
+            boundary=boundary,
         ))
     body = "\n\n".join(rendered)
     telemetry.blocks_emitted = len(rendered)
@@ -680,16 +892,17 @@ def _render_all(
     return body
 
 
-def _apply_stage1(modules: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    out: Dict[str, Dict[str, Any]] = {}
-    for name, raw in modules.items():
-        # Only the "view" portion gets trimmed; the original raw dict on
-        # disk is untouched (we never write back).
-        out[name] = _trim_in_place(dict(raw))
-    return out
-
-
-
+def _apply_stage1(block: _Block) -> _Block:
+    """Trim the long lists of every module, the teams' included."""
+    # Only the "view" portion gets trimmed; the original raw dict on
+    # disk is untouched (we never write back).
+    return block.with_modules(
+        {name: _trim_in_place(dict(raw)) for name, raw in block.modules.items()},
+        {
+            label: {name: _trim_in_place(dict(raw)) for name, raw in mods.items()}
+            for label, mods in block.team_modules.items()
+        },
+    )
 
 
 def _trim_in_place(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -705,88 +918,97 @@ def _trim_in_place(raw: Dict[str, Any]) -> Dict[str, Any]:
     return raw
 
 
+def _without_module(block: _Block, module: str) -> Tuple[_Block, bool]:
+    """*block* without *module* (own and every team's); whether it held one."""
+    own = {k: v for k, v in block.modules.items() if k != module}
+    teams = {
+        label: {k: v for k, v in mods.items() if k != module}
+        for label, mods in block.team_modules.items()
+    }
+    # A team left with no module keeps its section only for its findings.
+    teams = {label: mods for label, mods in teams.items() if mods or label in block.team_findings}
+    held = module in block.modules or any(module in mods for mods in block.team_modules.values())
+    return replace(block, modules=own, team_modules=teams), held
+
+
 def _stage2_drop_modules(
-    blocks: Sequence[_BlockTuple],
+    blocks: Sequence[_Block],
     byte_budget: int,
     *,
     redaction_enabled: bool = False,
+    boundary: Optional[str] = None,
 ) -> Tuple[str, Dict[str, List[str]]]:
     """Drop modules in DROP_ORDER until under budget — deepest priority first."""
-    omitted_per_instance: Dict[str, List[str]] = {b[0].id: [] for b in blocks}
-    working: List[_BlockTuple] = [
-        (inst, dict(mods), s, sd, fi) for inst, mods, s, sd, fi in blocks
-    ]
+    omitted_per_instance: Dict[str, List[str]] = {b.instance.id: [] for b in blocks}
+    working: List[_Block] = list(blocks)
     for module_to_drop in DROP_ORDER:
         body = _render_all_minimal(working, omitted_per_instance,
-                                   redaction_enabled=redaction_enabled)
+                                   redaction_enabled=redaction_enabled, boundary=boundary)
         if len(body.encode("utf-8")) <= byte_budget:
             return body, omitted_per_instance
-        for inst, mods, _s, _sd, _fi in working:
-            if module_to_drop in mods:
-                mods.pop(module_to_drop)
-                omitted_per_instance[inst.id].append(module_to_drop)
+        for index, block in enumerate(working):
+            reduced, held = _without_module(block, module_to_drop)
+            if held:
+                working[index] = reduced
+                omitted_per_instance[block.instance.id].append(module_to_drop)
     body = _render_all_minimal(working, omitted_per_instance,
-                               redaction_enabled=redaction_enabled)
+                               redaction_enabled=redaction_enabled, boundary=boundary)
     return body, omitted_per_instance
 
 
 def _stage3_drop_instances(
-    blocks: Sequence[_BlockTuple],
+    blocks: Sequence[_Block],
     byte_budget: int,
     *,
     redaction_enabled: bool = False,
+    boundary: Optional[str] = None,
 ) -> Tuple[str, List[str]]:
     """Last resort: drop entire instance blocks lowest-priority-first.
 
     "Lowest-priority" here means whichever instance is largest after
     stage-2 — dropping it gives us the most headroom per drop.
     """
-    working = [(inst, dict(mods), s, sd, fi) for inst, mods, s, sd, fi in blocks]
+    working = list(blocks)
     dropped: List[str] = []
+
+    def render(block: _Block) -> str:
+        return _format_block(block, redaction_enabled=redaction_enabled, boundary=boundary)
+
     while working:
         # Render with remaining modules — even after stage-2 we may have
         # an empty mods dict for some instances; skip those.
-        rendered = [
-            _format_block(inst, mods, snapshot_at=s, stale_days=sd,
-                          redaction_enabled=redaction_enabled,
-                          findings_index=fi)
-            for inst, mods, s, sd, fi in working if mods
-        ]
+        rendered = [render(block) for block in working if block.has_modules]
         body = "\n\n".join(rendered)
         if len(body.encode("utf-8")) <= byte_budget or len(working) == 1:
             return body, dropped
         # Drop the largest remaining block.
         sizes = [
-            (i, len(_format_block(inst, mods, snapshot_at=s, stale_days=sd,
-                                  redaction_enabled=redaction_enabled,
-                                  findings_index=fi)
-                    .encode("utf-8")))
-            for i, (inst, mods, s, sd, fi) in enumerate(working)
-            if mods
+            (i, len(render(block).encode("utf-8")))
+            for i, block in enumerate(working)
+            if block.has_modules
         ]
         if not sizes:
             return "", dropped
         idx_to_drop = max(sizes, key=lambda x: x[1])[0]
-        dropped.append(working[idx_to_drop][0].id)
+        dropped.append(working[idx_to_drop].instance.id)
         del working[idx_to_drop]
     return "", dropped
 
 
 def _render_all_minimal(
-    blocks: Sequence[_BlockTuple],
+    blocks: Sequence[_Block],
     omitted_per_instance: Dict[str, List[str]],
     *,
     redaction_enabled: bool = False,
+    boundary: Optional[str] = None,
 ) -> str:
     rendered = [
         _format_block(
-            inst, mods,
-            snapshot_at=s,
-            stale_days=sd,
-            omitted_modules=omitted_per_instance.get(inst.id, ()),
+            block,
+            omitted_modules=omitted_per_instance.get(block.instance.id, ()),
             redaction_enabled=redaction_enabled,
-            findings_index=fi,
+            boundary=boundary,
         )
-        for inst, mods, s, sd, fi in blocks
+        for block in blocks
     ]
     return "\n\n".join(rendered)

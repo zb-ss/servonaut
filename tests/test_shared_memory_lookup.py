@@ -1,0 +1,436 @@
+"""The shared-memory lookup: order of checks, bounds, dedupe, identity, read-only."""
+from __future__ import annotations
+
+import asyncio
+import time
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from servonaut.services.memory.headless_shared import LockReason
+from servonaut.services.memory.shared_lookup import (
+    SharedLookup,
+    SharedMemoryLookup,
+    SharedState,
+)
+from servonaut.services.memory.shared_view import SharedListing, SharedMemory, SharedMemoryReader
+
+SHARED_ROW = {
+    "id": "share-1", "name": "web-1", "provider": "Team A", "is_shared": True,
+    "team_slug": "team-a", "team_name": "Team A", "instance_id": "i-owner-1",
+    "public_ip": "9.9.9.9", "port": 22, "state": "shared",
+}
+OWN_ROW = {"id": "i-owner-1", "name": "web-1", "public_ip": "9.9.9.9", "port": 22}
+
+
+def _memory(team="Team A", slug="team-a") -> SharedMemory:
+    return SharedMemory(slug, team, {
+        "os": {"observed": {"distro": "Debian 12"}, "probed_at": "2026-10-20T08:00:00+00:00"},
+    })
+
+
+class Reader:
+    """A reader double: counts reads, can hold them."""
+
+    def __init__(self, result=None, unlocked=True, hold: asyncio.Event = None, ttl=60.0):
+        self.result = result if result is not None else _memory()
+        self.unlocked = unlocked
+        self.hold = hold
+        self.ttl = ttl
+        self.reads = []
+        self.listed = []
+        self.listings = {}
+
+    def is_unlocked(self):
+        return self.unlocked
+
+    def cache_seconds(self):
+        return self.ttl
+
+    async def read(self, slug, name, instance_id):
+        self.reads.append((slug, instance_id))
+        if self.hold is not None:
+            await self.hold.wait()
+        return self.result
+
+    async def prefetch_listing(self, slug, name=""):
+        self.listed.append(slug)
+        if self.hold is not None:
+            await self.hold.wait()
+
+    def cached_listings(self):
+        return dict(self.listings)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _lookup(reader, *, rows=None, unlock=None, disabled=lambda i, n: False,
+            timeouts=(1.0, 2.0), clock=None):
+    rows_provider = AsyncMock(return_value=[dict(SHARED_ROW)] if rows is None else rows)
+    return SharedMemoryLookup(
+        lambda: reader, rows_provider, lambda: unlock, disabled, lambda: timeouts,
+        clock or time.monotonic,
+    ), rows_provider
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_no_reader_is_not_wired_and_does_no_io():
+    lookup, rows = _lookup(None)
+    found = run(lookup.for_server(dict(SHARED_ROW)))
+    assert found.state is SharedState.NOT_WIRED
+    rows.assert_not_awaited()
+
+
+def test_available_names_the_team():
+    reader = Reader()
+    lookup, _ = _lookup(reader)
+    found = run(lookup.for_server(dict(SHARED_ROW)))
+    assert found.state is SharedState.AVAILABLE
+    assert found.shared.modules["os"]["observed"] == {"distro": "Debian 12"}
+    assert found.teams == ("Team A",)
+    assert reader.reads == [("team-a", "i-owner-1")]
+
+
+@pytest.mark.parametrize("by", ["id", "name"])
+def test_opted_out_instance_gets_no_lookup(by):
+    reader = Reader()
+    disabled = (lambda i, n: i == "share-1") if by == "id" else (lambda i, n: n == "web-1")
+    lookup, rows = _lookup(reader, disabled=disabled)
+    found = run(lookup.for_server(dict(SHARED_ROW)))
+    assert found == SharedLookup()
+    rows.assert_not_awaited()
+    assert reader.reads == []
+
+
+def test_opt_out_of_the_requested_row_counts_too():
+    reader = Reader()
+    lookup, rows = _lookup(reader, disabled=lambda i, n: n == "alias")
+    found = run(lookup.for_server(dict(OWN_ROW), {"id": "x", "name": "alias"}))
+    assert found.state is SharedState.NONE and reader.reads == []
+    rows.assert_not_awaited()
+
+
+def test_a_failing_opt_out_check_reads_as_opted_out():
+    def boom(i, n):
+        raise RuntimeError("x")
+
+    reader = Reader()
+    lookup, _ = _lookup(reader, disabled=boom)
+    assert run(lookup.for_server(dict(SHARED_ROW))).state is SharedState.NONE
+    assert reader.reads == []
+
+
+def test_no_candidates_means_no_unlock_and_no_read():
+    unlock = AsyncMock(return_value=None)
+    reader = Reader()
+    lookup, _ = _lookup(reader, rows=[], unlock=unlock)
+    found = run(lookup.for_server({"id": "i-unshared", "name": "db-1", "public_ip": "8.8.8.8"}))
+    assert found.state is SharedState.NONE
+    unlock.assert_not_awaited()
+    assert reader.reads == []
+
+
+def test_lock_reason_is_passed_through():
+    unlock = AsyncMock(return_value=LockReason.NOT_KEPT)
+    reader = Reader()
+    lookup, _ = _lookup(reader, unlock=unlock)
+    found = run(lookup.for_server(dict(SHARED_ROW)))
+    assert found.state is SharedState.LOCKED
+    assert found.lock_reason is LockReason.NOT_KEPT
+    assert found.teams == ("Team A",)
+    assert reader.reads == []
+    assert "Servonaut" in SharedMemoryLookup.notice(found, "mcp")
+
+
+def test_without_an_unlock_the_app_lock_is_read_never_changed():
+    reader = Reader(unlocked=False)
+    lookup, _ = _lookup(reader, unlock=None)
+    found = run(lookup.for_server(dict(SHARED_ROW)))
+    assert found.state is SharedState.LOCKED
+    assert found.lock_reason is LockReason.LOCKED_IN_APP
+    assert reader.reads == []
+
+
+def test_timeout_returns_within_the_bound_and_a_second_call_returns_at_once():
+    hold = asyncio.Event()
+    reader = Reader(hold=hold)
+    lookup, _ = _lookup(reader, timeouts=(0.1, 0.1))
+
+    async def scenario():
+        started = time.monotonic()
+        first = await lookup.for_server(dict(SHARED_ROW), timeout=0.1)
+        first_took = time.monotonic() - started
+        started = time.monotonic()
+        second = await lookup.for_server(dict(SHARED_ROW), timeout=5.0)
+        second_took = time.monotonic() - started
+        hold.set()
+        await asyncio.sleep(0.05)
+        return first, first_took, second, second_took
+
+    first, first_took, second, second_took = run(scenario())
+    assert first.state is SharedState.UNAVAILABLE and first.teams == ("Team A",)
+    assert first_took < 1.0
+    assert second.state is SharedState.UNAVAILABLE
+    assert second_took < 0.05, "a held route must not delay later calls inside the window"
+    assert len(reader.reads) == 1, "the held read is shared, not repeated"
+
+
+def test_a_timed_out_read_still_finishes_and_a_later_call_gets_it():
+    hold = asyncio.Event()
+    reader = Reader(hold=hold)
+    lookup, _ = _lookup(reader)
+
+    async def scenario():
+        first = await lookup.for_server(dict(SHARED_ROW), timeout=0.05)
+        hold.set()
+        await asyncio.sleep(0.05)  # the bare task finishes in the background
+        second = await lookup.for_server(dict(SHARED_ROW), timeout=1.0)
+        return first, second
+
+    first, second = run(scenario())
+    assert first.state is SharedState.UNAVAILABLE
+    assert second.state is SharedState.AVAILABLE
+
+
+def test_skip_ends_when_the_cache_window_passes():
+    hold = asyncio.Event()
+    reader = Reader(hold=hold, ttl=60.0)
+    clock = Clock()
+    lookup, _ = _lookup(reader, clock=clock)
+
+    async def scenario():
+        await lookup.for_server(dict(SHARED_ROW), timeout=0.05)
+        clock.now += 61.0
+        started = time.monotonic()
+        again = await lookup.for_server(dict(SHARED_ROW), timeout=0.05)
+        return again, time.monotonic() - started
+
+    again, took = run(scenario())
+    assert again.state is SharedState.UNAVAILABLE
+    assert took >= 0.04, "after the window it waits (once) again"
+
+
+def test_a_held_rows_read_does_not_delay_later_calls_either():
+    hold = asyncio.Event()
+
+    async def slow_rows():
+        await hold.wait()
+        return [dict(SHARED_ROW)]
+
+    reader = Reader()
+    lookup = SharedMemoryLookup(
+        lambda: reader, slow_rows, lambda: None, lambda i, n: False, lambda: (1.0, 1.0),
+    )
+
+    async def scenario():
+        await lookup.for_server(dict(SHARED_ROW), timeout=0.05)
+        started = time.monotonic()
+        found = await lookup.for_server(dict(SHARED_ROW), timeout=5.0)
+        took = time.monotonic() - started
+        hold.set()
+        await asyncio.sleep(0.01)
+        return found, took
+
+    found, took = run(scenario())
+    assert found.state is SharedState.NONE
+    assert took < 0.05
+
+
+def test_two_concurrent_callers_cause_one_read():
+    hold = asyncio.Event()
+    reader = Reader(hold=hold)
+    lookup, _ = _lookup(reader)
+
+    async def scenario():
+        a = asyncio.ensure_future(lookup.for_server(dict(SHARED_ROW), timeout=2.0))
+        b = asyncio.ensure_future(lookup.for_server(dict(SHARED_ROW), timeout=2.0))
+        await asyncio.sleep(0.05)
+        hold.set()
+        return await asyncio.gather(a, b)
+
+    a, b = run(scenario())
+    assert a.state is b.state is SharedState.AVAILABLE
+    assert len(reader.reads) == 1
+
+
+def test_a_read_that_raises_is_unavailable_and_never_raises_out():
+    reader = Reader()
+    reader.read = AsyncMock(side_effect=RuntimeError("offline"))
+    lookup, _ = _lookup(reader)
+    assert run(lookup.for_server(dict(SHARED_ROW))).state is SharedState.UNAVAILABLE
+
+
+def test_nothing_readable_is_none():
+    reader = Reader()
+    reader.read = AsyncMock(return_value=None)
+    lookup, _ = _lookup(reader)
+    assert run(lookup.for_server(dict(SHARED_ROW))).state is SharedState.NONE
+
+
+def test_two_teams_are_combined_and_both_named():
+    first = _memory("Team A", "team-a")
+    second = SharedMemory("team-b", "Team B", {
+        "services": {"observed": {"x": 1}, "probed_at": "2026-10-21T08:00:00+00:00"},
+    })
+    rows = [dict(SHARED_ROW), {**SHARED_ROW, "id": "share-2", "team_slug": "team-b", "team_name": "Team B"}]
+    reader = Reader()
+    reader.read = AsyncMock(side_effect=lambda slug, name, iid: first if slug == "team-a" else second)
+    lookup, _ = _lookup(reader, rows=rows)
+    found = run(lookup.for_server(dict(OWN_ROW)))
+    assert found.state is SharedState.AVAILABLE
+    assert set(found.teams) == {"Team A", "Team B"}
+    assert set(found.shared.modules) == {"os", "services"}
+
+
+# -- identity table ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "own, expected",
+    [
+        ({"id": "i-owner-1", "name": "other", "public_ip": "7.7.7.7", "port": 22}, True),
+        ({"id": "i-mine", "name": "other", "public_ip": "9.9.9.9", "port": 22}, True),
+        ({"id": "i-mine", "name": "web-1", "public_ip": "7.7.7.7", "port": 22}, False),
+        ({"id": "i-mine", "name": "other", "public_ip": "9.9.9.9", "port": 2222}, False),
+        ({"id": "i-mine", "name": "other", "private_ip": "10.0.0.5", "port": 22}, False),
+    ],
+    ids=["id", "address+port", "name only", "other port", "private ip only"],
+)
+def test_identity_matching(own, expected):
+    reader = Reader()
+    lookup, _ = _lookup(reader, rows=[{**SHARED_ROW, "private_ip": "10.0.0.5"}])
+    found = run(lookup.for_server(own))
+    assert (found.state is SharedState.AVAILABLE) is expected
+    assert bool(reader.reads) is expected
+
+
+def test_the_requested_row_is_tried_when_the_target_matches_nothing():
+    reader = Reader()
+    lookup, _ = _lookup(reader)
+    found = run(lookup.for_server({"id": "zzz", "name": "zzz"}, dict(OWN_ROW)))
+    assert found.state is SharedState.AVAILABLE
+
+
+# -- several servers -----------------------------------------------------------
+
+
+def test_for_servers_reads_rows_and_unlock_once_and_keeps_order():
+    unlock = AsyncMock(return_value=None)
+    reader = Reader()
+    lookup, rows = _lookup(reader, unlock=unlock)
+    targets = [{"id": "i-unshared", "name": "db", "public_ip": "8.8.8.8"}, dict(OWN_ROW), dict(SHARED_ROW)]
+    found = run(lookup.for_servers(targets))
+    assert [f.state for f in found] == [SharedState.NONE, SharedState.AVAILABLE, SharedState.AVAILABLE]
+    assert rows.await_count == 1
+    assert unlock.await_count == 1
+    assert len(reader.reads) == 1, "two targets of one server share one read"
+
+
+def test_for_servers_keeps_partial_results_at_the_deadline():
+    hold = asyncio.Event()
+    reader = Reader()
+    other = {**SHARED_ROW, "id": "share-9", "instance_id": "i-owner-9", "public_ip": "8.8.4.4"}
+
+    async def read(slug, name, iid):
+        if iid == "i-owner-9":
+            await hold.wait()
+        return _memory()
+
+    reader.read = read
+    lookup, _ = _lookup(reader, rows=[dict(SHARED_ROW), other])
+
+    async def scenario():
+        found = await lookup.for_servers([dict(SHARED_ROW), other], timeout=0.1)
+        hold.set()
+        await asyncio.sleep(0.02)
+        return found
+
+    found = run(scenario())
+    assert found[0].state is SharedState.AVAILABLE
+    assert found[1].state is SharedState.UNAVAILABLE
+
+
+# -- listings -------------------------------------------------------------------
+
+
+def test_team_listings_asks_once_per_team_and_never_reads():
+    reader = Reader()
+    listing = SharedListing("team-a", "Team A", 2, "", instance={"instance_id": "i-owner-1"})
+    reader.listings = {("team-a", "i-owner-1"): listing, ("team-z", "x"): listing}
+    lookup, _ = _lookup(reader)
+    rows = [dict(SHARED_ROW), {**SHARED_ROW, "id": "share-2", "instance_id": "i-2"}, dict(OWN_ROW)]
+    found = run(lookup.team_listings(rows))
+    assert reader.listed == ["team-a"]
+    assert reader.reads == []
+    assert found.state is SharedState.AVAILABLE
+    assert list(found.listings) == [("team-a", "i-owner-1")]
+
+
+def test_team_listings_without_team_rows_does_nothing():
+    reader = Reader()
+    lookup, _ = _lookup(reader)
+    found = run(lookup.team_listings([dict(OWN_ROW)]))
+    assert found.state is SharedState.NONE and reader.listed == []
+
+
+def test_team_listings_failure_is_unavailable():
+    reader = Reader()
+    reader.prefetch_listing = AsyncMock(side_effect=RuntimeError("down"))
+    lookup, _ = _lookup(reader)
+    assert run(lookup.team_listings([dict(SHARED_ROW)])).state is SharedState.UNAVAILABLE
+
+
+def test_team_listings_timeout_is_unavailable_and_bounded():
+    reader = Reader(hold=asyncio.Event())
+    lookup, _ = _lookup(reader)
+
+    async def scenario():
+        started = time.monotonic()
+        found = await lookup.team_listings([dict(SHARED_ROW)], timeout=0.05)
+        return found, time.monotonic() - started
+
+    found, took = run(scenario())
+    assert found.state is SharedState.UNAVAILABLE and took < 1.0
+
+
+def test_team_listings_without_a_reader_is_not_wired():
+    lookup, _ = _lookup(None)
+    assert run(lookup.team_listings([dict(SHARED_ROW)])).state is SharedState.NOT_WIRED
+
+
+# -- read-only against the real reader ------------------------------------------
+
+
+def test_the_real_reader_path_only_calls_read_methods():
+    from servonaut.services.memory.team_service import TeamMemoryService
+
+    team_service = MagicMock(spec=TeamMemoryService)
+    team_service.is_unlocked.return_value = True
+    team_service.list_shared_instances = AsyncMock(return_value=[])
+    reader = SharedMemoryReader(team_service, lambda: 60.0)
+    lookup, _ = _lookup(reader)
+    run(lookup.for_server(dict(SHARED_ROW)))
+    run(lookup.team_listings([dict(SHARED_ROW)]))
+    called = {call[0] for call in team_service.method_calls}
+    assert called <= {"is_unlocked", "list_shared_instances", "read_shared_module"}, called
+    assert "list_shared_instances" in called
+
+
+def test_notice_lines():
+    assert SharedMemoryLookup.notice(SharedLookup()) == ""
+    assert SharedMemoryLookup.notice(SharedLookup(state=SharedState.NOT_WIRED)) == ""
+    assert SharedMemoryLookup.notice(SharedLookup(state=SharedState.AVAILABLE)) == ""
+    assert "could not be read" in SharedMemoryLookup.notice(SharedLookup(state=SharedState.UNAVAILABLE))
+    locked = SharedLookup(state=SharedState.LOCKED, lock_reason=LockReason.LOCKED_IN_APP)
+    assert SharedMemoryLookup.notice(locked, "app").startswith("Memory Sync is locked.")
+    cli = SharedLookup(state=SharedState.LOCKED, lock_reason=LockReason.NOT_KEPT)
+    assert "the Servonaut CLI" in SharedMemoryLookup.notice(cli, "cli")
