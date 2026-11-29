@@ -19,12 +19,11 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from servonaut.screens._demo_resolve import (
+    connection_instance,
     real_instance_id,
-    replace_instances,
     row_source,
 )
 from servonaut.screens._footer_fit import fit_footer
-from servonaut.screens._provider_accounts import fetched_row
 from servonaut.widgets.action_button import ActionButton, ActionRole, ActionRow
 
 
@@ -199,23 +198,68 @@ def resolve_manager_instance(
     raw_rows: Sequence[Mapping[str, Any]],
     inst: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Resolve a manager's selected row to the fleet dictionary in ``app.instances``.
+    """Resolve a manager's selected row to the live fleet row in ``app.instances``.
 
-    Syncs ``app.instances`` with *raw_rows* first when ``app.instances`` is a
-    list and *raw_rows* is populated so Server actions opens with fresh fields.
+    Does not mutate ``app.instances``, so opening Server actions never writes back
+    stale manager snapshots or drops another account's rows.
     """
-    shown = [dict(r) for r in shown_rows]
-    raw_list = [dict(r) for r in raw_rows]
-    raw = fetched_row(shown, raw_list, dict(inst)) if raw_list else dict(inst)
+    raw: dict[str, Any] = dict(inst)
+    shown_id = str(inst.get("id") or "")
+    matched_idx = next((idx for idx, row in enumerate(shown_rows) if row is inst), None)
+    if matched_idx is None and shown_id:
+        want_acct = str(inst.get("account") or "")
+        want_reg = str(inst.get("region") or "")
+        matched_idx = next(
+            (
+                idx
+                for idx, row in enumerate(shown_rows)
+                if str(row.get("id") or "") == shown_id
+                and (not want_acct or not row.get("account") or str(row.get("account")) == want_acct)
+                and (not want_reg or not row.get("region") or str(row.get("region")) == want_reg)
+            ),
+            None,
+        )
+    if matched_idx is not None and 0 <= matched_idx < len(raw_rows):
+        raw = dict(raw_rows[matched_idx])
+    else:
+        mapped_id = real_instance_id(app, shown_id)
+        if mapped_id:
+            raw = dict(
+                next(
+                    (row for row in raw_rows if str(row.get("id") or "") == mapped_id),
+                    raw,
+                )
+            )
+            if not raw.get("id"):
+                raw["id"] = mapped_id
+
     real_id = str(raw.get("id") or "")
-    if not raw_list and real_id:
-        real_id = real_instance_id(app, real_id) or real_id
-    if isinstance(getattr(app, "instances", None), list) and raw_list:
-        replace_instances(app, provider, raw_list)
+    real_id = real_instance_id(app, real_id) or real_id
+    want_account = str(raw.get("account") or "")
+    want_region = str(raw.get("region") or "")
+
     for candidate in getattr(app, "instances", None) or ():
         if not isinstance(candidate, Mapping):
             continue
-        cand_id = real_instance_id(app, str(candidate.get("id") or "")) or str(candidate.get("id") or "")
-        if row_source(dict(candidate)) == provider and cand_id == real_id:
-            return candidate if isinstance(candidate, dict) else dict(candidate)
+        if row_source(dict(candidate)) != provider:
+            continue
+        real_cand = (
+            connection_instance(app, candidate)
+            if isinstance(candidate, dict)
+            else dict(candidate)
+        )
+        raw_cand = real_cand if isinstance(real_cand, Mapping) else candidate
+        cand_id = (
+            real_instance_id(app, str(raw_cand.get("id") or ""))
+            or str(raw_cand.get("id") or "")
+        )
+        if cand_id != real_id:
+            continue
+        cand_account = str(raw_cand.get("account") or "")
+        cand_region = str(raw_cand.get("region") or "")
+        if want_account and cand_account and cand_account != want_account:
+            continue
+        if want_region and cand_region and cand_region != want_region:
+            continue
+        return candidate if isinstance(candidate, dict) else dict(candidate)
     return dict(inst)
