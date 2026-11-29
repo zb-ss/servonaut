@@ -271,7 +271,8 @@ async def test_a_server_fetched_before_demo_mode_keeps_its_real_record(
         await _settle(pilot)
         ban = app.screen
         assert isinstance(ban, IPBanScreen)
-        assert ban._prefill_real_ip == real["public_ip"]
+        assert ban._prefill_ip == ""
+        assert ban._prefill_real_ip == ""
         app.pop_screen()
         await _settle(pilot)
 

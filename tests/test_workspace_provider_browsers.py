@@ -261,7 +261,7 @@ S3_BUTTONS = ("#btn_s3_refresh", "#btn_s3_new_bucket", "#btn_s3_up", "#btn_s3_op
 DNS_BUTTONS = ("#btn_add", "#btn_edit", "#btn_delete", "#btn_refresh_zone", "#btn_back")
 RDNS_BUTTONS = ("#btn_rdns_edit", "#btn_rdns_delete", "#btn_rdns_reload")
 VAULT_BUTTONS = ("#btn_bw_vault_refresh", "#btn_bw_vault_open", "#btn_bw_vault_edit",
-                 "#btn_bw_vault_import")
+                 "#btn_bw_vault_import", "#btn_bw_vault_migrate")
 # Every toolbar row and all of its buttons. They must fit the content width
 # wherever the content is shown; where the current layout clips a row these
 # cells stay red until a scoped responsive toolbar change is approved.

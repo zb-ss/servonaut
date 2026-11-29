@@ -185,9 +185,14 @@ class CustomServersScreen(WorkspaceScreen):
     }
     """
 
-    def __init__(self, open_add_form: bool = False) -> None:
+    def __init__(
+        self,
+        open_add_form: bool = False,
+        edit_server_name: Optional[str] = None,
+    ) -> None:
         super().__init__()
         self._open_add_form = open_add_form
+        self._edit_server_name = (edit_server_name or "").strip() or None
         self._editing_name: Optional[str] = None
         self._last_saved_name: Optional[str] = None
         self._busy = BusyWork(self, "#custom_busy")
@@ -289,6 +294,11 @@ class CustomServersScreen(WorkspaceScreen):
         self._hide_form()
         if self._open_add_form:
             self._show_form()
+        elif self._edit_server_name:
+            self._populate_table(select_name=self._edit_server_name)
+            target_srv = self.app.custom_server_service.get_server(self._edit_server_name)
+            if target_srv is not None:
+                self._show_form(target_srv)
 
     def refresh_after_demo_toggle(self) -> None:
         """Redraw the table; close an open form when demo mode turns on.
@@ -1014,5 +1024,5 @@ class CustomServersScreen(WorkspaceScreen):
         reconcile_team_memory(self.app)
 
     def action_back(self) -> None:
-        """Navigate back to main menu."""
-        self.app.pop_screen()
+        """Navigate back to main menu, returning any last-saved server name."""
+        self.dismiss(self._last_saved_name)

@@ -28,15 +28,23 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
-from textual.widgets import Button, DataTable, Footer, Static, TextArea
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Footer, Label, Select, Static, TextArea
 
 from servonaut.screens._compact_actions import sync_compact_buttons
-from servonaut.screens._demo_resolve import connection_instance
+from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_session_service import BwAuthState, BwSessionService
 from servonaut.services.ssh_ref_keying import RefKey, read_ref, ref_target
 from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.dialogs import (
+    DIALOG_VERTICAL_BREAKPOINTS,
+    DialogActions,
+    DialogBody,
+    DialogFrame,
+    DialogNotificationSpace,
+)
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.utils.instance_resolver import display_name
@@ -51,6 +59,187 @@ _ENTITLEMENT_FEATURE = "secrets_management"
 _DEFAULT_VAULT_BASE = "https://vault.bitwarden.com"
 _VERIFIED = "verified"
 _FAILED_STATUSES = {"not_found", "auth_failed"}
+
+
+class _BwRefServerPickerModal(ModalScreen[Optional[dict]]):
+    """Choose a personal server to attach or manage a Bitwarden SSH ref."""
+
+    DEFAULT_CLASSES = "dialog-screen"
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    AUTO_FOCUS = "#bw_ref_picker_select"
+    VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
+
+    def __init__(
+        self,
+        servers: List[dict],
+        *,
+        item_name: str,
+        mode: str,
+    ) -> None:
+        super().__init__(classes="dialog-screen")
+        self._servers = list(servers)
+        self._item_name = item_name
+        self._mode = mode
+
+    def scrub_text(self, text: str) -> str:
+        text = display_text(self.app, text)
+        if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None):
+            return self.app.redaction_service.scrub_stream(text)
+        return text
+
+    def _options(self) -> list[tuple[str, int]]:
+        redactor = (
+            getattr(self.app, "redaction_service", None)
+            if getattr(self.app, "demo_mode", False)
+            else None
+        )
+        options: list[tuple[str, int]] = []
+        for idx, server in enumerate(self._servers):
+            name = str(display_name(server) or server.get("id") or f"server-{idx + 1}")
+            provider = str(server.get("provider") or "").upper()
+            server_id = str(server.get("id") or "")
+            if redactor is not None:
+                name = redactor.redact_name(name)
+                if server_id:
+                    server_id = redactor.redact_identifier(server_id)
+            parts = [name]
+            if provider:
+                parts.append(provider)
+            if server_id and server_id != name:
+                parts.append(server_id)
+            options.append((" · ".join(parts), idx))
+        return options
+
+    def _intro_text(self) -> str:
+        key_label = self.scrub_text(self._item_name or "selected key")
+        if self._mode == "attach":
+            return f"No server references “{key_label}” yet. Choose a server to attach it to:"
+        return f"Multiple servers reference “{key_label}”. Choose which server to manage:"
+
+    def compose(self) -> ComposeResult:
+        options = self._options()
+        initial = options[0][1] if options else Select.BLANK
+        confirm_label = "Attach key" if self._mode == "attach" else "Manage ref"
+        title = "Attach Bitwarden key" if self._mode == "attach" else "Choose referencing server"
+        yield SafeHeader()
+        yield DialogNotificationSpace()
+        yield DialogFrame(
+            heading=Static(f"[bold]{title}[/bold]", id="bw_ref_picker_title"),
+            body=DialogBody(
+                Static(self._intro_text(), id="bw_ref_picker_intro"),
+                Label("Server"),
+                Select(
+                    options,
+                    value=initial,
+                    allow_blank=False,
+                    id="bw_ref_picker_select",
+                ),
+            ),
+            actions=DialogActions(
+                Button("Cancel", id="bw_ref_picker_cancel"),
+                Button(confirm_label, variant="primary", id="bw_ref_picker_confirm"),
+            ),
+            size="standard",
+            id="bw_ref_picker_modal",
+        )
+
+    def refresh_after_demo_toggle(self) -> None:
+        self.query_one("#bw_ref_picker_intro", Static).update(
+            self.scrub_text(self._intro_text())
+        )
+        select = self.query_one("#bw_ref_picker_select", Select)
+        current = select.value
+        options = self._options()
+        select.set_options(options)
+        if isinstance(current, int) and 0 <= current < len(options):
+            select.value = current
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "bw_ref_picker_cancel":
+            self.dismiss(None)
+            return
+        if event.button.id == "bw_ref_picker_confirm":
+            value = self.query_one("#bw_ref_picker_select", Select).value
+            if isinstance(value, int) and 0 <= value < len(self._servers):
+                self.dismiss(self._servers[value])
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class _VaultTargetPickerModal(ModalScreen[Optional[dict]]):
+    """Choose which writable Servonaut Vault receives migrated Bitwarden SSH keys."""
+
+    DEFAULT_CLASSES = "dialog-screen"
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    AUTO_FOCUS = "#bw_vault_target_select"
+    VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
+
+    def __init__(self, choices: List[dict]) -> None:
+        super().__init__(classes="dialog-screen")
+        self._choices = list(choices)
+
+    def _options(self) -> list[tuple[str, int]]:
+        redactor = (
+            getattr(self.app, "redaction_service", None)
+            if getattr(self.app, "demo_mode", False)
+            else None
+        )
+        options: list[tuple[str, int]] = []
+        for idx, choice in enumerate(self._choices):
+            label = str(choice.get("label") or choice.get("vault_id") or f"Vault {idx + 1}")
+            if redactor is not None:
+                label = redactor.scrub_stream(label)
+            options.append((label, idx))
+        return options
+
+    def compose(self) -> ComposeResult:
+        options = self._options()
+        initial = options[0][1] if options else Select.BLANK
+        yield SafeHeader()
+        yield DialogNotificationSpace()
+        yield DialogFrame(
+            heading=Static("[bold]Migrate to Servonaut Vault[/bold]", id="bw_vault_target_title"),
+            body=DialogBody(
+                Static(
+                    "Choose the destination vault for your Bitwarden SSH keys:",
+                    id="bw_vault_target_intro",
+                ),
+                Label("Destination vault"),
+                Select(
+                    options,
+                    value=initial,
+                    allow_blank=False,
+                    id="bw_vault_target_select",
+                ),
+            ),
+            actions=DialogActions(
+                Button("Cancel", id="bw_vault_target_cancel"),
+                Button("Continue", variant="primary", id="bw_vault_target_confirm"),
+            ),
+            size="compact",
+            id="bw_vault_target_modal",
+        )
+
+    def refresh_after_demo_toggle(self) -> None:
+        select = self.query_one("#bw_vault_target_select", Select)
+        current = select.value
+        options = self._options()
+        select.set_options(options)
+        if isinstance(current, int) and 0 <= current < len(options):
+            select.value = current
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "bw_vault_target_cancel":
+            self.dismiss(None)
+            return
+        if event.button.id == "bw_vault_target_confirm":
+            value = self.query_one("#bw_vault_target_select", Select).value
+            if isinstance(value, int) and 0 <= value < len(self._choices):
+                self.dismiss(self._choices[value])
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class BwVaultManagerScreen(WorkspaceScreen):
@@ -70,7 +259,15 @@ class BwVaultManagerScreen(WorkspaceScreen):
         Binding("o", "open_in_bw", "Open in Bitwarden", show=True),
         Binding("e", "edit_ref", "Manage ref", show=True),
         Binding("a", "import_keys", "Import keys", show=True),
+        Binding("m", "migrate_to_vault", "Migrate to vault", show=True),
     ]
+
+    DEFAULT_CSS = """
+    BwVaultManagerScreen #bw_vault_mgr_gate_actions {
+        height: auto;
+        margin: 0 0 1 0;
+    }
+    """
 
     @property
     def app(self) -> "ServonautApp":  # type: ignore[override]
@@ -108,6 +305,9 @@ class BwVaultManagerScreen(WorkspaceScreen):
                         classes="screen-description",
                     )
                 yield Static("", id="bw_vault_mgr_status")
+                with ActionRow(id="bw_vault_mgr_gate_actions"):
+                    yield ActionButton("Open login", role="primary", id="btn_bw_vault_login")
+                    yield ActionButton("Unlock Bitwarden", short="Unlock", role="primary", id="btn_bw_vault_unlock")
                 with Horizontal(id="bw_vault_mgr_workspace"):
                     with Vertical(id="bw_vault_mgr_catalog"):
                         with Vertical(id="bw_vault_mgr_records"):
@@ -134,13 +334,26 @@ class BwVaultManagerScreen(WorkspaceScreen):
                             yield Static("Add keys", classes="credential_action_heading")
                             with ActionRow(keep_hints=True):
                                 yield ActionButton("Import keys", "a", id="btn_bw_vault_import")
+                                yield ActionButton("Migrate to vault", "m", short="Migrate", id="btn_bw_vault_migrate")
         yield Footer()
 
     def sync_workspace_controls(self) -> None:
         super().sync_workspace_controls()
         sync_compact_buttons(self)
 
+    def _set_gate_actions(self, *, login: bool = False, unlock: bool = False) -> None:
+        try:
+            login_btn = self.query_one("#btn_bw_vault_login", Button)
+            unlock_btn = self.query_one("#btn_bw_vault_unlock", Button)
+            row = self.query_one("#bw_vault_mgr_gate_actions")
+            login_btn.display = login
+            unlock_btn.display = unlock
+            row.display = login or unlock
+        except Exception:  # noqa: BLE001
+            pass
+
     def on_mount(self) -> None:
+        self._set_gate_actions()
         follow_theme(self, "#bw_vault_mgr_table", self._render_table)
         sync_compact_buttons(self)
         table = self.query_one("#bw_vault_mgr_table", DataTable)
@@ -162,20 +375,24 @@ class BwVaultManagerScreen(WorkspaceScreen):
             return
         guard = getattr(self.app, "entitlement_guard", None)
         if guard is None:
+            self._set_gate_actions(login=True)
             self._set_status(
                 "[$text-warning]Sign in to Servonaut to use the Bitwarden SSH vault manager.[/$text-warning]"
             )
             return
         allowed, reason = guard.check(_ENTITLEMENT_FEATURE)
         if not allowed:
+            self._set_gate_actions(login=True)
             self._set_status(
                 f"[$text-warning]Upgrade required.[/$text-warning] The Bitwarden SSH vault is a Solo/Teams "
                 f"feature. [dim]{escape(reason)}[/dim]"
             )
             return
         if self._service() is None:
+            self._set_gate_actions()
             self._set_status("[$text-error]Bitwarden session service unavailable.[/$text-error]")
             return
+        self._set_gate_actions()
         self._loading = True
         self._set_status("[dim]Loading vault items…[/dim]")
         self.run_worker(self._load(), group="bw_vault_mgr", exclusive=True, name="bw_vault_load")
@@ -189,8 +406,11 @@ class BwVaultManagerScreen(WorkspaceScreen):
             if state is not BwAuthState.UNLOCKED:
                 unlocked = await self.app.push_screen_wait(BwUnlockModal(svc))
                 if not unlocked:
+                    self._set_gate_actions(unlock=True)
                     self._set_status("[$text-warning]Vault locked — unlock to view your SSH keys.[/$text-warning]")
                     return
+
+            self._set_gate_actions()
 
             from servonaut.utils.bw_folder import resolved_bw_vault_folder
             folder = resolved_bw_vault_folder(self.app)
@@ -421,12 +641,20 @@ class BwVaultManagerScreen(WorkspaceScreen):
             return None
         return self._rows[row]
 
+    def _open_login(self) -> None:
+        from servonaut.screens.login import LoginScreen
+
+        self.app.push_screen(LoginScreen(), lambda _res=None: self._refresh())
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         mapping = {
+            "btn_bw_vault_login": self._open_login,
+            "btn_bw_vault_unlock": self.action_refresh,
             "btn_bw_vault_refresh": self.action_refresh,
             "btn_bw_vault_open": self.action_open_in_bw,
             "btn_bw_vault_edit": self.action_edit_ref,
             "btn_bw_vault_import": self.action_import_keys,
+            "btn_bw_vault_migrate": self.action_migrate_to_vault,
         }
         handler = mapping.get(event.button.id or "")
         if handler is not None:
@@ -470,25 +698,178 @@ class BwVaultManagerScreen(WorkspaceScreen):
             return
         refs = row["refs"]
         if not refs:
+            candidates = [
+                inst
+                for inst in getattr(self.app, "instances", [])
+                if inst.get("is_shared") is not True
+                and ref_target(connection_instance(self.app, inst)) is not None
+            ]
+            if not candidates:
+                self.app.notify(
+                    "No personal servers in your fleet yet — refresh Instances or add a custom server first.",
+                    severity="warning",
+                    markup=False,
+                )
+                return
+            self.run_worker(
+                self._pick_server_and_edit_ref(candidates, row, mode="attach"),
+                group="bw_vault_mgr",
+                exclusive=True,
+            )
+            return
+        by_key = self._instances_by_ref_key()
+        if len(refs) == 1:
+            # Keep the fast path when one server references the selected key.
+            instance = by_key.get(RefKey(str(refs[0]["provider"]), str(refs[0]["instance_id"])))
+            if instance is None:
+                self.app.notify(
+                    "Referencing server is not in the current instance list — refresh it first.",
+                    severity="warning",
+                    markup=False,
+                )
+                return
+            self.run_worker(self._do_edit_ref(instance), group="bw_vault_mgr", exclusive=True)
+            return
+
+        resolved: list[dict] = []
+        seen_ids: set[int] = set()
+        for ref in refs:
+            inst = by_key.get(RefKey(str(ref["provider"]), str(ref["instance_id"])))
+            if inst is not None and id(inst) not in seen_ids:
+                seen_ids.add(id(inst))
+                resolved.append(inst)
+        if not resolved:
             self.app.notify(
-                "No server references this key yet. Attach it from a server's "
-                "actions screen (Manage/Verify SSH Ref).",
+                "Referencing servers are not in the current instance list — refresh Instances first.",
                 severity="warning",
                 markup=False,
             )
             return
-        # Manage the ref for the first referencing server.
-        instance = self._instances_by_ref_key().get(
-            RefKey(str(refs[0]["provider"]), str(refs[0]["instance_id"]))
+        if len(resolved) == 1:
+            self.run_worker(self._do_edit_ref(resolved[0]), group="bw_vault_mgr", exclusive=True)
+            return
+        self.run_worker(
+            self._pick_server_and_edit_ref(resolved, row, mode="manage"),
+            group="bw_vault_mgr",
+            exclusive=True,
         )
-        if instance is None:
+
+    async def _pick_server_and_edit_ref(
+        self,
+        servers: List[dict],
+        row: dict,
+        *,
+        mode: str,
+    ) -> None:
+        chosen = await self.app.push_screen_wait(
+            _BwRefServerPickerModal(
+                servers,
+                item_name=str(row.get("name") or row.get("item_id") or ""),
+                mode=mode,
+            )
+        )
+        if chosen is None:
+            return
+        if mode == "attach":
+            await self._do_edit_ref(
+                chosen,
+                initial_item_id=str(row.get("item_id") or ""),
+                initial_item_name=str(row.get("name") or ""),
+            )
+        else:
+            await self._do_edit_ref(chosen)
+
+    def action_migrate_to_vault(self) -> None:
+        guard = getattr(self.app, "entitlement_guard", None)
+        if guard is None:
             self.app.notify(
-                "Referencing server is not in the current instance list — refresh it first.",
+                "Sign in to Servonaut to use the Bitwarden SSH vault manager.",
                 severity="warning",
                 markup=False,
             )
             return
-        self.run_worker(self._do_edit_ref(instance), group="bw_vault_mgr", exclusive=True)
+        allowed, _reason = guard.check(_ENTITLEMENT_FEATURE)
+        if not allowed:
+            self.app.notify(
+                "Upgrade required — migrating keys to Servonaut Vault requires a Solo/Teams plan.",
+                severity="warning",
+                markup=False,
+            )
+            return
+        if self._import_running:
+            return
+        if self._loading:
+            self.app.notify(
+                "Vault is still loading — try again in a moment.",
+                severity="warning",
+                markup=False,
+            )
+            return
+        self._import_running = True
+        self.run_worker(self._do_migrate_to_vault(), group="bw_vault_import", exclusive=True)
+
+    async def _do_migrate_to_vault(self) -> None:
+        from servonaut.screens.vault import VaultScreen
+        from servonaut.screens.vault_import_modal import VaultImportModal
+
+        try:
+            vault_svc = getattr(self.app, "vault_command_service", None)
+            if vault_svc is None or not getattr(self.app, "vault_available", False):
+                self.app.notify(
+                    "Set up or unlock your Servonaut Vault first to migrate SSH keys.",
+                    severity="warning",
+                    markup=False,
+                )
+                self.app.push_screen(VaultScreen())
+                return
+            try:
+                choices = await vault_svc.vault_choices()
+            except Exception as exc:  # noqa: BLE001
+                self.app.notify(
+                    f"Could not read Servonaut vaults: {self._demo_safe(str(exc))}",
+                    severity="error",
+                    markup=False,
+                )
+                return
+            if not choices:
+                self.app.notify(
+                    "Unlock your Servonaut Vault (or request write access) before migrating keys.",
+                    severity="warning",
+                    markup=False,
+                )
+                self.app.push_screen(VaultScreen())
+                return
+
+            if len(choices) == 1:
+                chosen = choices[0]
+            else:
+                chosen = await self.app.push_screen_wait(_VaultTargetPickerModal(list(choices)))
+                if chosen is None:
+                    return
+
+            selected = self._selected_row()
+            preselect_id = str(selected["item_id"]) if selected and selected.get("item_id") else None
+            vault_name = self._demo_safe(str(chosen.get("label") or ""))
+            summary = await self.app.push_screen_wait(
+                VaultImportModal(
+                    vault_svc,
+                    str(chosen["vault_id"]),
+                    session_service=self._service(),
+                    vault_name=vault_name,
+                    initial_source="bitwarden",
+                    preselect_bw_item_id=preselect_id,
+                )
+            )
+            if isinstance(summary, dict) and (summary.get("imported") or summary.get("duplicates")):
+                self.app.notify(
+                    f"Migrated to vault: {summary.get('imported', 0)} imported, "
+                    f"{summary.get('duplicates', 0)} duplicate(s), "
+                    f"{summary.get('skipped', 0)} skipped, "
+                    f"{summary.get('failed', 0)} failed.",
+                    markup=False,
+                )
+        finally:
+            self._import_running = False
 
     def action_import_keys(self) -> None:
         # Same Solo/Teams gate as _refresh — the screen itself is reachable
@@ -582,7 +963,13 @@ class BwVaultManagerScreen(WorkspaceScreen):
         finally:
             self._import_running = False
 
-    async def _do_edit_ref(self, instance: dict) -> None:
+    async def _do_edit_ref(
+        self,
+        instance: dict,
+        *,
+        initial_item_id: str = "",
+        initial_item_name: str = "",
+    ) -> None:
         from servonaut.screens.ssh_ref_editor import SshRefEditorModal
 
         target = ref_target(connection_instance(self.app, instance))
@@ -594,8 +981,15 @@ class BwVaultManagerScreen(WorkspaceScreen):
                 existing_ref = stored.row if stored is not None else None
             except Exception as exc:  # noqa: BLE001
                 logger.debug("existing ref lookup failed: %s", type(exc).__name__)
-        changed = await self.app.push_screen_wait(
-            SshRefEditorModal(instance, existing_ref=existing_ref)
-        )
+        if existing_ref is None and initial_item_id:
+            modal = SshRefEditorModal(
+                instance,
+                existing_ref=None,
+                initial_item_id=initial_item_id,
+                initial_item_name=initial_item_name,
+            )
+        else:
+            modal = SshRefEditorModal(instance, existing_ref=existing_ref)
+        changed = await self.app.push_screen_wait(modal)
         if changed:
             self._refresh()

@@ -63,6 +63,9 @@ class SshRefEditorModal(ModalScreen[bool]):
         self,
         instance: dict,
         existing_ref: Optional[dict] = None,
+        *,
+        initial_item_id: str = "",
+        initial_item_name: str = "",
     ) -> None:
         """
         Args:
@@ -74,11 +77,15 @@ class SshRefEditorModal(ModalScreen[bool]):
                 buttons enabled, fields pre-populated from
                 existing_ref['ssh_credential_ref']). If None, ADD mode
                 (only Save + Cancel, no Delete).
+            initial_item_id: Optional Bitwarden SSH item UUID to pre-fill in ADD mode.
+            initial_item_name: Optional display label for *initial_item_id*.
         """
         super().__init__()
         self._instance = instance
         self._existing_ref = existing_ref
         self._edit_mode = existing_ref is not None
+        self._initial_item_id = initial_item_id.strip()
+        self._initial_item_name = initial_item_name.strip()
         # Display name of the currently selected item (set by the picker, or the
         # stored UUID when editing a pre-existing ref whose name we don't have).
         self._selected_item_name: str = ""
@@ -114,7 +121,18 @@ class SshRefEditorModal(ModalScreen[bool]):
         # stored ref cannot be overwritten with the fake.
         redaction = getattr(self.app, "redaction_service", None)
         self._demo = bool(getattr(self.app, "demo_mode", False) and redaction)
-        if self._demo:
+        if not self._edit_mode and self._initial_item_id:
+            if self._demo:
+                shown_item_id = (
+                    redaction.redact_name(self._initial_item_name)
+                    if self._initial_item_name
+                    else redaction.redact_instance_id(self._initial_item_id)
+                )
+                existing_item_id = ""
+            else:
+                existing_item_id = self._initial_item_id
+                shown_item_id = self._initial_item_name or self._initial_item_id
+        elif self._demo:
             shown_item_id = redaction.redact_instance_id(existing_item_id) if existing_item_id else ""
             existing_item_id = existing_collection_id = existing_vault_url = ""
         else:

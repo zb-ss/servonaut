@@ -1001,3 +1001,692 @@ def _iter_tree_nodes(root):
     for child in root.children:
         yield child
         yield from _iter_tree_nodes(child)
+
+
+# ---------------------------------------------------------------------------
+# Wave 2 — Slice 6 (§5.C.1b): Bitwarden vault gate, ref picker & migration
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_bw_vault_manager_gate_actions_login_and_unlock() -> None:
+    from textual.widgets import DataTable
+    from servonaut.screens.bw_unlock_modal import BwUnlockModal
+    from servonaut.screens.bw_vault_manager import BwVaultManagerScreen
+    from servonaut.screens.login import LoginScreen
+    from servonaut.services.bw_session_service import BwAuthState, BwItemSummary
+
+    # Signed-out gate -> Open login button pushes LoginScreen
+    app = _make_cloud_host(BwVaultManagerScreen)
+    app.entitlement_guard = None
+    app.bw_session_service = MagicMock()
+    app.bw_ssh_config_service = None
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, BwVaultManagerScreen) and app.screen.is_mounted)
+        mgr = app.screen
+        await pilot.pause()
+        gate_row = mgr.query_one("#bw_vault_mgr_gate_actions")
+        login_btn = mgr.query_one("#btn_bw_vault_login", ActionButton)
+        unlock_btn = mgr.query_one("#btn_bw_vault_unlock", ActionButton)
+        assert gate_row.display is True
+        assert login_btn.display is True
+        assert unlock_btn.display is False
+
+        pushed: list[object] = []
+        app.push_screen = lambda scr, cb=None: pushed.append((scr, cb))
+        await click_action(pilot, "#btn_bw_vault_login")
+        assert len(pushed) == 1
+        assert isinstance(pushed[0][0], LoginScreen)
+
+    # Locked vault gate -> dismissed unlock shows Unlock Bitwarden; clicking it unlocks & loads items
+    unlock_state = {"state": BwAuthState.LOCKED}
+
+    async def _status():
+        return unlock_state["state"]
+
+    app_locked = _make_cloud_host(BwVaultManagerScreen)
+    app_locked.entitlement_guard = _guard(True)
+    app_locked.bw_session_service = SimpleNamespace(
+        status=_status,
+        ensure_servonaut_folder=AsyncMock(return_value="folder-1"),
+        list_items=AsyncMock(
+            return_value=[BwItemSummary(id="item-1", name="ops-key", type=5, has_ssh_key=True)]
+        ),
+    )
+    app_locked.bw_ssh_config_service = SimpleNamespace(
+        get_personal_config=AsyncMock(return_value={}),
+        list_personal_instances=AsyncMock(return_value=[]),
+    )
+    async with app_locked.run_test(size=(160, 50)) as pilot:
+        await wait_until(
+            lambda: isinstance(app_locked.screen, BwUnlockModal)
+            and app_locked.screen.is_mounted
+        )
+        mgr = next(s for s in app_locked.screen_stack if isinstance(s, BwVaultManagerScreen))
+        app_locked.screen.dismiss(False)
+        await wait_until(lambda: app_locked.screen is mgr and not mgr._loading)
+        assert mgr.query_one("#bw_vault_mgr_gate_actions").display is True
+        assert mgr.query_one("#btn_bw_vault_login", ActionButton).display is False
+        assert mgr.query_one("#btn_bw_vault_unlock", ActionButton).display is True
+
+        unlock_state["state"] = BwAuthState.UNLOCKED
+        await click_action(pilot, "#btn_bw_vault_unlock")
+        await wait_until(lambda: not mgr._loading and len(mgr._rows) == 1)
+        assert mgr.query_one("#bw_vault_mgr_gate_actions").display is False
+        assert mgr.query_one("#bw_vault_mgr_table", DataTable).row_count == 1
+
+
+@pytest.mark.asyncio
+async def test_bw_vault_manager_edit_ref_zero_one_and_many_servers() -> None:
+    from textual.widgets import DataTable
+    from servonaut.screens.bw_vault_manager import (
+        BwVaultManagerScreen,
+        _BwRefServerPickerModal,
+    )
+    from servonaut.screens.ssh_ref_editor import SshRefEditorModal
+    from servonaut.services.bw_session_service import BwAuthState, BwItemSummary
+
+    aws_0 = {"id": "i-example-0", "name": "api-0", "provider": "aws"}
+    aws_1 = {"id": "i-example-1", "name": "web-1", "provider": "aws"}
+    aws_2 = {"id": "i-example-2", "name": "web-2", "provider": "aws"}
+    aws_3 = {"id": "i-example-3", "name": "db-1", "provider": "aws"}
+
+    refs_by_inst = {
+        ("aws", "i-example-1"): {
+            "ssh_credential_ref": {"item_id": "item-many", "provider": "bitwarden"},
+        },
+        ("aws", "i-example-2"): {
+            "ssh_credential_ref": {"item_id": "item-many", "provider": "bitwarden"},
+        },
+        ("aws", "i-example-3"): {
+            "ssh_credential_ref": {"item_id": "item-one", "provider": "bitwarden"},
+        },
+    }
+
+    async def _get_ref(provider: str, inst_id: str):
+        return refs_by_inst.get((provider, inst_id))
+
+    app = _make_cloud_host(BwVaultManagerScreen)
+    app.entitlement_guard = _guard(True)
+    app.instances = [aws_0, aws_1, aws_2, aws_3]
+    app.bw_session_service = SimpleNamespace(
+        status=AsyncMock(return_value=BwAuthState.UNLOCKED),
+        ensure_servonaut_folder=AsyncMock(return_value="folder-1"),
+        list_items=AsyncMock(
+            return_value=[
+                BwItemSummary(id="item-zero", name="fresh-bw-key", type=5, has_ssh_key=True),
+                BwItemSummary(id="item-many", name="shared-bw-key", type=5, has_ssh_key=True),
+                BwItemSummary(id="item-one", name="solo-bw-key", type=5, has_ssh_key=True),
+            ]
+        ),
+    )
+    app.bw_ssh_config_service = SimpleNamespace(
+        get_personal_config=AsyncMock(return_value={"config": {"vault_url": "https://vault.example.invalid"}}),
+        list_personal_instances=AsyncMock(
+            return_value=[
+                {"provider": "aws", "instance_id": "i-example-1", "ssh_verify_status": "verified"},
+                {"provider": "aws", "instance_id": "i-example-2", "ssh_verify_status": "unverified"},
+                {"provider": "aws", "instance_id": "i-example-3", "ssh_verify_status": "verified"},
+            ]
+        ),
+        get_personal_instance_ref=AsyncMock(side_effect=_get_ref),
+    )
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, BwVaultManagerScreen) and app.screen.is_mounted)
+        mgr = app.screen
+        await wait_until(lambda: not mgr._loading and len(mgr._rows) == 3)
+        table = mgr.query_one("#bw_vault_mgr_table", DataTable)
+
+        # Row 0 (0 refs): picker in attach mode -> opens SshRefEditorModal ADD mode with initial item
+        table.move_cursor(row=0)
+        await pilot.pause()
+        mgr.action_edit_ref()
+        await wait_until(
+            lambda: isinstance(app.screen, _BwRefServerPickerModal)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#bw_ref_picker_confirm"))
+        )
+        picker = app.screen
+        assert picker._mode == "attach"
+        picker.query_one("#bw_ref_picker_confirm", Button).press()
+        await wait_until(
+            lambda: isinstance(app.screen, SshRefEditorModal)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#item_id"))
+        )
+        editor = app.screen
+        assert editor._edit_mode is False
+        assert editor._existing_ref is None
+        assert editor.query_one("#item_id", Input).value == "item-zero"
+        assert "fresh-bw-key" in _static_text(editor.query_one("#ssh_ref_selected", Static))
+        editor.action_cancel()
+        await wait_until(lambda: app.screen is mgr)
+
+        # Row 1 (>1 refs): picker in manage mode lists only the 2 referencing servers
+        table.move_cursor(row=1)
+        await pilot.pause()
+        mgr.action_edit_ref()
+        await wait_until(
+            lambda: isinstance(app.screen, _BwRefServerPickerModal)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#bw_ref_picker_confirm"))
+        )
+        picker_many = app.screen
+        assert picker_many._mode == "manage"
+        assert [srv["id"] for srv in picker_many._servers] == ["i-example-1", "i-example-2"]
+        picker_many.query_one("#bw_ref_picker_select", Select).value = 1
+        await pilot.pause()
+        picker_many.query_one("#bw_ref_picker_confirm", Button).press()
+        await wait_until(
+            lambda: isinstance(app.screen, SshRefEditorModal)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#item_id"))
+        )
+        editor_many = app.screen
+        assert editor_many._edit_mode is True
+        assert editor_many._instance["id"] == "i-example-2"
+        editor_many.action_cancel()
+        await wait_until(lambda: app.screen is mgr)
+
+        # Row 2 (1 ref): fast path opens SshRefEditorModal directly without _BwRefServerPickerModal
+        table.move_cursor(row=2)
+        await pilot.pause()
+        mgr.action_edit_ref()
+        await wait_until(
+            lambda: isinstance(app.screen, SshRefEditorModal)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#item_id"))
+        )
+        assert app.screen._edit_mode is True
+        assert app.screen._instance["id"] == "i-example-3"
+        app.screen.action_cancel()
+        await wait_until(lambda: app.screen is mgr)
+
+
+@pytest.mark.asyncio
+async def test_bw_ref_editor_initial_item_demo_mode_redacts_and_leaves_secret_blank() -> None:
+    from textual import events
+    from servonaut.app import ServonautApp
+    from servonaut.screens.ssh_ref_editor import SshRefEditorModal
+    from servonaut.services.redaction_service import RedactionService
+
+    class _EditorHost(ServonautApp):
+        def __init__(self) -> None:
+            super().__init__()
+            self.demo_mode = True
+            self.redaction_service = RedactionService()
+
+        def on_mount(self, event: events.Mount) -> None:
+            event.prevent_default()
+            self.push_screen(
+                SshRefEditorModal(
+                    {"id": "i-example-1", "name": "web-1", "provider": "aws"},
+                    existing_ref=None,
+                    initial_item_id="bw-item-real-uuid",
+                    initial_item_name="prod-ssh-key",
+                )
+            )
+
+        async def on_unmount(self, event: events.Unmount) -> None:
+            event.prevent_default()
+
+    app = _EditorHost()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, SshRefEditorModal) and app.screen.is_mounted)
+        modal = app.screen
+        assert modal._edit_mode is False
+        assert modal._existing_ref is None
+        assert modal.query_one("#item_id", Input).value == ""
+        selected_text = _static_text(modal.query_one("#ssh_ref_selected", Static))
+        assert "prod-ssh-key" not in selected_text
+        assert "bw-item-real-uuid" not in selected_text
+
+
+@pytest.mark.asyncio
+async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -> None:
+    from servonaut.screens.bw_vault_manager import (
+        BwVaultManagerScreen,
+        _VaultTargetPickerModal,
+    )
+    from servonaut.screens.vault import VaultScreen
+    from servonaut.screens.vault_import_modal import VaultImportModal
+    from servonaut.services.bw_session_service import BwAuthState, BwItemSummary
+
+    bw_items = [
+        BwItemSummary(id="item-1", name="key-one", type=5, has_ssh_key=True, fingerprint="SHA256:fp1"),
+        BwItemSummary(id="item-2", name="key-two", type=5, has_ssh_key=True, fingerprint="SHA256:fp2"),
+        BwItemSummary(id="item-dup", name="dup-key", type=5, has_ssh_key=True, fingerprint="SHA256:dup"),
+    ]
+    bw_svc = SimpleNamespace(
+        status=AsyncMock(return_value=BwAuthState.UNLOCKED),
+        ensure_servonaut_folder=AsyncMock(return_value="folder-1"),
+        list_items=AsyncMock(return_value=bw_items),
+    )
+
+    # Unavailable vault pushes VaultScreen
+    app_unavail = _make_cloud_host(BwVaultManagerScreen)
+    app_unavail.entitlement_guard = _guard(True)
+    app_unavail.vault_available = False
+    app_unavail.vault_command_service = None
+    app_unavail.bw_session_service = bw_svc
+    app_unavail.bw_ssh_config_service = None
+    async with app_unavail.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_unavail.screen, BwVaultManagerScreen) and app_unavail.screen.is_mounted)
+        mgr = app_unavail.screen
+        await wait_until(lambda: not mgr._loading)
+        pushed_vault: list[object] = []
+        app_unavail.push_screen = lambda scr, *a, **kw: pushed_vault.append(scr)
+        mgr.action_migrate_to_vault()
+        await wait_until(lambda: len(pushed_vault) == 1)
+        assert isinstance(pushed_vault[0], VaultScreen)
+
+    # Single writable vault -> opens VaultImportModal with initial_source="bitwarden" & preselected key
+    vault_svc_one = SimpleNamespace(
+        vault_choices=AsyncMock(return_value=[{"vault_id": "v-personal", "label": "Personal"}]),
+        stored_keys=AsyncMock(return_value={"SHA256:dup": {"item_id": "v-old", "name": "dup"}}),
+    )
+    app_one = _make_cloud_host(BwVaultManagerScreen)
+    app_one.entitlement_guard = _guard(True)
+    app_one.vault_available = True
+    app_one.vault_command_service = vault_svc_one
+    app_one.bw_session_service = bw_svc
+    app_one.bw_ssh_config_service = None
+    async with app_one.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_one.screen, BwVaultManagerScreen) and app_one.screen.is_mounted)
+        mgr = app_one.screen
+        await wait_until(lambda: not mgr._loading and len(mgr._rows) == 3)
+        await click_action(pilot, "#btn_bw_vault_migrate")
+        await wait_until(
+            lambda: isinstance(app_one.screen, VaultImportModal)
+            and app_one.screen.is_mounted
+            and bool(app_one.screen.query("#vault_import_confirm"))
+        )
+        modal = app_one.screen
+        await wait_until(lambda: len(modal._bw_items) == 3 and not modal._loading)
+        assert modal._vault_id == "v-personal"
+        assert modal._initial_source == "bitwarden"
+        assert modal._picker().selected == [0]
+        modal.action_cancel()
+        await wait_until(lambda: app_one.screen is mgr)
+
+    # Multiple writable vaults -> _VaultTargetPickerModal chooses 2nd vault then opens VaultImportModal
+    vault_svc_many = SimpleNamespace(
+        vault_choices=AsyncMock(
+            return_value=[
+                {"vault_id": "v-personal", "label": "Personal"},
+                {"vault_id": "v-team", "label": "Ops team"},
+            ]
+        ),
+        stored_keys=AsyncMock(return_value={}),
+    )
+    app_many = _make_cloud_host(BwVaultManagerScreen)
+    app_many.entitlement_guard = _guard(True)
+    app_many.vault_available = True
+    app_many.vault_command_service = vault_svc_many
+    app_many.bw_session_service = bw_svc
+    app_many.bw_ssh_config_service = None
+    async with app_many.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_many.screen, BwVaultManagerScreen) and app_many.screen.is_mounted)
+        mgr = app_many.screen
+        await wait_until(lambda: not mgr._loading and len(mgr._rows) == 3)
+        await pilot.press("m")
+        await wait_until(
+            lambda: isinstance(app_many.screen, _VaultTargetPickerModal)
+            and app_many.screen.is_mounted
+            and bool(app_many.screen.query("#bw_vault_target_confirm"))
+        )
+        picker = app_many.screen
+        picker.query_one("#bw_vault_target_select", Select).value = 1
+        await pilot.pause()
+        picker.query_one("#bw_vault_target_confirm", Button).press()
+        await wait_until(
+            lambda: isinstance(app_many.screen, VaultImportModal)
+            and app_many.screen.is_mounted
+            and bool(app_many.screen.query("#vault_import_confirm"))
+        )
+        modal = app_many.screen
+        await wait_until(lambda: not modal._loading)
+        assert modal._vault_id == "v-team"
+        modal.action_cancel()
+        await wait_until(lambda: app_many.screen is mgr)
+
+
+# ---------------------------------------------------------------------------
+# Wave 2 — Slice 7 (O5): ServerActionsScreen clarity, bridges & power cards
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_server_actions_ban_ip_blank_and_bitwarden_key_copy() -> None:
+    from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
+    from servonaut.screens.ip_ban import IPBanScreen
+    from servonaut.screens.server_actions import ServerActionsScreen
+    from servonaut.services.bw_errors import BwItemNotFoundError
+
+    aws_row = {
+        "id": "i-example-1",
+        "name": "web-1",
+        "type": "t3.micro",
+        "state": "running",
+        "public_ip": "1.1.1.1",
+        "region": "us-east-1",
+    }
+    app = _make_cloud_host(lambda: ServerActionsScreen(aws_row))
+    app.ip_ban_service = SimpleNamespace(get_configs=lambda: [])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+        sa = app.screen
+        bw_btn = sa.query_one("#btn_manage_ssh_ref", ActionButton)
+        assert bw_btn.words == "Bitwarden key"
+        assert bw_btn._short == "BW key"
+
+        # Ban IP… leaves prefill empty instead of pre-filling server's own public_ip
+        sa.action_action_8()
+        await wait_until(lambda: isinstance(app.screen, IPBanScreen) and app.screen.is_mounted)
+        ban = app.screen
+        assert ban._prefill_ip == ""
+        assert ban._prefill_real_ip == ""
+        app.pop_screen()
+        await wait_until(lambda: app.screen is sa)
+
+    # _vault_bind.py error copy references Bitwarden key / Secrets instead of Settings
+    from servonaut.services.bw_session_service import BwAuthState
+
+    fake_app = SimpleNamespace(
+        demo_mode=False,
+        redaction_service=None,
+        bw_session_service=SimpleNamespace(
+            status=AsyncMock(return_value=BwAuthState.UNLOCKED),
+            session=lambda: "tok",
+        ),
+        notify=MagicMock(),
+    )
+    with patch("servonaut.services.bw_resolver.BwResolver") as resolver_cls:
+        resolver_cls.return_value.resolve_ssh_key.side_effect = BwItemNotFoundError("missing")
+        result = await resolve_bw_ssh_key_path(fake_app, "missing-uuid")
+    assert result is None
+    err_msg = fake_app.notify.call_args.args[0]
+    assert "Bitwarden key" in err_msg
+    assert "Secrets" in err_msg
+    assert "re-register via Settings" not in err_msg
+
+    # ServerActionsScreen missing item_id notice omits Settings
+    app2 = _make_cloud_host(lambda: ServerActionsScreen(aws_row))
+    app2.notify = MagicMock()
+    async with app2.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app2.screen, ServerActionsScreen) and app2.screen.is_mounted)
+        sa2 = app2.screen
+        sa2._ssh_ref_resolver = AsyncMock(return_value=MagicMock())
+        resolved_stub = SimpleNamespace(source="personal", item_id="")
+        with patch(
+            "servonaut.services.ssh_ref_resolver.resolve_target",
+            AsyncMock(return_value=(aws_row, resolved_stub)),
+        ):
+            with sa2._busy.running("Connecting…") as job:
+                await sa2._resolve_and_launch_ssh(job)
+        msg = app2.notify.call_args.args[0]
+        assert "Bitwarden key" in msg
+        assert "Settings" not in msg
+
+
+@pytest.mark.asyncio
+async def test_server_actions_local_key_prefill_demo_and_shared_hide() -> None:
+    from servonaut.screens.key_management import KeyManagementScreen
+    from servonaut.screens.server_actions import ServerActionsScreen
+
+    aws_row = {
+        "id": "i-example-1",
+        "name": "web-1",
+        "type": "t3.micro",
+        "state": "running",
+        "public_ip": "1.1.1.1",
+        "region": "us-east-1",
+    }
+
+    def _wire_ssh(app_obj):
+        app_obj.ssh_service = SimpleNamespace(
+            list_available_keys=lambda: [],
+            check_key_permissions=lambda _p: True,
+            check_agent_status=lambda: False,
+            check_ssh_agent=lambda: False,
+            get_server_key=lambda _id: None,
+        )
+
+    # Normal mode: Local key… opens KeyManagementScreen with target_instance_id pre-filled
+    app = _make_cloud_host(lambda: ServerActionsScreen(aws_row), demo=False)
+    app.instances = [aws_row]
+    _wire_ssh(app)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+        sa = app.screen
+        await click_action(pilot, "#btn_local_key")
+        await wait_until(
+            lambda: isinstance(app.screen, KeyManagementScreen)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#input_mapping_instance"))
+        )
+        km = app.screen
+        assert km.query_one("#input_mapping_instance", Input).value == "i-example-1"
+        km.action_back()
+        await wait_until(lambda: app.screen is sa)
+
+    # Demo mode: does NOT pre-fill real instance ID
+    from servonaut.services.redaction_service import RedactionService
+
+    demo_redactor = RedactionService()
+    shown_row = demo_redactor.redact_instance(dict(aws_row))
+    app_demo = _make_cloud_host(lambda: ServerActionsScreen(shown_row), demo=True)
+    app_demo.redaction_service = demo_redactor
+    app_demo._instances_pristine = [dict(aws_row)]
+    app_demo.instances = [shown_row]
+    _wire_ssh(app_demo)
+    async with app_demo.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_demo.screen, ServerActionsScreen) and app_demo.screen.is_mounted)
+        app_demo.screen.action_local_key()
+        await wait_until(
+            lambda: isinstance(app_demo.screen, KeyManagementScreen)
+            and app_demo.screen.is_mounted
+            and bool(app_demo.screen.query("#input_mapping_instance"))
+        )
+        assert app_demo.screen._target_instance_id is None
+        assert app_demo.screen.query_one("#input_mapping_instance", Input).value == ""
+
+    # Shared team server: hides Local key… button and blocks action_local_key
+    shared_row = {**aws_row, "is_shared": True, "team_slug": "ops"}
+    app_shared = _make_cloud_host(lambda: ServerActionsScreen(shared_row), demo=False)
+    _wire_ssh(app_shared)
+    async with app_shared.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_shared.screen, ServerActionsScreen) and app_shared.screen.is_mounted)
+        sa_shared = app_shared.screen
+        assert sa_shared.query_one("#btn_local_key", ActionButton).display is False
+        pushed: list[object] = []
+        app_shared.push_screen = lambda scr, *a, **kw: pushed.append(scr)
+        sa_shared.action_local_key()
+        assert pushed == []
+
+
+@pytest.mark.asyncio
+async def test_server_actions_custom_edit_rename_and_delete_lifecycle(tmp_path) -> None:
+    from servonaut.config.manager import ConfigManager
+    from servonaut.config.schema import CustomServer
+    from servonaut.screens.custom_servers import CustomServersScreen
+    from servonaut.screens.server_actions import ServerActionsScreen
+    from servonaut.services.custom_server_service import CustomServerService
+
+    cfg_mgr = ConfigManager(tmp_path / "config.json")
+    cs_svc = CustomServerService(cfg_mgr)
+    srv = CustomServer(name="my-box", host="198.51.100.10", username="root", provider="OVH")
+    cs_svc.add_server(srv)
+    row = cs_svc.to_instance_dict(srv)
+
+    # Non-custom row does not expose edit_custom_server
+    aws_row = {"id": "i-example-1", "name": "web-1", "type": "t3.micro", "state": "running", "region": "us-east-1"}
+    app_aws = _make_cloud_host(lambda: ServerActionsScreen(aws_row))
+    async with app_aws.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app_aws.screen, ServerActionsScreen) and app_aws.screen.is_mounted)
+        assert not app_aws.screen.query("#btn_edit_server_details")
+        assert app_aws.screen.check_action("edit_custom_server", ()) is False
+
+    # Custom row mounts Edit server… (shortcut 'e'), opens CustomServersScreen directly in edit form,
+    # refreshes on rename, and pops if deleted.
+    app = _make_cloud_host(lambda: ServerActionsScreen(row))
+    app.config_manager = cfg_mgr
+    app.custom_server_service = cs_svc
+    app.instances = [row]
+    app.ssh_service = SimpleNamespace(
+        list_available_keys=lambda: [],
+        check_key_permissions=lambda _p: True,
+    )
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+        sa = app.screen
+        assert sa.check_action("edit_custom_server", ()) is True
+        assert sa.query_one("#btn_edit_server_details", ActionButton).display is True
+
+        await pilot.press("e")
+        await wait_until(
+            lambda: isinstance(app.screen, CustomServersScreen)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#input_name"))
+        )
+        cs = app.screen
+        assert cs.query_one("#add_form").display is True
+        assert cs.query_one("#input_name", Input).value == "my-box"
+
+        # Rename & save directly in CustomServersScreen -> returning updates ServerActionsScreen
+        cs.query_one("#input_name", Input).value = "my-box-renamed"
+        await click_action(pilot, "#btn_save_server")
+        await wait_until(lambda: cs._last_saved_name == "my-box-renamed")
+        cs.action_back()
+        await wait_until(
+            lambda: app.screen is sa
+            and "my-box-renamed" in str(sa.query_one("#server_context", Static).render())
+        )
+
+        # Re-open edit form and delete server -> returning pops ServerActionsScreen
+        await click_action(pilot, "#btn_edit_server_details")
+        await wait_until(
+            lambda: isinstance(app.screen, CustomServersScreen)
+            and app.screen.is_mounted
+            and bool(app.screen.query("#input_name"))
+        )
+        cs2 = app.screen
+        cs_svc.remove_server("my-box-renamed")
+        app.instances = []
+        cs2._last_saved_name = None
+        cs2.action_back()
+        await wait_until(lambda: app.screen is not cs2)
+        await wait_until(lambda: app.screen is not sa)
+
+
+@pytest.mark.asyncio
+async def test_server_actions_card_placement_and_power_lifecycle() -> None:
+    from servonaut.screens.server_actions import ServerActionsScreen
+
+    # OVH: db_creds in #sa-diagnostics before ban_ip; Reinstall OS last in #sa-provider
+    ovh_row = {
+        "id": "proj-1/inst-1",
+        "name": "ovh-web-1",
+        "type": "d2-2",
+        "state": "running",
+        "provider_type": "cloud",
+        "public_ip": "8.8.8.8",
+        "region": "GRA7",
+        "is_ovh": True,
+    }
+    app_ovh = _make_cloud_host(lambda: ServerActionsScreen(ovh_row))
+    async with app_ovh.run_test(size=(160, 50)) as pilot:
+        await wait_until(
+            lambda: isinstance(app_ovh.screen, ServerActionsScreen)
+            and app_ovh.screen.is_mounted
+            and bool(app_ovh.screen.query("#btn_ovh_reinstall"))
+        )
+        sa = app_ovh.screen
+        assert [b.id for b in sa.query("#card_memory ActionButton")] == ["btn_memory", "btn_findings"]
+        assert [b.id for b in sa.query("#sa-diagnostics ActionButton")] == [
+            "btn_logs", "btn_ai_analysis", "btn_scan", "btn_db_creds", "btn_ban_ip",
+        ]
+        assert [b.id for b in sa.query("#sa-provider ActionButton")][-1] == "btn_ovh_reinstall"
+
+    # AWS stopped row: Start is primary and enabled; Stop & Reboot disabled
+    aws_stopped = {
+        "id": "i-example-2",
+        "name": "db-1",
+        "type": "t3.small",
+        "state": "stopped",
+        "region": "us-east-1",
+    }
+    app_stopped = _make_cloud_host(lambda: ServerActionsScreen(aws_stopped))
+    async with app_stopped.run_test(size=(160, 50)) as pilot:
+        await wait_until(
+            lambda: isinstance(app_stopped.screen, ServerActionsScreen)
+            and app_stopped.screen.is_mounted
+            and bool(app_stopped.screen.query("#btn_power_start"))
+        )
+        sa = app_stopped.screen
+        start_btn = sa.query_one("#btn_power_start", ActionButton)
+        assert start_btn.has_class("-primary")
+        assert start_btn.disabled is False
+        assert sa.query_one("#btn_power_stop", ActionButton).disabled is True
+        assert sa.query_one("#btn_power_reboot", ActionButton).disabled is True
+
+    # AWS running row: Stop confirms, calls stop_instance(id, region) + aws_audit
+    aws_running = {
+        "id": "i-example-1",
+        "name": "web-1",
+        "type": "t3.micro",
+        "state": "running",
+        "public_ip": "1.1.1.1",
+        "region": "us-east-1",
+    }
+    app_aws = _make_cloud_host(lambda: ServerActionsScreen(aws_running))
+    app_aws.aws_service.stop_instance = AsyncMock()
+    app_aws.aws_audit = SimpleNamespace(log_action=MagicMock())
+    async with app_aws.run_test(size=(160, 50)) as pilot:
+        await wait_until(
+            lambda: isinstance(app_aws.screen, ServerActionsScreen)
+            and app_aws.screen.is_mounted
+            and bool(app_aws.screen.query("#btn_power_start"))
+        )
+        sa = app_aws.screen
+        with patch(
+            "servonaut.screens.server_actions.confirm_power_action",
+            AsyncMock(return_value=True),
+        ) as confirm_mock:
+            await sa._run_power_action("stop")
+        confirm_mock.assert_awaited_once()
+        app_aws.aws_service.stop_instance.assert_awaited_once_with("i-example-1", "us-east-1")
+        app_aws.aws_audit.log_action.assert_called_once()
+        assert sa._instance["state"] == "stopped"
+        assert sa.query_one("#btn_power_start", ActionButton).disabled is False
+
+    # Hetzner running row: Stop confirms and calls graceful shutdown (NOT power_off)
+    hz_running = {
+        "id": "101",
+        "name": "hz-web-1",
+        "type": "cx22",
+        "state": "running",
+        "public_ip": "9.9.9.9",
+        "region": "fsn1",
+        "is_hetzner": True,
+    }
+    app_hz = _make_cloud_host(lambda: ServerActionsScreen(hz_running))
+    app_hz.hetzner_service.shutdown = AsyncMock()
+    app_hz.hetzner_service.power_off = AsyncMock()
+    async with app_hz.run_test(size=(160, 50)) as pilot:
+        await wait_until(
+            lambda: isinstance(app_hz.screen, ServerActionsScreen)
+            and app_hz.screen.is_mounted
+            and bool(app_hz.screen.query("#btn_power_start"))
+        )
+        sa = app_hz.screen
+        with patch(
+            "servonaut.screens.server_actions.confirm_power_action",
+            AsyncMock(return_value=True),
+        ) as confirm_mock:
+            await sa._run_power_action("stop")
+        confirm_mock.assert_awaited_once()
+        app_hz.hetzner_service.shutdown.assert_awaited_once_with("101")
+        app_hz.hetzner_service.power_off.assert_not_awaited()
+        assert sa._instance["state"] == "stopped"

@@ -420,6 +420,11 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_copy_id",          # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_copy_summary",     # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_live",             # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_edit_server_details",  # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_local_key",        # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_power_start",      # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_power_stop",       # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_power_reboot",     # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_findings_docs",
         "btn_findings_login",
         "btn_findings_open",
@@ -1371,6 +1376,11 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'btn_bw_vault_open',      # Reason: Button; styled via #bw_vault_mgr_actions Button
         'btn_bw_vault_edit',      # Reason: Button; styled via #bw_vault_mgr_actions Button
         'btn_bw_vault_import',    # Reason: Button; styled via #bw_vault_mgr_actions Button
+        'btn_bw_vault_login',     # Reason: ActionButton; styled via components/action_button.tcss
+        'btn_bw_vault_unlock',    # Reason: ActionButton; styled via components/action_button.tcss
+        'btn_bw_vault_migrate',   # Reason: ActionButton; styled via #bw_vault_mgr_actions / action_button.tcss
+        'bw_ref_picker_select',   # Reason: Select; inherits global Select styling inside DialogBody
+        'bw_vault_target_select',  # Reason: Select; inherits global Select styling inside DialogBody
         # ---- Bitwarden key-import flow modals ----
         'bw_dir_input',           # Reason: Input; inherits global Input styling
         'bw_dir_select_btn',      # Reason: Button; styled via .bw_dir_actions Button

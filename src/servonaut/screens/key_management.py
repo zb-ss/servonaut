@@ -63,6 +63,10 @@ class KeyManagementScreen(WorkspaceScreen):
         Binding("delete", "remove_mapping", "Remove override", show=True),
     ]
 
+    def __init__(self, target_instance_id: Optional[str] = None) -> None:
+        super().__init__()
+        self._target_instance_id: Optional[str] = (target_instance_id or "").strip() or None
+
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         # Delete acts on the overrides table only, so it never fires from elsewhere.
         if action == "remove_mapping" and getattr(self.focused, "id", None) != "instance_keys_table":
@@ -149,6 +153,28 @@ class KeyManagementScreen(WorkspaceScreen):
         self._load_mapping_servers()
         self._check_agent_status()
         self._load_available_keys()
+        self._apply_target_instance_prefill()
+
+    def _apply_target_instance_prefill(self) -> None:
+        """Pre-fill the per-server override fields when opened from a specific server."""
+        target_id = getattr(self, "_target_instance_id", None)
+        if not target_id:
+            return
+        if self.app.demo_mode and self.app.redaction_service:
+            return
+        instance_input = self.query_one("#input_mapping_instance", Input)
+        key_input = self.query_one("#input_mapping_key", Input)
+        instance_input.value = target_id
+        try:
+            select = self.query_one("#select_mapping_server", Select)
+            option_values = {value for _, value in getattr(select, "_options", ())}
+            if target_id in option_values:
+                select.value = target_id
+        except Exception:
+            pass
+        existing_key = self.app.config_manager.get().instance_keys.get(target_id, "")
+        key_input.value = existing_key
+        key_input.focus()
 
     def _sync_vault_hint(self) -> None:
         hint = self.query_one("#keys_vault_hint")

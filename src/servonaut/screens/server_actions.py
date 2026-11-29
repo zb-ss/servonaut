@@ -57,10 +57,18 @@ from servonaut.screens._demo_resolve import (
     fleet_rows,
     display_username,
     hide_login,
+    real_fleet_rows,
     refuse_unresolved,
     team_rows,
 )
-from servonaut.screens._provider_accounts import ServerAccountMixin
+from servonaut.screens._provider_accounts import (
+    ServerAccountMixin,
+    UnknownAccountError,
+    row_account,
+    row_service,
+    with_account,
+)
+from servonaut.screens.power_confirm import confirm_power_action
 from servonaut.utils.instance_resolver import display_name
 
 #: Per-action one-line help shown in the detail pane on focus.
@@ -91,14 +99,19 @@ _ACTION_HELP: dict[str, str] = {
     "btn_db_creds": "Scan this server for DB credentials and store them in your secret vault.",
     "btn_ai_analysis": "Analyze log text with AI (OpenAI, Anthropic, or Ollama).",
     "btn_scp": "Upload or download files via SCP.",
-    "btn_ban_ip": "Ban this server's public IP via WAF, Security Group, or NACL.",
-    "btn_manage_ssh_ref": "Add, edit, or remove the Bitwarden SSH item ref.",
+    "btn_ban_ip": "Ban or unban an offending IP address via WAF, security group, or NACL.",
+    "btn_manage_ssh_ref": "Choose, edit, or remove the Bitwarden SSH key for this server.",
     "btn_use_vault_key": "Bind a verified native-vault SSH key to this server.",
+    "btn_local_key": "Set or inspect the local SSH key file mapped to this server.",
+    "btn_edit_server_details": "Edit this custom server's host, port, username, SSH key, or options.",
     "btn_verify_ssh": "Run a local SSH probe and report the result.",
     "btn_ovh_reinstall": "Reinstall this OVH server with a new OS image.",
     "btn_ovh_resize": "Change the VPS model or Cloud flavor.",
     "btn_ovh_snapshots": "Create, restore, or delete snapshots.",
     "btn_ovh_firewall": "Manage VPS firewall rules.",
+    "btn_power_start": "Power this server on.",
+    "btn_power_stop": "Gracefully stop this server.",
+    "btn_power_reboot": "Reboot this server.",
     "btn_back": "Return to the instance list.",
     "btn_live": "Start or stop live CPU, memory and disk polling over SSH.",
     "btn_live_refresh": "Take one CPU, memory, disk and uptime sample over SSH, without starting the poll.",
@@ -108,6 +121,40 @@ _ACTION_HELP: dict[str, str] = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+_POWER_ACTION_SPECS: dict[str, dict[str, Optional[str]]] = {
+    "start": {
+        "action": "Start",
+        "aws_method": "start_instance",
+        "hetzner_method": "power_on",
+        "in_progress": "Starting",
+        "done": "Started {server}.",
+        "failed": "Could not start {server}",
+        "next_state": "running",
+        "confirm": None,
+    },
+    "stop": {
+        "action": "Stop",
+        "aws_method": "stop_instance",
+        "hetzner_method": "shutdown",
+        "in_progress": "Stopping",
+        "done": "Stop sent to {server}.",
+        "failed": "Could not stop {server}",
+        "next_state": "stopped",
+        "confirm": "This server will shut down and drop any active sessions.",
+    },
+    "reboot": {
+        "action": "Reboot",
+        "aws_method": "reboot_instance",
+        "hetzner_method": "reboot",
+        "in_progress": "Rebooting",
+        "done": "Reboot sent to {server}.",
+        "failed": "Could not reboot {server}",
+        "next_state": "running",
+        "confirm": "Active sessions will disconnect while the server restarts.",
+    },
+}
 
 
 def _tip(button_id: str) -> str:
@@ -1112,7 +1159,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
     5. View Scan Results - Show keyword scan results
     6. View Logs - Real-time remote log viewer
     7. AI Analysis - AI-powered log analysis
-    8. Ban IP - Ban this instance's public IP
+    8. Ban IP - Open IP ban manager
     9. Back - Return to instance list
     """
 
@@ -1133,7 +1180,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         Binding("7", "action_7", "AI analysis", show=False),
         Binding("8", "action_8", "Ban IP", show=False),
         Binding("a", "action_7", "AI analysis", show=False),
-        Binding("k", "manage_ssh_ref", "SSH ref", show=False),
+        Binding("k", "manage_ssh_ref", "Bitwarden key", show=False),
+        Binding("e", "edit_custom_server", "Edit server", show=False),
         Binding("S", "share_with_team", "Share with team", show=False),
         Binding("m", "open_memory", "Memory", show=False),
         Binding("d", "scan_db_creds", "Scan DB", show=False),
@@ -1142,7 +1190,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         Binding("w", "toggle_live", "Monitoring", show=False),
         Binding("W", "toggle_live", "Monitoring", show=False),
         Binding("R", "refresh_live", "Refresh stats", show=False),
-        Binding("r", "manage_ssh_ref", "SSH ref", show=False),
+        Binding("r", "manage_ssh_ref", "Bitwarden key", show=False),
         Binding("v", "verify_ssh", "Verify SSH", show=False),
         Binding("u", "use_vault_key", "Vault key", show=False),
         Binding("question_mark", "app.show_help", "All keys", show=True),
@@ -1250,6 +1298,13 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         except NoMatches:
             pass
 
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "edit_custom_server" and (
+            self._instance.get("is_custom") is not True or self._instance.get("is_shared") is True
+        ):
+            return False
+        return super().check_action(action, parameters)
+
     def on_mount(self) -> None:
         """Focus the first action button and populate the detail pane."""
         self.query_one("#btn_ssh", Button).focus()
@@ -1261,23 +1316,63 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         if self._instance.get('is_ovh') and self._instance.get('provider_type') == 'vps':
             if self._instance.get('public_ip'):
                 self.run_worker(self._fetch_rdns(), exclusive=False)
-        # Provider extras live in their own card, never in the main toolbar.
+        # Provider extras & power controls live in their own card, never in the main toolbar.
         if self._instance.get('is_ovh'):
             self.query_one("#sa-overview").mount(
                 Vertical(
                     Static("[bold]OVH[/bold]", classes="sa-card-title"),
                     _card_actions(
-                        ActionButton("Reinstall OS", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
                         ActionButton("Resize / upgrade", short="Resize", id="btn_ovh_resize", tooltip=_tip("btn_ovh_resize")),
                         ActionButton("Snapshots", id="btn_ovh_snapshots", tooltip=_tip("btn_ovh_snapshots")),
                         ActionButton("Firewall", id="btn_ovh_firewall", tooltip=_tip("btn_ovh_firewall")),
+                        ActionButton("Reinstall OS", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
                     ),
                     id="sa-provider",
                     classes="sa-section",
                 ),
             )
-        # A team's shared server shows no instance ID, so there is nothing to copy.
-        if self._instance.get('is_shared') is True or not self._instance.get('id'):
+        elif self._instance.get("is_shared") is not True and (
+            self._instance.get("is_hetzner") is True or is_aws_row(self._instance)
+        ):
+            provider_title = "Hetzner" if self._instance.get("is_hetzner") is True else "AWS"
+            can_start, can_stop, can_reboot, start_tip, stop_tip, reboot_tip = (
+                self._power_button_states()
+            )
+            self.query_one("#sa-overview").mount(
+                Vertical(
+                    Static(f"[bold]{provider_title}[/bold]", classes="sa-card-title"),
+                    _card_actions(
+                        ActionButton(
+                            "Start",
+                            id="btn_power_start",
+                            role="primary" if can_start else "default",
+                            disabled=not can_start,
+                            tooltip=start_tip,
+                        ),
+                        ActionButton(
+                            "Stop",
+                            id="btn_power_stop",
+                            role="warning",
+                            disabled=not can_stop,
+                            tooltip=stop_tip,
+                        ),
+                        ActionButton(
+                            "Reboot",
+                            id="btn_power_reboot",
+                            disabled=not can_reboot,
+                            tooltip=reboot_tip,
+                        ),
+                    ),
+                    id="sa-provider",
+                    classes="sa-section",
+                ),
+            )
+            self.call_after_refresh(self._sync_power_buttons)
+        # A team's shared server shows no instance ID and does not use local key overrides.
+        if self._instance.get('is_shared') is True:
+            self.query_one("#btn_copy_id").display = False
+            self.query_one("#btn_local_key").display = False
+        elif not self._instance.get('id'):
             self.query_one("#btn_copy_id").display = False
         if self._can_share_with_team():
             self.run_worker(
@@ -1362,14 +1457,34 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                                 "card_identity",
                                 Static(identity, id="server_identity"),
                                 ActionButton("Copy instance ID", short="Copy ID", id="btn_copy_id", tooltip=_tip("btn_copy_id")),
-                                ActionButton("Copy summary", id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
+                                ActionButton("Copy summary", short="Summary", id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
+                                *(
+                                    (
+                                        ActionButton(
+                                            "Edit server…",
+                                            "e",
+                                            short="Edit",
+                                            id="btn_edit_server_details",
+                                            tooltip=_tip("btn_edit_server_details"),
+                                        ),
+                                    )
+                                    if self._instance.get("is_custom") is True
+                                    and self._instance.get("is_shared") is not True
+                                    else ()
+                                ),
                             ),
-                            _card(
-                                "card_network",
+                            Vertical(
                                 Static(connection, id="server_info"),
-                                ActionButton("Use vault key", "u", short="Vault key", id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key")),
-                                ActionButton("SSH ref", "r", id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
-                                ActionButton("Verify SSH", "v", short="Verify", id="btn_verify_ssh", tooltip=_tip("btn_verify_ssh")),
+                                _card_actions(
+                                    ActionButton("Use vault key", "u", short="Vault key", id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key")),
+                                    ActionButton("Bitwarden key", "r", short="BW key", id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
+                                ),
+                                _card_actions(
+                                    ActionButton("Local key…", short="Local", id="btn_local_key", tooltip=_tip("btn_local_key")),
+                                    ActionButton("Verify SSH", "v", short="Verify", id="btn_verify_ssh", tooltip=_tip("btn_verify_ssh")),
+                                ),
+                                id="card_network",
+                                classes="sa-section",
                             ),
                             id="sa-facts",
                         ),
@@ -1385,7 +1500,6 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                                 Static("[bold]Memory[/bold]\n\n[dim]Loading cached facts…[/dim]", id="memory_panel"),
                                 ActionButton("Open memory", "m", short="Memory", id="btn_memory", tooltip=_tip("btn_memory")),
                                 ActionButton("Findings", "f", id="btn_findings", tooltip=_tip("btn_findings")),
-                                ActionButton("Scan DB", "d", id="btn_db_creds", tooltip=_tip("btn_db_creds")),
                             ),
                             id="sa-monitoring",
                         ),
@@ -1394,7 +1508,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                             _card_actions(
                                 ActionButton("Stream logs", "l", short="Logs", id="btn_logs", tooltip=_tip("btn_logs")),
                                 ActionButton("AI log analysis", "7", short="AI analysis", id="btn_ai_analysis", tooltip=_tip("btn_ai_analysis")),
-                                ActionButton("Keyword scan", "5", id="btn_scan", tooltip=_tip("btn_scan")),
+                                ActionButton("Keyword scan", "5", short="Scan", id="btn_scan", tooltip=_tip("btn_scan")),
+                                ActionButton("Scan DB", "d", id="btn_db_creds", tooltip=_tip("btn_db_creds")),
                                 ActionButton("Ban IP…", "8", id="btn_ban_ip", role="error", tooltip=_tip("btn_ban_ip")),
                             ),
                             id="sa-diagnostics",
@@ -1682,6 +1797,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         self.query_one("#server_identity", Static).update(identity)
         self.query_one("#server_info", Static).update(connection)
         self._sync_vault_button_role()
+        self._sync_power_buttons()
 
     # ------------------------------------------------------------------
     # Detail pane: focus help, cached memory snapshot, live stats
@@ -1828,6 +1944,40 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             return
         suggested = self._vault_runtime_for_lookup() is not None and not self._has_vault_key_bound()
         button.set_role("primary" if suggested else "default")
+
+    def _power_button_states(self) -> tuple[bool, bool, bool, str, str, str]:
+        """Compute Start/Stop/Reboot availability and tooltips for the current server state."""
+        state = str(self._instance.get("state") or "").strip().lower()
+        is_hetzner = self._instance.get("is_hetzner") is True
+        can_start = state in {"stopped", "off"} if is_hetzner else state == "stopped"
+        can_stop = state == "running"
+        can_reboot = state == "running"
+        if state in {"terminated", "shutting-down"}:
+            start_tip = stop_tip = reboot_tip = "This server is already terminated."
+        else:
+            start_tip = _tip("btn_power_start") if can_start else "Start needs a stopped server."
+            stop_tip = _tip("btn_power_stop") if can_stop else "Stop needs a running server."
+            reboot_tip = _tip("btn_power_reboot") if can_reboot else "Reboot needs a running server."
+        return can_start, can_stop, can_reboot, start_tip, stop_tip, reboot_tip
+
+    def _sync_power_buttons(self) -> None:
+        """Enable Start / Stop / Reboot for the current AWS or Hetzner server state."""
+        try:
+            start_btn = self.query_one("#btn_power_start", ActionButton)
+            stop_btn = self.query_one("#btn_power_stop", ActionButton)
+            reboot_btn = self.query_one("#btn_power_reboot", ActionButton)
+        except NoMatches:
+            return
+        can_start, can_stop, can_reboot, start_tip, stop_tip, reboot_tip = (
+            self._power_button_states()
+        )
+        start_btn.set_role("primary" if can_start else "default")
+        start_btn.disabled = not can_start
+        stop_btn.disabled = not can_stop
+        reboot_btn.disabled = not can_reboot
+        start_btn.tooltip = start_tip
+        stop_btn.tooltip = stop_tip
+        reboot_btn.tooltip = reboot_tip
 
     def _sync_live_button(self) -> None:
         """Show whether live polling is running on its button."""
@@ -2119,8 +2269,18 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         elif button_id == "btn_ovh_firewall":
             from servonaut.screens.ovh_firewall import OVHFirewallScreen
             self.app.push_screen(OVHFirewallScreen(self._instance))
+        elif button_id == "btn_power_start":
+            self._trigger_power_action("start")
+        elif button_id == "btn_power_stop":
+            self._trigger_power_action("stop")
+        elif button_id == "btn_power_reboot":
+            self._trigger_power_action("reboot")
         elif button_id == "btn_manage_ssh_ref":
             self.action_manage_ssh_ref()
+        elif button_id == "btn_local_key":
+            self.action_local_key()
+        elif button_id == "btn_edit_server_details":
+            self.action_edit_custom_server()
         elif button_id == "btn_use_vault_key":
             self.action_use_vault_key()
         elif button_id == "btn_verify_ssh":
@@ -2481,7 +2641,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             # BW path — resolve key body via bw CLI, write persistent tmpfile
             if not resolved.item_id:
                 self.app.notify(
-                    "Bitwarden ref is missing item_id — re-register via Settings.",
+                    "Bitwarden key reference is missing its item ID — press r (Bitwarden key) "
+                    "to select the key again, or open Secrets → Bitwarden SSH vault.",
                     severity="error",
                     markup=False,
                 )
@@ -2719,14 +2880,164 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         self.app.push_screen(AIAnalysisScreen(text="", instance=self._instance))
 
     def action_action_8(self) -> None:
-        """Ban IP — open IP ban manager pre-filled with this instance's public IP."""
+        """Ban IP — open IP ban manager without pre-filling this server's own public IP."""
         if self._refuse_if_unresolved():
             return
         from servonaut.screens.ip_ban import IPBanScreen
-        # Pre-fill what the screen shows; a ban of it targets the real address.
-        shown_ip = self._instance.get('public_ip') or ""
-        real_ip = connection_instance(self.app, self._instance).get('public_ip') or ""
-        self.app.push_screen(IPBanScreen(prefill_ip=shown_ip, prefill_real_ip=real_ip))
+        self.app.push_screen(IPBanScreen())
+
+    def action_local_key(self) -> None:
+        """Open Local SSH keys pre-filled for overriding this server's local key."""
+        if self._instance.get("is_shared") is True:
+            return
+        if self._refuse_if_unresolved():
+            return
+        from servonaut.screens.key_management import KeyManagementScreen
+
+        real = connection_instance(self.app, self._instance)
+        real_id = None if self.app.demo_mode else (str(real.get("id") or "") or None)
+        self.app.push_screen(
+            KeyManagementScreen(target_instance_id=real_id),
+            lambda _res=None: self._render_server_info() if self.is_mounted else None,
+        )
+
+    def action_edit_custom_server(self) -> None:
+        """Open Custom servers directly on the edit form for this custom server."""
+        if self._instance.get("is_custom") is not True or self._instance.get("is_shared") is True:
+            return
+        if self._refuse_if_unresolved():
+            return
+        from servonaut.screens.custom_servers import CustomServersScreen
+
+        real_name = str(connection_instance(self.app, self._instance).get("name") or "")
+        self.app.push_screen(
+            CustomServersScreen(edit_server_name=real_name or None),
+            lambda saved_name=None: self._on_custom_server_edited(saved_name, real_name),
+        )
+
+    def _on_custom_server_edited(self, saved_name: Optional[str], previous_name: str) -> None:
+        """Refresh displayed identity/connection details or leave if the server was removed."""
+        if not self.is_mounted:
+            return
+        candidates = [c for c in (saved_name, previous_name) if isinstance(c, str) and c]
+        real_rows = real_fleet_rows(self.app)
+        matching_real = next(
+            (
+                row
+                for row in real_rows
+                if row.get("is_custom") is True and str(row.get("name") or "") in candidates
+            ),
+            None,
+        )
+        if matching_real is None:
+            self.app.pop_screen()
+            return
+        target_id = str(matching_real.get("id") or "")
+        shown_rows = list(getattr(self.app, "instances", []) or [])
+        updated_display = next(
+            (
+                row
+                for row in shown_rows
+                if connection_instance(self.app, row).get("is_custom") is True
+                and (
+                    str(connection_instance(self.app, row).get("id") or "") == target_id
+                    or str(connection_instance(self.app, row).get("name") or "") in candidates
+                )
+            ),
+            None,
+        )
+        if updated_display is None and not (self.app.demo_mode and self.app.redaction_service):
+            updated_display = matching_real
+        if updated_display is not None:
+            self._instance = updated_display
+        self._render_server_info()
+        self._render_memory_panel()
+        for controls in self.query(WorkspaceControls):
+            controls.set_context(self._workspace_context())
+
+    def _trigger_power_action(self, op: str) -> None:
+        """Start, gracefully stop, or reboot an AWS or Hetzner server."""
+        if self._refuse_if_unresolved():
+            return
+        if self._instance.get("is_shared") is True:
+            return
+        self.run_worker(
+            self._run_power_action(op),
+            group="sa_power_lifecycle",
+            exclusive=True,
+        )
+
+    async def _run_power_action(self, op: str) -> None:
+        spec = _POWER_ACTION_SPECS[op]
+        is_hetzner = self._instance.get("is_hetzner") is True
+        provider_label = "Hetzner Cloud" if is_hetzner else "AWS EC2"
+        shown_name = display_name(self._instance) or str(self._instance.get("id") or "server")
+        consequence = spec["confirm"]
+        if consequence is not None:
+            confirmed = await confirm_power_action(
+                self.app,
+                action=str(spec["action"]),
+                server_name=shown_name,
+                provider=provider_label,
+                consequence=consequence,
+            )
+            if not confirmed:
+                return
+
+        real = connection_instance(self.app, self._instance)
+        real_id = str(real.get("id") or "")
+        region = str(real.get("region") or "")
+        try:
+            svc = row_service(self.app, real)
+        except UnknownAccountError as exc:
+            self.app.notify(scrub_for_display(self.app, str(exc)), severity="error", markup=False)
+            return
+        if svc is None or not real_id:
+            self.app.notify(
+                f"{provider_label} service is unavailable for {shown_name}.",
+                severity="warning",
+                markup=False,
+            )
+            return
+
+        method_name = str(spec["hetzner_method"] if is_hetzner else spec["aws_method"])
+        holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
+        try:
+            with self._busy.running(f"{spec['in_progress']} {shown_name}…", hold=holds):
+                method = getattr(svc, method_name)
+                if is_hetzner:
+                    await method(real_id)
+                else:
+                    await method(real_id, region)
+                    aws_audit = getattr(self.app, "aws_audit", None)
+                    if aws_audit is not None:
+                        aws_audit.log_action(
+                            action=method_name,
+                            target=real_id,
+                            details=with_account(
+                                self.app,
+                                "aws",
+                                row_account(self.app, self._instance),
+                                {"region": region},
+                            ),
+                            confirmed=True,
+                        )
+        except Exception as exc:  # noqa: BLE001
+            msg = scrub_for_display(self.app, str(exc))
+            self.app.notify(
+                f"{str(spec['failed']).format(server=shown_name)}: {msg}",
+                severity="error",
+                markup=False,
+            )
+            return
+
+        next_state = str(spec["next_state"])
+        self._instance["state"] = next_state
+        real["state"] = next_state
+        if self.is_mounted:
+            self._render_server_info()
+            self._sync_power_buttons()
+        self.app.notify(str(spec["done"]).format(server=shown_name), markup=False)
 
     def action_open_memory(self) -> None:
         """Open MemoryScreen for this instance."""

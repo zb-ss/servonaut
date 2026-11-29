@@ -24,13 +24,15 @@ TOOLBAR_IDS = ["btn_back", "btn_browse", "btn_scp", "btn_command", "btn_ssh"]
 CARD_OF = {
     "btn_copy_id": "card_identity", "btn_copy_summary": "card_identity",
     "btn_use_vault_key": "card_network", "btn_manage_ssh_ref": "card_network",
+    "btn_local_key": "card_network",
     "btn_verify_ssh": "card_network", "btn_live": "card_live", "btn_live_refresh": "card_live",
     "btn_memory": "card_memory", "btn_findings": "card_memory",
-    "btn_db_creds": "card_memory", "btn_logs": "sa-diagnostics",
-    "btn_ai_analysis": "sa-diagnostics", "btn_scan": "sa-diagnostics",
+    "btn_logs": "sa-diagnostics", "btn_ai_analysis": "sa-diagnostics",
+    "btn_scan": "sa-diagnostics", "btn_db_creds": "sa-diagnostics",
     "btn_ban_ip": "sa-diagnostics",
 }
-OVH_CARD_OF = {f"btn_ovh_{name}": "sa-provider" for name in ("reinstall", "resize", "snapshots", "firewall")}
+OVH_CARD_OF = {f"btn_ovh_{name}": "sa-provider" for name in ("resize", "snapshots", "firewall", "reinstall")}
+POWER_CARD_OF = {f"btn_power_{name}": "sa-provider" for name in ("start", "stop", "reboot")}
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +62,16 @@ def _assert_overview_geometry(screen: ServerActionsScreen) -> None:
         assert first.content_size.width >= first.label.cell_length, f"{first.id} label is clipped"
         for second in buttons[index + 1:]:
             assert not first.region.overlaps(second.region), (first.id, second.id)
-    placed = {**CARD_OF, **(OVH_CARD_OF if screen.query("#sa-provider") else {})}
+    provider_placed = (
+        OVH_CARD_OF if screen.query("#btn_ovh_resize")
+        else POWER_CARD_OF if screen.query("#btn_power_start")
+        else {}
+    )
+    placed = {
+        **CARD_OF,
+        **({"btn_edit_server_details": "card_identity"} if screen.query("#btn_edit_server_details") else {}),
+        **provider_placed,
+    }
     for button_id, card_id in placed.items():
         card = screen.query_one(f"#{card_id}")
         button = screen.query_one(f"#{button_id}")
@@ -157,7 +168,9 @@ async def test_ovh_extras_have_their_own_card_after_the_diagnostics(size) -> Non
         overview.scroll_to_widget(provider, animate=False)
         await pilot.pause()
         assert provider.region.y >= screen.query_one("#sa-diagnostics").region.bottom
-        for name in ("reinstall", "resize", "snapshots", "firewall"):
+        order = [b.id for b in provider.query("ActionButton")]
+        assert order == ["btn_ovh_resize", "btn_ovh_snapshots", "btn_ovh_firewall", "btn_ovh_reinstall"]
+        for name in ("resize", "snapshots", "firewall", "reinstall"):
             button = screen.query_one(f"#btn_ovh_{name}")
             assert provider.region.contains_region(button.region), name
         assert screen.query_one("#btn_ovh_reinstall").has_class("-error")
@@ -212,7 +225,10 @@ async def test_key_hints_match_real_bindings() -> None:
             if hint is not None:
                 assert {"esc": "escape"}.get(hint.lower(), hint.lower()) in keys, button.id
             else:
-                assert button.id in {"btn_copy_id", "btn_copy_summary", "btn_live_refresh"}, button.id
+                assert button.id in {
+                    "btn_copy_id", "btn_copy_summary", "btn_live_refresh",
+                    "btn_local_key", "btn_power_start", "btn_power_stop", "btn_power_reboot",
+                }, button.id
 
 
 @pytest.mark.asyncio
