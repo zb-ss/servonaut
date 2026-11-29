@@ -157,7 +157,8 @@ class TestGuardEnforcement:
         result = _run(executor.execute("run_command", {
             "instance_id": "i-1", "command": "ls -la",
         }))
-        tools.run_command.assert_awaited_once_with(instance_id="i-1", command="ls -la")
+        # Run without asking, so over SSH only.
+        tools.run_command.assert_awaited_once_with(instance_id="i-1", command="ls -la", transport="ssh")
         assert "drwxr-xr-x" in result
 
 

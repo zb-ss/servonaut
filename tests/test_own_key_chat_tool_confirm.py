@@ -89,7 +89,7 @@ def test_a_readonly_tool_runs_without_asking():
 
 @pytest.mark.parametrize("tool,args", [
     ("run_command", {"instance_id": "web-1", "command": "systemctl restart app"}),
-    ("hetzner_power_off", {"server_id": "1"}),
+    ("hetzner_power_off", {"identifier": "1"}),
     ("remember_server_finding", {"instance_id": "web-1", "title": "t", "body": "b"}),
 ])
 def test_a_state_changing_tool_asks_and_runs_only_on_yes(tool, args):
@@ -104,7 +104,7 @@ def test_a_state_changing_tool_asks_and_runs_only_on_yes(tool, args):
 
 @pytest.mark.parametrize("tool,args", [
     ("run_command", {"instance_id": "web-1", "command": "systemctl restart app"}),
-    ("hetzner_power_off", {"server_id": "1"}),
+    ("hetzner_power_off", {"identifier": "1"}),
     ("remember_server_finding", {"instance_id": "web-1", "title": "t", "body": "b"}),
 ])
 def test_a_declined_tool_does_not_run(tool, args):
@@ -115,10 +115,14 @@ def test_a_declined_tool_does_not_run(tool, args):
     assert _reasons(tools) == ["user_declined"]
 
 
-@pytest.mark.parametrize("tool", ["run_command", "hetzner_power_off", "remember_server_finding"])
-def test_without_a_prompt_nothing_that_changes_state_runs(tool):
+@pytest.mark.parametrize("tool,args", [
+    ("run_command", {"instance_id": "web-1", "command": "systemctl restart app"}),
+    ("hetzner_power_off", {"identifier": "1"}),
+    ("remember_server_finding", {"instance_id": "web-1", "title": "t", "body": "b"}),
+])
+def test_without_a_prompt_nothing_that_changes_state_runs(tool, args):
     executor, tools = _executor()
-    result = _run(executor, tool, {"instance_id": "web-1", "command": "systemctl restart app"}, None)
+    result = _run(executor, tool, args, None)
     getattr(tools, tool).assert_not_awaited()
     assert "could not be asked" in result
     assert _reasons(tools) == ["confirm_unavailable"]

@@ -135,6 +135,133 @@ def argument_tier(tool_name: str, arguments: Dict[str, Any], tier: str) -> str:
     return _escalate_guard(tier, raised)
 
 
+# ---------------------------------------------------------------------------
+# Argument checks against the tool's declared schema
+# ---------------------------------------------------------------------------
+
+_PLAIN_TYPES: Dict[str, Tuple[type, ...]] = {
+    "string": (str,), "boolean": (bool,), "array": (list,), "object": (dict,),
+}
+
+
+def _type_ok(value: Any, kind: str) -> bool:
+    """Whether *value* is of the JSON Schema type *kind* (a bool is not a number)."""
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "null":
+        return value is None
+    expected = _PLAIN_TYPES.get(kind)
+    return True if expected is None else isinstance(value, expected)
+
+
+def _value_problem(spec: Any, value: Any, path: str) -> Optional[str]:
+    """Why *value* does not match *spec* (one property's schema), or ``None``."""
+    if not isinstance(spec, dict):
+        return None
+    kind = spec.get("type")
+    if isinstance(kind, str) and not _type_ok(value, kind):
+        return f"{path} must be of type {kind}, not {type(value).__name__}"
+    if "enum" in spec and value not in spec["enum"]:
+        return f"{path} must be one of {', '.join(repr(v) for v in spec['enum'])}"
+    if isinstance(value, str) and isinstance(spec.get("maxLength"), int) \
+            and len(value) > spec["maxLength"]:
+        return f"{path} is longer than {spec['maxLength']} characters"
+    if isinstance(value, list):
+        if isinstance(spec.get("maxItems"), int) and len(value) > spec["maxItems"]:
+            return f"{path} has more than {spec['maxItems']} items"
+        for index, item in enumerate(value):
+            problem = _value_problem(spec.get("items"), item, f"{path}[{index}]")
+            if problem:
+                return problem
+    if isinstance(value, dict) and isinstance(spec.get("properties"), dict):
+        return _object_problem(spec, value, f"{path}.")
+    return None
+
+
+def _object_problem(schema: Dict[str, Any], value: Dict[str, Any], prefix: str = "") -> Optional[str]:
+    properties = schema.get("properties") or {}
+    unknown = sorted(str(k) for k in value if k not in properties)
+    if unknown:
+        return f"unknown argument {prefix}{unknown[0]}" + (
+            f" (and {len(unknown) - 1} more)" if len(unknown) > 1 else ""
+        )
+    for name, item in value.items():
+        problem = _value_problem(properties[name], item, f"{prefix}{name}")
+        if problem:
+            return problem
+    return None
+
+
+def tidy_arguments(tool_name: str, arguments: Any) -> Any:
+    """*arguments* without the two harmless quirks models send.
+
+    A ``null`` for an optional argument is left out (the tool's default
+    applies), and a whole number written as ``5.0`` becomes ``5``. The result
+    is what gets checked, shown for approval and run.
+    """
+    from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
+
+    schema = (TOOL_SCHEMAS.get(tool_name) or {}).get("schema")
+    if not isinstance(arguments, dict) or not isinstance(schema, dict):
+        return arguments
+    properties = schema.get("properties") or {}
+    required = set(schema.get("required") or ())
+    tidied: Dict[str, Any] = {}
+    for name, value in arguments.items():
+        spec = properties.get(name)
+        kind = spec.get("type") if isinstance(spec, dict) else None
+        if value is None and spec is not None and name not in required and kind != "null":
+            continue
+        if kind == "integer" and isinstance(value, float) and value.is_integer():
+            value = int(value)
+        tidied[name] = value
+    return tidied
+
+
+def argument_problem(tool_name: str, arguments: Any) -> Optional[str]:
+    """Why *arguments* do not fit *tool_name*'s declared schema, or ``None``.
+
+    Checked before a call is shown for approval or run: a value of the wrong
+    type (such as the string ``"false"`` where a boolean is declared, which a
+    handler would read as true) or an argument the tool does not declare is
+    refused, so what is approved is what runs.
+    """
+    from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
+
+    if not isinstance(arguments, dict):
+        return "the arguments must be an object"
+    schema = (TOOL_SCHEMAS.get(tool_name) or {}).get("schema")
+    if not isinstance(schema, dict):
+        return None
+    return _object_problem(schema, arguments)
+
+
+#: What the model is told when its arguments do not fit the tool.
+INVALID_ARGUMENTS_TEXT = "Not run: invalid arguments for {tool}: {problem}. Fix them and call it again."
+#: What the model is told when it repeats a call the user declined in this turn.
+DECLINED_BEFORE_TEXT = (
+    "Not run: the user already declined this exact {tool} call in this turn. "
+    "Do not call it again; continue without it."
+)
+#: Shown in the dialog when a listed read-only command asks only because of its transport.
+TRANSPORT_NOTE_TEXT = (
+    "This command is on the read-only command list, but it asks for transport "
+    "{transport!r}, so Servonaut asks before running it."
+)
+
+
+def _call_key(tool_name: str, arguments: Dict[str, Any]) -> Tuple[str, str]:
+    """A key that is equal for two calls of one tool with the same arguments."""
+    import json
+
+    try:
+        return tool_name, json.dumps(arguments, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return tool_name, repr(sorted(arguments.items(), key=lambda kv: str(kv[0])))
+
+
 def _truncate_for_chat(output: str) -> str:
     """Trim tool output to fit LLM context without losing the important parts."""
     if not output:
@@ -277,15 +404,31 @@ class ChatToolExecutor:
         status_callback: Optional[Callable[[str], None]] = None,
         confirm: Optional[ConfirmTool] = None,
         conversation_id: str = "",
+        declined: Optional[set] = None,
     ) -> str:
         """Execute a tool call and return the (possibly truncated) text result.
 
-        A tool that is not read-only (see :func:`confirmation_tier`) runs only
-        when *confirm* approves it. No *confirm*, a refusal, an error or a
-        dismissed prompt leaves it unrun, and the result says so.
+        The arguments are checked against the tool's declared schema first
+        (see :func:`argument_problem`). A tool that is not read-only (see
+        :func:`confirmation_tier`) runs only when *confirm* approves it. No
+        *confirm*, a refusal, an error or a dismissed prompt leaves it unrun,
+        and the result says so. *declined* holds the calls the user declined
+        in this turn (the caller keeps one set per turn): the same call again
+        is refused without asking.
         """
         if tool_name not in self._allowed_names:
             return f"Unknown tool: {tool_name}"
+        arguments = tidy_arguments(tool_name, arguments)
+        problem = argument_problem(tool_name, arguments)
+        if problem:
+            return INVALID_ARGUMENTS_TEXT.format(tool=tool_name, problem=problem)
+        key = _call_key(tool_name, arguments)
+        if declined is not None and key in declined:
+            self._audit_confirm(
+                self._call_for(tool_name, arguments, confirmation_tier(tool_name), conversation_id, ""),
+                "declined earlier in this turn", False, "declined_earlier_in_turn",
+            )
+            return DECLINED_BEFORE_TEXT.format(tool=tool_name)
 
         guard = self._current_guard()
         allowed, reason = guard.check_tool(tool_name)
@@ -314,14 +457,22 @@ class ChatToolExecutor:
             # list runs without asking, and runs exactly as it was checked
             # (rebuilt from the checked words, so the remote shell cannot
             # expand it into something else); any other command asks.
+            # Unasked, it goes over SSH only: another transport runs with
+            # other privileges, and "auto" may fall back to one. Any other
+            # transport asks, and the dialog shows the transport that runs.
             checked = self._checked_readonly_command(arguments.get("command"))
-            if checked is not None:
+            transport = arguments.get("transport")
+            if checked is not None and transport in (None, "ssh"):
                 tier = "readonly"
-                arguments = {**arguments, "command": checked}
+                arguments = {**arguments, "command": checked, "transport": "ssh"}
             else:
                 from servonaut.services.ai_tool_bridge import READONLY_NOTE_TEXT
 
-                note = READONLY_NOTE_TEXT
+                arguments = {**arguments, "transport": transport or "auto"}
+                note = (
+                    READONLY_NOTE_TEXT if checked is None
+                    else TRANSPORT_NOTE_TEXT.format(transport=arguments["transport"])
+                )
         if tier != "readonly" and _TIER_RANK[tier] <= _TIER_RANK[self.auto_approve_level]:
             # Allowed without asking by chat_tool_auto_approve; still audited.
             self._audit_confirm(
@@ -329,11 +480,13 @@ class ChatToolExecutor:
                 "auto-approved by setting", True, "auto_approved", approved_by="setting",
             )
         elif tier != "readonly":
-            declined = await self._ask(
+            refused_text = await self._ask(
                 tool_name, arguments, tier, confirm, conversation_id, status_callback, note,
             )
-            if declined is not None:
-                return declined
+            if refused_text is not None:
+                if declined is not None and refused_text == DECLINED_TEXT.format(tool=tool_name):
+                    declined.add(key)
+                return refused_text
 
         if status_callback:
             status_callback(f"Running {tool_name}...")

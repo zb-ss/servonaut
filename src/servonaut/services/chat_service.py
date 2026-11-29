@@ -614,6 +614,8 @@ class ChatService:
 
         tools_used: List[str] = []
         tool_outputs: List[str] = []
+        # Calls the user declined in this turn: the same call is not asked again.
+        declined_in_turn: set = set()
 
         for iteration in range(max_iterations):
             if status_callback:
@@ -662,6 +664,7 @@ class ChatService:
                 tool_result = await self._tool_executor.execute(
                     tc.name, tc.arguments, status_callback,
                     confirm=confirm_tool, conversation_id=session.id,
+                    declined=declined_in_turn,
                 )
                 tool_outputs.append(f"**{tc.name}**:\n{tool_result}")
                 self._append_tool_result(api_messages, tc, tool_result, provider_name)
