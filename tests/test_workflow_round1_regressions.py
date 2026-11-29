@@ -28,11 +28,14 @@ from servonaut.screens.settings import SettingsScreen
 from servonaut.screens.settings.panels.scan import ScanPanel
 from servonaut.screens.settings.widgets import StringListEditor
 from servonaut.screens.team_management import TeamManagementScreen
+from servonaut.services.api_client import APIError
 from servonaut.services.auth_service import AuthService
 from servonaut.services.custom_server_service import CustomServerService
 from servonaut.services.keyword_store import KeywordStore
 from servonaut.services.team_service import SHARED, ShareResult
 from servonaut.services.team_sharing import SHARE_ADDRESS
+from servonaut.services.vault.personal_targets import custom_binding_id
+from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.instance_table import InstanceTable
 from tests._async_bounds import wait_until
 
@@ -381,6 +384,97 @@ async def test_custom_server_real_service_preserves_tags_refuses_dup_and_migrate
         await pilot.pause()
         await pilot.click("#custom_rename_confirm")
         await wait_until(lambda: app.custom_server_service.get_server("srv-other") is not None)
+
+
+async def _start_rename(app: ServonautApp, pilot, new_name: str) -> CustomServersScreen:
+    """Open the only custom server for editing and save it under *new_name*."""
+    screen = CustomServersScreen()
+    await app.push_screen(screen)
+    await pilot.pause()
+    screen.query_one("#custom_servers_table", DataTable).move_cursor(row=0)
+    await pilot.press("e")
+    await pilot.pause()
+    screen.query_one("#input_name", Input).value = new_name
+    screen._save_server()
+    return screen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lookup, warning",
+    [
+        ("new_key", "The Bitwarden SSH key ref for 'web-1' won't follow"),
+        ("legacy_key", "The Bitwarden SSH key ref for 'web-1' won't follow"),
+        ("unreadable", "Any Bitwarden SSH key ref for 'web-1' won't follow"),
+        ("no_ref", None),
+        ("not_in_plan", None),
+    ],
+)
+async def test_custom_server_rename_warns_that_the_bitwarden_ref_stays_behind(
+    tmp_path: Path, lookup: str, warning: str | None
+) -> None:
+    cfg = AppConfig(custom_servers=[CustomServer(name="web-1", host="10.0.0.1", provider="Hetzner")])
+    held = {
+        "new_key": ("custom", custom_binding_id("web-1")),
+        "legacy_key": ("hetzner", "custom-web-1"),
+    }.get(lookup)
+    failure = {"unreadable": 500, "not_in_plan": 402}.get(lookup)
+
+    async def _get(provider: str, instance_id: str):
+        if failure is not None:
+            raise APIError(code="failed", message="failed", status=failure)
+        return {"ssh_credential_ref": {"item_id": "item-1"}} if (provider, instance_id) == held else None
+
+    app = _boot_offline_app(tmp_path, config=cfg)
+    async with app.run_test(size=(160, 50)) as pilot:
+        app.bw_ssh_config_service = SimpleNamespace(get_personal_instance_ref=_get)
+        await _start_rename(app, pilot, "web-2")
+
+        if warning is None:
+            await wait_until(lambda: app.custom_server_service.get_server("web-2") is not None)
+            assert app.screen.__class__.__name__ == "CustomServersScreen"
+            return
+        await wait_until(
+            lambda: app.screen.__class__.__name__ == "_CustomRenameConfirmModal"
+            and bool(app.screen.query("#custom_rename_body"))
+        )
+        assert warning in str(app.screen.query_one("#custom_rename_body", Static).render())
+        # press(), not a click: the dialog may not be laid out yet.
+        app.screen.query_one("#custom_rename_cancel", Button).press()
+        await wait_until(lambda: app.screen.__class__.__name__ == "CustomServersScreen")
+        assert app.custom_server_service.get_server("web-1") is not None
+        assert app.custom_server_service.get_server("web-2") is None
+
+
+@pytest.mark.asyncio
+async def test_custom_server_rename_shows_the_ref_check_and_cancel_stops_it(tmp_path: Path) -> None:
+    cfg = AppConfig(custom_servers=[CustomServer(name="web-1", host="10.0.0.1")])
+    asked = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _get(_provider: str, _instance_id: str) -> None:
+        asked.set()
+        await release.wait()
+
+    app = _boot_offline_app(tmp_path, config=cfg)
+    async with app.run_test(size=(160, 50)) as pilot:
+        app.bw_ssh_config_service = SimpleNamespace(get_personal_instance_ref=_get)
+        screen = await _start_rename(app, pilot, "web-2")
+
+        await wait_until(asked.is_set)
+        indicator = screen.query_one("#custom_save_busy", BusyIndicator)
+        assert indicator.is_active
+        # On screen, not scrolled away with the form.
+        await wait_until(lambda: indicator.region.area > 0)
+        assert 0 <= indicator.region.y < indicator.region.bottom <= app.size.height
+        assert screen.query_one("#btn_save_server", Button).disabled
+
+        screen._hide_form()
+        release.set()
+        await app.workers.wait_for_complete()
+        assert not indicator.is_active
+        assert app.custom_server_service.get_server("web-1") is not None
+        assert app.custom_server_service.get_server("web-2") is None
 
 
 @pytest.mark.asyncio
