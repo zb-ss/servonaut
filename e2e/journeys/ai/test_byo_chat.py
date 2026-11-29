@@ -9,14 +9,14 @@ the way its API expects: a Bearer token for OpenAI and Ollama Cloud,
 any request its real API would refuse. Switching to Servonaut AI sends the
 chat to the service instead.
 
-When the model asks for a read-only tool, the CLI runs it itself and sends
-the result back to the model, which then answers. This chat never shows a
-confirm prompt: its guard level decides instead, the stats bar names that
-level, and a change to it applies to the next call. The model is only offered
-the tools that level allows (the dangerous ones are never on its menu), and
-commands are limited to allowlisted read-only ones; anything else is
-refused before it reaches a server. A provider error ends up in the chat,
-not in a crash.
+When the model asks for a read-only tool, the CLI runs it itself, without a
+prompt, and sends the result back to the model, which then answers. The guard
+level decides which tools the model is offered at all (the dangerous ones are
+never on its menu below the dangerous level); the stats bar names that level,
+and a change to it applies to the next call. At the standard level commands
+are limited to allowlisted read-only ones, which run without a prompt;
+anything else is refused before any prompt and before it reaches a server. A
+provider error ends up in the chat, not in a crash.
 
 These providers answer in one piece (the product does not stream them), so
 the reply appears when the turn is complete.
@@ -187,9 +187,9 @@ async def test_switching_to_servonaut_ai_routes_the_chat_to_the_service(
 async def test_commands_from_your_own_model_stay_read_only(
     tui, seed, fake_cloud, fake_ai, journey
 ):
-    """The chat's guard level (standard) lets the model run allowlisted,
-    read-only commands without a prompt and refuses anything else before it
-    reaches the server."""
+    """At the standard guard level the model runs allowlisted, read-only
+    commands without a prompt; any other command is refused by the guard
+    level before a prompt is shown and before it reaches the server."""
     seed_byo(
         seed, fake_cloud, "openai", fake_ai.url, signed_in=False,
         custom_servers=[web_1_server()],
@@ -307,6 +307,7 @@ async def test_server_memory_is_a_data_message_never_the_system_prompt(
     seed_byo(
         seed, fake_cloud, provider, fake_ai.url, signed_in=False, preferred=True,
         chat_inject_server_memory_decision="allowed", chat_inject_server_memory=True,
+        chat_inject_server_memory_version=2, chat_inject_server_memory_asked_version=2,
     )
     seed_memory(seed.home, fleet.APP_1, {"services": {"nginx": MEMORY_MARKER}})
     seed_notes(seed.home, fleet.APP_1, annotations=f"Runbook {NOTES_MARKER}", finding="noted")
@@ -395,3 +396,126 @@ async def test_quitting_with_an_approval_prompt_open_runs_nothing(
 
     assert len(fake_ai.requests("openai")) == 1  # the model was never told it ran
     assert not list(memory_root(seed.home).rglob("findings/*.json"))
+
+
+async def test_allow_all_covers_the_rest_of_the_chat_and_a_new_chat_asks_again(
+    tui, seed, fake_cloud, fake_ai
+):
+    """The real "Allow all for this chat" button: later yes/no tools of that
+    conversation run without a prompt; a new conversation asks again."""
+    from e2e.harness.ai_chat import audit_rows
+    from e2e.harness.memory_seed import memory_root
+
+    seed_byo(seed, fake_cloud, "openai", fake_ai.url, signed_in=False)
+
+    def note(title: str) -> dict:
+        return {"instance_id": fleet.APP_1.instance_id, "title": title, "body": "seen"}
+
+    fake_ai.script(
+        "openai",
+        tool_call("remember_server_finding", **note("First")),
+        tool_call("remember_server_finding", **note("Second")),
+        reply("Saved both."),
+        tool_call("remember_server_finding", **note("Third")),
+        reply("Not saved."),
+    )
+    async with tui() as t:
+        await open_chat(t)
+        await send(t, "Remember both")
+        await t.wait_for_screen("ToolConfirmModal")
+        await t.click("#btn_tool_allow_all")
+        # The second call of the conversation runs without a prompt.
+        assert (await wait_for_reply(t))[-1] == "Saved both."
+        assert len(list(memory_root(seed.home).rglob("findings/*.json"))) == 2
+
+        await t.click("#btn-chat-new")
+        await send(t, "Remember a third")
+        await t.wait_for_screen("ToolConfirmModal")
+        await t.press("n")
+        assert (await wait_for_reply(t))[-1] == "Not saved."
+
+    assert len(list(memory_root(seed.home).rglob("findings/*.json"))) == 2
+    rows = [(r["reason"], r.get("approved_by")) for r in audit_rows(seed.home, source="ai_chat")
+            if r.get("provider") == "own_key"]
+    assert rows == [("user_approved", None), ("auto_approved", "chat"), ("user_declined", None)]
+
+
+async def test_the_auto_approve_setting_runs_yes_no_tools_unasked(tui, seed, fake_cloud, fake_ai):
+    """``chat_tool_auto_approve: standard`` in the saved config: a yes/no tool
+    runs with no prompt, and the audit trail says the setting approved it."""
+    from e2e.harness.ai_chat import audit_rows
+    from e2e.harness.memory_seed import memory_root
+
+    seed_byo(seed, fake_cloud, "openai", fake_ai.url, signed_in=False,
+             chat_tool_auto_approve="standard")
+    assert seed.read_config()["chat_tool_auto_approve"] == "standard"
+    note = {"instance_id": fleet.APP_1.instance_id, "title": "Disk nearly full", "body": "92%"}
+    fake_ai.script("openai", tool_call("remember_server_finding", **note), reply("Saved."))
+    async with tui() as t:
+        await open_chat(t)
+        await send(t, "Remember it")
+        assert (await wait_for_reply(t))[-1] == "Saved."
+        assert t.screen_name() != "ToolConfirmModal"
+
+    assert len(list(memory_root(seed.home).rglob("findings/*.json"))) == 1
+    rows = [(r["reason"], r.get("approved_by")) for r in audit_rows(seed.home, source="ai_chat")
+            if r.get("provider") == "own_key"]
+    assert rows == [("auto_approved", "setting")]
+
+
+OLD_WORDING = {
+    "chat_inject_server_memory_decision": "allowed", "chat_inject_server_memory": True,
+    "chat_inject_server_memory_version": 0, "chat_inject_server_memory_asked_version": 0,
+}
+
+
+@pytest.mark.parametrize("answer", ["allow", "keep", "escape"])
+async def test_the_consent_question_holds_the_turn_until_it_is_answered(
+    tui, seed, fake_cloud, fake_ai, answer
+):
+    """Consent accepted under the earlier wording: the next turn about a
+    server asks about the current wording first. Nothing is sent and no other
+    dialog opens until it is answered; the request then carries what the
+    answer allows (notes only after Allow)."""
+    from e2e.harness.memory_seed import seed_memory, seed_notes
+
+    seed_byo(seed, fake_cloud, "openai", fake_ai.url, signed_in=False, preferred=True, **OLD_WORDING)
+    seed_memory(seed.home, fleet.APP_1, {"services": {"nginx": MEMORY_MARKER}})
+    seed_notes(seed.home, fleet.APP_1, annotations=f"Runbook {NOTES_MARKER}", finding="noted")
+    fake_ai.script(
+        "openai",
+        tool_call("aws_stop_instance", instance_id=fleet.APP_1.instance_id, region=fleet.APP_1.region),
+        reply("Not stopped."),
+    )
+    async with tui() as t:
+        await _select_app_1(t)
+        await open_chat(t)
+        await send(t, "Stop app-1")
+        await t.wait_for_screen("MemoryInjectionConsentModal")
+        # The turn waits: nothing sent, and the consent dialog is the only one.
+        assert fake_ai.requests("openai") == []
+        dialogs = [n for n in t.stack_names() if n.endswith("Modal")]
+        assert dialogs == ["MemoryInjectionConsentModal"], t.stack_names()
+        if answer == "allow":
+            await t.click("#btn_allow")
+        elif answer == "keep":
+            await t.click("#btn_deny")
+        else:
+            await t.press("escape")
+        await t.wait_for_screen("ToolConfirmModal")
+        assert "MemoryInjectionConsentModal" not in t.stack_names()
+        await t.press("n")
+        assert (await wait_for_reply(t))[-1] == "Not stopped."
+
+    first = fake_ai.requests("openai")[0]["body"]
+    memory = _first_message_text(first)
+    assert MEMORY_MARKER in memory
+    assert (NOTES_MARKER in memory) is (answer == "allow")
+    saved = seed.read_config()
+    if answer == "allow":
+        assert saved["chat_inject_server_memory_version"] == 2
+    elif answer == "keep":
+        assert saved["chat_inject_server_memory_asked_version"] == 2
+        assert saved["chat_inject_server_memory_version"] == 0
+    else:
+        assert saved["chat_inject_server_memory_asked_version"] == 0

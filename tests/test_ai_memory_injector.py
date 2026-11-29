@@ -191,12 +191,21 @@ class TestResolveInstanceScope:
         assert [s.id for s in scopes] == ["i-unknown"]
 
     def test_token_match_against_name(self):
-        cands = [{"id": "srv-a", "name": "alpha", "provider": "custom"}]
+        cands = [{"id": "srv-a", "name": "alpha-1", "provider": "custom"}]
         scopes = resolve_instance_scope(
-            prompt="how many cores does alpha have?",
+            prompt="how many cores does alpha-1 have?",
             candidate_instances=cands,
         )
         assert [s.id for s in scopes] == ["srv-a"]
+
+    def test_a_plain_one_word_name_does_not_match_every_prompt_with_the_word(self):
+        cands = [{"id": "srv-a", "name": "nginx", "provider": "custom"},
+                 {"id": "srv-b", "name": "billing api", "provider": "custom"}]
+        assert resolve_instance_scope(prompt="how do I reload nginx?", candidate_instances=cands) == []
+        assert [s.id for s in resolve_instance_scope(
+            prompt="is the billing api slow", candidate_instances=cands)] == ["srv-b"]
+        assert [s.id for s in resolve_instance_scope(
+            prompt="check srv-a", candidate_instances=cands)] == ["srv-a"]
 
     def test_token_match_against_id(self):
         cands = [{"id": "srv-a", "name": "alpha", "provider": "custom"}]
@@ -209,7 +218,7 @@ class TestResolveInstanceScope:
     def test_no_dupes_when_explicit_and_token_match(self):
         cands = [{"id": "srv-a", "name": "alpha", "provider": "aws"}]
         scopes = resolve_instance_scope(
-            prompt="alpha is acting up",
+            prompt="srv-a is acting up",
             explicit=cands,
             candidate_instances=cands,
         )

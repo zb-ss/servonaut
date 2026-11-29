@@ -59,7 +59,8 @@ def rank_findings(
             scored = [(r, _score(r, q_tokens)) for r in found]
             scored = [(r, s) for r, s in scored if s > 0]
             # ISO-8601 stamps sort lexicographically; the sorts are stable.
-            scored.sort(key=lambda x: (-x[1], x[0].get("created_at") or ""))
+            # Newest first, then best first: equal scores keep newest first.
+            scored.sort(key=lambda x: str(x[0].get("created_at") or ""), reverse=True)
             scored.sort(key=lambda x: x[1], reverse=True)
             found = [r for r, _s in scored]
 

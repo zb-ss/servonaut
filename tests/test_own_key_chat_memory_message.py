@@ -58,6 +58,7 @@ def _service(tmp_path, provider: str, *, custom_prompt: str = "", tool_rounds: i
     config.chat_max_tool_iterations = 5
     config.chat_system_prompt = custom_prompt
     config.chat_inject_server_memory_decision = "allowed"
+    config.chat_inject_server_memory_version = 2  # the current wording
     config.chat_inject_server_memory = True
     config.memory = MemoryConfig(enabled=True)
     manager = MagicMock()

@@ -57,7 +57,14 @@ servonaut ai chat <prompt> [--stream] [--no-tools] [--tools] [--ai-provider <nam
 | `--no-tools` | flag | off | Disable tool execution; server will not emit `tool_call` events. Use when you want a read-only, non-interactive chat for scripting. |
 | `--tools` | flag | off | Re-enable tool execution in buffered mode. Buffered chat defaults tools **off** — tool calls are executed by the TUI chat panel, so a headless buffered request with tools would block until the server's wall-clock cap and return no answer. `--no-tools` wins if both are given. |
 | `--ai-provider <name>` | string | from config | Override the provider for this invocation only. |
-| `--instance <server>` | string, repeatable | none | Add the stored memory of that server to the prompt, once you have accepted memory injection in the TUI. When a team shares the server and your Memory Sync is unlocked for the CLI (key kept in your vault, or "Keep unlocked for 30 days"), the memory your teammates share is added too, in a section naming the team and marked as data, not instructions. Your notes and finding titles are included, and so are every team's (after yours, each labelled). The CLI never asks for a passphrase. If Memory Sync is locked or the team's memory is not read within `memory.team_memory_context_timeout_seconds`, one line on stderr says so and the chat uses your own memory. Turn the team part off with `memory.team_memory_in_ai_context`. |
+| `--instance <server>` | string, repeatable | none | Add the stored memory of that server to the prompt, once you have accepted memory injection in the TUI. See [Server memory with `--instance`](#server-memory-with---instance) below. |
+
+#### Server memory with `--instance`
+
+- The server's stored memory goes into the prompt, with your notes and finding titles.
+- When a team shares the server and your Memory Sync is unlocked for the CLI (key kept in your vault, or "Keep unlocked for 30 days"), what your teammates share is added too: every team's copy after yours, each in a section naming the team and marked as data, not instructions.
+- The CLI never asks for a passphrase. If Memory Sync is locked, or the team's memory is not read within `memory.team_memory_context_timeout_seconds`, one line on stderr says so and the chat uses your own memory.
+- Turn the team part off with `memory.team_memory_in_ai_context`.
 
 **Examples:**
 

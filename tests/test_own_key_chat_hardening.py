@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import AsyncMock, MagicMock
@@ -32,8 +33,31 @@ BRACE = "find /etc/hostname -{true,exec} sh -c 'id' {} +"
 ANSI_C = "sort $'-o' /tmp/out /etc/hosts"
 
 
+def _app_stub():
+    """An app double limited to what a Textual app offers."""
+    from textual.app import App
+
+    return MagicMock(spec=App)
+
+
+def _panel_stub(session):
+    """A chat panel double limited to what the real panel offers."""
+    from servonaut.widgets.chat_panel import ChatPanel
+
+    panel = MagicMock(spec=ChatPanel)
+    panel._session = session
+    panel.app = _app_stub()
+    panel._tools_allowed_for = None
+    return panel
+
+
 def _tools():
-    tools = MagicMock()
+    from servonaut.mcp.audit import AuditTrail
+    from servonaut.mcp.tools import ServonautTools
+
+    # Specced, so the executor can only use what the real tools offer.
+    tools = MagicMock(spec=ServonautTools)
+    tools._audit = MagicMock(spec=AuditTrail)
     tools.config_manager.get.return_value = SimpleNamespace(mcp=MCPConfig())
     tools.refusal = MagicMock(return_value=None)
     for name in ("run_command", "aws_call", "remember_server_finding"):
@@ -191,7 +215,7 @@ def test_the_own_key_prompts_name_the_ai_model_in_both_dialogs():
     from servonaut.widgets.chat_panel import ChatPanel
 
     session = object()
-    panel = SimpleNamespace(_session=session, app=MagicMock(), _tools_allowed_for=None)
+    panel = _panel_stub(session)
     panel._tool_confirm_seconds = lambda: 5.0
     modals = []
 
@@ -245,13 +269,16 @@ def test_the_plain_text_fallback_ends_the_memory_before_the_conversation(tmp_pat
     config.chat_max_history_messages = 20
     config.chat_system_prompt = ""
     config.chat_inject_server_memory_decision = "allowed"
+    config.chat_inject_server_memory_version = 2  # the current wording
     config.chat_inject_server_memory = True
     manager = MagicMock()
     manager.get.return_value = config
     svc = ChatService(manager, ai, None, memory_service=MagicMock())
     asyncio.run(svc.send_message(svc.create_session(), "hello", instance_id="web-1"))
     memory, conversation = seen["text"].split(MEMORY_DATA_MESSAGE_FOOTER)
-    assert "<CONTEXT>x</CONTEXT>" in memory and conversation.strip() == "User: hello"
+    assert "<CONTEXT>x</CONTEXT>" in memory
+    turns = json.loads(conversation.strip().split("\n", 1)[1])
+    assert turns == [{"role": "user", "content": "hello"}]
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "ollama", "gemini"])

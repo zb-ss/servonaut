@@ -935,6 +935,8 @@ def test_request_body_prepends_memory_context_when_instance_in_scope(
         ai_provider=MagicMock(),
         chat_inject_server_memory=True,
         chat_inject_server_memory_decision="allowed",
+        chat_inject_server_memory_version=2,
+        chat_inject_server_memory_asked_version=2,
         memory=SimpleNamespace(
             enabled=True,
             redaction_enabled=False,
@@ -1037,11 +1039,11 @@ def test_request_body_skips_memory_when_toggle_off(
     assert "CONTEXT" not in body["messages"][0]["content"]
 
 
-def test_request_body_pushes_consent_modal_when_decision_unset():
-    """When the consent decision is "unset" and a turn has an in-scope
-    instance with stored memory, the chat panel must (a) NOT inject
-    memory and (b) schedule the consent modal so the user is prompted
-    exactly when the privacy decision matters."""
+def test_request_body_carries_no_memory_and_pushes_nothing_when_decision_unset():
+    """When the consent decision is still "unset" as the body is built (the
+    turn asked before it was sent and the user pressed Esc), the body
+    carries no memory and building it opens no dialog: the question is
+    asked, and waited for, before the turn is sent."""
     from datetime import datetime, timezone
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -1107,10 +1109,8 @@ def test_request_body_pushes_consent_modal_when_decision_unset():
         # No memory block injected on this turn.
         assert len(body["messages"]) == 1
         assert "CONTEXT" not in body["messages"][0]["content"]
-        # Consent modal was pushed exactly once.
-        assert len(push_screen_calls) == 1
-        pushed = push_screen_calls[0][0]
-        assert type(pushed).__name__ == "MemoryInjectionConsentModal"
+        # No dialog from here: it would open above other dialogs mid-turn.
+        assert push_screen_calls == []
     finally:
         # Restore the original descriptor so the class-level patch doesn't
         # bleed into subsequent tests (M-NEW-1 fixture isolation fix).

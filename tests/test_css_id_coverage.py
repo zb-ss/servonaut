@@ -591,6 +591,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "consent_details",
         "consent-title",        # Reason: Static; inherits global heading style
         "consent_title",
+        "consent_update",
         "consequences_label",   # Reason: Static warning label; content-driven color
         # ---- Conversations screen ----
         "convs_actions",
@@ -1088,6 +1089,9 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'ai_chat_max_history_messages',
         'ai_chat_max_tool_iterations',
         'ai_chat_max_tool_rounds',
+        'ai_chat_memory_scope_note',
+        'ai_chat_memory_scope_row',
+        'btn_ai_chat_include_team_memory',
         'ai_chat_system_prompt',
         'ai_chat_tool_auto_approve',
         'ai_chat_tool_guard_level',

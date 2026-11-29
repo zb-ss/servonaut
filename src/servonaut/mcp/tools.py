@@ -130,6 +130,10 @@ _SHARED_SERVERS_MEMO_TTL_SECONDS = 60.0
 _SSH_OWN_FAILURE_EXIT_CODE = 255
 
 
+class SharedRowsUnavailable(Exception):
+    """The servers the user's teams share could not be read (offline, 5xx)."""
+
+
 class _StderrText(str):
     """A probe's stderr; ``bw_hint`` is the Bitwarden notice for a refused login."""
 
@@ -368,6 +372,8 @@ class ServonautTools:
         self._bw_session_getter = None
         # (expires_at, result) of the last read of the teams' shared servers.
         self._shared_memo: Optional[tuple[float, SharedServers]] = None
+        # Whether the last read of the teams' shared servers failed outright.
+        self._shared_rows_failed = False
         # Every provider account (AccountRegistry). The single-service
         # attributes above are each provider's default account; None keeps
         # them the only account (surfaces that never build the registry).
@@ -501,7 +507,7 @@ class ServonautTools:
 
             self._shared_memory_lookup = SharedMemoryLookup(
                 lambda: self._shared_memory_reader,
-                lambda: self._shared_server_rows(),
+                lambda: self._shared_server_rows_or_raise(),
                 lambda: self._shared_memory_unlock,
                 is_disabled,
                 timeouts,
@@ -2673,7 +2679,7 @@ class ServonautTools:
         # self-heal by calling build_server_memory.
         stored_modules = self._memory_service.get_all_modules(iid, provider)
         lookup = self.shared_memory_lookup
-        if team_memory_withheld(config.memory):
+        if team_memory_withheld(config):
             # Servonaut's own AI, with team memory kept out of its prompts.
             found = SharedLookup()
         else:
@@ -2691,6 +2697,7 @@ class ServonautTools:
                         iid, merge, shared, format, provider=provider, name=iname,
                         meta=meta, notice=notice,
                     )
+                    result = self._scrub_shared_answer(result, format, config.memory)
                 except Exception as exc:  # noqa: BLE001 — the team part must never fail the read
                     # Own memory only, as if no team shared the server; the
                     # failure is logged by type (never the payload).
@@ -2748,7 +2755,7 @@ class ServonautTools:
                         "instance_id": iid,
                         "modules": sanitized,
                         "annotations": self._notes_text(iid, provider),
-                        "findings": self._own_authored(iid, provider).finding_rows(),
+                        **self._own_authored(iid, provider).finding_fields(),
                         **({"_shared_notice": notice} if notice else {}),
                     },
                     indent=2,
@@ -2865,6 +2872,24 @@ class ServonautTools:
             return NOT_WIRED_HINT
         return self.shared_memory_lookup.notice(found, "mcp") or default
 
+    @staticmethod
+    def _scrub_shared_answer(result: str, fmt: str, config_memory: Any) -> str:
+        """*result* with secrets redacted when ``memory.redaction_enabled`` is on.
+
+        The context block is redacted when it is built; JSON formats are
+        redacted value by value so they stay valid JSON.
+        """
+        from servonaut.services.memory.shared_render import redaction_on, scrub_output
+
+        if not redaction_on(config_memory) or fmt == "context_block":
+            return result
+        if fmt in ("full", "stack_summary"):
+            try:
+                return json.dumps(scrub_output(json.loads(result)), indent=2 if fmt == "full" else None)
+            except ValueError:
+                return scrub_output(result)
+        return scrub_output(result)
+
     def _own_authored(self, iid: str, provider: str) -> Any:
         """The user's own notes and findings of the server (empty when unreadable)."""
         from servonaut.services.memory.shared_render import OwnAuthored
@@ -2959,7 +2984,7 @@ class ServonautTools:
                 "instance_id": iid,
                 "modules": sanitized,
                 "annotations": self._notes_text(iid, provider),
-                "findings": own.finding_rows(),
+                **own.finding_fields(),
                 **({"_shared_notice": notice} if notice else {}),
                 **team_authored_fields(shared, own),
             }, indent=2)
@@ -3180,7 +3205,7 @@ class ServonautTools:
         extras: Dict[str, Any] = {}
         # Servonaut's own AI lists no teammates' memory while the setting
         # that keeps it out of its prompts is off.
-        if not stale_only and not team_memory_withheld(config.memory):
+        if not stale_only and not team_memory_withheld(config):
             try:
                 result_entries, listing_state = await self._with_team_memories(
                     result_entries, config,
@@ -3218,7 +3243,7 @@ class ServonautTools:
         if not config.memory.enabled:
             return entries, SharedState.NONE
         try:
-            rows = [row for row in await self._shared_server_rows() if is_shared_row(row)]
+            rows = [row for row in await self._shared_server_rows_or_raise() if is_shared_row(row)]
             own = await self._directory.all_instances() if rows else []
         except Exception as exc:  # noqa: BLE001 — a fallback must never fail the tool
             logger.debug("Shared listing not read (%s)", type(exc).__name__)
@@ -3482,7 +3507,7 @@ class ServonautTools:
             ],
         }
         lookup = self.shared_memory_lookup
-        if team_memory_withheld(self._config_manager.get().memory):
+        if team_memory_withheld(self._config_manager.get()):
             # Servonaut's own AI, with team memory kept out of its prompts.
             found = SharedLookup()
         else:
@@ -5480,6 +5505,7 @@ class ServonautTools:
             return [dict(row) for row in self._shared_memo[1].rows]
         team_service = self._team_service or getattr(self._vault_runtime, 'teams', None)
         found = SharedServers()
+        self._shared_rows_failed = False
         if team_service is not None:
             from servonaut.services.api_client import ClientUpdateRequiredError
             from servonaut.services.shared_servers import load_shared_servers
@@ -5494,8 +5520,20 @@ class ServonautTools:
                 found.update_problems.append(str(exc))
             except Exception as exc:  # noqa: BLE001 — signed out, offline, no team plan
                 logger.debug("Team shared servers not listed (%s)", type(exc).__name__)
+                self._shared_rows_failed = True
         self._shared_memo = (now + _SHARED_SERVERS_MEMO_TTL_SECONDS, found)
         return [dict(row) for row in found.rows]
+
+    async def _shared_server_rows_or_raise(self) -> List[Dict]:
+        """:meth:`_shared_server_rows`, raising when the teams could not be read.
+
+        For the readers of team-shared memory: a list that could not be read
+        must read as "unavailable", never as "nothing shared".
+        """
+        rows = await self._shared_server_rows()
+        if self._shared_rows_failed:
+            raise SharedRowsUnavailable("the teams' shared servers could not be read")
+        return rows
 
     async def connection_rows(self) -> tuple[List[Dict], List[Dict]]:
         """``(team_rows, fleet_rows)``: where a team key and a bastion's vault key are looked up.

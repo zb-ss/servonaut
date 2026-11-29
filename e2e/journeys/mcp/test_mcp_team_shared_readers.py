@@ -28,7 +28,6 @@ probed ``os`` module and a finding) and for db-1, a server only the team has.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 
@@ -44,6 +43,7 @@ from e2e.harness.team_shared_readers import (
     gets_since, guarded_writes_since, vault_account_with_team_memory,
 )
 from e2e.harness.vault_custody import team_memory_list_path
+from e2e.harness.waits import wait_for_fetch
 from e2e.journeys.custody.conftest import custody_device, signed_in_home  # noqa: F401  (fixtures)
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio, pytest.mark.xdist_group("custody-mcp")]
@@ -187,23 +187,28 @@ async def test_a_team_route_that_does_not_answer_costs_one_timeout_and_then_arri
     path = team_memory_list_path(SLUG)
     fake_cloud.hold(path)
 
+    async def recall() -> dict:
+        return json.loads(await session.call("recall_server_findings", {"instance_id": fleet.APP_1.name}))
+
     async with mcp(home) as session:
         started = time.monotonic()
-        held = json.loads(await session.call("recall_server_findings", {"instance_id": fleet.APP_1.name}))
+        held = await recall()
         waited = time.monotonic() - started
         fake_cloud.release(path)
 
         assert "could not be read in time" in held["team_findings_note"] and "team_findings" not in held
-        assert waited < 15, waited  # bounded by the timeout, not by the held route
 
         # The read continued in the background: once the route answers, the data is there.
-        deadline = time.monotonic() + 20
-        while True:
-            answer = json.loads(await session.call("recall_server_findings", {"instance_id": fleet.APP_1.name}))
-            if answer.get("team_count") == 1:
-                break
-            assert time.monotonic() < deadline, answer
-            await asyncio.sleep(0.2)
+        answer = await wait_for_fetch(
+            recall, lambda found: found.get("team_count") == 1, timeout=20,
+            desc="the team's findings once the route answers",
+        )
+        # Bounded by the timeout, not by the held route: no slower than a call
+        # whose route answers, plus the timeout and a margin for a busy machine.
+        started = time.monotonic()
+        await recall()
+        baseline = time.monotonic() - started
+        assert waited < baseline + SHORT_TIMEOUT + 3, (waited, baseline)
 
     assert answer["team_findings"][0]["title"] == FINDING_TITLE
     assert guarded_writes_since(fake_cloud, mark) == []
@@ -234,4 +239,24 @@ async def test_a_grant_the_team_never_listed_as_a_server_is_found_by_provider_id
     assert reads == [], reads
     assert SECTION_MARKER in block and f'shared by team "{TEAM_NAME}"' in block
     assert APP_1_MARKER in block and OWN_MARKER in block
+    assert guarded_writes_since(fake_cloud, mark) == []
+
+
+async def test_a_revoked_grant_stops_counting_in_the_same_session(
+    tui, mcp, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    """The sharer revokes the grant: the next read no longer has the team's findings."""
+    home = await _account(
+        tui, fake_cloud, journey, servonaut_cmd, signed_in_home,
+        memory=MemoryConfig(team_memory_cache_seconds=0),
+    )
+    mark = len(fake_cloud.requests())
+
+    async with mcp(home) as session:
+        before = json.loads(await session.call("recall_server_findings", {"instance_id": fleet.APP_1.name}))
+        assert before["team_count"] == 1 and before["team_findings"][0]["title"] == FINDING_TITLE
+        assert fake_cloud.memory.revoke_grants_of(SLUG, fleet.APP_1.instance_id) >= 1
+        after = json.loads(await session.call("recall_server_findings", {"instance_id": fleet.APP_1.name}))
+
+    assert FINDING_TITLE not in json.dumps(after)
     assert guarded_writes_since(fake_cloud, mark) == []

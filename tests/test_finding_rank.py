@@ -42,8 +42,8 @@ def test_query_scores_title_over_tags_over_body_and_drops_misses():
 def test_equal_scores_order_by_created_at():
     records = [_f("old", title="x", created="2026-01-01"), _f("new", title="x", created="2026-02-01")]
     ranked, _ = rank_findings(records, query="x")
-    # Behaviour kept from the original extraction: ascending created_at among equals.
-    assert [r["id"] for r in ranked] == ["old", "new"]
+    # Newest first among equal scores, as the docstring says.
+    assert [r["id"] for r in ranked] == ["new", "old"]
 
 
 def test_limit_is_clamped():

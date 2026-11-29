@@ -99,6 +99,8 @@ _FIELD_TO_PANEL = {
     "chat_keep_tool_results": "ai_chat",
     "chat_inject_server_memory": "ai_chat",
     "chat_inject_server_memory_decision": "ai_chat",
+    "chat_inject_server_memory_version": "ai_chat",  # set by the switch and the consent dialog
+    "chat_inject_server_memory_asked_version": "ai_chat",  # set by the consent dialog
     "sync_encryption_enabled": "memory",
     "repair_stale_install_paths": "_no_ui",  # launch-time repair switch, documented in the configuration guide
     "memory": "memory",

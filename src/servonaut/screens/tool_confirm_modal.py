@@ -198,7 +198,8 @@ class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[Any]):
         buttons.append(Button("Cancel", id="btn_tool_cancel", variant="default"))
         hint = (
             " [bold]Allow all for this chat[/bold] runs every such tool without "
-            "asking until this chat ends (commands and other dangerous tools still ask)."
+            "asking until this chat ends. Commands, dangerous tools and starting, "
+            "stopping, rebooting or powering servers on or off still ask."
             if self._offer_allow_all else ""
         )
         yield SafeHeader()

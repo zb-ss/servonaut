@@ -115,7 +115,7 @@ def _with_memory_guidance(system_prompt: str) -> str:
 
 
 #: The words of the memory message's first and last lines, in any spacing or case.
-_MEMORY_MARKER_RE = re.compile(r"SERVONAUT[\s_\-]*SERVER[\s_\-]*MEMORY", flags=re.IGNORECASE)
+_MEMORY_MARKER_RE = re.compile(r"SERVONAUT[\W_]*SERVER[\W_]*MEMORY", flags=re.IGNORECASE)
 
 
 def memory_data_text(block: str) -> str:
@@ -126,7 +126,9 @@ def memory_data_text(block: str) -> str:
     never read as a turn of the conversation.
     """
     # Memory text cannot end the memory early by writing the end line itself.
-    inert = _MEMORY_MARKER_RE.sub("servonaut-server-memory", block)
+    from servonaut.services.memory.shared_authored import strip_invisible
+
+    inert = _MEMORY_MARKER_RE.sub("servonaut-server-memory", strip_invisible(block))
     return f"{MEMORY_DATA_MESSAGE_HEADER}\n\n{inert}\n\n{MEMORY_DATA_MESSAGE_FOOTER}"
 
 
@@ -543,15 +545,20 @@ class ChatService:
         # silently skips and lets the BYO chat-panel UX surface the
         # prompt the next time the hosted path runs (the consent is
         # global, not per-provider).
-        decision = getattr(config, "chat_inject_server_memory_decision", "unset")
-        if decision != "allowed":
+        from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
+
+        scope = memory_scope(config)
+        if scope is MemoryScope.NONE:
             return ""
-        if not getattr(config, "chat_inject_server_memory", False):
-            return ""
+        full = scope is MemoryScope.FULL
         config_memory = getattr(config, "memory", None)
         team_kwargs: Dict[str, Any] = {}
-        if shared_memory is not None:
+        # A user who agreed to the first wording only gets probed facts and
+        # their own findings: no notes, nothing a team shares.
+        if shared_memory is not None and full:
             team_kwargs = {"shared": shared_memory, "team_label": team_label}
+        if not full:
+            team_kwargs["include_notes"] = False
         block = await self._ai_service.build_server_memory_block(
             instance_id,
             instance_name or "",
@@ -806,14 +813,21 @@ class ChatService:
     # ------------------------------------------------------------------
 
     def _format_conversation(self, messages: List[ChatMessage]) -> str:
-        """Format messages as plain text for the AI provider."""
-        lines = []
-        for msg in messages:
-            if msg.role not in ("user", "assistant"):
-                continue  # saved tool rows are not turns of this conversation
-            prefix = "User" if msg.role == "user" else "Assistant"
-            lines.append(f"{prefix}: {msg.content}")
-        return "\n\n".join(lines)
+        """The conversation as text for a provider without chat turns.
+
+        Each turn is one JSON object (``role``, ``content``), so text inside a
+        turn, server memory or notes included, can never read as another turn.
+        Saved tool rows are not turns of this conversation and are left out.
+        """
+        turns = [
+            {"role": msg.role, "content": msg.content}
+            for msg in messages if msg.role in ("user", "assistant")
+        ]
+        return (
+            "The conversation so far, as a JSON list of turns, oldest first. "
+            "Answer the last user turn.\n"
+            + json.dumps(turns, ensure_ascii=False, indent=1)
+        )
 
     def delete_session(self, session_id: str) -> bool:
         """Delete a session file + manifest entry. Returns True if deleted."""

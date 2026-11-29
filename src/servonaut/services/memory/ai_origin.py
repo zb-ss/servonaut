@@ -34,13 +34,23 @@ def is_servonaut_ai_call() -> bool:
     return _OWN_AI_CALL.get()
 
 
-def team_memory_withheld(config_memory: Any) -> bool:
+def team_memory_withheld(app_config: Any) -> bool:
     """Whether the current call must not be given teammates' memory.
 
-    True for Servonaut's own AI when ``memory.team_memory_in_ai_context`` is
-    off. External MCP clients always read it.
+    For Servonaut's own AI (its chats and the relay's AI tool executor) it is
+    withheld unless the user accepted the current memory consent wording
+    (see ``memory_consent``) and ``memory.team_memory_in_ai_context`` is on;
+    anything unsure withholds it. External MCP clients always read it. The
+    user's own notes and findings are not affected.
     """
     if not is_servonaut_ai_call():
         return False
-    enabled = getattr(config_memory, "team_memory_ai_context_enabled", None)
-    return callable(enabled) and not enabled()
+    from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
+
+    try:
+        if memory_scope(app_config) is not MemoryScope.FULL:
+            return True
+        enabled = getattr(getattr(app_config, "memory", None), "team_memory_ai_context_enabled", None)
+        return not (callable(enabled) and enabled() is True)
+    except Exception:  # noqa: BLE001 — unsure means withheld
+        return True

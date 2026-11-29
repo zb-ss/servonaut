@@ -965,6 +965,7 @@ class AIAnalysisService(AIAnalysisServiceInterface):
         prompt: str = "",
         shared: Optional[object] = None,
         team_label: Optional[Callable[[str], str]] = None,
+        include_notes: bool = True,
     ) -> Optional[str]:
         """Build a ``<CONTEXT name="server_memory:...">`` block.
 
@@ -1024,6 +1025,7 @@ class AIAnalysisService(AIAnalysisServiceInterface):
                 redaction_enabled=getattr(
                     config_memory, "redaction_enabled", True,
                 ),
+                include_notes=include_notes,
                 **team_kwargs,
             )
         except (OSError, json.JSONDecodeError, RuntimeError, asyncio.TimeoutError):

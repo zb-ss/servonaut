@@ -316,7 +316,7 @@ def test_nothing_is_listed_for_grants_signed_out_or_without_the_plan():
     assert _list(_tools(reader, [], entries=entries))[0]["shared_by"] == ["Team A"]
 
 
-def test_a_team_copy_with_only_a_private_address_in_common_is_not_folded_into_an_own_server():
+def test_a_team_copy_at_the_same_private_address_is_the_own_server_as_in_the_server_list():
     row = {**_row(), "instance_id": "i-other-owner", "public_ip": "10.0.0.5"}
     listing = SharedListing(
         "team-a", "Team A", 1, "2026-10-20T08:00:00+00:00",
@@ -329,5 +329,6 @@ def test_a_team_copy_with_only_a_private_address_in_common_is_not_folded_into_an
         {"id": "i-mine", "name": "web-1", "provider": "aws", "public_ip": "10.0.0.5", "port": 22},
     ]))
     result = _list(tools)
-    assert result[0] == entries[0], "the own entry is not marked"
-    assert result[1]["source"] == "team" and result[1]["shared_by"] == ["Team A"]
+    # Same address and port: one server, as the server list shows it.
+    assert len(result) == 1
+    assert result[0]["instance_id"] == "i-mine" and result[0]["shared_by"] == ["Team A"]

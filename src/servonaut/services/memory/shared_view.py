@@ -12,13 +12,17 @@ shared copy is only ever a fallback.
 """
 from __future__ import annotations
 
-import ipaddress
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from servonaut.services.memory.interfaces import MemoryBackendError
+from servonaut.services.memory.interfaces import (
+    BetaWaitlist,
+    MemoryBackendError,
+    UpsellRequired,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +130,7 @@ class SharedMemoryReader:
         self._listings: Dict[Tuple[str, str], SharedListing] = {}
 
     def _fresh(self, stamped_at: float) -> bool:
-        return self._clock() - stamped_at < float(self._ttl_provider() or 0.0)
+        return self._clock() - stamped_at < self.cache_seconds()
 
     def is_unlocked(self) -> bool:
         """Whether the memory key is at hand to open what teams share."""
@@ -154,9 +158,10 @@ class SharedMemoryReader:
     def cache_seconds(self) -> float:
         """How long, in seconds, an answer of this reader is reused."""
         try:
-            return max(float(self._ttl_provider() or 0.0), 0.0)
-        except (TypeError, ValueError):
+            seconds = float(self._ttl_provider() or 0.0)
+        except Exception:  # noqa: BLE001 — an unusable setting means "ask again"
             return 0.0
+        return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
 
     def cached_listings(self) -> Dict[Tuple[str, str], SharedListing]:
         """Every listing held, keyed by ``(team_slug, owner's instance id)``."""
@@ -182,31 +187,72 @@ class SharedMemoryReader:
                 found.setdefault(slug, listing)
         return sorted(found.values(), key=lambda item: (item.team_name.lower(), item.team_slug))
 
-    async def prefetch_all(self, extra_slugs: Any = ()) -> None:
-        """List what every team of the user shares (plus *extra_slugs*)."""
+    async def prefetch_all(self, extra_slugs: Any = ()) -> bool:
+        """List what every team of the user shares (plus *extra_slugs*).
+
+        Returns whether every list was read. When the user's team list was
+        read, the listings of a team the user is no longer in are dropped.
+        A failure never raises: one team must not hide the rest.
+        """
+        ok = True
         teams: Dict[str, str] = {}
+        listed = False
         if self._teams_provider is not None:
             try:
                 for team in await self._teams_provider() or []:
                     if isinstance(team, dict) and isinstance(team.get("slug"), str):
                         teams[team["slug"]] = str(team.get("name") or team["slug"])
+                listed = True
             except Exception as exc:  # noqa: BLE001 — the team list is optional
                 logger.debug("Teams not listed for shared memory: %s", exc)
+                ok = False
         for slug in extra_slugs:
             teams.setdefault(slug, slug)
+        if listed:
+            self._forget_teams(set(self._listings_slugs()) - set(teams))
         for slug in sorted(teams):
             try:
-                await self.prefetch_listing(slug, teams[slug])
+                if await self.prefetch_listing(slug, teams[slug]) is False:
+                    ok = False
             except Exception as exc:  # noqa: BLE001 — one team must not hide the rest
                 logger.warning("Could not list what team %s shares: %s", slug, exc)
+                ok = False
+        return ok
 
-    async def prefetch_listing(self, team_slug: str, team_name: str = "") -> None:
-        """Ask the service what *team_slug* shares and keep the answer."""
+    def _listings_slugs(self) -> List[str]:
+        return sorted({slug for slug, _instance in self._listings})
+
+    def _forget_teams(self, slugs: Iterable[str]) -> None:
+        """Drop everything held of *slugs* (the user left them, or they are gone)."""
+        gone = set(slugs)
+        if not gone:
+            return
+        self._listings = {k: v for k, v in self._listings.items() if k[0] not in gone}
+        self._reads = {k: v for k, v in self._reads.items() if k[0] not in gone}
+
+    async def prefetch_listing(self, team_slug: str, team_name: str = "") -> bool:
+        """Ask the service what *team_slug* shares and keep the answer.
+
+        Returns ``False`` when the list could not be read (the old answer is
+        kept). A team the service says the user may not read (403) or that is
+        gone (404), and a plan without team memory, count as an answer: its
+        listings are dropped.
+        """
         try:
             shared = await self._team_service.list_shared_instances(team_slug)
+        except (UpsellRequired, BetaWaitlist) as exc:
+            logger.debug("Team %s shares nothing on this plan: %s", team_slug, exc)
+            self._forget_teams([team_slug])
+            return True
         except MemoryBackendError as exc:
-            logger.debug("Team %s lists nothing shared: %s", team_slug, exc)
-            return
+            logger.debug("Team %s could not be listed: %s", team_slug, exc)
+            return False
+        except Exception as exc:  # noqa: BLE001 — an HTTP answer about the team
+            if getattr(exc, "status", None) in (403, 404):
+                logger.debug("Team %s is no longer readable: %s", team_slug, exc)
+                self._forget_teams([team_slug])
+                return True
+            raise
         # The fresh answer replaces the team's old one whole, so a grant that
         # was revoked or narrowed disappears instead of lingering.
         fresh: Dict[Tuple[str, str], SharedListing] = {}
@@ -224,6 +270,11 @@ class SharedMemoryReader:
             )
         self._listings = {k: v for k, v in self._listings.items() if k[0] != team_slug}
         self._listings.update(fresh)
+        # A server the team no longer shares is not read from the cache either.
+        self._reads = {
+            k: v for k, v in self._reads.items() if k[0] != team_slug or k in fresh
+        }
+        return True
 
     async def read(
         self, team_slug: str, team_name: str, instance_id: str
@@ -258,8 +309,12 @@ class SharedMemoryReader:
                 except ValueError as exc:  # an unsafe id from the service: skip it
                     logger.warning("Skipped shared module %r: %s", module, exc)
                     continue
-                if opened is not None:
+                if opened is None:
+                    continue
+                try:
                     modules[module] = _for_display(opened)
+                except Exception as exc:  # noqa: BLE001 — one bad module must not hide the rest
+                    logger.warning("Skipped shared module %r (%s)", module, type(exc).__name__)
         except MemoryBackendError as exc:
             logger.debug("Nothing readable from team %s: %s", team_slug, exc)
             return None
@@ -286,7 +341,13 @@ def _for_display(module: Dict[str, Any]) -> Dict[str, Any]:
     rows only let a table show them. Read-only: nothing here is saved.
     """
     shown = dict(module)
-    observed = dict(shown.get("observed") or {})
+    # A teammate's module is not validated on the way in: anything but a
+    # mapping where one belongs reads as empty.
+    observed = dict(shown["observed"]) if isinstance(shown.get("observed"), dict) else {}
+    if "declared" in shown and not isinstance(shown["declared"], dict):
+        shown["declared"] = {}
+    if not isinstance(shown.get("probed_at"), str):
+        shown["probed_at"] = ""
     if isinstance(shown.get("content"), str):
         observed.setdefault("note", shown["content"])
     if isinstance(shown.get("findings"), list):
@@ -313,55 +374,17 @@ class ShareCandidate:
     instance_id: str
 
 
-#: Name endings that say a host is only meaningful on one network.
-_LOCAL_HOST_SUFFIXES = (
-    ".local", ".localdomain", ".internal", ".lan", ".home.arpa", ".localhost",
-    ".home", ".corp", ".intranet", ".private", ".test", ".example", ".invalid", ".box",
-)
-
-
-def _matches_by_id(row: Dict[str, Any], target: Dict[str, Any]) -> bool:
-    recorded = str(row.get("instance_id") or "")
-    return bool(recorded) and recorded == str(target.get("id") or "")
-
-
-def _is_identifying_address(address: Any) -> bool:
-    """Whether *address* names one machine anywhere: a globally routable IP
-    literal, or a fully qualified host name.
-
-    A private address exists in many networks, and a short or local name
-    (``localhost``, ``db``, ``nas.local``) names a different machine on each,
-    so an address like that never says two rows are the same server.
-    """
-    host = str(address or "").strip().lower().rstrip(".")
-    if host.startswith("[") and host.endswith("]"):
-        host = host[1:-1]
-    if not host or any(ch.isspace() for ch in host):
-        return False
-    try:
-        return ipaddress.ip_address(host).is_global
-    except ValueError:
-        pass
-    labels = host.split(".")
-    if len(labels) < 2 or not all(labels) or labels[-1].isdigit():
-        return False
-    return host != "localhost" and not host.endswith(_LOCAL_HOST_SUFFIXES)
-
-
 def is_own_server_of(share_row: Dict[str, Any], own: Dict[str, Any]) -> bool:
     """Whether the team's *share_row* is the user's own server *own*.
 
-    The one predicate every reader of team-shared memory uses to fold a
-    team's copy into an own server: the recorded instance id is the server's
-    id, or the two rows have the same address and port and that address
-    identifies one machine (see :func:`_is_identifying_address`). Anything
-    weaker would merge another machine's memory into the user's own.
+    The rule the server list and the connection features use
+    (``shared_servers.own_twin``): the team recorded the server's id, or both
+    rows have the same address and port. Every reader of team-shared memory
+    uses it, so a server listed once (as the user's own) has one memory.
     """
     from servonaut.services.shared_servers import is_same_server, is_shared_row
 
-    if is_shared_row(own) or not is_same_server(share_row, own):
-        return False
-    return _matches_by_id(share_row, own) or _is_identifying_address(own.get("public_ip"))
+    return not is_shared_row(own) and is_same_server(share_row, own)
 
 
 def own_server_for(share_row: Dict[str, Any], own_rows: Any) -> Optional[Dict[str, Any]]:

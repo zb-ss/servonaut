@@ -79,14 +79,33 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
     }
     """
 
+    def __init__(self, update: bool = False) -> None:
+        """*update*: the user accepted an earlier wording (probed facts and
+        findings only) and is asked about the current one. Declining then
+        keeps the earlier scope (``"denied"`` still means "not the new one")."""
+        super().__init__()
+        self._update = update
+
     def compose(self) -> ComposeResult:
+        intro = [
+            Static(
+                "Chats now can also include your notes and what your teammates "
+                "share of a server. You agreed earlier to probed facts and "
+                "findings only; until you allow the wording below, chats keep "
+                "sending just those.",
+                id="consent_update",
+                classes="consent_para",
+            ),
+        ] if self._update else []
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "Send local server memory to Servonaut AI?",
+                "Include notes and teammates' memory in chats?" if self._update
+                else "Send local server memory to Servonaut AI?",
                 id="consent_title",
             ),
             body=_ConsentBody(
+                *intro,
                 Static(
                     "Servonaut can pre-fill every chat turn with a "
                     "snapshot of what your CLI has probed locally about "
@@ -134,7 +153,10 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
             ),
             actions=DialogActions(
                 Button("Allow", id="btn_allow", variant="primary"),
-                Button("Deny", id="btn_deny", variant="default"),
+                Button(
+                    "Keep the earlier scope" if self._update else "Deny",
+                    id="btn_deny", variant="default",
+                ),
                 Button("What's sent?", id="btn_details", variant="default"),
                 id="consent_buttons",
             ),

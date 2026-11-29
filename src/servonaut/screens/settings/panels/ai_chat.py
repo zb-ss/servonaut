@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.widgets import Input, Select, Static, Switch, TextArea
+from textual.widgets import Button, Input, Select, Static, Switch, TextArea
 
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
@@ -148,7 +148,10 @@ class AiChatPanel(SettingsPanel):
                 "Which tools the model is offered with your own provider keys. "
                 "Read-only tools run at once; anything that changes a server or "
                 "memory asks you first (yes/no, or typing RUN for a dangerous "
-                "tool), as with Servonaut AI, unless the setting below allows it.",
+                "tool), as with Servonaut AI, unless the setting below allows it. "
+                "\"Allow all for this chat\" in a yes/no dialog covers the rest of "
+                "that chat, except starting, stopping, rebooting or powering servers "
+                "on or off, which ask every time.",
                 classes="ai-chat-help",
             )
             yield setting_row(
@@ -185,9 +188,16 @@ class AiChatPanel(SettingsPanel):
                 "(probed facts, your notes and agent findings), including what your "
                 "teams share of that server. "
                 "Disable for compliance scenarios where memory must not leave the local store. "
-                "Toggling this also sets the memory-inject consent decision.",
+                "Toggling this also sets the memory-inject consent decision; "
+                "switching it on here accepts sending what this text describes.",
                 classes="ai-chat-help",
             )
+            with Vertical(id="ai_chat_memory_scope_row"):
+                yield Static("", id="ai_chat_memory_scope_note", classes="ai-chat-help")
+                yield Button(
+                    "Include notes and teammates' memory",
+                    id="btn_ai_chat_include_team_memory", variant="default",
+                )
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -232,6 +242,7 @@ class AiChatPanel(SettingsPanel):
         self.query_one("#ai_chat_inject_server_memory", Switch).value = bool(
             config.chat_inject_server_memory
         )
+        self._refresh_memory_scope_note(config)
 
         self._refresh_guard_warning(guard)
         self._refresh_auto_approve_warning(auto)
@@ -266,6 +277,8 @@ class AiChatPanel(SettingsPanel):
             "chat_inject_server_memory": self.query_one(
                 "#ai_chat_inject_server_memory", Switch
             ).value,
+            # Marked by "Include notes and teammates' memory", saved with the panel.
+            "accept_current_memory_wording": bool(getattr(self, "_accept_current_wording", False)),
         }
 
     def collect(self) -> Dict[str, Any]:
@@ -381,14 +394,65 @@ class AiChatPanel(SettingsPanel):
         ``chat_inject_server_memory_decision`` to ``"allowed"`` or ``"denied"``
         so the consent modal does not re-prompt after an explicit Settings toggle.
         """
+        from servonaut.services.memory.memory_consent import (
+            MemoryScope, accepted_fields, memory_scope,
+        )
+
         fields = self.collect()
         inject = bool(fields["chat_inject_server_memory"])
+        before = self.app.config_manager.get()
         # Promote consent decision — mirrors legacy settings.py save path.
         fields["chat_inject_server_memory_decision"] = (
             "allowed" if inject else "denied"
         )
+        if inject and (
+            memory_scope(before) is MemoryScope.NONE
+            or getattr(self, "_accept_current_wording", False)
+        ):
+            # Switched on here, next to the current wording, or "Include notes
+            # and teammates' memory" pressed: that wording is what was
+            # accepted. Saving with it already on and the button not pressed
+            # changes nothing about which wording was accepted.
+            fields.update(accepted_fields())
+        self._accept_current_wording = False
         self.app.config_manager.update(**fields)
+        self._refresh_memory_scope_note(self.app.config_manager.get())
         self._finish_save()
+
+    def _refresh_memory_scope_note(self, config: Any) -> None:
+        """For a user who accepted the earlier wording: what chats get, and the button.
+
+        Hidden for everyone else. Pressing the button marks the change; it
+        applies on Save, like every field of this panel.
+        """
+        from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
+
+        try:
+            row = self.query_one("#ai_chat_memory_scope_row")
+            note = self.query_one("#ai_chat_memory_scope_note", Static)
+            button = self.query_one("#btn_ai_chat_include_team_memory", Button)
+        except Exception:
+            return
+        earlier = memory_scope(config) is MemoryScope.PROBED_AND_FINDINGS
+        row.display = earlier
+        if not earlier:
+            return
+        if getattr(self, "_accept_current_wording", False):
+            note.update("Your notes and teammates' memory will be included once you save.")
+            button.disabled = True
+        else:
+            note.update("Chats get probed facts and your findings only (the earlier consent wording).")
+            button.disabled = False
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Save, and "Include notes and teammates' memory" (applied on Save)."""
+        if event.button.id == "btn_ai_chat_include_team_memory":
+            event.stop()
+            self._accept_current_wording = True
+            self._refresh_memory_scope_note(self.app.config_manager.get())
+            self._dirty_watch()
+            return
+        super().on_button_pressed(event)
 
     # ------------------------------------------------------------------
     # Dirty marker refresh

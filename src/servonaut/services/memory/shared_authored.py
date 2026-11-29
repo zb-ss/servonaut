@@ -36,9 +36,15 @@ TEAM_STRING_CAP = 2000
 TEAM_ITEMS_CAP = 200
 TEAM_DEPTH_CAP = 8
 
-#: ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive): the opener of the tag that
-#: frames a memory block. Only the opener matters for a break-out.
-CONTEXT_OPENER_RE = re.compile(r"<(/?)CONTEXT", flags=re.IGNORECASE)
+#: Characters that render as nothing: zero-width spaces and joiners, word
+#: joiner, byte-order mark, soft hyphen.
+_INVISIBLE = "\u00ad\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff"
+_GAP = f"[\\s{_INVISIBLE}]*"
+
+#: ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive, also with spaces or
+#: invisible characters between ``<``, ``/`` and the word): the opener of the
+#: tag that frames a memory block. Only the opener matters for a break-out.
+CONTEXT_OPENER_RE = re.compile(f"<{_GAP}(/?){_GAP}CONTEXT", flags=re.IGNORECASE)
 
 _WHITESPACE = re.compile(r"\s+")
 
@@ -46,6 +52,32 @@ _WHITESPACE = re.compile(r"\s+")
 def neutralise_context_tags(text: str) -> str:
     """*text* with ``<CONTEXT`` and ``</CONTEXT`` made inert (``&lt;CONTEXT``)."""
     return CONTEXT_OPENER_RE.sub(lambda m: "&lt;" + m.group(1) + "CONTEXT", text)
+
+
+def strip_invisible(text: str) -> str:
+    """*text* without the characters that render as nothing (see :data:`_INVISIBLE`)."""
+    return text.translate({ord(ch): None for ch in _INVISIBLE})
+
+
+def inert_note_lines(text: Any) -> str:
+    """Notes text made safe to place in a model's context, one quoted line each.
+
+    Normalised (NFKC, so look-alike characters become the plain ones the
+    checks know), invisible and control characters removed, every line
+    prefixed with ``> `` (so a line can never read as a marker, a heading or
+    a turn of the conversation), and ``<CONTEXT`` neutralised.
+    """
+    import unicodedata
+
+    if not isinstance(text, str):
+        return ""
+    normal = unicodedata.normalize("NFKC", text)
+    normal = "".join(
+        ch for ch in normal
+        if ch in "\n\t" or (ch not in _INVISIBLE and unicodedata.category(ch) not in ("Cc", "Cf"))
+    )
+    lines = [strip_controls(line).rstrip() for line in normal.splitlines()]
+    return neutralise_context_tags("\n".join(f"> {line}" for line in lines if line.strip()))
 
 
 def one_line(text: Any, cap: int) -> str:

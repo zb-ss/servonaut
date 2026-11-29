@@ -73,6 +73,32 @@ APPROVED_FOR_CHAT = "approved_for_chat"
 
 _TIER_RANK = {"readonly": 0, "standard": 1, "dangerous": 2}
 
+#: Tools that start, stop, reboot or power a server on or off. "Allow all for
+#: this chat" never covers them: each call asks yes/no. Named one by one (a
+#: test fails when a chat tool of this kind is added without being listed).
+POWER_TOOLS = frozenset({
+    "aws_reboot_instance",
+    "aws_start_instance",
+    "aws_stop_instance",
+    "hetzner_power_off",
+    "hetzner_power_on",
+    "hetzner_reboot",
+    "hetzner_shutdown",
+    "ovh_reboot_instance",
+    "ovh_start_instance",
+    "ovh_stop_instance",
+})
+
+
+def allow_all_covers(tool_name: str, tier: str) -> bool:
+    """Whether "Allow all for this chat" may run this call without asking.
+
+    Only yes/no (``standard``) calls, and never starting, stopping,
+    rebooting or powering a server (:data:`POWER_TOOLS`). Commands and
+    dangerous tools are ``dangerous``, so they are never covered either.
+    """
+    return tier == "standard" and tool_name not in POWER_TOOLS
+
 
 #: Tools that only read and are not in the Servonaut AI chat's tool table. Named
 #: one by one: a tool that is neither here nor in that table asks first.
@@ -537,12 +563,12 @@ class ChatToolExecutor:
             text = NOT_ASKED_TEXT.format(tool=tool_name, why="the prompt failed")
             self._audit_confirm(call, text, False, f"confirm_error:{type(exc).__name__}")
             return text
-        if approved == APPROVED_FOR_CHAT and tier == "standard":
+        if approved == APPROVED_FOR_CHAT and allow_all_covers(tool_name, tier):
             self._audit_confirm(
                 call, "auto-approved for this chat", True, "auto_approved", approved_by="chat",
             )
             return None
-        if approved == ALLOW_ALL_FOR_CHAT and tier == "standard":
+        if approved == ALLOW_ALL_FOR_CHAT and allow_all_covers(tool_name, tier):
             self._audit_confirm(call, "approved", True, "user_approved", allow_all_for_chat=True)
             return None
         if approved is not True:

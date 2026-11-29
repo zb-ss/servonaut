@@ -387,7 +387,9 @@ class SharedMemoryLookup:
         # A server list that could not be read gives no row match at all (not
         # even for a target that is a team row): only grants may still say.
         rows_read = rows is not None
-        grants = await self._grants_for(reader, items, live, deadline, window, wait_for_grants)
+        grants, grants_failed = await self._grants_for(
+            reader, items, live, deadline, window, wait_for_grants,
+        )
         pending: List[_Pending] = []
         for index in live:
             target, requested = items[index]
@@ -408,6 +410,15 @@ class SharedMemoryLookup:
                     candidates.append(extra)
             if candidates and not self._candidates_opted_out(target, candidates, matched):
                 pending.append(_Pending(index, candidates))
+            elif not candidates and (
+                (grants_failed and (
+                    grant_instance_id(target) or (requested and grant_instance_id(requested))
+                ))
+                or (not rows_read and _names_a_team_row(target, requested))
+            ):
+                # What the teams share could not be read: say so, never
+                # "nothing shared".
+                results[index] = SharedLookup(state=SharedState.UNAVAILABLE)
         if not pending:
             return results
 
@@ -475,24 +486,30 @@ class SharedMemoryLookup:
         deadline: float,
         window: float,
         wait: bool,
-    ) -> Dict[Tuple[str, str], SharedListing]:
-        """The team grant listings to match, ``{}`` when none can apply.
+    ) -> Tuple[Dict[Tuple[str, str], SharedListing], bool]:
+        """``(team grant listings to match, whether refreshing them failed)``.
 
         Only when a live target has a provider-assigned id and the plan has
         team memory. A stale or missing listing set is refreshed (one request
-        per team) and waited for only when *wait* is set, within the deadline.
+        per team) and waited for only when *wait* is set, within the deadline;
+        a refresh that failed or did not finish in time counts as failed.
         """
         if not any(
             grant_instance_id(items[i][0]) or grant_instance_id(items[i][1]) for i in live
         ):
-            return {}
+            return {}, False
         if not self._can_list(reader) or not hasattr(reader, "cached_listings"):
-            return {}
+            return {}, False
+        failed = False
         if hasattr(reader, "prefetch_all") and not self._grants_fresh(window):
             task = self._grants_task(reader, window)
-            if wait and task is not None:
-                await self._wait([task], deadline - self._clock(), window)
-        return self._held_listings(reader)
+            if wait:
+                if task is None:
+                    failed = True
+                else:
+                    done, waiting = await self._wait([task], deadline - self._clock(), window)
+                    failed = bool(waiting) or any(self._failed(t) for t in done)
+        return self._held_listings(reader), failed
 
     @staticmethod
     def _can_list(reader: Any) -> bool:
@@ -520,9 +537,13 @@ class SharedMemoryLookup:
     ) -> Optional["asyncio.Task[Any]"]:
         async def refresh() -> None:
             if extra:
-                await reader.prefetch_all(extra_slugs=list(extra))
+                ok = await reader.prefetch_all(extra_slugs=list(extra))
             else:
-                await reader.prefetch_all()
+                ok = await reader.prefetch_all()
+            if ok is False:
+                # Not fresh, and not "nothing shared": the next caller asks
+                # again, and this one is told the teams could not be read.
+                raise _GrantListingFailed("a team's shared-memory listing could not be read")
             self._grants_at = self._clock()
 
         return self._task(("grants",), refresh)
@@ -656,12 +677,23 @@ class SharedMemoryLookup:
 _OPEN = object()
 
 
+class _GrantListingFailed(Exception):
+    """A team's grant listing could not be read (offline, rate limited, 5xx)."""
+
+
 async def _as_coroutine(factory: Callable[[], Awaitable[Any]]) -> Any:
     return await factory()
 
 
 def _cache_window(reader: Any) -> float:
     return float(reader.cache_seconds()) if hasattr(reader, "cache_seconds") else 0.0
+
+
+def _names_a_team_row(*rows: Any) -> bool:
+    """Whether one of *rows* is a team's shared server row."""
+    from servonaut.services.shared_servers import is_shared_row
+
+    return any(isinstance(row, dict) and is_shared_row(row) for row in rows)
 
 
 def _team_names(pending: "_Pending") -> Tuple[str, ...]:

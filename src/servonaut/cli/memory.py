@@ -546,7 +546,7 @@ def _team_labelled(shared: Any, merge: Any, own: Any = None) -> Dict[str, Any]:
         if has_notes(own.notes):
             out["_own_annotations"] = strip_comments(own.notes)
         if own.findings:
-            out["_own_findings"] = own.finding_rows()
+            out.update(own.finding_fields("_own_findings"))
     copies = team_authored_fields(shared, own)
     if copies:
         out["_team_copies"] = copies
@@ -630,6 +630,17 @@ def _team_only_unavailable(answer: Any, use_json: bool) -> int:
     return _EXIT_NOT_FOUND
 
 
+def _scrubbed(data: Any, config: Any) -> Any:
+    """*data* with secrets redacted when ``memory.redaction_enabled`` is on.
+
+    Own memory was redacted when it was stored; a team's copy under the
+    sharer's settings, so output that may hold one is redacted again.
+    """
+    from servonaut.services.memory.shared_render import redaction_on, scrub_output
+
+    return scrub_output(data, redaction_on(getattr(config, "memory", None)))
+
+
 def _findings_threshold(config: Any) -> float:
     """``memory.findings_confidence_threshold`` as a number (0.6 when unusable)."""
     value = getattr(getattr(config, "memory", None), "findings_confidence_threshold", 0.6)
@@ -695,7 +706,7 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                 else:
                     print(f"Error: {msg}", file=sys.stderr)
                 return _EXIT_NOT_FOUND
-            print(json.dumps(data, indent=2))
+            print(json.dumps(_scrubbed(data, config), indent=2))
             return _EXIT_SUCCESS
 
         if module_filter:
@@ -718,7 +729,7 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                 else:
                     print(f"Error: {msg}", file=sys.stderr)
                 return _EXIT_NOT_FOUND
-            print(json.dumps(data, indent=2))
+            print(json.dumps(_scrubbed(data, config), indent=2))
             return _EXIT_SUCCESS
 
         shared = None
@@ -741,8 +752,14 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                     own = OwnAuthored() if team_only else _own_authored_for_show(
                         memory_service, iid, provider,
                     )
+                    from servonaut.services.memory.shared_render import (
+                        redaction_on, scrub_output,
+                    )
+
+                    labelled = _team_labelled(shared, merge_team(all_modules, shared), own)
                     rendered = json.dumps(
-                        _team_labelled(shared, merge_team(all_modules, shared), own), indent=2,
+                        scrub_output(labelled, redaction_on(getattr(config, "memory", None))),
+                        indent=2,
                     )
                 except Exception as exc:  # noqa: BLE001 - the team part is an extra
                     # Own memory only; logged by type, never by payload.
@@ -762,10 +779,17 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                     own = OwnAuthored() if team_only else _own_authored_for_show(
                         memory_service, iid, provider,
                     )
-                    section = team_section_markdown(
-                        shared, set(merge.from_team), pinned=merge.pinned, own=own,
-                        full=fmt == "markdown",
-                        threshold=_findings_threshold(config),
+                    from servonaut.services.memory.shared_render import (
+                        redaction_on, scrub_output,
+                    )
+
+                    section = scrub_output(
+                        team_section_markdown(
+                            shared, set(merge.from_team), pinned=merge.pinned, own=own,
+                            full=fmt == "markdown",
+                            threshold=_findings_threshold(config),
+                        ),
+                        redaction_on(getattr(config, "memory", None)),
                     )
                 except Exception as exc:  # noqa: BLE001 - the team part is an extra
                     logger.warning("Team memory not rendered (%s)", type(exc).__name__)

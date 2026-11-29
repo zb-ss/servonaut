@@ -20,7 +20,12 @@ from servonaut.services.chat_tools import ChatToolExecutor, argument_problem
 
 
 def _tools():
-    tools = MagicMock()
+    from servonaut.mcp.audit import AuditTrail
+    from servonaut.mcp.tools import ServonautTools
+
+    # Specced, so the executor can only use what the real tools offer.
+    tools = MagicMock(spec=ServonautTools)
+    tools._audit = MagicMock(spec=AuditTrail)
     tools.config_manager.get.return_value = SimpleNamespace(mcp=MCPConfig())
     tools.refusal = MagicMock(return_value=None)
     for name in ("run_command", "aws_call", "remember_server_finding"):

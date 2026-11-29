@@ -291,12 +291,13 @@ class AIProviderConfig:
             every ~15 s. Accepted range 20–600 s; values outside it are
             clamped. Time spent answering a tool prompt or running a tool is
             not counted.
-        tool_confirm_timeout_seconds: Hosted Servonaut AI only. How long a
-            tool confirmation prompt stays open. Once it passes, the prompt
-            closes and the tool is not run. The service waits about 60 s for
-            a tool result by default, so keep this below that. When the
-            service pauses the reply while the tools run, its own time
-            limit applies instead.
+        tool_confirm_timeout_seconds: How long a tool confirmation prompt
+            stays open, in the Servonaut AI chat and in the chat with your own
+            provider keys. Once it passes, the prompt closes and the tool is
+            not run. For Servonaut AI the service waits about 60 s for a tool
+            result by default, so keep this below that; when the service
+            pauses the reply while the tools run, its own time limit applies
+            instead.
     """
     provider: str = "openai"  # openai, anthropic, ollama, gemini, servonaut
     api_key: str = ""  # legacy single-key field; kept for backward compat
@@ -1868,6 +1869,14 @@ class AppConfig:
     # until the user actually says yes.
     chat_inject_server_memory: bool = False
     chat_inject_server_memory_decision: str = "unset"
+    # Which wording of the memory consent the user accepted (see
+    # services/memory/memory_consent.py). 0 = the first wording (probed
+    # facts and findings only, before notes and teammates' memory were
+    # added); an acceptance now records the current version. A user on an
+    # older version keeps that scope until they accept the current wording.
+    chat_inject_server_memory_version: int = 0
+    # The newest wording the chat has already asked about (asked once).
+    chat_inject_server_memory_asked_version: int = 0
     sync_encryption_enabled: bool = True
     # Switching install method (pipx <-> desktop package) removes the old
     # executable that agent MCP configs and the terminal shortcut still name.

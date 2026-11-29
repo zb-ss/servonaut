@@ -245,6 +245,7 @@ class TestChatServiceMemoryInjection:
         # injection assertions still test the real path; the consent-
         # gate behaviour gets its own dedicated test below.
         cfg.chat_inject_server_memory_decision = "allowed"
+        cfg.chat_inject_server_memory_version = 2  # the current wording
         cfg.chat_inject_server_memory = True
         mem_config = config_memory or _make_memory_config()
         cfg.memory = mem_config

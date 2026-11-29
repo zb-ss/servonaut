@@ -110,7 +110,11 @@ def _panel(
     panel.query_one = query_one  # type: ignore[method-assign]
     panel._resolve_active_instance = lambda text: (_INST, text)  # type: ignore[method-assign]
 
-    app = MagicMock()
+    from servonaut.app import ServonautApp
+    from servonaut.mcp.tools import ServonautTools
+
+    # Specced: the panel may only use what the real app and tools offer.
+    app = MagicMock(spec=ServonautApp)
     # The fleet the app holds: a user with no team has no shared row in it.
     app.instances = [dict(_INST), *([dict(_TEAM_ROW)] if team_row else [])]
     app.demo_mode = demo
@@ -118,9 +122,16 @@ def _panel(
     if demo:
         app.redaction_service.redact_name = lambda name: "Stand-in Team"
     app.memory_service = _StubMemory(own)
-    app.servonaut_tools = MagicMock(shared_memory_lookup=lookup) if tools_present else None
+    if tools_present:
+        app.servonaut_tools = MagicMock(spec=ServonautTools)
+        app.servonaut_tools.shared_memory_lookup = lookup
+    else:
+        app.servonaut_tools = None
+    app.config_manager = MagicMock()
     cfg = MagicMock()
     cfg.chat_inject_server_memory_decision = decision
+    cfg.chat_inject_server_memory_version = 2  # the current wording
+    cfg.chat_inject_server_memory_asked_version = 2
     cfg.chat_inject_server_memory = inject
     cfg.memory = MemoryConfig(enabled=True, team_memory_in_ai_context=team_in_context)
     app.config_manager.get.return_value = cfg
@@ -366,7 +377,9 @@ class TestGrantOnlyShares:
         lookup = _StubLookup([SharedLookup()])
         with _panel(lookup) as panel:
             _run(panel._team_shared_for_turn(dict(_INST), "hi"))
-        assert lookup.kwargs == [{"rows": None, "wait_for_grants": False}]
+        # The rows the app lists now are handed over, never re-read from an
+        # older copy: a share added during the session counts at once.
+        assert lookup.kwargs == [{"rows": [dict(_TEAM_ROW)], "wait_for_grants": False}]
         assert lookup.refreshes >= 1
 
 

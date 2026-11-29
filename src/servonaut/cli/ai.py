@@ -452,15 +452,23 @@ def _build_cli_memory_block(prompt: str, instance_ids: List[str]) -> str:
             continue
         seen.add(raw)
         idx_row = index.get(raw, {}) or {}
+        # Without an index row the name comes from the fleet (or is the value
+        # given), so an opt-out filed under the server's name still applies.
+        name = idx_row.get("name") or _scope_row(InstanceScope(id=raw, name=raw), fleet).get("name") or raw
         scopes.append(InstanceScope(
             id=raw,
-            name=idx_row.get("name") or "",
+            name=str(name),
             provider=idx_row.get("provider") or "custom",
         ))
     if not scopes:
         return ""
 
-    shared = _team_shared_for_scopes(scopes, memory_service, fleet, config_memory)
+    # A user who agreed to the first consent wording only (probed facts and
+    # findings) keeps that scope here: the CLI never asks about the new one.
+    from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
+
+    full = memory_scope(config) is MemoryScope.FULL
+    shared = _team_shared_for_scopes(scopes, memory_service, fleet, config_memory) if full else {}
 
     try:
         body, telemetry = build_memory_context(
@@ -470,6 +478,7 @@ def _build_cli_memory_block(prompt: str, instance_ids: List[str]) -> str:
             config_memory=config_memory,
             redaction_enabled=getattr(config_memory, "redaction_enabled", True),
             shared=shared or None,
+            include_notes=full,
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("memory injector skipped (build failed): %s", exc)

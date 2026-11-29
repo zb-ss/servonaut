@@ -3780,6 +3780,8 @@ class ChatPanel(Widget):
             instance_id = inst.get("id") if inst else None
             instance_name = inst.get("name") if inst else None
             memory_provider = instance_provider(inst) if inst else "custom"
+            # Asked before anything is sent: the turn waits for the answer.
+            await self._settle_memory_consent(inst, effective_text)
 
             # The lookup awaits, so it runs before the session is read: a
             # session replaced meanwhile cannot receive a request built for
@@ -3846,9 +3848,13 @@ class ChatPanel(Widget):
         """
         from servonaut.screens.tool_confirm_modal import build_modal_confirm
         from servonaut.services.ai_tool_bridge import ToolConfirmDenied
-        from servonaut.services.chat_tools import ALLOW_ALL_FOR_CHAT, APPROVED_FOR_CHAT
+        from servonaut.services.chat_tools import (
+            ALLOW_ALL_FOR_CHAT, APPROVED_FOR_CHAT, allow_all_covers,
+        )
 
-        ask = build_modal_confirm(self.app, offer_allow_all=True, requester="The AI model")
+        # The "Allow all" button only where it would cover the call.
+        ask_covered = build_modal_confirm(self.app, offer_allow_all=True, requester="The AI model")
+        ask_plain = build_modal_confirm(self.app, requester="The AI model")
         moved_on = "the chat moved to another conversation"
 
         async def confirm(call: Any) -> Any:
@@ -3856,8 +3862,10 @@ class ChatPanel(Widget):
                 raise ToolConfirmDenied(moved_on, reason="session_changed")
             # "Allow all for this chat" covers later standard calls of this
             # session only (never a dangerous one); it lives in memory only.
-            if call.guard_level == "standard" and getattr(self, "_tools_allowed_for", None) is session:
+            covered = allow_all_covers(call.tool, call.guard_level)
+            if covered and getattr(self, "_tools_allowed_for", None) is session:
                 return APPROVED_FOR_CHAT
+            ask = ask_covered if covered else ask_plain
             wait = self._tool_confirm_seconds()
             try:
                 # The prompt closes itself when the wait is over.
@@ -3868,7 +3876,7 @@ class ChatPanel(Widget):
                 ) from None
             if self._session is not session:
                 raise ToolConfirmDenied(moved_on, reason="session_changed")
-            if answer == ALLOW_ALL_FOR_CHAT and call.guard_level == "standard":
+            if answer == ALLOW_ALL_FOR_CHAT and covered:
                 self._tools_allowed_for = session
             return answer
 
@@ -3967,6 +3975,8 @@ class ChatPanel(Widget):
             return
 
         inst, effective_text = self._turn_target or self._resolve_active_instance(text)
+        # Asked before anything is sent: the turn waits for the answer.
+        await self._settle_memory_consent(inst, effective_text)
 
         # The team lookup awaits, and the session may be replaced meanwhile
         # (a conversation loaded or started): it runs before the session is
@@ -4154,9 +4164,15 @@ class ChatPanel(Widget):
 
         from servonaut.services.ai_memory_injector import build_memory_context
 
+        from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
+
+        full = memory_scope(self.app.config_manager.get()) is MemoryScope.FULL
         team_kwargs: Dict[str, Any] = {}
-        if shared:
+        if shared and full:
             team_kwargs = {"shared": shared, "team_label": self._team_label()}
+        if not full:
+            # Agreed to the first wording only: probed facts and own findings.
+            team_kwargs["include_notes"] = False
         try:
             body, telemetry = build_memory_context(
                 instances=scopes,
@@ -4244,11 +4260,8 @@ class ChatPanel(Widget):
             return None
 
         if decision == "unset":
-            # Don't inject — and ask. We push the modal once per in-scope
-            # turn so the user is asked exactly when it would have fired,
-            # not pre-emptively at app launch.
-            if ask:
-                self._maybe_push_consent_modal()
+            # Not answered (the turn asked before it was sent, see
+            # _settle_memory_consent, and the user pressed Esc): nothing.
             return None
 
         if not getattr(config, "chat_inject_server_memory", False):
@@ -4306,6 +4319,11 @@ class ChatPanel(Widget):
         if gate is None:
             return {}
         config_memory, _memory_service, scopes = gate
+        from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
+
+        if memory_scope(self.app.config_manager.get()) is not MemoryScope.FULL:
+            # Teammates' memory needs the current consent wording.
+            return {}
         enabled = getattr(config_memory, "team_memory_ai_context_enabled", None)
         if not getattr(config_memory, "enabled", True) or not callable(enabled) or not enabled():
             return {}
@@ -4346,9 +4364,9 @@ class ChatPanel(Widget):
         if not targets:
             return {}
 
-        found = await self._await_team_lookup(
-            lookup_service, targets, rows=None if listed_rows else [],
-        )
+        # The rows the app lists now (refreshed with the fleet), never an
+        # older copy kept elsewhere: a share added during the session counts.
+        found = await self._await_team_lookup(lookup_service, targets, rows=list(listed_rows))
         if found is None:
             return {}
 
@@ -4410,50 +4428,90 @@ class ChatPanel(Widget):
             if changed:
                 self._update_thinking_status(_DEFAULT_THINKING_TEXT)
 
-    def _maybe_push_consent_modal(self) -> None:
-        """Push the consent modal once per session, capture the decision.
+    async def _settle_memory_consent(self, instance: Optional[Dict[str, Any]], prompt: str) -> None:
+        """Ask about memory in chats before the turn is sent, and wait for the answer.
 
-        Idempotent within a session (``_consent_modal_open`` flag) so a
-        rapid sequence of chat sends doesn't stack modals.
+        Asked when this turn would carry server memory and either nothing was
+        decided yet (the first-run dialog) or an earlier wording was accepted
+        (the updated-wording dialog, asked once). The turn waits, so no other
+        dialog (a tool approval) can open above it: Allow makes this turn use
+        the current scope; Deny (first run) sends none; Keep the earlier
+        scope keeps it; Esc decides nothing and this turn goes out with what
+        was agreed before (asked again next time).
         """
+        from servonaut.services.memory.memory_consent import should_ask_current_wording
+
+        try:
+            config = self.app.config_manager.get()
+        except Exception:  # noqa: BLE001 — no config, nothing to ask
+            return
+        first_run = getattr(config, "chat_inject_server_memory_decision", "unset") == "unset"
+        update = not first_run and should_ask_current_wording(config)
+        if not (first_run or update) or not self._consent_scopes(instance, prompt):
+            return
         if getattr(self, "_consent_modal_open", False):
             return
+        from servonaut.screens.memory_consent_modal import MemoryInjectionConsentModal
+
         self._consent_modal_open = True
         try:
-            from servonaut.screens.memory_consent_modal import (
-                MemoryInjectionConsentModal,
-            )
-        except Exception:
-            self._consent_modal_open = False
+            answer = await self.app.push_screen_wait(MemoryInjectionConsentModal(update=update))
+        except Exception as exc:  # noqa: BLE001 — the turn goes on with what was agreed
+            logger.warning("Consent dialog not shown (%s)", type(exc).__name__)
             return
-
-        def _on_dismiss(decision: Optional[str]) -> None:
+        finally:
             self._consent_modal_open = False
-            if decision in ("allowed", "denied"):
-                try:
-                    self.app.config_manager.update(
-                        chat_inject_server_memory_decision=decision,
-                        chat_inject_server_memory=(decision == "allowed"),
-                    )
-                    self.app.notify(
-                        "Memory injection: "
-                        + ("enabled — next chat turn will include "
-                           "server memory."
-                           if decision == "allowed"
-                           else "disabled. Change in Settings → AI "
-                                "Provider any time."),
-                        markup=False,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to persist consent decision: %s", exc,
-                    )
+        self._record_consent_answer(answer, update)
 
+    def _consent_scopes(self, instance: Optional[Dict[str, Any]], prompt: str) -> List[Any]:
+        """The servers whose memory this turn would carry (empty: nothing to ask)."""
+        memory_service = getattr(self.app, "memory_service", None)
         try:
-            self.app.push_screen(MemoryInjectionConsentModal(), _on_dismiss)
-        except Exception as exc:
-            self._consent_modal_open = False
-            logger.warning("Could not push consent modal: %s", exc)
+            config_memory = getattr(self.app.config_manager.get(), "memory", None)
+        except Exception:  # noqa: BLE001
+            return []
+        if memory_service is None or config_memory is None:
+            return []
+        from servonaut.services.ai_memory_injector import resolve_instance_scope
+        from servonaut.services.memory.team_fold import memory_fleet_rows, own_row_for
+
+        if instance:
+            instance = own_row_for(self.app, instance) or instance
+        return resolve_instance_scope(
+            prompt=prompt, explicit=[instance] if instance else [],
+            candidate_instances=memory_fleet_rows(self.app),
+        )
+
+    def _record_consent_answer(self, answer: Optional[str], update: bool) -> None:
+        """Save what the consent dialog answered (Esc saves nothing)."""
+        from servonaut.services.memory.memory_consent import (
+            accepted_fields, kept_earlier_scope_fields,
+        )
+
+        if answer not in ("allowed", "denied"):
+            return
+        if answer == "allowed":
+            fields = accepted_fields()
+            message = (
+                "Server memory in chats now includes your notes and teammates' memory."
+                if update else "Memory injection: enabled — this chat turn includes server memory."
+            )
+        elif update:
+            fields = kept_earlier_scope_fields()
+            message = (
+                "Chats keep sending probed facts and findings only. To include "
+                "notes and teammates' memory later, use \"Include notes and "
+                "teammates' memory\" in Settings → AI chat and save."
+            )
+        else:
+            fields = {"chat_inject_server_memory_decision": "denied",
+                      "chat_inject_server_memory": False}
+            message = "Memory injection: disabled. Change in Settings → AI chat any time."
+        try:
+            self.app.config_manager.update(**fields)
+            self.app.notify(message, markup=False)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to persist consent decision: %s", exc)
 
     async def _servonaut_consume_stream(
         self,

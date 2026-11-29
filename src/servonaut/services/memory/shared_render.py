@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from servonaut.services.memory.shared_authored import (
+    BODY_CAP,
     TEAM_ITEMS_CAP,
     TITLE_CAP,
     bounded_value,
@@ -42,6 +43,8 @@ __all__ = ["AUTHORED_MODULES", "OwnAuthored"]
 
 #: The fields of the user's own findings in structured output.
 OWN_FINDING_FIELDS = ("id", "title", "body", "tags", "confidence", "source", "created_at")
+#: Most of the user's own findings listed in structured output.
+OWN_FINDINGS_CAP = 50
 
 #: Longest text of one value, one note section, and one summary.
 VALUE_CAP = 300
@@ -49,10 +52,37 @@ NOTES_CHAR_CAP = 2000
 NOTES_LINE_CAP = 40
 FINDINGS_CAP = 20
 SUMMARY_CAP = 6000
+#: Most characters of one teammate's notes in the markdown and full formats.
+FULL_NOTES_CHAR_CAP = 50_000
 
 
 def _keep(name: str) -> str:
     return name
+
+
+def redaction_on(config_memory: Any) -> bool:
+    """``memory.redaction_enabled``: only an explicit ``False`` turns it off."""
+    return getattr(config_memory, "redaction_enabled", True) is not False
+
+
+def scrub_output(value: Any, enabled: bool = True) -> Any:
+    """*value* (text, or JSON-like data) with secrets redacted in every string.
+
+    Memory a team shares was redacted, if at all, on the sharer's computer
+    under their settings; output that holds it is redacted again here when
+    the reader's ``memory.redaction_enabled`` is on. Mapping keys are kept.
+    """
+    if not enabled:
+        return value
+    from servonaut.services.memory.redaction import default_redactor
+
+    if isinstance(value, str):
+        return default_redactor(value)
+    if isinstance(value, list):
+        return [scrub_output(item) for item in value]
+    if isinstance(value, dict):
+        return {key: scrub_output(item) for key, item in value.items()}
+    return value
 
 
 @dataclass(frozen=True)
@@ -71,11 +101,30 @@ class OwnAuthored:
     finding_ids: frozenset = field(default_factory=frozenset)
 
     def finding_rows(self) -> List[Dict[str, Any]]:
-        """The user's own findings as structured output (the fields recall gives)."""
-        return [
-            {k: f.get(k) for k in OWN_FINDING_FIELDS}
-            for f in self.findings if isinstance(f, dict)
-        ]
+        """The user's own findings as structured output (the fields recall gives).
+
+        At most :data:`OWN_FINDINGS_CAP` of them, newest first as stored, each
+        body cut to :data:`BODY_CAP`; :meth:`findings_left_out` says how many
+        more there are (``recall_server_findings`` lists them all).
+        """
+        rows = []
+        for f in [f for f in self.findings if isinstance(f, dict)][:OWN_FINDINGS_CAP]:
+            row = {k: f.get(k) for k in OWN_FINDING_FIELDS}
+            if isinstance(row.get("body"), str):
+                row["body"] = truncate(row["body"], BODY_CAP)
+            rows.append(row)
+        return rows
+
+    def findings_left_out(self) -> int:
+        """How many own findings :meth:`finding_rows` leaves out."""
+        return max(sum(1 for f in self.findings if isinstance(f, dict)) - OWN_FINDINGS_CAP, 0)
+
+    def finding_fields(self, key: str = "findings") -> Dict[str, Any]:
+        """``{key: rows}``, plus ``{key}_left_out`` when some were left out."""
+        out: Dict[str, Any] = {key: self.finding_rows()}
+        if self.findings_left_out():
+            out[f"{key}_left_out"] = self.findings_left_out()
+        return out
 
     @property
     def ids(self) -> frozenset:
@@ -133,16 +182,24 @@ def _module_lines(module: Dict[str, Any], cap: Optional[int] = None) -> List[str
 
 
 def _quoted_notes(text: str, *, full: bool = False) -> List[str]:
-    """*text* as quoted lines; capped (and saying so) unless *full*."""
-    raw_lines = [one_line(raw, len(raw) + 1 if full else NOTES_CHAR_CAP) for raw in text.splitlines()]
+    """*text* as quoted lines, capped with a line saying so.
+
+    The summary keeps :data:`NOTES_LINE_CAP` lines and :data:`NOTES_CHAR_CAP`
+    characters; *full* (markdown) keeps far more, but a teammate's notes still
+    stop at :data:`FULL_NOTES_CHAR_CAP` characters, so one copy cannot grow an
+    answer without bound.
+    """
+    char_cap = FULL_NOTES_CHAR_CAP if full else NOTES_CHAR_CAP
+    raw_lines = [one_line(raw, char_cap) for raw in text.splitlines()]
     raw_lines = [line for line in raw_lines if line]
     lines = []
     used = 0
     for index, line in enumerate(raw_lines):
         used += len(line)
-        if not full and (len(lines) >= NOTES_LINE_CAP or used > NOTES_CHAR_CAP):
+        if (not full and len(lines) >= NOTES_LINE_CAP) or used > char_cap:
             left = len(raw_lines) - index
-            lines.append(f"> … ({left} more line{'s' if left != 1 else ''}; the markdown format has them all)")
+            where = "they are cut here" if full else "the markdown format has them all"
+            lines.append(f"> … ({left} more line{'s' if left != 1 else ''}; {where})")
             break
         lines.append(f"> {line}")
     return lines
@@ -520,7 +577,7 @@ def render_shared_full(
         out["pinned_by_you"] = pins
     if own is not None:
         out["annotations"] = strip_comments(notes) if notes.strip() else ""
-        out["findings"] = own.finding_rows()
+        out.update(own.finding_fields())
     out.update(team_authored_fields(shared, own, redact))
     return json.dumps(out, indent=2, default=str)
 

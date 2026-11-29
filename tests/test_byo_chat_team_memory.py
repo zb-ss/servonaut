@@ -72,6 +72,7 @@ def _service(tmp_path):
     cfg.chat_max_tool_iterations = 2
     cfg.chat_history_path = str(tmp_path)
     cfg.chat_inject_server_memory_decision = "allowed"
+    cfg.chat_inject_server_memory_version = 2  # the current wording
     cfg.chat_inject_server_memory = True
     cfg.memory = MemoryConfig(enabled=True)
     manager = MagicMock()

@@ -252,7 +252,8 @@ def test_a_held_rows_read_does_not_delay_later_calls_either():
         return found, took
 
     found, took = run(scenario())
-    assert found.state is SharedState.NONE
+    # Not "nothing shared": the team's server list could not be read.
+    assert found.state is SharedState.UNAVAILABLE
     assert took < 0.05
 
 
@@ -637,7 +638,8 @@ def test_waiting_for_grants_is_bounded_by_the_timeout():
         return found, took
 
     found, took = run(scenario())
-    assert found.state is SharedState.NONE and took < 1.0
+    # The grants could not be read in time: said, never "nothing shared".
+    assert found.state is SharedState.UNAVAILABLE and took < 1.0
     assert reader.prefetches == 1, "the refresh was started and the call still returned in time"
 
 

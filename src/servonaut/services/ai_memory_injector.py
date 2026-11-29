@@ -43,6 +43,8 @@ from servonaut.services.memory.provider import instance_provider
 from servonaut.services.shared_servers import fold_shared_rows, is_shared_row
 from servonaut.services.memory.shared_authored import (
     CONTEXT_OPENER_RE,
+    inert_note_lines,
+    strip_invisible,
     bounded_value,
     model_finding,
     neutralise_context_tags,
@@ -193,6 +195,23 @@ def _contains_run(tokens: Sequence[str], run: Sequence[str]) -> bool:
     )
 
 
+def _names_it(prompt_tokens: Sequence[str], name: str) -> bool:
+    """Whether the prompt names a server called *name*.
+
+    A name of several words matches when they appear together. A one-word
+    name matches only when it is distinctive (holds a digit or a ``-``, ``_``
+    or ``.``): a plain word such as ``nginx`` or ``web`` is also what people
+    ask about, so it must not pull a server's memory into every such prompt.
+    The server's id, or selecting the server, always works.
+    """
+    words = _tokens(name)
+    if not words:
+        return False
+    if len(words) == 1 and not re.search(r"[0-9_.\-]", words[0]):
+        return False
+    return _contains_run(prompt_tokens, words)
+
+
 def select_conditional_modules(prompt: str) -> List[str]:
     """Return conditional module names whose keywords appear in *prompt*."""
     tokens = set(_tokens(prompt))
@@ -277,7 +296,7 @@ def resolve_instance_scope(
                 # into the prompt: its id, or its whole name, must be there.
                 if (iid and iid in tokens) or _contains_run(prompt_tokens, _tokens(iname)):
                     _add(inst)
-            elif (iid and iid in tokens) or (iname and iname in tokens):
+            elif (iid and iid in tokens) or _names_it(prompt_tokens, iname):
                 _add(inst)
 
     return out
@@ -448,7 +467,7 @@ _PROCESS_SECRET = secrets.token_bytes(16)
 
 #: The words of the section markers, in any spacing or case. Payload text
 #: holding them is rewritten so it can never read as a marker.
-_MARKER_WORDS_RE = re.compile(r"TEAM[\s_\-]*SHARED[\s_\-]*DATA", flags=re.IGNORECASE)
+_MARKER_WORDS_RE = re.compile(r"TEAM[\W_]*SHARED[\W_]*DATA", flags=re.IGNORECASE)
 
 _UNNAMED_TEAM = "unnamed team"
 
@@ -458,7 +477,8 @@ TEAM_OMITTED = "team_memory"
 
 
 def _neutralise_markers(text: str) -> str:
-    return _MARKER_WORDS_RE.sub("team-shared-data", text)
+    # Invisible characters cannot split the words apart unseen.
+    return _MARKER_WORDS_RE.sub("team-shared-data", strip_invisible(text))
 
 
 def _boundary_for(instance_id: str, boundary: Optional[str]) -> str:
@@ -631,7 +651,7 @@ def _own_notes(memory_service: Any, inst: "InstanceScope", limit: int) -> Tuple[
         return "", ""
     if not isinstance(raw, str):
         return "", ""
-    shown = notes_for_display(raw)
+    shown = inert_note_lines(notes_for_display(raw))
     return raw, (_cap_bytes(shown, limit) if shown else "")
 
 
@@ -896,6 +916,7 @@ def build_memory_context(
     shared: Optional[Mapping[str, SharedMemory]] = None,
     team_label: Callable[[str], str] = lambda name: name,
     boundary: Optional[str] = None,
+    include_notes: bool = True,
 ) -> Tuple[str, InjectorTelemetry]:
     """Assemble the synthetic-message body for one chat turn.
 
@@ -937,6 +958,9 @@ def build_memory_context(
             mode's stand-in). The result is made inert before use.
         boundary: Section boundary override (tests); by default a digest of a
             per-process secret and the instance id.
+        include_notes: ``False`` leaves the user's own notes out (a user who
+            agreed only to the first consent wording, see
+            ``memory_consent``); probed modules and findings stay.
 
     Returns:
         ``(body, telemetry)``.  ``body`` is empty when nothing was
@@ -976,7 +1000,9 @@ def build_memory_context(
             )
             continue
         team = _team_for(shared, inst.id)
-        raw_notes, notes = _own_notes(memory_service, inst, notes_limit)
+        raw_notes, notes = (
+            _own_notes(memory_service, inst, notes_limit) if include_notes else ("", "")
+        )
         if not stored and team is None and not notes:
             continue
         merge = merge_team(stored, team)
@@ -1207,7 +1233,9 @@ def _fit_team_notes(
         label = "; ".join(dict.fromkeys(
             _label_text(raw, team_label) for raw in shared_notes.labels
         )) or _UNNAMED_TEAM
-        text = _cap_bytes(shared_notes.text, notes_limit)
+        text = _cap_bytes(inert_note_lines(shared_notes.text), notes_limit)
+        if not text:
+            continue
         held = found.get(label, "")
         grown = f"{held}\n\n{text}" if held else text
         size = _grown_size(

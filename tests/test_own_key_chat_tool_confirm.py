@@ -18,8 +18,31 @@ from servonaut.services.ai_tool_bridge import ToolConfirmDenied
 from servonaut.services.chat_tools import ChatToolExecutor, confirmation_tier
 
 
+def _app_stub():
+    """An app double limited to what a Textual app offers."""
+    from textual.app import App
+
+    return MagicMock(spec=App)
+
+
+def _panel_stub(session):
+    """A chat panel double limited to what the real panel offers."""
+    from servonaut.widgets.chat_panel import ChatPanel
+
+    panel = MagicMock(spec=ChatPanel)
+    panel._session = session
+    panel.app = _app_stub()
+    panel._tools_allowed_for = None
+    return panel
+
+
 def _tools():
-    tools = MagicMock()
+    from servonaut.mcp.audit import AuditTrail
+    from servonaut.mcp.tools import ServonautTools
+
+    # Specced, so the executor can only use what the real tools offer.
+    tools = MagicMock(spec=ServonautTools)
+    tools._audit = MagicMock(spec=AuditTrail)
     tools.config_manager.get.return_value = SimpleNamespace(mcp=MCPConfig())
     tools.refusal = MagicMock(return_value=None)
     for name in ("list_instances", "run_command", "hetzner_power_off",
@@ -157,7 +180,7 @@ def test_a_dangerous_tool_asks_for_the_typed_confirmation():
     from servonaut.screens.tool_confirm_modal import DangerousToolConfirmModal, build_modal_confirm
 
     executor, tools = _executor()
-    app = MagicMock()
+    app = _app_stub()
     pushed = []
 
     async def push_screen_wait(modal):
@@ -217,7 +240,7 @@ def test_the_panel_prompt_refuses_once_the_session_changed():
     from servonaut.widgets.chat_panel import ChatPanel
 
     session = object()
-    panel = SimpleNamespace(_session=session, app=MagicMock())
+    panel = _panel_stub(session)
     panel._tool_confirm_seconds = lambda: 5.0
 
     async def answer(modal):
@@ -237,7 +260,7 @@ def test_the_panel_prompt_times_out_to_a_refusal():
     from servonaut.widgets.chat_panel import ChatPanel
 
     session = object()
-    panel = SimpleNamespace(_session=session, app=MagicMock())
+    panel = _panel_stub(session)
     panel._tool_confirm_seconds = lambda: 0.05
 
     async def never(modal):
@@ -352,7 +375,7 @@ def test_a_chat_wide_approval_never_covers_a_dangerous_call(answer):
 def _panel(session, answers):
     from servonaut.widgets.chat_panel import ChatPanel
 
-    panel = SimpleNamespace(_session=session, app=MagicMock(), _tools_allowed_for=None)
+    panel = _panel_stub(session)
     panel._tool_confirm_seconds = lambda: 5.0
     pushed = []
 
@@ -391,7 +414,7 @@ def test_the_allow_all_button_is_offered_only_when_asked_for():
 
     # No key reaches it (see test_allow_all_is_button_only); only the button.
     assert all(binding.action != "allow_all" for binding in ToolConfirmModal.BINDINGS)
-    app = MagicMock()
+    app = _app_stub()
 
     async def answer(modal):
         return ALLOW_ALL_FOR_CHAT

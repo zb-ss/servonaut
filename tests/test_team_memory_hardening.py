@@ -189,7 +189,7 @@ class TestTeamBudget:
 
 class TestScopeNamesWholeTeamOnlyRows:
     TEAM_ONLY = {"id": "share-9", "name": "billing api", "is_shared": True, "team_slug": "t"}
-    OWN = {"id": "i-1", "name": "web", "public_ip": "9.9.9.9"}
+    OWN = {"id": "i-1", "name": "web-1", "public_ip": "9.9.9.9"}
 
     def _scope(self, prompt, explicit=()):
         return resolve_instance_scope(
@@ -207,7 +207,7 @@ class TestScopeNamesWholeTeamOnlyRows:
         assert [s.id for s in self._scope("hello", explicit=[self.TEAM_ONLY])] == ["share-9"]
 
     def test_an_own_server_still_matches_by_its_name(self):
-        assert [s.id for s in self._scope("restart web please")] == ["i-1"]
+        assert [s.id for s in self._scope("restart web-1 please")] == ["i-1"]
 
 
 # ---------------------------------------------------------------------------
@@ -320,35 +320,30 @@ class TestOptOutByRealId:
 
 
 # ---------------------------------------------------------------------------
-# an address alone must identify one machine
+# the same rule as the server list: same address and port (or the recorded id)
 # ---------------------------------------------------------------------------
 
 
 class TestAddressOnlyMatches:
-    def _candidates(self, address, own_id="own-1", recorded="i-other"):
-        row = {**_ROW, "instance_id": recorded, "public_ip": address}
-        own = {"id": own_id, "name": "x", "public_ip": address, "port": 22}
+    def _candidates(self, address, own_id="own-1", recorded="i-other", port=22):
+        row = {**_ROW, "instance_id": recorded, "public_ip": address, "port": 22}
+        own = {"id": own_id, "name": "x", "public_ip": address, "port": port}
         return share_candidates(own, [row])
 
     @pytest.mark.parametrize(
-        "address", ["9.9.9.9", "1.1.1.1", "db.example.com", "WWW.Example.COM.", "2606:4700:4700::1111"],
+        "address", ["9.9.9.9", "db.example.com", "10.0.0.5", "192.168.1.9", "db", "nas.local"],
     )
-    def test_a_routable_ip_or_a_qualified_name_counts(self, address):
-        assert len(self._candidates(address)) == 1
+    def test_the_same_address_and_port_counts_as_in_the_server_list(self, address):
+        from servonaut.services.shared_servers import own_twin
 
-    @pytest.mark.parametrize(
-        "address",
-        [
-            "10.0.0.5", "192.168.1.9", "172.16.4.4", "127.0.0.1", "169.254.1.1", "::1", "fd00::1",
-            "203.0.113.7",
-            "db", "localhost", "web.localhost", "nas.local", "host.localdomain", "x.internal",
-            "printer.lan", "box.home.arpa", "300.1.1.1", "", "a b.example.com",
-            "nas.home", "db.corp", "wiki.intranet", "app.private", "web.test", "web.example",
-            "web.invalid", "router.box", "Router.BOX.",
-        ],
-    )
-    def test_a_private_address_or_a_short_or_local_name_does_not(self, address):
-        assert self._candidates(address) == []
+        row = {**_ROW, "instance_id": "i-other", "public_ip": address, "port": 22}
+        own = {"id": "own-1", "name": "x", "public_ip": address, "port": 22}
+        assert len(self._candidates(address)) == 1
+        assert own_twin(row, [own]) is not None  # the same answer as the server list
+
+    def test_another_port_or_no_address_does_not(self):
+        assert self._candidates("10.0.0.5", port=2222) == []
+        assert self._candidates("") == []
 
     def test_an_instance_id_match_counts_whatever_the_address(self):
         assert len(self._candidates("10.0.0.5", own_id="i-owner-1", recorded="i-owner-1")) == 1
@@ -377,7 +372,12 @@ class TestSettingMeaning:
         assert is_servonaut_ai_call() is False
 
     def test_withheld_only_for_servonaut_ai_with_the_setting_off(self):
-        off, on = MemoryConfig(team_memory_in_ai_context=False), MemoryConfig()
+        from servonaut.config.schema import AppConfig
+
+        accepted = {"chat_inject_server_memory_decision": "allowed", "chat_inject_server_memory": True,
+                    "chat_inject_server_memory_version": 2}
+        off = AppConfig(memory=MemoryConfig(team_memory_in_ai_context=False), **accepted)
+        on = AppConfig(memory=MemoryConfig(), **accepted)
         assert team_memory_withheld(off) is False
         with servonaut_ai_call():
             assert team_memory_withheld(off) is True
@@ -456,6 +456,11 @@ class TestToolsHonourTheSetting:
 
     def test_the_own_ai_gets_team_data_when_the_setting_is_on(self):
         tools, _reader = self._tools(True)
+        # ... and the current memory consent wording was accepted.
+        config = tools._config_manager.get()
+        config.chat_inject_server_memory_decision = "allowed"
+        config.chat_inject_server_memory = True
+        config.chat_inject_server_memory_version = 2
         with servonaut_ai_call():
             out = str(run(tools.get_server_memory("web-1", format="full")))
         assert "Debian 12" in out
@@ -864,18 +869,17 @@ class TestOneOwnServerPredicate:
         "public_ip": "10.0.0.5", "port": 22,
     }
 
-    def test_a_private_address_alone_is_not_the_same_server(self):
+    def test_a_private_address_counts_as_in_the_server_list(self):
         from servonaut.services.memory.shared_view import is_own_server_of, own_server_for
 
         own = {"id": "i-mine", "name": "web-1", "public_ip": "10.0.0.5", "port": 22}
-        assert is_own_server_of(self.ROW, own) is False
-        assert own_server_for(self.ROW, [own]) is None
+        assert is_own_server_of(self.ROW, own) is True
+        assert own_server_for(self.ROW, [own]) is own
 
-    def test_an_identifying_address_or_the_id_is(self):
+    def test_another_address_is_not_and_the_id_is(self):
         from servonaut.services.memory.shared_view import is_own_server_of
 
-        public = {**self.ROW, "public_ip": "9.9.9.9"}
-        assert is_own_server_of(public, {"id": "i-mine", "public_ip": "9.9.9.9", "port": 22}) is True
+        assert is_own_server_of(self.ROW, {"id": "i-mine", "public_ip": "10.0.0.6", "port": 22}) is False
         assert is_own_server_of(self.ROW, {"id": "i-owner-1", "public_ip": "", "port": 22}) is True
 
     def test_an_own_row_is_never_a_team_row(self):
@@ -883,7 +887,7 @@ class TestOneOwnServerPredicate:
 
         assert is_own_server_of(self.ROW, dict(self.ROW)) is False
 
-    def test_the_mcp_target_of_a_team_reference_stays_the_team_row_for_a_private_address(self):
+    def test_the_mcp_target_of_a_team_reference_is_the_own_row_at_the_same_address(self):
         import asyncio
         from unittest.mock import AsyncMock, MagicMock
 
@@ -893,7 +897,6 @@ class TestOneOwnServerPredicate:
         tools._merge_team_copies = AsyncMock()
         own = {"id": "i-mine", "name": "web-1", "public_ip": "10.0.0.5", "port": 22}
         tools._directory = MagicMock(all_instances=AsyncMock(return_value=[own]))
+        assert asyncio.run(tools._memory_target(dict(self.ROW)))["id"] == "i-mine"
+        own["public_ip"] = "10.0.0.6"  # another server: the team row stays its own
         assert asyncio.run(tools._memory_target(dict(self.ROW)))["id"] == "share-1"
-        own["public_ip"] = "9.9.9.9"
-        row = {**self.ROW, "public_ip": "9.9.9.9"}
-        assert asyncio.run(tools._memory_target(row))["id"] == "i-mine"
