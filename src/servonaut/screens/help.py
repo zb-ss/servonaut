@@ -146,15 +146,17 @@ row. Highlighting part of a value with the mouse copies just that part.
 |--------|-------------|
 | **SSH Connect** | Opens a **new terminal window** with SSH session |
 | **Browse files** | Interactive remote filesystem tree via SSH |
-| **Run command** | Execute commands on the server (overlay panel, `Up`/`Down` history, `Ctrl+R` picker, `Ctrl+S` save) |
-| **Memory** | View, refresh, pin, or annotate this server's fact cache (`m`) |
+| **Run command** | Execute commands on the server (`Up`/`Down` history, `Ctrl+R` picker, `Ctrl+S` save) |
+| **Open memory** | View, refresh, pin, or annotate this server's fact cache (`m`) |
 | **SCP transfer** | Upload or download files via SCP |
 | **Use vault key** | Attach a Servonaut Vault SSH key to this server (`u`) |
 | **Bitwarden key** | Attach, edit, or remove a Bitwarden SSH item reference (`r` / `k`) |
 | **Local key…** | Bind an existing key in `~/.ssh/` to this server |
-| **View logs** | Real-time log streaming via `tail -f` (`l`) |
-| **AI analysis** | Send logs to AI for analysis (`7`, requires `httpx`) |
-| **Scan keywords** / **Scan DB** | Search configured log paths or audit database credentials |
+| **Edit server…** | Edit custom server host, port, username, key, or options (`e`) |
+| **Start** / **Stop** / **Reboot** | Control power state for AWS EC2 or Hetzner Cloud servers |
+| **Stream logs** | Real-time log streaming via `tail -f` (`l`) |
+| **AI log analysis** | Send logs to AI for analysis (`7`, requires `httpx`) |
+| **Keyword scan** / **Scan DB** | Search configured log paths (`5`) or audit database credentials (`d`) |
 | **Ban IP…** | Open the IP ban manager (`8`) to block an offending external IP |
 
 ## Vault & SSH certificates
@@ -163,12 +165,12 @@ End-to-end encrypted SSH keys and secrets stored locally and shared with teams:
 
 - **Personal & team vaults:** Manage vaults, devices, recovery, and exposure rotation under **Access & secrets → Vault**.
 - **Server key binding:** Use `Use vault key` (`u`) on a server or `Auto-bind keys` across your fleet; host keys are pinned automatically on first verified session.
-- **Team SSH certificates:** Sign short-lived host/user certificates under **Access & secrets → Team SSH CA**, enroll servers, and share servers cleanly with teams.
+- **SSH certificates:** Sign short-lived host/user certificates under **Access & secrets → SSH certificates**, enroll servers, and deliver KRL updates.
 - **Bitwarden Secrets:** Inspect and organize external SSH keys under **Access & secrets → Bitwarden SSH vault** and **Secrets setup**.
 
 ## Teams & shared servers
 
-Coordinate shared infrastructure across team members under **Team → Teams**:
+Coordinate shared infrastructure between team members under **Team → Teams**:
 
 - Create teams, invite or manage members, and inspect team vault grants.
 - Share custom servers or fleet memory snapshots with a team from **Server actions**, **Fleet memory**, or **Custom servers**.
@@ -180,7 +182,8 @@ Provision and operate instances across AWS, OVHcloud, and Hetzner under **Cloud 
 
 - **Managers & wizards:** List every account's servers, launch new instances, and run `Start` / `Stop` / `Reboot` / `Delete`, or press `o` / `Enter` on any row to jump to **Server actions**.
 - **Multi-account switching:** Configure additional AWS profiles, OVH accounts, and Hetzner projects in **Settings → Cloud providers**; servers display as `account/name`.
-- **Provider resources & keys:** Register project SSH keys on Hetzner/OVH directly from the add-key form (from `~/.ssh/*.pub` or Vault), and open S3 buckets, OVH DNS/IPs/Snapshots/Firewall, and storage views from the sidebar.
+- **Project SSH keys:** Register Hetzner or OVH SSH keys directly from `~/.ssh/*.pub` or Vault while adding keys or provisioning servers.
+- **Provider storage & networking:** Open S3 buckets, OVH DNS/IPs/Snapshots/Firewall, and storage views from **Cloud providers**.
 
 ## Server memory & fleet sync
 
@@ -193,13 +196,14 @@ round-trip.
 
 | Surface | How to use it |
 |---------|---------------|
-| **Monitor → Fleet memory** | Fleet-wide status table, encrypted sync, drift checks, and export. `s` scans every server, `f` refreshes stale modules, `enter` opens the per-server view. `space` marks a server (`m` marks all of yours) and `S` shares the marked servers in one go. |
+| **Monitor → Fleet memory** | Fleet sync, drift checks, and export (`s` scan all, `f` refresh stale, `enter` open server). |
+| **Team sharing on Fleet memory** | Press `space` to mark a server (`m` marks all of yours) and `S` to share the marked servers. |
 | **Instance list → `m`** | Opens the per-server Memory screen for the selected row. |
 | **Server actions → `m`** | Same per-server view from the action stack; press `o` there to opt out or toggle inclusions. |
 | **Findings inbox (`f`)** | Triage AI-authored and scan findings across servers, with direct jump-to-remediation links. |
 | **MCP `get_server_memory` / `build_server_memory`** | Agents query cached facts first or probe on demand. |
 
-Sensitive probe output is scrubbed automatically by the redaction service before leaving the host. Configure memory defaults and opt-out overrides in **Settings → Server memory**.
+Sensitive probe output is scrubbed automatically by the redaction service before leaving the host. Configure memory defaults and opt-out overrides in **Settings → Memory**.
 
 ## Custom servers
 
@@ -239,11 +243,11 @@ All ban/unban operations are logged to `~/.servonaut/ip_ban_audit.json`.
 
 ## AI chat & log analysis
 
-Press `F2` anywhere to toggle the slide-out AI chat assistant with access to fleet memory, server summaries, and confirmation-gated diagnostic tools, or send logs from a server for focused AI analysis (requires `httpx` via `pip install 'servonaut[ai]'`).
-
-Configure providers (OpenAI, Anthropic, Gemini, Ollama) and model choices in **Settings → AI & agents**.
-
-**API key formats:** Key fields support `$ENV_VAR` (reads an environment variable), `file:~/.secrets/key` (reads a file), or plain text. `~/.secrets/servonaut.env` (`KEY=value` lines) is auto-loaded at startup with existing env vars taking precedence.
+- **Slide-out chat (`F2`):** Toggle the AI assistant from any screen with fleet memory, server summaries, and confirmation-gated tools.
+- **Log analysis:** Send remote server logs to AI for focused triage (requires `httpx` via `pip install 'servonaut[ai]'`).
+- **Configuration:** Choose OpenAI, Anthropic, Gemini, or Ollama providers and models in **Settings → AI**.
+- **API key formats:** Key fields accept `$ENV_VAR`, `file:~/.secrets/key`, or plain text.
+- **Startup env file:** `~/.secrets/servonaut.env` (`KEY=value` lines) loads at startup without overriding existing env vars.
 
 ## MCP server (for AI agents)
 
@@ -262,7 +266,7 @@ Dangerous commands (`rm -rf`, `shutdown`, `reboot`, etc.) are **always blocked**
 
 ## Connection profiles & bastions
 
-Configure bastion jump hosts and automatic instance match rules under **Settings → Bastion & connection rules**.
+Configure bastion jump hosts and automatic instance match rules under **Settings → Connections**.
 
 **Match conditions:** `name_contains`, `name_regex`, `region`, `id`, `type_contains`, `has_public_ip`, `provider`, `account`, `group`, `tag:<key>`.
 
@@ -278,9 +282,9 @@ To inject keys into new Hetzner or OVH projects when creating servers, add a pro
 
 ## Settings & config snapshots
 
-Edit provider credentials, cache TTL (default 1 hour in `~/.servonaut/cache.json`), terminal emulator, theme (`Ctrl+P → Theme`), and scan defaults in **Settings**. `~/.servonaut/config.json` is kept in sync automatically.
-
-Sync or restore encrypted settings backups in **Settings → Backups** (or via **Account / login** and `Ctrl+P`).
+- **Configuration:** Edit provider credentials, cache TTL (default 1 hour in `~/.servonaut/cache.json`), terminal emulator, theme (`Ctrl+P → Theme`), and scan defaults in **Settings**.
+- **Sync:** `~/.servonaut/config.json` stays updated when settings change.
+- **Encrypted backups:** Sync or restore settings snapshots in **Settings → Backups** (or via **Account / login** and `Ctrl+P`).
 
 ## Command overlay & copying
 
