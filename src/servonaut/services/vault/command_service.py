@@ -3356,6 +3356,45 @@ class VaultCommandService:
             "krl_version": response.get("krl_version"),
         }
 
+    async def ca_certificate_summary(self, *, team: str, serial: int) -> dict[str, Any] | None:
+        """Look up holder metadata for issued certificate *serial* from the team's CA log."""
+        from urllib.parse import urlencode
+
+        cursor: str | None = None
+        seen: set[str] = set()
+        while True:
+            query: dict[str, str] = {"limit": "500"}
+            if cursor:
+                query["cursor"] = cursor
+            page = await self.api.get(f"/api/v1/teams/{team}/ssh-ca/issued?{urlencode(query)}")
+            rows = page.get("data") if isinstance(page, Mapping) else None
+            if not isinstance(rows, list):
+                return None
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                try:
+                    row_serial = int(row.get("serial"))
+                except (TypeError, ValueError):
+                    continue
+                if row_serial == int(serial):
+                    principals = row.get("principals")
+                    return {
+                        "serial": row_serial,
+                        "key_id": str(row.get("key_id") or ""),
+                        "principals": [str(p) for p in principals] if isinstance(principals, Sequence) and not isinstance(principals, str) else [],
+                        "user_id": row.get("user_id"),
+                        "cert_type": row.get("cert_type"),
+                    }
+                if row_serial > int(serial):
+                    return None
+            meta = page.get("meta") if isinstance(page, Mapping) else None
+            next_cursor = meta.get("next_cursor") if isinstance(meta, Mapping) else None
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
+                return None
+            seen.add(next_cursor)
+            cursor = next_cursor
+
     async def ca_audit(self, *, team: str) -> dict[str, Any]:
         anchored = self.state.load().get("ca_audit_heads", {}).get(team)
         if anchored is not None and not isinstance(anchored, str):

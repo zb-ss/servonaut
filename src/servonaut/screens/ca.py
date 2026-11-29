@@ -161,10 +161,10 @@ class CaEnableConfirmModal(ModalScreen[bool]):
 
 
 class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
-    """Ask for a certificate serial number and optional reason to revoke."""
+    """Ask for a certificate serial number and optional reason to review before revoking."""
 
     BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
-    AUTO_FOCUS = "#ca_revoke_serial"
+    AUTO_FOCUS = "#ca_revoke_cancel"
 
     def __init__(self) -> None:
         super().__init__(classes="dialog-screen")
@@ -182,7 +182,7 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
             ),
             actions=DialogActions(
                 Button("Cancel", id="ca_revoke_cancel"),
-                Button("Revoke", id="ca_revoke_confirm", variant="error"),
+                Button("Review…", id="ca_revoke_confirm", variant="warning"),
             ),
             id="ca_revoke_modal",
             size="standard",
@@ -201,10 +201,6 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
         note = self.query_one("#ca_revoke_note", Input).value.strip() or None
         self.dismiss((serial, note))
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id in ("ca_revoke_serial", "ca_revoke_note"):
-            self._submit()
-
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "ca_revoke_confirm":
             self._submit()
@@ -213,6 +209,64 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+
+class CaRevokeConfirmModal(ModalScreen[bool]):
+    """Second confirmation showing the serial and certificate holder before irreversible KRL revocation."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    AUTO_FOCUS = "#ca_revoke_final_cancel"
+
+    def __init__(
+        self,
+        *,
+        team: str,
+        serial: int,
+        note: str | None = None,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        super().__init__(classes="dialog-screen")
+        self._team = team
+        self._serial = serial
+        self._note = note
+        self._details = details
+
+    def compose(self) -> ComposeResult:
+        lines = [
+            f"Team: {terminal_safe(self._team)}",
+            f"Certificate serial: #{self._serial}",
+        ]
+        if isinstance(self._details, Mapping):
+            key_id = str(self._details.get("key_id") or "")
+            principals = self._details.get("principals") or ()
+            member = self._details.get("user_id")
+            if key_id:
+                lines.append(f"Holder / key ID: {terminal_safe(key_id)}")
+            if principals:
+                lines.append("Principals: " + ", ".join(map(terminal_safe, principals)))
+            if member is not None and not key_id:
+                lines.append(f"Member ID: {terminal_safe(member)}")
+        lines.append(f"Reason: {terminal_safe(self._note or '(none)')}")
+        lines.append("Revocation adds this serial to the team KRL and cannot be undone.")
+        yield SafeHeader()
+        yield DialogNotificationSpace()
+        yield DialogFrame(
+            heading=Static(f"[bold]Confirm revoke certificate #{self._serial}[/bold]", id="ca_revoke_final_title"),
+            body=DialogBody(*(Static(escape(line)) for line in lines)),
+            actions=DialogActions(
+                Button("Cancel", id="ca_revoke_final_cancel"),
+                Button("Revoke certificate", id="ca_revoke_final_confirm", variant="error"),
+            ),
+            id="ca_revoke_final_modal",
+            size="standard",
+            severity="danger",
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "ca_revoke_final_confirm")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
 
 
 class CaScreen(WorkspaceScreen):
@@ -1095,7 +1149,7 @@ class CaScreen(WorkspaceScreen):
         except Exception as exc:
             self._notify_failure(team, label, exc)
             return
-        headline = enroll_text(result, server=name) if isinstance(result, Mapping) else report_text(label, result)
+        headline = enroll_text(result, server=name, kind=kind) if isinstance(result, Mapping) else report_text(label, result)
         await self._post_action_status(team, headline)
 
     async def _refresh_host(self, team: str, server: str) -> None:
@@ -1113,6 +1167,18 @@ class CaScreen(WorkspaceScreen):
         if not choice:
             return
         serial, note = choice
+        details: Mapping[str, Any] | None = None
+        lookup = self._service_method("ca_certificate_summary")
+        if lookup is not None:
+            try:
+                details = await self._call(lookup, team=team, serial=serial)
+            except Exception:
+                details = None
+        confirmed = await self.app.push_screen_wait(
+            CaRevokeConfirmModal(team=team, serial=serial, note=note, details=details)
+        )
+        if not confirmed:
+            return
         try:
             with self._busy.running(f"Revoking certificate #{serial}…"):
                 result = await self._call(method, team=team, serial=serial, note=note)
