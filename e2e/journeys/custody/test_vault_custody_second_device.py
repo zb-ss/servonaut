@@ -63,8 +63,7 @@ async def test_a_device_without_the_vault_is_pointed_to_the_vault_not_to_a_passp
         await t.settle(10)
         assert _passphrase_screens(t) == []
 
-        await t.nav("nav_memory_sync")
-        await t.wait_for_screen("MemorySyncSetupScreen")
+        await open_memory_sync(t)
         await t.wait_until(lambda: _guidance_shown(t), desc="the vault guidance again")
         await t.click("#msync_btn_open_vault")
         await t.wait_for_screen("VaultScreen")

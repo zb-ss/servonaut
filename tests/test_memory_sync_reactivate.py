@@ -1027,6 +1027,7 @@ class TestLogoutClearsMemorySyncState:
             config_sync_service=MagicMock(),
             config_manager=cm,
             memory_sync_service=sync if has_sync else None,
+            _refresh_navigation_and_tab_gates=MagicMock(),
             # Logout also drops the Bitwarden key files (covered in test_vault_ssh_paths).
             _forget_bw_keys=MagicMock(),
         )
@@ -1532,6 +1533,7 @@ class TestLogoutClearsVaultState:
             memory_key_custody=custody,
             config_manager=config_manager,
             _memory_leftovers_cleared=True,
+            _refresh_navigation_and_tab_gates=MagicMock(),
         )
         with patch("servonaut.services.memory.passphrase_store.clear_passphrase"):
             ServonautApp.on_user_logout(app)  # type: ignore[arg-type]
