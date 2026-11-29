@@ -52,6 +52,11 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
 from servonaut.services.vault.auto_bind import MATCHED_BY_KEY_FILE, MATCHED_BY_KEY_PAIR, match_ssh_key
+from servonaut.config.schema import (
+    DEFAULT_POWER_POLL_INTERVAL_SECONDS,
+    DEFAULT_POWER_POLL_TIMEOUT_SECONDS,
+    _usable_seconds,
+)
 from servonaut.screens._demo_resolve import (
     connection_instance,
     display_text,
@@ -60,6 +65,7 @@ from servonaut.screens._demo_resolve import (
     hide_login,
     real_fleet_rows,
     refuse_unresolved,
+    row_source,
     team_rows,
 )
 from servonaut.screens._provider_accounts import (
@@ -124,9 +130,7 @@ _ACTION_HELP: dict[str, str] = {
 logger = logging.getLogger(__name__)
 
 
-# Power lifecycle verification polling (configurable for tests).
-_POWER_POLL_ATTEMPTS = 10
-_POWER_POLL_INTERVAL = 0.5
+# States considered transitional vs terminal during provider power operations.
 _TRANSITIONAL_POWER_STATES = frozenset({
     "pending", "starting", "initializing", "stopping", "rebuilding", "migrating",
 })
@@ -135,6 +139,23 @@ _TERMINATED_POWER_STATES = frozenset({"terminated", "shutting-down", "deleting"}
 
 def _is_terminated_power_state(state: object) -> bool:
     return str(state or "").strip().lower() in _TERMINATED_POWER_STATES
+
+
+def _should_continue_power_poll(op: str, state: Optional[str]) -> bool:
+    if state in _TRANSITIONAL_POWER_STATES:
+        return True
+    # Stop / ACPI shutdown may report "running" briefly before transitioning.
+    return op == "stop" and state == "running"
+
+
+def _power_action_settled(op: str, state: Optional[str]) -> bool:
+    if op == "start":
+        return state == "running"
+    if op == "stop":
+        return state in {"stopped", "off"} or _is_terminated_power_state(state)
+    if op == "reboot":
+        return state == "running"
+    return False
 
 
 _POWER_ACTION_SPECS: dict[str, dict[str, Optional[str]]] = {
@@ -2267,16 +2288,22 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         """Re-bind the displayed row from ``app.instances`` and re-sync controls."""
         cur_real = connection_instance(self.app, self._instance) or self._instance
         cur_id = str(cur_real.get("id") or self._instance.get("id") or "")
-        cur_src = str(cur_real.get("provider") or self._instance.get("provider") or "").lower()
+        cur_src = row_source(cur_real)
+        cur_prov = str(cur_real.get("provider") or self._instance.get("provider") or "").lower()
         cur_acct = str(cur_real.get("account") or "")
+        cur_shared = bool(self._instance.get("is_shared"))
         if cur_id:
             for cand in getattr(self.app, "instances", None) or ():
                 if not isinstance(cand, dict):
                     continue
+                if bool(cand.get("is_shared")) != cur_shared:
+                    continue
                 cand_real = connection_instance(self.app, cand) or cand
+                if row_source(cand_real) != cur_src:
+                    continue
                 if str(cand_real.get("id") or "") != cur_id:
                     continue
-                if cur_src and str(cand_real.get("provider") or "").lower() != cur_src:
+                if cur_prov and str(cand_real.get("provider") or "").lower() != cur_prov:
                     continue
                 if cur_acct and cand_real.get("account") and str(cand_real.get("account")) != cur_acct:
                     continue
@@ -3044,15 +3071,37 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             exclusive=True,
         )
 
+    def _power_poll_bounds(self) -> tuple[float, float]:
+        """Return ``(interval_seconds, timeout_seconds)`` from app configuration."""
+        cfg_mgr = getattr(self.app, "config_manager", None)
+        cfg = None
+        if cfg_mgr is not None and callable(getattr(cfg_mgr, "get", None)):
+            try:
+                cfg = cfg_mgr.get()
+            except Exception:  # noqa: BLE001
+                cfg = None
+        interval = _usable_seconds(
+            getattr(cfg, "power_poll_interval_seconds", None),
+            DEFAULT_POWER_POLL_INTERVAL_SECONDS,
+        )
+        timeout = _usable_seconds(
+            getattr(cfg, "power_poll_timeout_seconds", None),
+            DEFAULT_POWER_POLL_TIMEOUT_SECONDS,
+        )
+        return interval, timeout
+
     async def _read_or_poll_power_state(
         self,
         svc: Any,
         *,
+        op: str,
         is_hetzner: bool,
         instance_id: str,
         region: str,
+        shown_name: str,
+        real: Dict[str, Any],
     ) -> Optional[str]:
-        """Read current provider state and poll while transitional up to _POWER_POLL_ATTEMPTS."""
+        """Read current provider state and poll until settled or timeout expires."""
         reader = (
             getattr(svc, "fetch_server_status", None)
             if is_hetzner
@@ -3061,19 +3110,46 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         if not callable(reader):
             return None
 
-        async def _read_once() -> Optional[str]:
-            val = await (reader(instance_id) if is_hetzner else reader(instance_id, region))
+        async def _safe_read() -> Optional[str]:
+            try:
+                val = await (reader(instance_id) if is_hetzner else reader(instance_id, region))
+            except Exception as exc:  # noqa: BLE001 - action already accepted
+                logger.warning(
+                    "Failed to read power state after %s for %s: %s",
+                    op,
+                    log_safe(self.app, shown_name),
+                    log_safe(self.app, exc),
+                )
+                return None
             return val.strip().lower() if isinstance(val, str) and val.strip() else None
 
-        state = await _read_once()
-        attempts = 0
-        while state in _TRANSITIONAL_POWER_STATES and attempts < _POWER_POLL_ATTEMPTS:
-            attempts += 1
-            await asyncio.sleep(_POWER_POLL_INTERVAL)
-            next_state = await _read_once()
-            if next_state is None:
+        def _apply_state(state: str) -> None:
+            if state == self._instance.get("state") and real.get("state") == state:
+                return
+            self._instance["state"] = state
+            real["state"] = state
+            if self.is_mounted:
+                self._render_server_info()
+                self._sync_power_buttons()
+
+        interval, timeout = self._power_poll_bounds()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        state = await _safe_read()
+        if state is None:
+            return None
+        _apply_state(state)
+
+        while _should_continue_power_poll(op, state):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
                 break
+            await asyncio.sleep(min(interval, remaining) if interval > 0 else 0.0)
+            next_state = await _safe_read()
+            if next_state is None:
+                return None
             state = next_state
+            _apply_state(state)
         return state
 
     async def _run_power_action(self, op: str) -> None:
@@ -3113,71 +3189,71 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         method_name = str(spec["hetzner_method"] if is_hetzner else spec["aws_method"])
         holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
         observed_state: Optional[str] = None
-        try:
-            with self._busy.running(f"{spec['in_progress']} {shown_name}…", hold=holds):
+        with self._busy.running(f"{spec['in_progress']} {shown_name}…", hold=holds):
+            try:
                 method = getattr(svc, method_name)
                 if is_hetzner:
                     await method(real_id)
                 else:
                     await method(real_id, region)
-                try:
-                    observed_state = await self._read_or_poll_power_state(
-                        svc,
-                        is_hetzner=is_hetzner,
-                        instance_id=real_id,
-                        region=region,
-                    )
-                except Exception as exc:  # noqa: BLE001 - action already accepted
-                    logger.warning(
-                        "Failed to read power state after %s for %s: %s",
-                        op,
-                        log_safe(self.app, shown_name),
-                        log_safe(self.app, exc),
-                    )
-                if observed_state:
-                    self._instance["state"] = observed_state
-                    real["state"] = observed_state
-        except Exception as exc:  # noqa: BLE001
-            msg = scrub_for_display(self.app, str(exc))
-            self.app.notify(
-                f"{str(spec['failed']).format(server=shown_name)}: {msg}",
-                severity="error",
-                markup=False,
-            )
-            return
+            except Exception as exc:  # noqa: BLE001
+                msg = scrub_for_display(self.app, str(exc))
+                self.app.notify(
+                    f"{str(spec['failed']).format(server=shown_name)}: {msg}",
+                    severity="error",
+                    markup=False,
+                )
+                return
 
-        if not is_hetzner:
-            aws_audit = getattr(self.app, "aws_audit", None)
-            if aws_audit is not None:
-                try:
-                    aws_audit.log_action(
-                        action=method_name,
-                        target=real_id,
-                        details=with_account(
-                            self.app,
-                            "aws",
-                            row_account(self.app, self._instance),
-                            {"region": region},
-                        ),
-                        confirmed=True,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "AWS audit write failed after %s for %s: %s",
-                        method_name,
-                        log_safe(self.app, shown_name),
-                        log_safe(self.app, exc),
-                    )
+            # Record accepted AWS actions before polling so Esc/cancel never drops audit entries.
+            if not is_hetzner:
+                aws_audit = getattr(self.app, "aws_audit", None)
+                if aws_audit is not None:
+                    try:
+                        aws_audit.log_action(
+                            action=method_name,
+                            target=real_id,
+                            details=with_account(
+                                self.app,
+                                "aws",
+                                row_account(self.app, self._instance),
+                                {"region": region},
+                            ),
+                            confirmed=True,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "AWS audit write failed after %s for %s: %s",
+                            method_name,
+                            log_safe(self.app, shown_name),
+                            log_safe(self.app, exc),
+                        )
+
+            observed_state = await self._read_or_poll_power_state(
+                svc,
+                op=op,
+                is_hetzner=is_hetzner,
+                instance_id=real_id,
+                region=region,
+                shown_name=shown_name,
+                real=real,
+            )
 
         if self.is_mounted:
             self._render_server_info()
             self._sync_power_buttons()
-        if op == "stop" and observed_state == "running":
-            msg = f"Stop sent to {shown_name}; server is still running."
-        elif observed_state in _TRANSITIONAL_POWER_STATES:
-            msg = f"{spec['action']} sent to {shown_name} ({observed_state})."
-        else:
+        if _power_action_settled(op, observed_state):
             msg = str(spec["done"]).format(server=shown_name)
+        elif observed_state:
+            msg = (
+                f"{spec['action']} for {shown_name} is still in progress "
+                f"({observed_state}); the instance list will update on refresh."
+            )
+        else:
+            msg = (
+                f"{spec['action']} for {shown_name} is still in progress; "
+                "the instance list will update on refresh."
+            )
         self.app.notify(msg, markup=False)
 
     def action_open_memory(self) -> None:

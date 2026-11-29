@@ -1239,6 +1239,8 @@ DEFAULT_TEAM_WRAP_MAX_WAIT_SECONDS = 30.0
 DEFAULT_CUSTODY_CHECK_INTERVAL_HOURS = 24.0
 DEFAULT_VAULT_KEY_RECHECK_SECONDS = 60.0
 DEFAULT_KEYS_ME_PER_HOUR = 20
+DEFAULT_POWER_POLL_INTERVAL_SECONDS = 2.0
+DEFAULT_POWER_POLL_TIMEOUT_SECONDS = 90.0
 
 
 def _usable_seconds(value: Any, default: float) -> float:
@@ -1879,6 +1881,9 @@ class AppConfig:
     # Additive default — old configs without this key load cleanly (uses
     # VoiceConfig() defaults) and no config migration is required.
     voice: VoiceConfig = field(default_factory=VoiceConfig)
+    # Provider power action verification polling interval & timeout (seconds).
+    power_poll_interval_seconds: float = DEFAULT_POWER_POLL_INTERVAL_SECONDS
+    power_poll_timeout_seconds: float = DEFAULT_POWER_POLL_TIMEOUT_SECONDS
 
     def db_profile_for(
         self, instance_id: str, instance_name: str = "",

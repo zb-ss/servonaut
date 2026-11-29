@@ -9,6 +9,7 @@ call them tolerantly so a screen keeps working against any app stand-in
 from __future__ import annotations
 
 import copy
+import logging
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple, TypeVar
 
@@ -16,6 +17,7 @@ from textual.content import Content
 
 from servonaut.utils.markup import scrub
 
+logger = logging.getLogger(__name__)
 _T = TypeVar("_T", str, Content)
 
 
@@ -338,8 +340,8 @@ def replace_instances(
         if callable(hook):
             try:
                 hook()
-            except Exception:  # noqa: BLE001 — fleet refresh notifications are best-effort
-                pass
+            except Exception as exc:  # noqa: BLE001 — fleet refresh notifications are best-effort
+                logger.debug("on_fleet_refreshed failed on %s: %s", type(scr).__name__, exc)
     return app.instances
 
 
