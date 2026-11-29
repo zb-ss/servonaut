@@ -101,7 +101,9 @@ async def test_dangerous_level_runs_a_compound_command(mcp, journey, fake_cloud,
     assert output.endswith("[transport_used: ssh]")
     stdout, stderr = _split(output)
     assert stdout.startswith("uid="), output
-    assert any("tail: cannot open 'x'" in line for line in stderr), stderr
+    # GNU and BSD tail word the same failure differently.
+    missing = ("tail: cannot open 'x'", "tail: x: No such file or directory")
+    assert any(line.startswith(missing) for line in stderr), stderr
 
 
 async def test_a_refused_login_keeps_the_stored_memory(mcp, journey, fake_cloud, sshd):

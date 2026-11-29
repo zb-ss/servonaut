@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from e2e.harness.bootstrap import DEAD_HTTPS_URL
 from e2e.harness.installs import ENV_PYPI_URL, build_wheel, copy_sources
 from e2e.harness.processes import mcp_session, require_armed
 from e2e.journeys.packaged import support
-from servonaut.updates.layout import python_for
+from servonaut.updates.layout import console_for, python_for
 from servonaut.updates.processes import birth
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.timeout(300)]
@@ -347,8 +348,15 @@ def test_unleased_generation_is_collected_and_previous_remains_available(
     if os.name != "nt":
         # Keep an executable path so exec succeeds. Only the missing
         # startup acknowledgement can trigger the rollback.
-        executable.write_text("#!/bin/sh\nexit 7\n")
-        executable.chmod(0o700)
+        launchers = [executable]
+        if sys.platform == "darwin":
+            # The console script's interpreter line may not name a script on
+            # macOS, so the console script itself is the failing program.
+            launchers.append(console_for(directory / "generations" / third))
+        for launcher in launchers:
+            launcher.unlink(missing_ok=True)
+            launcher.write_text("#!/bin/sh\nexit 7\n")
+            launcher.chmod(0o700)
         for _attempt in range(2):
             assert pipx.run(sandbox, "--list-backups").returncode == 7
             assert _state(sandbox)[1]["current"] == third
