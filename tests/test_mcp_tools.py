@@ -1313,6 +1313,47 @@ class TestBwVaultKeyResolution:
         # …and is gone after the tool returns.
         assert not os.path.exists(observed["key_path"])
 
+    def _run_on_custom(self, tmp_path, monkeypatch, bw, instance):
+        self._patch_home(monkeypatch, tmp_path)
+        tools = make_tools(
+            guard_level=GuardLevel.STANDARD, instances=[],
+            custom_instances=[instance], bw_ssh_config_service=bw,
+        )
+
+        async def fake_subprocess(ssh_cmd, timeout=None):
+            return (b"ok", b"")
+
+        with patch("servonaut.services.bw_resolver.BwResolver") as resolver_cls, \
+                patch("servonaut.mcp.tools.run_ssh_subprocess", new=fake_subprocess):
+            resolver_cls.return_value.resolve_ssh_key.return_value = self.FAKE_KEY
+            return run(tools.run_command(instance["id"], "ls"))
+
+    def test_custom_server_ref_is_read_under_the_custom_key(self, tmp_path, monkeypatch):
+        from servonaut.services.vault.personal_targets import custom_binding_id
+
+        bw = self._bw_service(self.REF_PAYLOAD)
+        colo = {"id": "custom-web-1", "name": "web-1", "provider": "Colo",
+                "is_custom": True, "public_ip": "192.0.2.30"}
+        result = self._run_on_custom(tmp_path, monkeypatch, bw, colo)
+        assert "[transport_used: ssh]" in result
+        bw.get_personal_instance_ref.assert_awaited_once_with(
+            "custom", custom_binding_id("web-1")
+        )
+
+    def test_legacy_labelled_custom_server_falls_back_to_its_legacy_key(self, tmp_path, monkeypatch):
+        from servonaut.services.vault.personal_targets import custom_binding_id
+
+        bw = self._bw_service(None)
+        bw.get_personal_instance_ref = AsyncMock(side_effect=[None, self.REF_PAYLOAD])
+        legacy = {"id": "custom-web-1", "name": "web-1", "provider": "Hetzner",
+                  "is_custom": True, "public_ip": "192.0.2.30"}
+        result = self._run_on_custom(tmp_path, monkeypatch, bw, legacy)
+        assert "[transport_used: ssh]" in result
+        assert [c.args for c in bw.get_personal_instance_ref.await_args_list] == [
+            ("custom", custom_binding_id("web-1")),
+            ("hetzner", "custom-web-1"),
+        ]
+
     def test_run_command_temp_key_removed_when_subprocess_raises(self, tmp_path, monkeypatch):
         import os
 

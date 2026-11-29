@@ -42,7 +42,6 @@ from servonaut.screens._demo_resolve import (
     connection_instance,
     display_text,
     fleet_rows,
-    real_instance_id,
     reconcile_team_memory,
     refuse_unresolved,
     replace_instances,
@@ -1613,19 +1612,21 @@ class InstanceListScreen(WorkspaceScreen):
 
     async def _open_ssh_ref_editor(self, instance: dict) -> None:
         from servonaut.screens.ssh_ref_editor import SshRefEditorModal
-        provider = (instance.get("provider") or "aws").lower()
-        instance_id = real_instance_id(self.app, instance.get("id"))
+        from servonaut.services.ssh_ref_keying import read_ref, ref_target
+        target = ref_target(connection_instance(self.app, instance))
         existing = None
         try:
-            existing = await self.app.bw_ssh_config_service.get_personal_instance_ref(
-                provider, instance_id,
+            stored = (
+                await read_ref(self.app.bw_ssh_config_service, target)
+                if target is not None
+                else None
             )
+            existing = stored.row if stored is not None else None
         except Exception as exc:
             # 404 → no ref yet (add mode). Any other error: log + assume add mode.
             import logging
             logging.getLogger(__name__).debug(
-                "Failed to preload SSH ref for %s/%s: %s",
-                provider, instance_id, exc,
+                "Failed to preload SSH ref: %s", type(exc).__name__,
             )
         saved = await self.app.push_screen_wait(
             SshRefEditorModal(instance, existing_ref=existing),

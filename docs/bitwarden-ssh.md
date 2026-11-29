@@ -58,6 +58,12 @@ collection ID, and vault URL directly — useful for items outside the Servonaut
 folder or power-user workflows. The collection ID and vault URL default to the
 values from your saved vault wiring, so you rarely need to re-enter them.
 
+### Custom servers
+
+Custom servers (hosts you added yourself, whatever provider label you gave them) can hold a Bitwarden reference like any cloud instance: pick the key the same way. The reference follows the server's name, so after renaming a custom server pick its key again.
+
+If Servonaut tells you that the Servonaut service does not accept Bitwarden SSH refs for custom servers yet, nothing was saved and the server keeps using its local key; save the reference again once the Servonaut service supports it. A reference saved earlier for a custom server labelled aws, ovh or hetzner, or with no provider label, keeps working and is moved to the new place the next time you save it.
+
 ## How resolution works on connect
 
 When you SSH to a server that has a Bitwarden ref, Servonaut:

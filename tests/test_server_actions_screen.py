@@ -1504,3 +1504,85 @@ class TestLostTeamKeyOnConnect:
         asyncio.run(connect())
         assert _warnings(app) == []
         assert screen._vault_binding_source == "servonaut_vault"
+
+
+# ---------------------------------------------------------------------------
+# Custom servers: refs live under the shared route keys
+# ---------------------------------------------------------------------------
+
+_COLO = {
+    "id": "custom-web-1", "name": "web-1", "provider": "Colo",
+    "is_custom": True, "public_ip": "1.1.1.1",
+}
+_LEGACY = {**_COLO, "provider": "Hetzner"}
+
+
+def _route_id() -> str:
+    from servonaut.services.vault.personal_targets import custom_binding_id
+    return custom_binding_id("web-1")
+
+
+def _lookup_bw(held: dict):
+    """A service double holding refs under the given (provider, id) keys."""
+    bw = MagicMock()
+    bw.lookups = []
+
+    async def _get(provider, instance_id):
+        bw.lookups.append((provider, instance_id))
+        return held.get((provider, instance_id))
+
+    bw.get_personal_instance_ref = AsyncMock(side_effect=_get)
+    bw.report_personal_instance_verify = AsyncMock(return_value={})
+    return bw
+
+
+class TestCustomServerRefKeys:
+    def test_manage_flow_preloads_new_key(self):
+        row = {"ssh_credential_ref": {"item_id": "item-1"}}
+        bw = _lookup_bw({("custom", _route_id()): row})
+        fake_app = _FakeApp(bw_service=bw)
+        screen = _make_screen(instance=dict(_COLO), app=fake_app)
+        _run(screen._manage_ssh_ref_flow())
+        assert bw.lookups == [("custom", _route_id())]
+        modal = fake_app._pushed_screens[0]
+        assert modal._edit_mode is True
+        assert modal._existing_ref == row
+
+    def test_manage_flow_falls_back_to_legacy_key(self):
+        row = {"ssh_credential_ref": {"item_id": "item-1"}}
+        bw = _lookup_bw({("hetzner", "custom-web-1"): row})
+        fake_app = _FakeApp(bw_service=bw)
+        screen = _make_screen(instance=dict(_LEGACY), app=fake_app)
+        _run(screen._manage_ssh_ref_flow())
+        assert bw.lookups == [("custom", _route_id()), ("hetzner", "custom-web-1")]
+        assert fake_app._pushed_screens[0]._existing_ref == row
+
+    def test_verify_flow_reports_under_new_key_and_marks_row(self):
+        row = {"ssh_credential_ref": {"item_id": "item-1"}}
+        bw = _lookup_bw({("custom", _route_id()): row})
+        listed = {"id": "custom-web-1", "name": "web-1"}
+        fake_app = _FakeApp(bw_service=bw, instances=[listed])
+        screen = _make_screen(instance=dict(_COLO), app=fake_app)
+
+        async def _probe(item_id, host):
+            return "verified"
+
+        screen._run_ssh_probe = _probe
+        _run(screen._verify_ssh_flow())
+        kwargs = bw.report_personal_instance_verify.call_args.kwargs
+        assert (kwargs["provider"], kwargs["instance_id"]) == ("custom", _route_id())
+        assert listed["ssh_verify_status"] == "verified"
+
+    def test_verify_flow_reports_under_legacy_key(self):
+        row = {"ssh_credential_ref": {"item_id": "item-1"}}
+        bw = _lookup_bw({("hetzner", "custom-web-1"): row})
+        fake_app = _FakeApp(bw_service=bw)
+        screen = _make_screen(instance=dict(_LEGACY), app=fake_app)
+
+        async def _probe(item_id, host):
+            return "verified"
+
+        screen._run_ssh_probe = _probe
+        _run(screen._verify_ssh_flow())
+        kwargs = bw.report_personal_instance_verify.call_args.kwargs
+        assert (kwargs["provider"], kwargs["instance_id"]) == ("hetzner", "custom-web-1")

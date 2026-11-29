@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import List, Optional
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -13,6 +13,10 @@ from servonaut.services.api_client import APIClient, APIError
 from servonaut.services.bw_ssh_config_service import BwSshConfigService
 from servonaut.services.team_service import TeamService
 from servonaut.services.ssh_ref_resolver import ResolvedSshRef, SshRefResolver
+from servonaut.services.vault.personal_targets import custom_binding_id
+
+_COLO = {"id": "custom-web-1", "name": "web-1", "provider": "Colo", "is_custom": True}
+_LEGACY = {**_COLO, "provider": "Hetzner"}
 
 
 def _run(coro):  # type: ignore[no-untyped-def]
@@ -177,24 +181,73 @@ class TestPersonalTier:
         assert any("403" in r.message or "personal" in r.message.lower() for r in warning_records), \
             f"Expected a warning about the 403; got: {[r.message for r in warning_records]}"
 
-    def test_custom_server_unknown_provider_skips_personal_tier(self):
-        """Custom servers (provider outside {aws, ovh, hetzner}) skip personal tier."""
-        custom_inst = {
-            "id": "my-vps",
+    def test_custom_server_resolves_under_custom_key(self):
+        """A custom server is read under provider 'custom' and its route id."""
+        resolver = _make_resolver(
+            bw_get_ref={"ssh_credential_ref": {"item_id": "item-1"}},
+        )
+        result = _run(resolver.resolve(dict(_COLO)))
+        assert result is not None
+        assert result.source == "personal"
+        assert result.item_id == "item-1"
+        resolver._bw.get_personal_instance_ref.assert_awaited_once_with(
+            "custom", custom_binding_id("web-1")
+        )
+
+    def test_unknown_provider_cloud_row_skips_personal_tier(self):
+        """A non-custom row of another provider makes no lookup."""
+        gcp_inst = {
+            "id": "vps-1",
             "name": "vps-1",
-            "is_custom": True,
-            "provider": "ExampleCloud",
+            "provider": "gcp",
             "public_ip": "3.4.5.6",
         }
         resolver = _make_resolver(
             bw_get_ref={"ssh_credential_ref": {"item_id": "should-not-be-used"}},
             ssh_key_path="/ssh/vps-key",
         )
-        # bw service should NOT be called for custom instance
-        result = _run(resolver.resolve(custom_inst))
+        result = _run(resolver.resolve(gcp_inst))
         assert result is not None
         assert result.source == "local"
         resolver._bw.get_personal_instance_ref.assert_not_awaited()
+
+    def test_legacy_labelled_custom_server_falls_back_to_legacy_key(self):
+        resolver = _make_resolver()
+        ref = {"ssh_credential_ref": {"item_id": "item-1"}}
+        resolver._bw.get_personal_instance_ref = AsyncMock(side_effect=[None, ref])
+        result = _run(resolver.resolve(dict(_LEGACY)))
+        assert result is not None
+        assert result.source == "personal"
+        assert result.item_id == "item-1"
+        assert resolver._bw.get_personal_instance_ref.await_args_list == [
+            call("custom", custom_binding_id("web-1")),
+            call("hetzner", "custom-web-1"),
+        ]
+
+    def test_legacy_labelled_custom_server_new_key_wins(self):
+        resolver = _make_resolver(
+            bw_get_ref={"ssh_credential_ref": {"item_id": "item-1"}},
+        )
+        result = _run(resolver.resolve(dict(_LEGACY)))
+        assert result is not None
+        assert result.item_id == "item-1"
+        resolver._bw.get_personal_instance_ref.assert_awaited_once_with(
+            "custom", custom_binding_id("web-1")
+        )
+
+    def test_unlabelled_custom_server_resolves_legacy_custom_key(self):
+        resolver = _make_resolver()
+        ref = {"ssh_credential_ref": {"item_id": "item-1"}}
+        resolver._bw.get_personal_instance_ref = AsyncMock(side_effect=[None, ref])
+        row = {"id": "custom-web-1", "name": "web-1", "provider": "custom", "is_custom": True}
+        result = _run(resolver.resolve(row))
+        assert result is not None
+        assert result.source == "personal"
+        assert result.item_id == "item-1"
+        assert resolver._bw.get_personal_instance_ref.await_args_list == [
+            call("custom", custom_binding_id("web-1")),
+            call("custom", "custom-web-1"),
+        ]
 
     def test_missing_provider_defaults_to_aws(self):
         """No 'provider' key defaults to 'aws' — AWS instance dicts carry none.
@@ -488,3 +541,31 @@ class TestLocalTier:
         assert result is not None
         assert result.source == "local"
         assert result.local_key_path == str(key_file)
+
+
+class TestSharedCustomRecord:
+    def test_a_shared_row_named_like_an_own_custom_server_skips_the_personal_tier(self):
+        from servonaut.services.shared_servers import shared_row
+
+        record = {
+            "id": "srv-1",
+            "name": "web-1",
+            "is_custom": True,
+            "hostname": "10.0.0.5",
+        }
+        row = shared_row(record, {"slug": "my-team", "name": "My Team"})
+        own_key = ("custom", custom_binding_id("web-1"))
+        team_payload = {"ssh_credential_ref": {"item_id": "uuid-team"}}
+        resolver = _make_resolver(
+            bw_get_ref={"ssh_credential_ref": {"item_id": "uuid-personal"}},
+            team_get_ref=team_payload,
+            teams=[{"slug": "my-team"}],
+        )
+        result = _run(resolver.resolve(row))
+        resolver._bw.get_personal_instance_ref.assert_not_awaited()
+        assert result is not None
+        assert result.source == "team"
+        assert result.item_id == "uuid-team"
+        assert own_key not in [
+            tuple(c.args[:2]) for c in resolver._bw.get_personal_instance_ref.call_args_list
+        ]

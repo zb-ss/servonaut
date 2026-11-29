@@ -20,10 +20,13 @@ from servonaut.services.bw_errors import (
 from servonaut.config.schema import SSHConfig
 from servonaut.services.bw_ssh_keys import BwSshKeyProvider, provider_timings
 from servonaut.services.ssh_ref_resolver import ResolvedSshRef
+from servonaut.services.vault.personal_targets import custom_binding_id
 
 KEY_BODY = "-----BEGIN OPENSSH PRIVATE KEY-----\ndummy-body\n-----END OPENSSH PRIVATE KEY-----\n"  # leak-guard:allow - synthetic key fixture
 ITEM_ID = "33333333-3333-4333-8333-333333333333"
 INSTANCE = {"id": "i-web1", "provider": "aws"}
+COLO = {"id": "custom-web-1", "name": "web-1", "provider": "Colo", "is_custom": True}
+LEGACY = {**COLO, "provider": "Hetzner"}
 CONN = {
     "host": "192.0.2.10", "username": "deploy", "port": 22,
     "key_path": "/home/user/.ssh/id", "proxy_args": [], "extra_options": {},
@@ -97,6 +100,15 @@ class TestHappyPath:
             k: v for k, v in CONN.items() if k != "key_path"
         }
         factory.assert_called_once_with(session_getter=getter)
+
+    def test_custom_server_ref_is_looked_up_under_the_custom_key(self):
+        svc = _ref_service(_payload())
+        provider, _, _ = _make(svc)
+        result = _run(provider.apply(CONN, COLO))
+        assert result["key_source"] == "bw_personal"
+        svc.get_personal_instance_ref.assert_awaited_once_with(
+            "custom", custom_binding_id("web-1")
+        )
 
     def test_shared_team_ref(self):
         team = MagicMock()
@@ -548,6 +560,24 @@ class TestFailedRefLookup:
         assert result == {**CONN, "bw_key_unavailable": "BwRefLookupFailed"}
         factory.assert_not_called()
 
+    def test_a_custom_server_listed_under_its_route_id_gets_a_reason(self):
+        svc = self._failing([{"provider": "custom", "instance_id": custom_binding_id("web-1")}])
+        provider, factory, _ = _make(svc)
+        result = _run(provider.apply(CONN, COLO))
+        assert result == {**CONN, "bw_key_unavailable": "BwRefLookupFailed"}
+        factory.assert_not_called()
+
+    def test_a_legacy_labelled_server_listed_under_its_legacy_key_gets_a_reason(self):
+        svc = self._failing([{"provider": "hetzner", "instance_id": "custom-web-1"}])
+        provider, _, _ = _make(svc)
+        result = _run(provider.apply(CONN, LEGACY))
+        assert result == {**CONN, "bw_key_unavailable": "BwRefLookupFailed"}
+
+    def test_the_same_id_under_another_provider_is_not_a_listing(self):
+        svc = self._failing([{"provider": "aws", "instance_id": custom_binding_id("web-1")}])
+        provider, _, _ = _make(svc)
+        assert _run(provider.apply(CONN, COLO)) is None
+
     def test_without_a_rollup_the_connection_is_unchanged(self):
         svc = _ref_service()
         svc.get_personal_instance_ref = AsyncMock(side_effect=RuntimeError("api down"))
@@ -637,7 +667,7 @@ class TestApiOutage:
         assert _run(provider.apply(CONN, INSTANCE)) is None
         assert svc.list_personal_instances.await_count == 1
         clock.now += 31
-        svc.list_personal_instances = AsyncMock(return_value=[{"instance_id": "i-web1"}])
+        svc.list_personal_instances = AsyncMock(return_value=[{"provider": "aws", "instance_id": "i-web1"}])
         assert _run(provider.apply(CONN, INSTANCE))["key_source"] == "bw_personal"
 
     def test_a_hanging_per_server_lookup_is_bounded(self):
@@ -793,7 +823,7 @@ class TestForgetRefsInFlight:
         holder["provider"] = provider
         _run(provider.apply(CONN, INSTANCE))
         assert svc.list_personal_instances.await_count == 2
-        assert provider._rollup[1] == frozenset({"fresh"})  # the crossed answer was not kept
+        assert provider._rollup[1] == frozenset({("aws", "fresh")})  # the crossed answer was not kept
 
 
 # ---------------------------------------------------------------------------
