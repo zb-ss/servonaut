@@ -1991,3 +1991,87 @@ async def test_memory_sync_pane_unlock_reloads_fleet_rows(tmp_path) -> None:
         await wait_until(lambda: screen._active_tab_key == "fleet" and fleet_table.row_count == 2)
         names = [str(fleet_table.get_row_at(r)[0]) for r in range(fleet_table.row_count)]
         assert "remote-1" in names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["switch_screen", "app_shutdown", "app_exit"])
+@pytest.mark.parametrize("fail_fetch", [False, True])
+async def test_fleet_memory_populate_worker_survives_screen_switch_and_app_shutdown(
+    tmp_path, caplog, mode: str, fail_fetch: bool
+) -> None:
+    import logging
+    from textual import events
+    from servonaut.screens.fleet_memory import FleetMemoryScreen
+
+    cm = ConfigManager(config_path=str(tmp_path / "config.json"))
+    cm.save(AppConfig())
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def _get_merged_fleet(**_kwargs) -> list[dict]:
+        started.set()
+        await asyncio.wait_for(gate.wait(), timeout=5.0)
+        if fail_fetch:
+            raise RuntimeError("boom")
+        return [
+            {
+                "id": "i-1",
+                "name": "web-1",
+                "provider": "aws",
+                "source": "local",
+                "modules": 1,
+                "drift_7d": 0,
+            }
+        ]
+
+    class _PopulateTeardownHost(App):
+        CSS_PATH = CSS_FILES
+        demo_mode = False
+        redaction_service = None
+        instances = [{"id": "i-1", "name": "web-1", "provider": "aws"}]
+        memory_service = None
+        shared_memory_reader = None
+        fleet_scan_service = None
+        auth_service = None
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.config_manager = cm
+            self.fleet_service = SimpleNamespace(get_merged_fleet=_get_merged_fleet)
+
+        def on_mount(self) -> None:
+            self.push_screen(FleetMemoryScreen())
+
+    def _release_on_table_unmount(msg) -> None:
+        if (
+            isinstance(msg, events.Unmount)
+            and getattr(msg._sender, "id", None) == "fleet-memory-table"
+        ):
+            gate.set()
+
+    app = _PopulateTeardownHost()
+    with caplog.at_level(logging.ERROR):
+        try:
+            async with app.run_test(
+                size=(120, 40),
+                message_hook=_release_on_table_unmount,
+            ) as pilot:
+                await asyncio.wait_for(started.wait(), timeout=5.0)
+                assert any(
+                    w.name == "fleet_memory_populate" and w.is_running
+                    for w in app.workers
+                )
+                if mode == "switch_screen":
+                    await app.switch_screen(Screen())
+                    await pilot.pause()
+                elif mode == "app_exit":
+                    app.exit()
+                    gate.set()
+                    await pilot.pause()
+                # mode == "app_shutdown": exit run_test while worker still waits;
+                # _shutdown() prunes #fleet-memory-table and triggers gate.set().
+        finally:
+            gate.set()
+
+    assert app.return_code in (None, 0)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

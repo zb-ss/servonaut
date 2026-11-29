@@ -1090,8 +1090,20 @@ class FleetMemoryScreen(WorkspaceScreen):
         text = row_reason_text(code)
         return themed_text(self.app, cut(text, _REASON_WIDTH), "$text-error") if text else "—"
 
+    def _cannot_populate_table(self) -> bool:
+        """True when the screen is being dismantled or is detached from a live app."""
+        if self.is_being_dismantled() or getattr(self, "_pruning", False):
+            return True
+        # Match WorkspaceScreen.is_being_dismantled: only real apps carry a list
+        # screen_stack, so object.__new__ stub screens without DOM linkage still work.
+        if isinstance(getattr(self.app, "screen_stack", None), list) and not self.is_attached:
+            return True
+        return False
+
     def _populate_table_from_merged(self, merged: List[Dict[str, Any]]) -> None:
         """Populate the table from get_merged_fleet() rows."""
+        if self._cannot_populate_table():
+            return
         memory_service = getattr(self.app, "memory_service", None)
         instances = self.app.instances or []
 
@@ -1329,6 +1341,8 @@ class FleetMemoryScreen(WorkspaceScreen):
 
     def _populate_table(self) -> None:
         """Rebuild table rows + status footer from local app state (no remote)."""
+        if self._cannot_populate_table():
+            return
         memory_service = getattr(self.app, "memory_service", None)
         instances = memory_fleet_rows(self.app)
 
