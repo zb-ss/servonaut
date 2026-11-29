@@ -55,7 +55,34 @@ def _logins(logins_by_server: Any, server_labels: Mapping[str, str]) -> list[str
     return lines
 
 
-def status_text(status: Mapping[str, Any], *, team: str, server_labels: Mapping[str, str]) -> str:
+def _host_lines(hosts: Sequence[Mapping[str, Any]] | None, server_labels: Mapping[str, str]) -> list[str]:
+    if not hosts:
+        return []
+    lines = []
+    for entry in hosts:
+        if not isinstance(entry, Mapping):
+            continue
+        server_id = str(entry.get("server_id") or "")
+        if not server_id:
+            continue
+        name = server_labels.get(server_id) or f"server {server_id[:8]}"
+        host_status = terminal_safe(entry.get("status") or "unknown")
+        details = [host_status]
+        if entry.get("needs_refresh") is True:
+            details.append("needs refresh")
+        if entry.get("krl_drift") is True:
+            details.append("KRL drift")
+        lines.append(f"Host {terminal_safe(name)}: {', '.join(details)}")
+    return lines
+
+
+def status_text(
+    status: Mapping[str, Any],
+    *,
+    team: str,
+    server_labels: Mapping[str, str],
+    hosts: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
     """A team's CA status (``ca_status``) in words."""
     if not status.get("enabled"):
         return (
@@ -77,6 +104,7 @@ def status_text(status: Mapping[str, Any], *, team: str, server_labels: Mapping[
     lines.extend(_logins(status.get("logins_by_server"), server_labels))
     if isinstance(status.get("krl_version"), int):
         lines.append(f"Revocation list: version {status['krl_version']}")
+    lines.extend(_host_lines(hosts, server_labels))
     return "\n".join(lines)
 
 

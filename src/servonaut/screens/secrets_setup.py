@@ -15,6 +15,7 @@ Security invariants (carried from the CLI + provider):
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from rich.markup import escape
@@ -94,6 +95,7 @@ class SecretsSetupScreen(WorkspaceScreen):
                         with Vertical(id="secrets_setup_readiness"):
                             yield Static("Before you connect", classes="secrets_section_title")
                             yield Static("", id="setup_preflight")
+                            yield Button("Install bws", id="setup_install_bws")
                         with Vertical(id="secrets_setup_project"):
                             yield Static("Personal secret store", classes="secrets_section_title")
                             yield Static("Token environment variable name", classes="setup_label")
@@ -115,10 +117,32 @@ class SecretsSetupScreen(WorkspaceScreen):
                         yield Button("List projects", id="list_projects", variant="primary")
                         yield Button("Test connection", id="test_conn")
                         yield Button("Save", id="save", variant="success")
+                        yield Button("Open login", id="setup_open_login")
+                        yield Button("Back", id="setup_back")
         yield Footer()
 
     def on_mount(self) -> None:
         self._render_preflight()
+        self._sync_bridge_buttons()
+        self.call_after_refresh(self._sync_bridge_buttons)
+
+    def on_screen_resume(self) -> None:
+        self._render_preflight()
+        self._sync_bridge_buttons()
+
+    def _sync_bridge_buttons(self, *, installed: bool | None = None) -> None:
+        if installed is None:
+            installed = bws.bws_installed()
+        auth = getattr(self.app, "auth_service", None)
+        show_login = auth is None or getattr(auth, "is_authenticated", None) is False
+        try:
+            self.query_one("#setup_install_bws", Button).display = not installed
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.query_one("#setup_open_login", Button).display = show_login
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------
     # Helpers
@@ -172,6 +196,7 @@ class SecretsSetupScreen(WorkspaceScreen):
             self.query_one("#setup_preflight", Static).update(text)
         except Exception:  # noqa: BLE001
             pass
+        self._sync_bridge_buttons(installed=installed)
 
     def _entitled(self) -> bool:
         guard = getattr(self.app, "entitlement_guard", None)
@@ -214,6 +239,61 @@ class SecretsSetupScreen(WorkspaceScreen):
                 self._save_worker(),
                 group="secrets_setup", exclusive=True, name="secrets_setup_save",
             )
+        elif event.button.id == "setup_install_bws":
+            self.run_worker(
+                self._install_bws_worker(),
+                group="secrets_setup_bws", exclusive=True, name="secrets_setup_install_bws",
+            )
+        elif event.button.id == "setup_open_login":
+            self._open_login()
+        elif event.button.id == "setup_back":
+            self.action_back()
+
+    def _open_login(self) -> None:
+        from servonaut.screens.login import LoginScreen
+
+        self.app.switch_screen(LoginScreen())
+
+    async def _install_bws_worker(self) -> None:
+        from servonaut.runtime import (
+            RuntimeCapabilityError,
+            detect_runtime,
+            validate_launch_argv,
+        )
+
+        with self._read_loading.running("Installing bws…"):
+            runtime = getattr(self.app, "runtime_layout", None)
+            if runtime is None:
+                runtime = detect_runtime()
+            try:
+                command = validate_launch_argv(
+                    runtime.current_app_argv("secrets", "install", "bws", "--yes"),
+                    runtime=runtime,
+                )
+            except RuntimeCapabilityError as exc:
+                self._set_status(f"Install unavailable: {exc}", error=True)
+                self.notify(str(exc), severity="error", markup=False)
+                return
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *command,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await proc.communicate()
+            except OSError as exc:
+                self._set_status(f"Failed to install bws: {exc}", error=True)
+                self.notify(f"Failed to install bws: {exc}", severity="error", markup=False)
+                return
+            if proc.returncode != 0:
+                detail = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
+                msg = detail.splitlines()[-1] if detail else f"exit code {proc.returncode}"
+                self._set_status(f"bws install failed: {msg}", error=True)
+                self.notify(f"bws install failed: {msg}", severity="error", markup=False)
+            else:
+                self._set_status("bws CLI installed.", error=False)
+                self.notify("bws CLI installed.", severity="information")
+        self._render_preflight()
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -269,12 +349,14 @@ class SecretsSetupScreen(WorkspaceScreen):
         )
 
     async def _save_worker(self) -> None:
+        self._sync_bridge_buttons()
         if not self._selected_project_id:
             self._set_status("Select a project first.", error=True)
             return
         auth = getattr(self.app, "auth_service", None)
         api = getattr(self.app, "api_client", None)
         if auth is None or api is None:
+            self._sync_bridge_buttons()
             self._set_status("Sign in first.", error=True)
             return
         token_env = self._token_env()

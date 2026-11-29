@@ -88,7 +88,17 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "ca_enable",
         "ca_enroll",
         "ca_krl",
+        "ca_open_teams",
+        "ca_open_vault",
         "ca_refresh",
+        "ca_refresh_host",
+        "ca_revoke",
+        "ca_setup_bridges",
+        "ca_share_servers",
+        "ca_unenroll",
+        # DialogFrame + global Input styling for certificate revocation modal
+        "ca_revoke_note",
+        "ca_revoke_serial",
         # link_button.tcss: Button.link-button (LinkButton)
         "fleet_copy_row",
         "fleet_refresh",
@@ -376,9 +386,11 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # container rules + global Button styling.
         "btn_finding_ack",
         "btn_finding_back",
+        "btn_finding_open_ip_ban",
         "btn_finding_resolve",
         "btn_finding_revert",   # Undo button; inherits .finding_remediation_run + global Button styling
         "btn_finding_suppress",
+        "finding_remediation_bridge",  # ActionRow bridge; inherits components/action_button.tcss
         "btn_findings",         # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_use_vault_key",    # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_banner_scan",      # Reason: Fleet Memory ActionButton; styled by components/action_button.tcss
@@ -392,11 +404,21 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_copy_id",          # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_copy_summary",     # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_live",             # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_findings_docs",
+        "btn_findings_login",
         "btn_findings_open",
+        "btn_findings_reconnect_relay",
         "btn_findings_refresh",
+        "btn_findings_relay_settings",
         "btn_findings_scan",
         "btn_findings_severity_filter",
         "btn_findings_status_filter",
+        "btn_findings_upgrade",
+        "findings_relay_bridge",  # ActionRow bridge; inherits components/action_button.tcss
+        # Secrets setup workflow bridges; inherit global Button styling
+        "setup_back",
+        "setup_install_bws",
+        "setup_open_login",
         "btn_hetzner_back",
         "btn_hetzner_create_back",
         "btn_hetzner_create_submit",

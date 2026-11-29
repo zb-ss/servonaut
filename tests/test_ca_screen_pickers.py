@@ -280,9 +280,10 @@ async def test_every_enrolled_server_is_an_explicit_choice_for_krl_and_scan_but_
         assert await _press(pilot, service, "#ca_break_glass_scan", "ca_break_glass_scan") == {
             "team": "ops", "servers": None,
         }
-        await _click(pilot, "#ca_enroll")
-        await wait_until(lambda: bool(app.notes))
-        assert app.notes == [("Choose a server to enroll first.", _WARNING)]
+        assert screen.query_one("#ca_enroll", Button).disabled
+        assert screen.query_one("#ca_refresh_host", Button).disabled
+        assert screen.query_one("#ca_unenroll", Button).disabled
+        await _refused(pilot, screen, "#ca_enroll", "Choose a server to enroll first.")
         assert service.calls_to("ca_enroll") == []
 
 
