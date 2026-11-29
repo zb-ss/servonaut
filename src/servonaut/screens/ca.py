@@ -1162,6 +1162,7 @@ class CaScreen(WorkspaceScreen):
         method_name = {"refresh": "ca_refresh", "unenroll": "ca_unenroll"}.get(kind, "ca_enroll")
         label = {"refresh": "CA host refresh", "unenroll": "CA unenrollment"}.get(kind, "CA enrollment")
         busy_verb = {"refresh": "Refreshing", "unenroll": "Unenrolling"}.get(kind, "Preparing to enroll")
+        ssh_verb = {"refresh": "Refreshing", "unenroll": "Unenrolling"}.get(kind, "Enrolling")
         method = self._service_method(method_name)
         if method is None:
             self.app.notify(f"{label} service is unavailable.", severity="warning", markup=False)
@@ -1174,7 +1175,7 @@ class CaScreen(WorkspaceScreen):
                 async def confirmation(summary: Mapping[str, Any]) -> str:
                     typed = str(await self.app.push_screen_wait(CaEnrollmentConfirmModal(summary)) or "")
                     if typed:
-                        self._busy.say(job, f"Updating {name}… this connects over SSH and can take a minute")
+                        self._busy.say(job, f"{ssh_verb} {name}… this connects over SSH and can take a minute")
                     return typed
 
                 kwargs: dict[str, Any] = {"team": team, "server": server, "confirmation": confirmation}
