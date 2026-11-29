@@ -55,6 +55,7 @@ from servonaut.screens._demo_resolve import (
     connection_instance,
     display_text,
     fleet_rows,
+    real_instance_id,
     reconcile_team_memory,
     refuse_unresolved,
     replace_instances,
