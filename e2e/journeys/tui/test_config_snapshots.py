@@ -24,6 +24,7 @@ from e2e.harness.artifacts import register_secret
 from e2e.harness.fake_cloud.routes_configs import CONFIGS
 from e2e.harness.fake_cloud.wire import expected
 from e2e.harness.session_seed import seed_session
+from e2e.harness.vault_custody import open_config_snapshots
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -58,11 +59,6 @@ def _rows(t) -> list[list[str]]:
     return [row[1:3] for row in t.table_rows("#snapshots_table")]
 
 
-async def _open_snapshots(t) -> None:
-    await t.nav("nav_sync_config")
-    await t.wait_for_screen("SnapshotManagerScreen")
-
-
 async def _push(t, label: str) -> None:
     await t.press("p")
     await t.wait_for_screen("LabelInputModal")
@@ -85,7 +81,7 @@ async def test_push_list_and_restore_on_a_new_device(tui, seed, fake_cloud):
     fake_cloud.configure(mcp_connections=0)
     _device(seed, fake_cloud, custom_servers=[_custom_server()])
     async with tui() as t:
-        await _open_snapshots(t)
+        await open_config_snapshots(t)
         await t.wait_until(
             lambda: "No snapshots yet" in t.rendered_text(), desc="empty snapshot list"
         )
@@ -122,7 +118,7 @@ async def test_push_list_and_restore_on_a_new_device(tui, seed, fake_cloud):
     _device(seed, fake_cloud)
     assert seed.read_config()["custom_servers"] == []
     async with tui() as t:
-        await _open_snapshots(t)
+        await open_config_snapshots(t)
         await t.wait_until(
             lambda: _rows(t) == [["e2e-desktop", "2"], ["e2e-laptop", "1"]], desc="listed"
         )
