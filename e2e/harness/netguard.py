@@ -368,6 +368,28 @@ def install_network_guard() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _fd_directory(dir_fd: int) -> Optional[str]:
+    """Path of the directory open as *dir_fd*, or None if it cannot be read."""
+    if dir_fd < 0:  # CPython reports "no dir_fd given" as -1
+        return None
+    try:
+        return os.readlink(f"/proc/self/fd/{dir_fd}")
+    except OSError:
+        pass
+    try:
+        import fcntl  # lazily: the module does not exist on Windows
+    except ImportError:
+        return None
+    get_path = getattr(fcntl, "F_GETPATH", None)  # macOS
+    if get_path is None:
+        return None
+    try:
+        raw = fcntl.fcntl(dir_fd, get_path, bytes(1024))
+    except (OSError, ValueError):
+        return None
+    return os.fsdecode(raw.split(b"\0", 1)[0]) or None
+
+
 def _normalise(value: object, dir_fd: object = None, *, follow_final: bool = True) -> Optional[str]:
     """Absolute, symlink-free form of an audited path, or None if unknowable.
 
@@ -386,9 +408,8 @@ def _normalise(value: object, dir_fd: object = None, *, follow_final: bool = Tru
         return None
     if not os.path.isabs(text):
         if isinstance(dir_fd, int):
-            try:
-                base = os.readlink(f"/proc/self/fd/{dir_fd}")
-            except OSError:
+            base = _fd_directory(dir_fd)
+            if base is None:
                 return None  # cannot tell where a dir_fd-relative path points
         else:
             base = os.getcwd()
@@ -727,6 +748,16 @@ def _split(name: str) -> list[str]:
     return [p for p in os.environ.get(name, "").split(os.pathsep) if p]
 
 
+def _own_command_line() -> list[str]:
+    """Return this process's command line as the armed log records it."""
+    try:
+        with open("/proc/self/cmdline", "rb") as handle:
+            return [os.fsdecode(part) for part in handle.read().split(b"\0") if part]
+    except OSError:
+        # macOS has no /proc; orig_argv is set before sitecustomize runs.
+        return list(sys.orig_argv)
+
+
 def install_from_environment() -> None:
     """Install every guard from ``SERVONAUT_E2E_*`` variables, then report armed."""
     install(
@@ -738,9 +769,7 @@ def install_from_environment() -> None:
     )
     armed_log = os.environ.get(ENV_ARMED_LOG)
     if armed_log:
-        try:
-            with open("/proc/self/cmdline", "rb") as handle:
-                cmdline = [os.fsdecode(part) for part in handle.read().split(b"\0") if part]
-        except OSError:
-            cmdline = []
-        _append(armed_log, {"pid": os.getpid(), "ppid": os.getppid(), "cmdline": cmdline})
+        _append(
+            armed_log,
+            {"pid": os.getpid(), "ppid": os.getppid(), "cmdline": _own_command_line()},
+        )

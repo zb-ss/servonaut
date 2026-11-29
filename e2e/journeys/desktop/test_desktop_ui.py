@@ -157,13 +157,15 @@ async def test_keyboard_search_help_and_command_palette(desktop, seed):
         table = tui.on_screen(InstanceTable)
         visited = []
         for _ in range(8):
-            if table.has_focus:
-                break
             focused = app.app.focused
+            if focused is table:
+                break
             visited.append(repr(focused))
             await page.press("Tab")
             await tui.wait_until(lambda: app.app.focused is not focused, desc="focus moved")
-        assert table.has_focus, f"Tab never reached the fleet table: {visited}"
+        assert app.app.focused is table, f"Tab never reached the fleet table: {visited}"
+        # The widget's own flag follows once it has handled the focus event.
+        await tui.wait_until(lambda: table.has_focus, desc="fleet table focused")
 
         mark = page.output_mark()
         await page.press("?")

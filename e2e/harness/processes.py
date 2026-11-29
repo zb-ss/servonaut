@@ -9,6 +9,7 @@ failure, because it ran unguarded. Output is kept for the failure artifacts.
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -196,13 +197,61 @@ async def mcp_session(
         raise UnguardedChildError("the MCP server process never armed the e2e guard")
 
 
+_PS_DIRS = "/bin:/usr/bin"
+_PS_ENV = {"PATH": _PS_DIRS, "LC_ALL": "C", "TZ": "UTC"}
+
+
+def _has_proc() -> bool:
+    return os.path.isdir("/proc/self")
+
+
+def _ps(pid: int, *options: str) -> Optional[str]:
+    """``ps <options> -p <pid>`` for systems without /proc, or None.
+
+    Runs the system's ``ps`` by path with a pinned environment, and outside
+    the guard of this process, which refuses programs other than the fakes.
+    """
+    program = shutil.which("ps", path=_PS_DIRS)
+    if program is None:
+        return None
+    try:
+        with load_guard().suspended():
+            output = subprocess.run(
+                [program, *options, "-p", str(pid)], env=_PS_ENV,
+                capture_output=True, text=True, timeout=10, check=False,
+            ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return output or None
+
+
+def process_environment(pid: int) -> Optional[bytes]:
+    """The environment of *pid* as bytes, or None when it cannot be read.
+
+    Without /proc the text also holds the command line (``ps -E``).
+    """
+    if _has_proc():
+        try:
+            return Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError:
+            return None
+    # -ww: macOS ps truncates to 79 columns when stdout is not a terminal.
+    output = _ps(pid, "-E", "-ww", "-o", "command=")
+    return None if output is None else os.fsencode(output)
+
+
+def process_state(pid: int) -> Optional[str]:
+    """The ps state letters of *pid* (``Z`` for a zombie), or None if absent.
+
+    For systems without /proc only; callers with /proc read it directly.
+    """
+    return _ps(pid, "-o", "stat=")
+
+
 def belongs_to_sandbox(pid: int, sandbox_root: Path) -> bool:
     """True when the process's environment points into *sandbox_root*."""
-    try:
-        environ = Path(f"/proc/{pid}/environ").read_bytes()
-    except OSError:
-        return False
-    return os.fsencode(str(sandbox_root)) in environ
+    environ = process_environment(pid)
+    return environ is not None and os.fsencode(str(sandbox_root)) in environ
 
 
 def stop_pid_file(path: Path, *, sandbox_root: Path, timeout: float = 5.0) -> str:

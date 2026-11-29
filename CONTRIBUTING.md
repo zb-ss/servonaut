@@ -539,6 +539,16 @@ python -m pytest e2e -n auto --dist loadgroup   # in parallel, as CI runs it
 python -m pytest e2e -m "not needs_browser"     # skip the browser journeys
 ```
 
+On macOS the suite runs too, with `TMPDIR=/tmp` so the sockets of the stand-ins
+and SSH agents stay under the path-length limit (`TMPDIR=/tmp python -m pytest
+e2e`). Without `/proc` the harness inspects processes through the system `ps`.
+A few journeys need facilities a Mac may lack and are skipped with a reason:
+the clipboard journey that needs a Linux clipboard tool, the sandboxed-process
+tests that need `bwrap` (bubblewrap), and the packaged-install journeys, which
+need a cache of the previous release. Two of the packaged install journeys
+also fail on a Mac where pipx comes from Homebrew, because the harness refuses
+to spawn a pipx it did not set up itself.
+
 A plain `pytest` still runs only `tests/`. Never run `e2e` and `tests` in the
 same command: the suite has to set up its environment before Servonaut is
 first imported.
@@ -748,6 +758,9 @@ signed in to the local API.
   browser's text waits never match: judge states from screenshots, or read
   the visible screen with `window.servonautQa.text()` and
   `window.servonautQa.waitForText(...)`.
+
+On macOS start the sandbox with `TMPDIR=/tmp` as well, so socket paths stay
+short; every command above works there.
 
 `python -m e2e.sandbox down` stops everything and deletes `.qa-sandbox/`;
 with `up --keep` the directory is kept for inspection, renamed to
