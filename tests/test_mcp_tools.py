@@ -1160,6 +1160,37 @@ class TestBwVaultKeyResolution:
         from pathlib import Path
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
+    def _memo_tools(self, ttl=None):
+        tools = make_tools(guard_level=GuardLevel.STANDARD)
+        if ttl is not None:
+            tools._config_manager.get().ssh.bw_ref_memo_ttl_seconds = ttl
+        return tools
+
+    def test_ref_memo_expiry_follows_config_ttl(self):
+        tools = self._memo_tools(120.0)
+        with patch("servonaut.mcp.tools.time.monotonic", return_value=1000.0):
+            run(tools._ssh_ref({"id": "i-abc123", "provider": "aws"}))
+        assert tools._bw_ref_memo[("ssh-ref", "aws", "i-abc123", None)][0] == 1120.0
+
+    def test_ref_memo_expiry_falls_back_when_config_is_not_a_number(self):
+        tools = self._memo_tools()
+        tools._config_manager.get.return_value = MagicMock()
+        with patch("servonaut.mcp.tools.time.monotonic", return_value=1000.0):
+            run(tools._ssh_ref({"id": "i-abc123", "provider": "aws"}))
+        assert tools._bw_ref_memo[("ssh-ref", "aws", "i-abc123", None)][0] == 1060.0
+
+    def test_failed_ref_lookup_memo_follows_config_ttl(self):
+        tools = self._memo_tools(120.0)
+        with (
+            patch("servonaut.mcp.tools.time.monotonic", return_value=1000.0),
+            patch(
+                "servonaut.services.ssh_ref_resolver.SshRefResolver",
+                side_effect=RuntimeError("boom"),
+            ),
+        ):
+            run(tools._ssh_ref({"id": "i-abc123", "provider": "aws"}))
+        assert tools._bw_ref_memo[("ssh-ref", "aws", "i-abc123", None)] == (1120.0, None)
+
     def test_shared_team_ref_is_resolved_after_personal_miss(self):
         trust_signed_team_rules("team-a")
         team = MagicMock()

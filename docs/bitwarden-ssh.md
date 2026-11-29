@@ -79,10 +79,10 @@ memory.
   Bitwarden reference, and a Bitwarden reference wins over a local key file.
 - **Key file lifecycle.** Each Bitwarden key is written to a `0600` file under
   `~/.servonaut/tmp/`; a key file is never changed once written. About every
-  ten minutes, on its next use, the key is read from Bitwarden again, and a
+  ten minutes (`ssh.bw_key_file_ttl_seconds`), on its next use, the key is read from Bitwarden again, and a
   refused login with it has it read again too. An unchanged key keeps its
   file; a rotated key gets a new file, and the old one is removed about ten
-  minutes later. If a later read fails (the vault is locked, or the `bw` CLI
+  minutes later (`ssh.bw_superseded_key_grace_seconds`). If a later read fails (the vault is locked, or the `bw` CLI
   cannot answer or returns something unreadable), the file already in place
   keeps being used; if the item is gone, its file is removed. The decrypted key files
   stay on disk until Bitwarden is locked in the app, you sign in or out, you
@@ -90,9 +90,13 @@ memory.
   for Connect. Key files are overwritten before they are removed.
 - **When Servonaut cannot be reached.** If the list of your servers' SSH key
   references cannot be read (Servonaut offline or not answering), servers
-  connect as before, without their Bitwarden key, for about a minute before
-  the list is tried again. A slow answer never holds a connection for more
-  than a few seconds.
+  connect as before, without their Bitwarden key, for a short while before the
+  list is tried again: about 15 seconds in the app
+  (`ssh.bw_failed_ref_lookup_memo_seconds`), about a minute for the MCP server
+  (`ssh.bw_ref_memo_ttl_seconds`). In the app, a slow answer never holds a
+  connection for more than a few seconds (`ssh.bw_ref_lookup_timeout_seconds`).
+  These durations are defaults; see the
+  [configuration guide](configuration.md#bitwarden-ssh-key-timings).
 - **When the key cannot be read** (CLI not found, vault locked, item not found,
   or the item is not an SSH key), these screens connect as before, using your
   local key or SSH agent. Only if the server then refuses the login do they say
@@ -197,6 +201,9 @@ What to expect:
 - the local **Vault folder** name,
 - a live **Bitwarden CLI** status line (installed / logged in / locked /
   unlocked) with an **Unlock now** action.
+
+The timings described above are set in the config file, not in Settings; see
+the [configuration guide](configuration.md#bitwarden-ssh-key-timings).
 
 ## Notes & limitations (v1)
 

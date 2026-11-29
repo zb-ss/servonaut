@@ -899,12 +899,13 @@ class ServonautApp(App):
             logger.debug("BwSessionService init skipped: %s", e)
 
         try:
-            from servonaut.services.bw_ssh_keys import BwSshKeyProvider
+            from servonaut.services.bw_ssh_keys import BwSshKeyProvider, provider_timings
             self.bw_ssh_keys = BwSshKeyProvider(
                 ref_service=lambda: getattr(self, "bw_ssh_config_service", None),
                 team_service=lambda: getattr(self, "team_service", None),
                 ssh_service=self.ssh_service,
                 session_getter=self._bw_session_token,
+                **provider_timings(self.config_manager.get().ssh),
             )
         except Exception as e:
             logger.debug("BwSshKeyProvider init skipped: %s", e)

@@ -17,7 +17,8 @@ from servonaut.services.bw_errors import (
     BwItemShapeError,
     BwSessionMissingError,
 )
-from servonaut.services.bw_ssh_keys import BwSshKeyProvider
+from servonaut.config.schema import SSHConfig
+from servonaut.services.bw_ssh_keys import BwSshKeyProvider, provider_timings
 from servonaut.services.ssh_ref_resolver import ResolvedSshRef
 
 KEY_BODY = "-----BEGIN OPENSSH PRIVATE KEY-----\ndummy-body\n-----END OPENSSH PRIVATE KEY-----\n"  # leak-guard:allow - synthetic key fixture
@@ -1128,3 +1129,36 @@ class TestNoRefsAnywhere:
         provider, _, _ = _make(svc)
         assert _run(provider.apply(CONN, INSTANCE)) is None
         svc.get_personal_instance_ref.assert_not_awaited()
+
+
+def _timed_provider(**timing_args):
+    return BwSshKeyProvider(
+        ref_service=lambda: None, team_service=lambda: None,
+        ssh_service=MagicMock(), **timing_args,
+    )
+
+
+def test_provider_takes_timings_from_ssh_config():
+    config = SSHConfig(
+        bw_ref_memo_ttl_seconds=120.0, bw_key_file_ttl_seconds=300.0,
+        bw_failed_ref_lookup_memo_seconds=30.0, bw_ref_lookup_timeout_seconds=2.0,
+    )
+    provider = _timed_provider(**provider_timings(config))
+    assert provider._ttl == 120.0
+    assert provider._key_ttl == 300.0
+    assert provider._failed_ttl == 30.0
+    assert provider._grace == 300.0  # follows the key TTL
+    assert provider._lookup_timeout == 2.0
+
+
+def test_provider_takes_explicit_superseded_grace_from_ssh_config():
+    config = SSHConfig(bw_superseded_key_grace_seconds=45.0)
+    assert _timed_provider(**provider_timings(config))._grace == 45.0
+
+
+def test_provider_defaults_without_timing_arguments():
+    provider = _timed_provider()
+    assert (
+        provider._ttl, provider._key_ttl, provider._failed_ttl,
+        provider._grace, provider._lookup_timeout,
+    ) == (60.0, 600.0, 15.0, 600.0, 5.0)
