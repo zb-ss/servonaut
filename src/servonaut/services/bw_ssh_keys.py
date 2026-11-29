@@ -10,6 +10,13 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Final, Iterable, Mapping, Optional
 
+from servonaut.config.schema import (
+    DEFAULT_BW_FAILED_REF_LOOKUP_MEMO_SECONDS,
+    DEFAULT_BW_KEY_FILE_TTL_SECONDS,
+    DEFAULT_BW_REF_LOOKUP_TIMEOUT_SECONDS,
+    DEFAULT_BW_REF_MEMO_TTL_SECONDS,
+    SSHConfig,
+)
 from servonaut.services.bw_errors import BwItemNotFoundError
 from servonaut.services.bw_key_notice import (
     BW_ITEM_ID,
@@ -19,21 +26,23 @@ from servonaut.services.bw_key_notice import (
     bw_key_reason,
 )
 from servonaut.services.bw_resolver import BwResolver
-from servonaut.services.ssh_ref_resolver import (
-    BW_KEY_FILE_TTL_SECONDS,
-    BW_SUPERSEDED_KEY_GRACE_SECONDS,
-    SSH_REF_LOOKUP_TIMEOUT_SECONDS,
-    SSH_REF_MEMO_TTL_SECONDS,
-    SshRefResolver,
-)
+from servonaut.services.ssh_ref_keying import ref_target, rollup_index
+from servonaut.services.ssh_ref_resolver import SshRefResolver
 from servonaut.utils.ephemeral_key import persistent_bw_ssh_key, remove_bw_ssh_key
 
 logger = logging.getLogger(__name__)
 
-#: How long (seconds) a ref lookup the Servonaut API failed is not retried: a
-#: degraded API must not cost a timeout per connection. Kept short so a
-#: recovered API is used again soon.
-FAILED_REF_LOOKUP_MEMO_SECONDS: Final = 15.0
+
+def provider_timings(ssh_config: SSHConfig) -> dict[str, float]:
+    """BwSshKeyProvider's timing arguments from the app's SSH config."""
+    return {
+        "ref_ttl_seconds": ssh_config.bw_ref_memo_ttl_seconds,
+        "key_ttl_seconds": ssh_config.bw_key_file_ttl_seconds,
+        "failed_lookup_ttl_seconds": ssh_config.bw_failed_ref_lookup_memo_seconds,
+        "superseded_grace_seconds": ssh_config.bw_superseded_key_grace(),
+        "lookup_timeout_seconds": ssh_config.bw_ref_lookup_timeout_seconds,
+    }
+
 
 # The ref memo's value for a lookup that failed (not the same as "no ref").
 _LOOKUP_FAILED: Final = object()
@@ -142,11 +151,11 @@ class BwSshKeyProvider:
         team_service: Callable[[], Any],
         ssh_service: Any,
         session_getter: Optional[Callable[[], Optional[str]]] = None,
-        ref_ttl_seconds: float = SSH_REF_MEMO_TTL_SECONDS,
-        key_ttl_seconds: float = BW_KEY_FILE_TTL_SECONDS,
-        failed_lookup_ttl_seconds: float = FAILED_REF_LOOKUP_MEMO_SECONDS,
-        superseded_grace_seconds: float = BW_SUPERSEDED_KEY_GRACE_SECONDS,
-        lookup_timeout_seconds: float = SSH_REF_LOOKUP_TIMEOUT_SECONDS,
+        ref_ttl_seconds: float = DEFAULT_BW_REF_MEMO_TTL_SECONDS,
+        key_ttl_seconds: float = DEFAULT_BW_KEY_FILE_TTL_SECONDS,
+        failed_lookup_ttl_seconds: float = DEFAULT_BW_FAILED_REF_LOOKUP_MEMO_SECONDS,
+        superseded_grace_seconds: float = DEFAULT_BW_KEY_FILE_TTL_SECONDS,
+        lookup_timeout_seconds: float = DEFAULT_BW_REF_LOOKUP_TIMEOUT_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         resolver_factory: Callable[..., Any] = BwResolver,
     ) -> None:
@@ -298,13 +307,21 @@ class BwSshKeyProvider:
     ) -> Optional[dict[str, Any]]:
         """The reason for a failed per-server ref lookup when the roll-up lists the server.
 
+        The roll-up lists a server when one of the keys its ref can live
+        under (see ssh_ref_keying) appears in it.
+
         Without that evidence of a ref (not listed, no roll-up, a team row)
         a failed lookup leaves the connection as before.
         """
         if instance.get("is_shared") is True:
             return None
         ids = await self._personal_ref_ids()
-        if isinstance(ids, frozenset) and str(instance.get("id")) in ids:
+        target = ref_target(instance)
+        if (
+            isinstance(ids, frozenset)
+            and target is not None
+            and any(key in ids for key in target.keys)
+        ):
             return {**conn, BW_KEY_UNAVAILABLE: BW_REF_LOOKUP_FAILED}
         return None
 
@@ -397,7 +414,7 @@ class BwSshKeyProvider:
     async def _personal_ref_ids(self) -> Any:
         """What the roll-up says, remembered for the ref TTL (forget_refs clears it).
 
-        The ids it lists; None without a roll-up lister; _ROLLUP_OUTAGE when
+        The keys it lists (provider, instance id); None without a roll-up lister; _ROLLUP_OUTAGE when
         its read failed; _NO_REFS when it lists nothing and this device's ref
         mirror is empty too (the user has no Bitwarden refs). A non-empty
         list never skips a server's own lookup: it may leave out a freshly
@@ -424,10 +441,7 @@ class BwSshKeyProvider:
         else:
             try:
                 rows = await self._bounded(lister())
-                ids = frozenset(
-                    str(row.get("instance_id", ""))
-                    for row in rows if isinstance(row, dict)
-                )
+                ids = frozenset(rollup_index(rows))
             except Exception as exc:  # noqa: BLE001 - a failed roll-up is an API outage
                 logger.info("SSH-ref list unavailable (%s); Bitwarden keys paused", type(exc).__name__)
                 ids = _ROLLUP_OUTAGE

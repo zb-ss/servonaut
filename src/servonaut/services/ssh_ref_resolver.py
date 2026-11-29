@@ -28,41 +28,6 @@ logger = logging.getLogger(__name__)
 
 ResolutionSource = Literal["ca", "vault", "personal", "team", "local"]
 
-_KNOWN_PROVIDERS = frozenset({"aws", "ovh", "hetzner"})
-
-#: How long (seconds) a server's SSH-ref lookup, hit or miss, is reused; shared
-#: by the MCP tools and the in-app Bitwarden key provider.
-#:
-#: Short-lived per-(provider, instance_id) memo of Bitwarden ssh-ref lookups
-#: (positive AND negative results). Fleet-wide tools resolve connections once
-#: per instance per call; without the memo every SSH-backed tool call pays an
-#: uncached backend GET — and, when the API is degraded, its full HTTP timeout.
-#: Internal coalescing window, not an ops-tunable: key material is still
-#: resolved and wiped per call, only the opaque ref pointer is memoized.
-SSH_REF_MEMO_TTL_SECONDS = 60.0
-
-#: How often (seconds) the in-app Bitwarden key provider reads a key through
-#: ``bw`` again. A re-read interval, not a bound on time on disk: key files are
-#: never changed; a rotated key gets a new file, and the decrypted 0600 files
-#: stay in the private directory until Bitwarden is locked in the app, the user
-#: signs in or out, the server's ref is edited, or the app quits (the same as
-#: Connect), or, for a superseded file, until BW_SUPERSEDED_KEY_GRACE_SECONDS
-#: after the rotation. Checked on the next lookup, with no timer; an internal
-#: window like the one above, overridden per provider.
-BW_KEY_FILE_TTL_SECONDS = 600.0
-
-#: How long (seconds) a key file replaced by a rotated key is kept, so a
-#: connection that was handed it can still start; then it is zero-overwritten
-#: and removed (checked on the next lookup). A screen still holding it after
-#: that resolves again. Overridden per provider.
-BW_SUPERSEDED_KEY_GRACE_SECONDS = BW_KEY_FILE_TTL_SECONDS
-
-#: The longest (seconds) one Servonaut API ref lookup or roll-up read may take
-#: before the in-app Bitwarden key provider treats it as failed, so a hanging
-#: API cannot stall SSH connections. Overridden per provider. Tech debt: an
-#: ops value that belongs in config.
-SSH_REF_LOOKUP_TIMEOUT_SECONDS = 5.0
-
 
 @dataclass(frozen=True)
 class ResolvedSshRef:
@@ -161,10 +126,10 @@ class SshRefResolver:
         Args:
             instance: Servonaut instance dict with at minimum ``'id'``.  The
                 ``'provider'`` key is used for the personal tier; when absent
-                it defaults to ``'aws'`` and is lowercased, matching the ref
-                editor's save keying and the MCP resolution path.  Custom
-                servers (provider outside ``{aws, ovh, hetzner}``) skip the
-                personal tier gracefully.
+                it defaults to ``'aws'`` and is lowercased.  Custom servers
+                are looked up under provider ``custom`` and the Vault-binding
+                route id; one labelled aws/ovh/hetzner is also read under its
+                earlier key.  Rows of other providers skip the personal tier.
 
         Returns:
             :class:`ResolvedSshRef` from the first tier that matches, or
@@ -268,51 +233,28 @@ class SshRefResolver:
     async def _try_personal(self, instance: dict) -> Optional[ResolvedSshRef]:
         """Attempt resolution via the personal BW ref endpoint.
 
-        Provider keying matches the ref-editor save path and the MCP
-        resolution path exactly: a missing ``'provider'`` key defaults to
-        ``'aws'`` (AWS instance dicts carry no provider key) and the value is
-        lowercased (OVH dicts carry ``'OVH'``). Diverging here silently
-        skipped the personal tier for AWS/OVH instances on the connect
-        surfaces while MCP tools resolved the same saved ref.
+        Keying comes from :func:`servonaut.services.ssh_ref_keying.ref_target`.
+        Cloud rows use their lower-cased provider (``aws`` when absent) and id.
+        A custom server is looked up under provider ``custom`` and the route id
+        Vault bindings use; one labelled aws, ovh or hetzner is also read under
+        its earlier key when the new key holds nothing.
 
         Skips silently when:
-        - the normalized ``provider`` is not in ``{aws, ovh, hetzner}``
-          (custom servers).
-        - ``provider`` or ``instance_id`` fail client-side validation.
+        - the row cannot hold a ref (other providers, invalid ids).
         - The API returns 404 (no ref stored).
 
         Logs a WARNING and skips when the API returns any other error.
         """
-        from servonaut.utils.validation import (
-            validate_provider,
-            validate_instance_id,
-            ValidationError,
-        )
         from servonaut.services.api_client import APIError
+        from servonaut.services.ssh_ref_keying import read_ref, ref_target
 
-        # Same keying convention as ssh_ref_editor's save path and
-        # ServonautTools._resolve_connection_with_vault: default 'aws',
-        # lowercase.
-        provider = str(instance.get("provider", "aws") or "aws").lower()
-        instance_id = instance.get("id") or instance.get("instance_id")
-
-        # Custom servers / unknown providers don't have personal BW refs.
-        if provider not in _KNOWN_PROVIDERS:
+        target = ref_target(instance)
+        if target is None:
             return None
-
-        # Client-side validation mirrors server-side regexes — invalid values
-        # would silently 404 at the server; fail fast and skip the tier.
-        try:
-            validate_provider(provider)
-            validate_instance_id(str(instance_id or ""))
-        except ValidationError as exc:
-            logger.debug(
-                "Personal tier skipped for %r/%r: %s", provider, instance_id, exc
-            )
-            return None
+        provider, instance_id = target.primary
 
         try:
-            payload = await self._bw.get_personal_instance_ref(provider, str(instance_id))
+            stored = await read_ref(self._bw, target)
         except APIError as exc:
             logger.warning(
                 "Personal BW ref lookup failed for %s/%s (status=%s): %s",
@@ -330,6 +272,8 @@ class SshRefResolver:
                 exc,
             )
             return None
+
+        payload = stored.row if stored is not None else None
 
         if payload is None:
             # 404 → no ref stored; advance to next tier

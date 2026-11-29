@@ -15,6 +15,10 @@ import pytest
 
 from servonaut.screens.bw_vault_manager import BwVaultManagerScreen
 from servonaut.services.bw_session_service import BwAuthState, BwItemSummary
+from servonaut.services.vault.personal_targets import custom_binding_id
+
+COLO = {"id": "custom-web-1", "name": "web-1", "provider": "Colo", "is_custom": True}
+LEGACY = {"id": "custom-web-2", "name": "web-2", "provider": "Hetzner", "is_custom": True}
 
 
 def _ref(item_id="ssh-1", instance_id="i-1", name="web-1", status="verified"):
@@ -131,6 +135,75 @@ class TestJoin:
         assert {r["instance_id"] for r in grouped["ssh-A"]} == {"i-1", "i-2"}
         assert grouped["ssh-A"][0]["name"] in {"web-1", "web-2"}
         assert grouped["ssh-B"][0]["instance_id"] == "i-3"
+
+    def _join(self, rollup, instances):
+        screen = BwVaultManagerScreen()
+        bw_cfg = MagicMock()
+        bw_cfg.get_personal_config = AsyncMock(return_value=None)
+        bw_cfg.list_personal_instances = AsyncMock(return_value=rollup)
+        bw_cfg.get_personal_instance_ref = AsyncMock(
+            return_value={"ssh_credential_ref": {"item_id": "ssh-A"}}
+        )
+        app = MagicMock()
+        app.bw_ssh_config_service = bw_cfg
+        app.instances = instances
+        with patch.object(type(screen), "app", property(lambda self: app)):
+            return asyncio.run(screen._join_referencing_instances())
+
+    def test_custom_rollup_row_shows_server_name(self):
+        rid = custom_binding_id("web-1")
+        grouped = self._join([{"provider": "custom", "instance_id": rid}], [dict(COLO)])
+        assert grouped["ssh-A"][0]["name"] == "web-1"
+
+    def test_legacy_rollup_row_shows_server_name(self):
+        grouped = self._join(
+            [{"provider": "hetzner", "instance_id": "custom-web-2"}], [dict(LEGACY)]
+        )
+        assert grouped["ssh-A"][0]["name"] == "web-2"
+
+    def test_unmatched_rollup_row_keeps_instance_id(self):
+        grouped = self._join([{"provider": "custom", "instance_id": "zz"}], [dict(COLO)])
+        assert grouped["ssh-A"][0]["name"] == "zz"
+
+    def test_edit_ref_finds_custom_instance(self):
+        screen = BwVaultManagerScreen()
+        rid = custom_binding_id("web-1")
+        app = MagicMock()
+        app.instances = [dict(COLO)]
+        screen._rows = [{"refs": [{"provider": "custom", "instance_id": rid}]}]
+        seen = []
+        with patch.object(type(screen), "app", property(lambda self: app)), \
+                patch.object(screen, "_selected_row", return_value=screen._rows[0]), \
+                patch.object(screen, "run_worker") as run_worker, \
+                patch.object(screen, "_do_edit_ref", new=lambda i: seen.append(i)):
+            screen.action_edit_ref()
+        assert seen == [COLO]
+        run_worker.assert_called_once()
+
+    def _edit(self, instance):
+        screen = BwVaultManagerScreen()
+        bw_cfg = MagicMock()
+        bw_cfg.get_personal_instance_ref = AsyncMock(side_effect=[None, {"x": 1}])
+        app = MagicMock()
+        app.bw_ssh_config_service = bw_cfg
+        app.push_screen_wait = AsyncMock(return_value=False)
+        modal = MagicMock()
+        with patch.object(type(screen), "app", property(lambda self: app)), \
+                patch("servonaut.screens.ssh_ref_editor.SshRefEditorModal", modal):
+            asyncio.run(screen._do_edit_ref(instance))
+        return bw_cfg, modal
+
+    def test_do_edit_ref_looks_up_custom_key(self):
+        bw_cfg, _ = self._edit(dict(COLO))
+        assert bw_cfg.get_personal_instance_ref.await_args_list[0].args == (
+            "custom", custom_binding_id("web-1"),
+        )
+
+    def test_do_edit_ref_falls_back_to_legacy_key(self):
+        bw_cfg, modal = self._edit(dict(LEGACY))
+        calls = [c.args for c in bw_cfg.get_personal_instance_ref.await_args_list]
+        assert calls == [("custom", custom_binding_id("web-2")), ("hetzner", "custom-web-2")]
+        assert modal.call_args.kwargs["existing_ref"] == {"x": 1}
 
     def test_no_config_service_returns_empty(self):
         screen = BwVaultManagerScreen()
@@ -430,8 +503,8 @@ async def test_selected_metadata_redacts_generic_identities_and_copies_literal_t
             self.bw_session_service = svc
             self.bw_ssh_config_service = bw_cfg
             self.instances = [
-                {"id": numeric_id, "name": names[0]},
-                {"id": instance_uuid, "name": names[1]},
+                {"id": numeric_id, "name": names[0], "provider": "hetzner"},
+                {"id": instance_uuid, "name": names[1], "provider": "ovh"},
             ]
             self.push_screen(BwVaultManagerScreen(session_service=svc))
 

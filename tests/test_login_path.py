@@ -133,6 +133,22 @@ class TestMergedPath:
         assert merged_path("/a::rel/bin:.", "/b:bin", ()) == "/b:/a"
 
 
+class TestProbeTimeout:
+    @pytest.mark.parametrize("raw", ["inf", "-inf", "nan", "abc"])
+    def test_non_finite_or_invalid_gives_default(self, raw):
+        env = {login_path._TIMEOUT_ENV_VAR: raw}
+        assert login_path._probe_timeout(env) == 3.0
+
+    def test_zero_turns_probe_off(self):
+        assert login_path._probe_timeout({login_path._TIMEOUT_ENV_VAR: "0"}) == 0.0
+
+    def test_explicit_value_used(self):
+        assert login_path._probe_timeout({login_path._TIMEOUT_ENV_VAR: "7.5"}) == 7.5
+
+    def test_unset_gives_default(self):
+        assert login_path._probe_timeout({}) == 3.0
+
+
 class TestGuards:
     def test_non_darwin_noop(self):
         def fail(s, t, e):

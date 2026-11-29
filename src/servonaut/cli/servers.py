@@ -34,6 +34,7 @@ from servonaut.services.connection_service import (
     profile_route,
     rule_username,
 )
+from servonaut.services.ssh_ref_keying import RefKey, read_ref, ref_target
 from servonaut.services.ssh_host_keys import (
     OFF_OPTIONS_ACCEPT_NEW,
     HostKeyPolicy,
@@ -243,8 +244,11 @@ async def _probe_personal(
     timeout: int,
     host_key_policy: Optional[HostKeyPolicy] = None,
     route: Optional[Dict[str, Any]] = None,
-) -> Optional[str]:
-    """Probe personal instance.  Returns a status string or None if no ref stored.
+) -> Optional[Tuple[str, RefKey]]:
+    """Probe personal instance.
+
+    Returns ``(status, key)``, where ``key`` is the route key the ref was read
+    from (the report must go to the same key), or None if no ref is stored.
 
     ``None`` means the caller should exit with a friendly "no ref stored" message
     rather than POSTing anything.
@@ -259,19 +263,21 @@ async def _probe_personal(
         STATUS_AUTH_FAILED,
     )
 
-    provider = instance.get("provider", "aws")
-    instance_id = instance["id"]
-
-    ref = await bw_ssh_cfg.get_personal_instance_ref(provider, instance_id)
-    if ref is None:
+    target = ref_target(instance)
+    if target is None:
         return None
+
+    stored = await read_ref(bw_ssh_cfg, target)
+    if stored is None:
+        return None
+    ref = stored.row
 
     item_id = ref["ssh_credential_ref"]["item_id"]
 
     try:
         key_body = bw_resolver.resolve_ssh_key(item_id)
     except BwItemNotFoundError:
-        return STATUS_NOT_FOUND
+        return STATUS_NOT_FOUND, stored.key
     except (BwCliMissingError, BwSessionMissingError):
         raise
 
@@ -281,7 +287,7 @@ async def _probe_personal(
             route,
         )
 
-    return STATUS_VERIFIED if rc == 0 else STATUS_AUTH_FAILED
+    return (STATUS_VERIFIED if rc == 0 else STATUS_AUTH_FAILED), stored.key
 
 
 # ---------------------------------------------------------------------------
@@ -507,22 +513,21 @@ async def _cmd_verify(args: Any) -> int:
 
     try:
         if personal_instance is not None:
-            status = await _probe_personal(
+            probed = await _probe_personal(
                 bw_ssh_cfg, bw_resolver,
                 personal_instance, host, user, port, timeout,
                 host_key_policy, route,
             )
-            if status is None:
+            if probed is None:
                 print(
                     f"No SSH ref stored for {label}. {_LINK_PERSONAL_REF_HINT}",
                     file=sys.stderr,
                 )
                 return _EXIT_FATAL
             # POST result
-            provider = personal_instance.get("provider", "aws")
-            instance_id = personal_instance["id"]
+            status, ref_key = probed
             await bw_ssh_cfg.report_personal_instance_verify(
-                provider, instance_id, status,
+                ref_key.provider, ref_key.instance_id, status,
                 checked_by_client=checked_by_client,
             )
         else:

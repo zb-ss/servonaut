@@ -19,7 +19,14 @@ from textual.widgets import Button, Collapsible, Input, Label, Static
 from servonaut.screens.bw_item_picker import BwItemPickerModal
 from servonaut.services.bw_ssh_config_service import BITWARDEN_PM_PROVIDER
 from servonaut.utils.validation import validate_instance_id, ValidationError
-from servonaut.screens._demo_resolve import real_instance_id
+from servonaut.screens._demo_resolve import connection_instance, refuse_unresolved
+from servonaut.services.ssh_ref_keying import (
+    CustomRefsUnsupportedError,
+    RefTarget,
+    delete_ref,
+    ref_target,
+    save_ref,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +34,15 @@ _HELP_TEXT = (
     "Browse your Bitwarden vault and pick the SSH key for this server. "
     "The item must be a native SSH item (BW 2023.10+). The picker is local — "
     "Servonaut's servers never see your vault."
+)
+
+_CUSTOM_REFS_UNSUPPORTED = (
+    "The Servonaut service does not accept Bitwarden SSH refs for custom servers "
+    "yet. Nothing was saved."
+)
+_UNSUPPORTED_SERVER = (
+    "Bitwarden SSH refs are not available for this kind of server. "
+    "Nothing was changed."
 )
 
 
@@ -51,7 +67,9 @@ class SshRefEditorModal(ModalScreen[bool]):
         """
         Args:
             instance: Servonaut instance dict (must have 'id', 'provider',
-                'name'). Used to render context + scope the PUT call.
+                'name'). Used to render context. The route key of the ref is
+                derived by the shared keying from the server's real record
+                (the one behind a demo-mode row), not from this dict's label.
             existing_ref: If set, the modal is in EDIT mode (Delete + Save
                 buttons enabled, fields pre-populated from
                 existing_ref['ssh_credential_ref']). If None, ADD mode
@@ -245,9 +263,16 @@ class SshRefEditorModal(ModalScreen[bool]):
         ref = (self._existing_ref or {}).get("ssh_credential_ref", {})
         return str(ref.get("item_id") or "") if isinstance(ref, dict) else ""
 
+    def _ref_target(self) -> Optional[RefTarget]:
+        """Route key(s) for this server, from its real record."""
+        return ref_target(connection_instance(self.app, self._instance))
+
     async def _do_save(self) -> None:
         """Validate inputs and call PUT API."""
         from servonaut.services.api_client import APIError
+
+        if refuse_unresolved(self.app, self._instance):
+            return
 
         item_id_input = self.query_one("#item_id", Input)
         collection_id_input = self.query_one("#collection_id", Input)
@@ -286,8 +311,10 @@ class SshRefEditorModal(ModalScreen[bool]):
             )
             return
 
-        provider = self._instance.get("provider", "aws").lower()
-        instance_id = real_instance_id(self.app, self._instance.get("id", ""))
+        target = self._ref_target()
+        if target is None:
+            self.app.notify(_UNSUPPORTED_SERVER, severity="error", markup=False)
+            return
 
         ssh_credential_ref: dict = {"item_id": item_id_value}
         if collection_id_value:
@@ -296,12 +323,14 @@ class SshRefEditorModal(ModalScreen[bool]):
             ssh_credential_ref["vault_url"] = vault_url_value
 
         try:
-            await bw_service.put_personal_instance_ref(
-                provider=provider,
-                instance_id=instance_id,
-                ssh_credential_ref=ssh_credential_ref,
-                ssh_credential_provider=BITWARDEN_PM_PROVIDER,
+            await save_ref(
+                bw_service, target, ssh_credential_ref, BITWARDEN_PM_PROVIDER,
             )
+        except CustomRefsUnsupportedError:
+            self.app.notify(
+                _CUSTOM_REFS_UNSUPPORTED, severity="error", markup=False,
+            )
+            return
         except APIError as exc:
             if exc.status == 402:
                 self.app.notify(
@@ -333,6 +362,9 @@ class SshRefEditorModal(ModalScreen[bool]):
         """Call DELETE API and dismiss."""
         from servonaut.services.api_client import APIError
 
+        if refuse_unresolved(self.app, self._instance):
+            return
+
         bw_service = getattr(self.app, "bw_ssh_config_service", None)
         if bw_service is None:
             self.app.notify(
@@ -342,15 +374,16 @@ class SshRefEditorModal(ModalScreen[bool]):
             )
             return
 
-        provider = self._instance.get("provider", "aws").lower()
-        instance_id = real_instance_id(self.app, self._instance.get("id", ""))
+        target = self._ref_target()
+        if target is None:
+            self.app.notify(_UNSUPPORTED_SERVER, severity="error", markup=False)
+            return
 
         try:
-            await bw_service.delete_personal_instance_ref(
-                provider=provider,
-                instance_id=instance_id,
-            )
+            await delete_ref(bw_service, target)
         except APIError as exc:
+            # One of the keys may already be gone: drop what is memoised.
+            self._forget_bw_refs()
             self.app.notify(
                 f"Failed to delete SSH ref: {exc.message}",
                 severity="error",
@@ -358,6 +391,7 @@ class SshRefEditorModal(ModalScreen[bool]):
             )
             return
         except Exception as exc:
+            self._forget_bw_refs()
             self.app.notify(
                 f"Failed to delete SSH ref: {exc}",
                 severity="error",
