@@ -801,6 +801,16 @@ async def test_ca_revoke_lookup_status_and_demo_scrub(tmp_path, caplog) -> None:
         body = " ".join(_static_text(s) for s in app_demo.screen.query(Static))
         assert "alice@realteam.example.com" not in body
         assert "10.10.20.30" not in body
+        app_demo.demo_mode = False
+        app_demo.screen.refresh_after_demo_toggle()
+        restored = _static_text(app_demo.screen.query_one("#ca_revoke_final_summary", Static))
+        assert "alice@realteam.example.com" in restored
+        assert "10.10.20.30" in restored
+        app_demo.demo_mode = True
+        app_demo.screen.refresh_after_demo_toggle()
+        rescrubbed = _static_text(app_demo.screen.query_one("#ca_revoke_final_summary", Static))
+        assert "alice@realteam.example.com" not in rescrubbed
+        assert "10.10.20.30" not in rescrubbed
 
 
 @pytest.mark.asyncio

@@ -238,7 +238,7 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
         self._details = details
         self._lookup_status = lookup_status
 
-    def _scrub(self, value: object) -> str:
+    def scrub_for_display(self, value: object) -> str:
         """Apply demo redaction when active so the confirmation modal never leaks real identifiers."""
         text = str(value)
         redactor = getattr(self.app, "redaction_service", None)
@@ -246,9 +246,9 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
             return str(redactor.scrub_stream(text))
         return text
 
-    def compose(self) -> ComposeResult:
+    def _raw_summary_lines(self) -> list[str]:
         lines = [
-            f"Team: {terminal_safe(self._scrub(self._team))}",
+            f"Team: {self._team}",
             f"Certificate serial: #{self._serial}",
         ]
         if isinstance(self._details, Mapping):
@@ -256,24 +256,28 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
             principals = self._details.get("principals") or ()
             member = self._details.get("user_id")
             if key_id:
-                lines.append(f"Holder / key ID: {terminal_safe(self._scrub(key_id))}")
+                lines.append(f"Holder / key ID: {key_id}")
             if principals:
-                lines.append(
-                    "Principals: " + ", ".join(terminal_safe(self._scrub(p)) for p in principals)
-                )
+                lines.append("Principals: " + ", ".join(str(p) for p in principals))
             if member is not None and not key_id:
-                lines.append(f"Member ID: {terminal_safe(self._scrub(member))}")
+                lines.append(f"Member ID: {member}")
         elif self._lookup_status == "failed":
             lines.append("Could not look up who holds this certificate.")
         elif self._lookup_status == "not_found":
             lines.append("This serial was not found in the team's issued certificate log.")
-        lines.append(f"Reason: {terminal_safe(self._scrub(self._note or '(none)'))}")
+        lines.append(f"Reason: {self._note or '(none)'}")
         lines.append("Revocation adds this serial to the team KRL and cannot be undone.")
+        return lines
+
+    def compose(self) -> ComposeResult:
+        summary = "\n".join(
+            terminal_safe(self.scrub_for_display(line)) for line in self._raw_summary_lines()
+        )
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(f"[bold]Confirm revoke certificate #{self._serial}[/bold]", id="ca_revoke_final_title"),
-            body=DialogBody(*(Static(escape(line)) for line in lines)),
+            body=DialogBody(Static(escape(summary), id="ca_revoke_final_summary")),
             actions=DialogActions(
                 Button("Cancel", id="ca_revoke_final_cancel"),
                 Button("Revoke certificate", id="ca_revoke_final_confirm", variant="error"),
@@ -282,6 +286,16 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
             size="standard",
             severity="danger",
         )
+
+    def refresh_after_demo_toggle(self) -> None:
+        """Redraw the confirmation summary when demo mode is toggled while open."""
+        try:
+            summary = "\n".join(
+                terminal_safe(self.scrub_for_display(line)) for line in self._raw_summary_lines()
+            )
+            self.query_one("#ca_revoke_final_summary", Static).update(escape(summary))
+        except Exception:
+            pass
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "ca_revoke_final_confirm")
