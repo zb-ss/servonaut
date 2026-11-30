@@ -12,6 +12,7 @@ from servonaut.services.chat_tools import argument_problem
 
 def _bridge(tools):
     relay = MagicMock()
+    relay.is_posix_host = AsyncMock(return_value=True)
     relay.execute = AsyncMock()
     confirm = AsyncMock(return_value=True)
     auth = MagicMock()
@@ -66,3 +67,12 @@ def test_argument_problem_can_leave_undeclared_names_to_the_handler():
     assert "boolean" in argument_problem(
         "db_setup_remove", {"instance_id": "x", "delete_secret": "false"}, allow_unknown=True,
     )
+
+
+def test_a_schema_type_given_as_a_list_is_checked():
+    from servonaut.services.chat_tools import _value_problem
+
+    spec = {"type": ["string", "null"]}
+    assert _value_problem(spec, "x", "a") is None
+    assert _value_problem(spec, None, "a") is None
+    assert "must be of type string or null" in _value_problem(spec, 5, "a")

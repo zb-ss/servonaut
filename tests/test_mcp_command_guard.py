@@ -451,15 +451,15 @@ def test_a_quoted_word_without_glob_characters_stays_quoted(command, tmp_path):
 
 
 @pytest.mark.parametrize("command", [
-    "date -D +%Y%m%d%H%M +x +202001010000",
-    "date -D -%Y%m%d%H%M -- -202001010000",
-    "date -f +%Y%m%d%H%M +x +202001010000",
-    "date +%s +x",
-    "date -- +%s",
-    "date -u -D %s",
-    "date +%s -f x",
+    "date -D %H%M -u +x +x",
+    "date -f %H%M 0 +x",
+    "date +%F +%T",
+    "date -- +%F",
+    "date -u -D %F",
+    "date +%F -f x",
     "date --unknown",
     "date -d",
+    "date -D %H -- 0",
 ])
 def test_date_takes_one_format_and_display_options_only(command):
     from servonaut.mcp.guards import check_standard_command
@@ -486,70 +486,166 @@ _CHAT_READONLY = (
 )
 
 
-def _unasked_ok(command: str) -> bool:
+def _unasked_ok(command: str, posix_host: bool = True) -> bool:
     from servonaut.services.ai_tool_bridge import check_readonly_command
 
-    return check_readonly_command(command, list(_CHAT_READONLY))[0]
+    return check_readonly_command(
+        command, list(_CHAT_READONLY), posix_host=posix_host,
+    )[0]
+
+
+def test_a_command_asks_when_the_shell_of_the_server_is_not_known():
+    from servonaut.mcp.guards import UNKNOWN_SHELL_REASON
+    from servonaut.services.ai_tool_bridge import check_readonly_command
+
+    assert _unasked_ok("df -h") is True
+    assert check_readonly_command("df -h", list(_CHAT_READONLY)) == (False, UNKNOWN_SHELL_REASON)
+    assert _unasked_ok("df -h", posix_host=False) is False
 
 
 @pytest.mark.parametrize("command", [
-    "whoami 'x & y'",
-    "cat 'a!b'",
-    "cat 'a^b'",
-    "cat 'a\"b'",
-    "stat -c %s /etc/hosts",
-    "cat '%x%'",
-    "date -d '%s' +%s",
-    "date +%s '&'",
-    "date '+%s&x'",
-    "date '+%s!'",
+    "cat 'a!b'", "grep '!' /etc/hosts", "ls !x",
 ])
-def test_unasked_commands_refuse_words_other_shells_treat_specially(command):
+def test_history_reference_characters_ask_even_on_a_posix_host(command):
     assert _unasked_ok(command) is False
 
 
 @pytest.mark.parametrize("command", [
-    "date +%s", "date -u +%FT%T", "date -d '1 day ago' +%F", "date -Iseconds",
+    "grep '^Port' /etc/ssh/sshd_config", "grep -v ^# /etc/fstab",
+    "ps -eo pid,%cpu", "ps aux --sort=-%cpu", "stat -c %s /etc/hosts",
+    "grep 'a&b' /etc/hosts", "cat 'a\"b'", "date +%s", "date -u +%FT%T",
+    "date -d '1 day ago' +%F", "date -Iseconds",
+])
+def test_posix_quoting_keeps_these_characters_inert_on_a_posix_host(command):
+    assert _unasked_ok(command) is True
+
+
+@pytest.mark.parametrize("command", [
     "ls -la /var/log", "grep -E 'a|b' /etc/hosts", "cat /proc/loadavg",
     "cat /proc/meminfo", "tail -n 50 /var/log/syslog", "df -h | sort -n",
-    "cat /proc/*/status", "ls dev/notes", "cat /var/log/*.log",
+    "cat /proc/*/status", "cat /var/log/*.log", "cat /proc/sys/vm/swappiness",
+    "cat /sys/class/net/eth0/address", "ls ~/notes", "cat ./a/b",
+    "ls /*", "tail -n +5 /var/log/syslog", "grep -r x /var/log",
 ])
 def test_unasked_common_read_commands_stay_accepted(command):
     assert _unasked_ok(command) is True
 
 
 @pytest.mark.parametrize("command", [
-    "cat /dev/urandom | sort",
-    "cat /dev/watchdog",
-    "ls /dev",
-    "cat /sys/kernel/x",
-    "cat /proc/sys/vm/swappiness",
-    "cat /proc/../dev/null",
-    "cat //dev/zero",
-    "cat /./dev/zero",
-    "cat /etc/../dev/zero",
-    "cat ../../dev/zero",
-    "cat /d*/urandom",
-    "cat /de?/urandom",
-    "cat /proc/s*/vm/x",
-    "cat /proc/1/root/dev/zero",
-    "find / -path /sys",
-    "grep --file=/dev/zero x",
+    "cat /dev/tty0 | sort",
+    "ls /dev/disk/by-id",
+    "df -h /dev/sda1",
+    "cat /var/run/../dev/x",
+    "cat //dev/x",
+    "cat /./dev/x",
+    "cat ../dev/x",
+    "cat a/../b",
+    "cat ~/..",
+    "cat ~user/notes",
+    "cat /d*/x",
+    "cat /de?/x",
+    "cat /[[:alpha:]]ev/x",
+    "cat /*/x",
+    "cat */x",
+    "cat dev/x",
+    "cat ./dev/x",
+    "cat proc/x",
+    "cat sys/x",
+    "cat /proc/1/root/x",
+    "cat /proc/self/cwd/x",
+    "cat /proc/1/task/1/x",
+    "cat /proc/1/fd/0",
+    "cat /proc/1/roo[t]/x",
+    "cat /p*/self/x",
+    "cat /pro[c]/x",
+    "cat /proc/*/kernel/x",
+    "cat /proc/*/root",
+    "cat /proc/s?s/x",
+    "cat /proc/kmsg",
+    "cat /proc/kcore",
+    "grep -f/dev/tty0 x",
+    "file -s/dev/sda x",
+    "sort -T/dev/shm x",
+    "grep --file=/dev/tty0 x",
+    "grep -R x /var",
+    "grep -iR x /var",
+    "grep --dereference-recursive x /var",
+    "grep -D read x f",
+    "grep --devices=read x f",
 ])
-def test_unasked_commands_may_not_name_device_or_kernel_setting_paths(command):
+def test_unasked_commands_ask_for_these_paths_and_forms(command):
     assert _unasked_ok(command) is False
 
 
 @pytest.mark.parametrize("command", [
     "tail -f /var/log/syslog", "tail -F /var/log/syslog", "tail --follow x",
     "tail --follow=name x", "tail -n 5 -f x", "tail -fn5 x", "tail --foll x",
+    "tail +3f x", "tail +bf x", "tail +12lf x", "tail +F x",
 ])
 def test_unasked_tail_does_not_follow(command):
     assert _unasked_ok(command) is False
 
 
-def test_the_standard_tier_keeps_its_wider_word_rules():
+def test_the_standard_tier_keeps_its_own_word_rules():
     from servonaut.mcp.guards import check_standard_command
 
-    for command in ("tail -f /var/log/syslog", "cat /dev/null", "stat -c %s x"):
+    for command in ("tail -f /var/log/syslog", "cat /dev/tty0", "grep -R x /var"):
         assert check_standard_command(command, list(_CHAT_READONLY))[0] is True
+
+
+@pytest.mark.parametrize("posix,expected", [(True, True), (False, False)])
+def test_posix_host_follows_the_os_memory(posix, expected):
+    from unittest.mock import MagicMock
+
+    from servonaut.services.posix_host import posix_host
+
+    service = MagicMock()
+    service.is_memory_disabled.return_value = False
+    kernel = "5.15.0-91-generic" if posix else "'uname' is not recognized"
+    service.get_all_modules.return_value = {"os": {"observed": {"kernel": kernel}}}
+    assert posix_host({"id": "web-1", "name": "web-1"}, service) is expected
+
+
+@pytest.mark.parametrize("modules", [
+    {}, {"os": {}}, {"os": {"observed": {}}},
+    {"os": {"observed": {"kernel": "10.0.1", "machine": "MINGW64_NT"}}},
+    {"os": {"observed": {"kernel": "3.4", "machine": "Cygwin"}}},
+    {"os": {"observed": {"id": "debian", "pretty_name": "Windows Server"}}},
+])
+def test_posix_host_is_false_without_posix_evidence(modules):
+    from unittest.mock import MagicMock
+
+    from servonaut.services.posix_host import posix_host
+
+    service = MagicMock()
+    service.is_memory_disabled.return_value = False
+    service.get_all_modules.return_value = modules
+    assert posix_host({"id": "web-1"}, service) is False
+
+
+def test_posix_host_is_false_without_memory_or_when_memory_is_off():
+    from unittest.mock import MagicMock
+
+    from servonaut.services.posix_host import posix_host
+
+    assert posix_host({"id": "web-1"}, None) is False
+    assert posix_host(None, MagicMock()) is False
+    off = MagicMock()
+    off.is_memory_disabled.return_value = True
+    assert posix_host({"id": "web-1"}, off) is False
+    broken = MagicMock()
+    broken.is_memory_disabled.return_value = False
+    broken.get_all_modules.side_effect = OSError("unreadable")
+    assert posix_host({"id": "web-1"}, broken) is False
+
+
+def test_posix_host_accepts_bsd_darwin_and_linux_kernel_releases():
+    from unittest.mock import MagicMock
+
+    from servonaut.services.posix_host import posix_host
+
+    service = MagicMock()
+    service.is_memory_disabled.return_value = False
+    for kernel in ("13.2-RELEASE", "23.1.0", "6.1.0-18-amd64"):
+        service.get_all_modules.return_value = {"os": {"observed": {"kernel": kernel}}}
+        assert posix_host({"id": "h"}, service) is True

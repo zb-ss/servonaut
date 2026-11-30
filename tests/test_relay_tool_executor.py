@@ -556,10 +556,11 @@ def test_parse_keeps_the_guard_label_as_sent(
 # ---------------------------------------------------------------------------
 
 
-def _readonly_bridge(policy: str, *, entitled: bool = True):
+def _readonly_bridge(policy: str, *, entitled: bool = True, posix: bool = True):
     from servonaut.models.relay_messages import CommandResponse
 
     relay = MagicMock()
+    relay.is_posix_host = AsyncMock(return_value=posix)
     relay.execute = AsyncMock(
         side_effect=lambda req: CommandResponse(
             request_id=req.id, status="success", output="done",
@@ -597,6 +598,15 @@ def test_headless_refuses_a_command_outside_the_read_only_list():
     ok = run(bridge.handle_tool_call(_readonly_call("uptime")))
     assert ok.status == "ok"
     relay.execute.assert_awaited_once()
+
+
+def test_headless_readonly_policy_refuses_a_command_on_a_server_with_an_unknown_shell():
+    bridge, relay, audit = _readonly_bridge("readonly", posix=False)
+    result = run(bridge.handle_tool_call(_readonly_call("uptime")))
+    assert result.status == "denied"
+    assert "does not know this server's shell" in result.result
+    relay.execute.assert_not_called()
+    assert audit.log.call_args_list[-1].args[4] == "readonly_command_headless_denied"
 
 
 def test_headless_dangerous_policy_runs_it_like_run_command():

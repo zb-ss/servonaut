@@ -15,8 +15,9 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def _bridge(*, confirm=True, dangerous=True, allowlist: Any = "default"):
+def _bridge(*, confirm=True, dangerous=True, allowlist: Any = "default", posix=True):
     relay = MagicMock()
+    relay.is_posix_host = AsyncMock(return_value=posix)
     relay.execute = AsyncMock(
         side_effect=lambda req: CommandResponse(
             request_id=req.id, status="success", output="done",
@@ -291,13 +292,83 @@ def test_an_allowlisted_command_is_sent_to_the_relay_with_the_command_only():
 
 
 @pytest.mark.parametrize("command", [
-    "date -D +%Y%m%d%H%M +x +202001010000",
-    "cat /dev/urandom | sort",
+    "date -D %H%M -u +x +x",
+    "cat /dev/tty0 | sort",
     "tail -f /var/log/syslog",
-    "whoami 'x & y'",
+    "tail +4f /var/log/syslog",
+    "whoami 'x ! y'",
+    "grep -R x /var",
 ])
 def test_commands_that_must_ask_are_not_sent_without_asking(command):
     bridge, relay, _, confirm = _bridge(confirm=False)
     run(bridge.handle_tool_call(_call(command)))
     confirm.assert_awaited_once()
     relay.execute.assert_not_called()
+
+
+def test_a_server_whose_shell_is_not_known_asks_with_a_note_about_its_memory():
+    from servonaut.services.ai_tool_bridge import SHELL_UNKNOWN_NOTE_TEXT
+
+    bridge, relay, _, confirm = _bridge(confirm=False, posix=False)
+    call = _call("df -h")
+    run(bridge.handle_tool_call(call))
+    confirm.assert_awaited_once()
+    relay.execute.assert_not_called()
+    assert call.confirm_note == SHELL_UNKNOWN_NOTE_TEXT
+    assert "build its memory" in call.confirm_note.lower()
+
+
+def test_a_posix_server_runs_a_listed_command_without_asking():
+    bridge, relay, _, confirm = _bridge(posix=True)
+    run(bridge.handle_tool_call(_call("df -h")))
+    confirm.assert_not_called()
+    relay.execute.assert_awaited_once()
+
+
+def test_an_unresolvable_server_counts_as_not_known():
+    bridge, relay, _, confirm = _bridge(confirm=False)
+    relay.is_posix_host = AsyncMock(side_effect=RuntimeError("no such server"))
+    run(bridge.handle_tool_call(_call("df -h")))
+    confirm.assert_awaited_once()
+    relay.execute.assert_not_called()
+
+
+def _log_call(path, lines=100, tool="tail_log"):
+    return ToolCall(
+        tool_call_id="tc-2", tool=tool,
+        args={"instance_id": "web-1", "log_path": path, "lines": lines},
+        guard_level="readonly", conversation_id="conv-1",  # type: ignore[arg-type]
+    )
+
+
+def test_a_log_read_of_an_absolute_path_on_a_posix_server_runs_without_asking():
+    bridge, relay, _, confirm = _bridge()
+    run(bridge.handle_tool_call(_log_call("/var/log/syslog")))
+    confirm.assert_not_called()
+    relay.execute.assert_awaited_once()
+
+
+@pytest.mark.parametrize("path,lines", [
+    ("/dev/tty0", 10), ("var/log/syslog", 10), ("-f", 10), ("/var/log/../../dev/x", 10),
+    ("/proc/kmsg", 10), ("/var/log/syslog", "10; id"), ("/var/log/syslog", 0),
+    (None, 10),
+])
+def test_a_log_read_that_fails_the_read_only_check_asks(path, lines):
+    bridge, relay, _, confirm = _bridge(confirm=False)
+    call = _log_call(path, lines)
+    run(bridge.handle_tool_call(call))
+    confirm.assert_awaited_once()
+    relay.execute.assert_not_called()
+
+
+def test_a_log_read_on_a_server_with_an_unknown_shell_asks():
+    bridge, relay, _, confirm = _bridge(confirm=False, posix=False)
+    run(bridge.handle_tool_call(_log_call("/var/log/syslog")))
+    confirm.assert_awaited_once()
+    relay.execute.assert_not_called()
+
+
+def test_a_log_read_asks_when_tail_is_not_on_the_list():
+    bridge, relay, _, confirm = _bridge(confirm=False, allowlist=["ls"])
+    run(bridge.handle_tool_call(_log_call("/var/log/syslog")))
+    confirm.assert_awaited_once()

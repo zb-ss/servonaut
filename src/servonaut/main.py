@@ -908,6 +908,7 @@ def _relay_run_foreground() -> None:
             )
             team_policy = headless_tools.team_policy
             executors.set_team_policy(team_policy)
+            executors.set_memory_service(getattr(headless_tools, "_memory_service", None))
             ip_ban_service = IPBanService(config_manager, accounts=accounts)
 
             bridge = AIToolBridge(

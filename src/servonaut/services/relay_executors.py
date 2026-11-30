@@ -103,6 +103,8 @@ class RelayExecutors:
         # private-agent lifetime.  It is optional for older sessions, but a
         # native target must fail closed when it cannot resolve a lease.
         self._vault_runtime = vault_runtime
+        # Tells which servers are known to use a POSIX shell (set_memory_service).
+        self._memory_service: Any | None = None
         # Whose vault key an own server connects with (see _agent_team_guard).
         self._credential_memo = CredentialRulesMemo()
         # (expiry, rows): the teams' shared servers, for the team-key fallback.
@@ -128,6 +130,26 @@ class RelayExecutors:
         self._shared_rows_memo = None
         self._team_key_memo.clear()
         self._team_key_rules_memo.clear()
+
+    def set_memory_service(self, service: Any | None) -> None:
+        """Install the MemoryService that tells which servers use a POSIX shell."""
+        self._memory_service = service
+
+    async def is_posix_host(self, identifier: str) -> bool:
+        """Is the server known to use a POSIX shell (from its OS memory)?
+
+        Not known (no memory, an unresolvable or ambiguous server) is False.
+        """
+        from servonaut.services.posix_host import posix_host
+
+        service = getattr(self, "_memory_service", None)
+        if service is None:
+            return False
+        try:
+            instance = await self._find_instance(identifier)
+        except Exception:  # noqa: BLE001 — unsure means "not known"
+            return False
+        return posix_host(instance, service)
 
     def set_team_policy(self, refresher: Any | None) -> None:
         """Install the process's TeamPolicyRefresher after relay construction."""
@@ -168,8 +190,8 @@ class RelayExecutors:
             error_message=format_update_required_message(error, client_kind="relay"),
         )
 
-    def _check_readonly_for_ai(self, call: "ToolCall"):
-        """Gate an ``ssh_exec_readonly`` call that skipped the bridge.
+    async def _check_readonly_for_ai(self, call: "ToolCall"):
+        """Gate an ``ssh_exec_readonly`` or log-read call that skipped the bridge.
 
         Returns ``(command_to_send, None)`` for an allowlisted command, or
         ``(None, error_result)`` when nothing may run.
@@ -178,20 +200,30 @@ class RelayExecutors:
             READONLY_MISSING_TEXT,
             READONLY_REFUSED_TEXT,
             ToolResult,
+            _LOG_READ_TOOLS,
+            AIToolBridge,
             _utf8_len,
             check_readonly_command,
         )
         from servonaut.mcp.guards import render_standard_command
 
-        command = call.args.get("command")
+        is_log_read = call.tool in _LOG_READ_TOOLS
+        command = AIToolBridge._log_read_command(call) if is_log_read else call.args.get("command")
         audit_reason = "readonly_command_refused"
         if not isinstance(command, str) or not command.strip():
             allowed, reason = False, ""
-            message = READONLY_MISSING_TEXT
+            message = READONLY_REFUSED_TEXT.format(
+                check_reason="the log path must be an absolute path",
+            ) if is_log_read else READONLY_MISSING_TEXT
             audit_reason = "readonly_command_missing"
         else:
             allowlist = self._config_manager.get().ai_provider.readonly_command_allowlist
-            allowed, reason = check_readonly_command(command, allowlist)
+            target = str(
+                call.args.get("instance_id") or call.args.get("server_id")
+                or call.args.get("target_server_id") or ""
+            )
+            posix = await self.is_posix_host(target) if target else False
+            allowed, reason = check_readonly_command(command, allowlist, posix_host=posix)
             message = READONLY_REFUSED_TEXT.format(check_reason=reason)
         if allowed:
             return render_standard_command(command), None
@@ -236,6 +268,7 @@ class RelayExecutors:
             ToolResult,
             _RELAY_TOOL_TO_TYPE,
             _READONLY_COMMAND_TOOLS,
+            _LOG_READ_TOOLS,
             _utf8_len,
         )
 
@@ -253,8 +286,8 @@ class RelayExecutors:
             )
 
         checked_command: Optional[str] = None
-        if call.tool in _READONLY_COMMAND_TOOLS:
-            checked_command, refusal = self._check_readonly_for_ai(call)
+        if call.tool in _READONLY_COMMAND_TOOLS or call.tool in _LOG_READ_TOOLS:
+            checked_command, refusal = await self._check_readonly_for_ai(call)
             if refusal is not None:
                 return refusal
 
