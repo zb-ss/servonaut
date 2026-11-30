@@ -2193,6 +2193,7 @@ class MemoryScreen(WorkspaceScreen):
             group="memory_sync_manual",
             name="memory_sync_manual",
             exclusive=False,
+            exit_on_error=False,
         )
 
     def refresh_memory_sync_progress(self, message: Optional[str]) -> None:
@@ -2223,19 +2224,24 @@ class MemoryScreen(WorkspaceScreen):
         self._refresh_visible_sync_screen(None)
 
     def _refresh_visible_sync_screen(self, message: Optional[str]) -> None:
-        try:
-            screen = self.app.screen
-        except Exception:
-            return
-        callback = getattr(screen, "refresh_memory_sync_progress", None)
-        if callable(callback):
-            callback(message)
+        from servonaut.screens.memory_sync_setup import refresh_visible_sync_screen
+
+        refresh_visible_sync_screen(self.app, message)
 
     async def _run_sync_now_background(self, sync_service: Any) -> None:
+        from servonaut.screens.memory_sync_setup import report_manual_sync_error
+
         try:
             await self._do_sync_now(sync_service)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            report_manual_sync_error(self.app, exc)
         finally:
-            self._finish_manual_sync()
+            try:
+                self._finish_manual_sync()
+            except Exception:
+                logger.exception("Manual Memory Sync cleanup failed")
 
     @staticmethod
     def _pending_for_instance(sync_service: Any, instance_id: str) -> int:
