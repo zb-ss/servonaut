@@ -588,3 +588,55 @@ async def test_share_again_on_a_share_without_notes_never_adds_them():
         screen.query_one("#share-btn-reshare", Button).press()
         await _settle(pilot, screen, lambda: backend.posted, "grant")
     assert backend.posted[-1]["modules"] == ["os"]
+
+
+async def test_a_second_press_cannot_cancel_a_share_in_the_middle():
+    """The share is revoked and shared again as one action: a second press waits."""
+    import asyncio
+
+    backend = _Backend(members=[_member(1, "Kim Admin", "admin")],
+                       live=[_grant("g-1", required_role="admin", modules=["os"])])
+    real_delete = backend.api.delete.side_effect
+
+    started: List[bool] = []
+
+    async def slow_delete(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        started.append(True)
+        await asyncio.sleep(0.5)
+        return await real_delete(*args, **kwargs)
+
+    backend.api.delete = AsyncMock(side_effect=slow_delete)
+    app = _Host(backend)
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _live_panel(app, pilot)
+        screen.query_one("#share-btn-add-authored", Button).press()
+        await _settle(pilot, screen, lambda: started, "revoke")
+        # Pressed again, as a click or a key still can: the first action goes on.
+        assert screen.query_one("#share-existing-row").disabled
+        screen.post_message(Button.Pressed(screen.query_one("#share-btn-reshare", Button)))
+        screen.post_message(Button.Pressed(screen.query_one("#share-btn-add-authored", Button)))
+        await _settle(pilot, screen, lambda: backend.posted, "grant")
+    writes = [c for c in backend.calls if not c.startswith("GET")]
+    assert writes == [f"DELETE /api/v1/teams/{SLUG}/memory/grant/g-1", f"POST /api/v1/teams/{SLUG}/memory/grant"]
+    assert backend.posted[-1]["modules"] == ["os", "annotations", "findings"]
+
+
+async def test_the_offer_to_share_notes_says_the_share_is_sent_again():
+    backend = _Backend(members=[_member(1, "Kim Admin", "admin")],
+                       live=[_grant("g-1", required_role="admin", modules=["os"])])
+    app = _Host(backend)
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _live_panel(app, pilot)
+        text = _text(screen, "#share-existing-text")
+        assert "nothing else of the share changes" not in text
+        assert "sent again as it is" in text
+
+
+async def test_a_share_of_every_module_offers_nothing_to_add():
+    backend = _Backend(members=[_member(1, "Kim Member")],
+                       live=[_grant("g-1", modules=None)])
+    app = _Host(backend)
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _live_panel(app, pilot)
+        assert not screen.query_one("#share-btn-add-authored", Button).display
+        assert screen._add_authored_action() is None

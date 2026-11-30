@@ -583,7 +583,8 @@ class ShareInstanceScreen(WorkspaceScreen):
             text = Content.assemble(
                 text, f"\nNot shared: {', '.join(missing)} (notes and findings). "
                 "Also share notes and findings to let the team read them; "
-                "nothing else of the share changes.",
+                "the share is sent again as it is, and members who can read it now "
+                "also get their keys.",
             )
         if addable:
             who = _shown_names(self.app, list(self._addable))
@@ -637,8 +638,27 @@ class ShareInstanceScreen(WorkspaceScreen):
     def action_cancel(self) -> None:
         self.app.pop_screen()
 
+    def _share_worker_running(self) -> bool:
+        """Whether a share, revoke or re-share is still running."""
+        return any(w.group == "memory_share" and not w.is_finished for w in self.workers)
+
+    def on_worker_state_changed(self, event: Any) -> None:
+        """Keep the share buttons off while one action runs.
+
+        Each action is an exclusive worker, so a second press would cancel the
+        first between its revoke and its share and leave the server unshared.
+        """
+        if getattr(event.worker, "group", None) != "memory_share":
+            return
+        try:
+            self.query_one("#share-existing-row").disabled = self._share_worker_running()
+        except Exception:  # noqa: BLE001 - the form may be closing
+            pass
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
+        if button_id != "share-btn-cancel" and self._share_worker_running():
+            return  # one action at a time
         self._status_locked = False
         self._status_locked_team = None
         if button_id == "share-btn-confirm":
@@ -716,7 +736,7 @@ class ShareInstanceScreen(WorkspaceScreen):
         )
 
     def _add_authored_action(self) -> Optional[_ShareAction]:
-        """The live share as it is, plus notes and findings: nothing else changes."""
+        """The live share as it is, plus notes and findings."""
         action = self._review_action()
         if action is None or action.modules is None:
             return None
