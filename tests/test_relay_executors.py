@@ -1183,7 +1183,8 @@ class TestTeamRulesOnRelay:
         executor = make_executors()
         memory = MagicMock()
         memory.is_memory_disabled.return_value = False
-        memory.get_all_modules.return_value = {"os": {"observed": {"kernel": "6.1.0"}}}
+        memory.stale_modules.return_value = []
+        memory.get_all_modules.return_value = {"os": {"observed": {"kernel": "Linux"}}}
         executor._find_instance = AsyncMock(return_value={"id": "srv-1", "name": "web-1"})
         assert run(executor.is_posix_host("srv-1")) is False  # no memory service yet
         executor.set_memory_service(memory)

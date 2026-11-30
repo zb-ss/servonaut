@@ -53,7 +53,8 @@ def _tools():
     # web-1 is known to use a POSIX shell (its OS memory says so).
     tools._memory_service = MagicMock()
     tools._memory_service.is_memory_disabled.return_value = False
-    tools._memory_service.get_all_modules.return_value = {"os": {"observed": {"kernel": "6.1.0"}}}
+    tools._memory_service.stale_modules.return_value = []
+    tools._memory_service.get_all_modules.return_value = {"os": {"observed": {"kernel": "Linux"}}}
     tools._find_instance = AsyncMock(return_value={"id": "web-1", "name": "web-1"})
     for name in ("list_instances", "run_command", "hetzner_power_off",
                  "remember_server_finding", "block_ip", "ip_ban_set"):

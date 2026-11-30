@@ -41,7 +41,8 @@ def _fake_tools():
     # Every server is known to use a POSIX shell (its OS memory says so).
     tools._memory_service = MagicMock()
     tools._memory_service.is_memory_disabled.return_value = False
-    tools._memory_service.get_all_modules.return_value = {"os": {"observed": {"kernel": "6.1.0"}}}
+    tools._memory_service.stale_modules.return_value = []
+    tools._memory_service.get_all_modules.return_value = {"os": {"observed": {"kernel": "Linux"}}}
     tools._find_instance = AsyncMock(return_value={"id": "i-1", "name": "web-1"})
     # Every chat-exposed tool name gets an AsyncMock so execute() can dispatch.
     for name, spec in TOOL_SCHEMAS.items():

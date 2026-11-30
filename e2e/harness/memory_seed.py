@@ -120,7 +120,7 @@ def seed_posix_os(home: Path, instance_id: str, provider: str = "custom") -> Non
             "sudo_used": False,
             "truncated": False,
             "partial": False,
-            "observed": {"kernel": "6.1.0", "id": "debian"},
+            "observed": {"kernel": "Linux", "machine": "GNU/Linux", "id": "debian"},
             "declared": {},
             "raw_output": "",
         },
