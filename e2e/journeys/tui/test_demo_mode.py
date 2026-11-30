@@ -571,13 +571,6 @@ async def _tour_sidebar(tour: Tour) -> None:
         await t.nav(nav_id)
         await t.wait_for_screen(screen_name)
         await tour.check(screen_name)
-        if screen_name == "FleetMemoryScreen":
-            await t.click("#--content-tab-mem_tab_sync")
-            await t.wait_until(
-                lambda: t.is_reachable(t.on_screen("#msync_status")),
-                desc="Memory Sync tab visible",
-            )
-            await tour.check("MemorySyncTab")
         if screen_name == "SecretsScreen":
             from servonaut.widgets.sidebar import is_nav_route_visible
 
@@ -638,8 +631,8 @@ async def test_demo_flag_sidebar_tour_shows_no_real_identifier(
 ):
     async with _demo_session(tui, seed, moto, providers, monkeypatch) as tour:
         await _tour_sidebar(tour)
-        # Every sidebar destination (BW Vault is gated while signed out), MemorySync tab, DNS records, fleet table and help.
-        assert len(tour.visited) == len(SIDEBAR_TOUR) + 4
+        # Every sidebar destination (Vault & sync / BW Vault are gated while signed out), DNS records, fleet table and help.
+        assert len(tour.visited) == len(SIDEBAR_TOUR) + 3
         tour.assert_clean()
 
 

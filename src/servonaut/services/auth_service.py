@@ -324,6 +324,8 @@ class AuthService(AuthServiceInterface):
         self._sending_refreshes: Set[asyncio.Task] = set()
         # Called once when the API refuses this process's sign-in for good.
         self._sign_in_ended_listeners: List[Callable[[], None]] = []
+        # Optional callback notified when team memberships finish loading.
+        self.on_teams_updated: Optional[Callable[[], None]] = None
         # Size, mtime and inode of auth.json when it was last checked after a
         # refused sign-in, so a new sign-in is noticed without re-reading the
         # file on every is_authenticated check.
@@ -567,6 +569,16 @@ class AuthService(AuthServiceInterface):
                 return slug
         return None
 
+    @property
+    def cached_teams(self) -> List[dict]:
+        """Return currently cached team dicts when authenticated, without network."""
+        if not self.is_authenticated or self._token is None:
+            return []
+        return [
+            dict(t) if isinstance(t, dict) else t
+            for t in (self._token.teams_cached or [])
+        ]
+
     async def list_teams(self, *, force_refresh: bool = False) -> List[dict]:
         """The user's teams; ``[]`` also when they could not be read.
 
@@ -698,6 +710,12 @@ class AuthService(AuthServiceInterface):
         self._token.teams_cached = list(teams)
         self._token.teams_fetched_at = time.time()
         self._save_token()
+        on_teams = getattr(self, "on_teams_updated", None)
+        if callable(on_teams):
+            try:
+                on_teams()
+            except Exception as exc:  # noqa: BLE001 — listener failure must not abort list_teams
+                logger.debug("on_teams_updated listener failed: %s", type(exc).__name__)
         return [dict(t) if isinstance(t, dict) else t for t in teams]
 
     # Plan → feature mapping (fallback when /api/entitlements is unavailable)

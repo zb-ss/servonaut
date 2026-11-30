@@ -162,7 +162,7 @@ async def test_section_headers_paint_readable_text_before_and_during_navigation(
         sidebar = app.screen.query_one(Sidebar)
         fleet = sidebar.query_one("#section_fleet .section-header", Button)
         access = sidebar.query_one("#section_access .section-header", Button)
-        for header, text in ((fleet, "Fleet"), (access, "Access & secrets")):
+        for header, text in ((fleet, "Fleet"), (access, "Access")):
             _assert_exposed(app, header)
             _assert_readable(
                 _painted_text_styles(header, text),
@@ -171,7 +171,7 @@ async def test_section_headers_paint_readable_text_before_and_during_navigation(
         sidebar.enter_navigation_mode()
         await wait_until(lambda: app.focused is sidebar.query_one("#nav_list"))
         await pilot.press("shift+tab")
-        for header, text in ((fleet, "Fleet"), (access, "Access & secrets")):
+        for header, text in ((fleet, "Fleet"), (access, "Access")):
             await _tab_to(pilot, header)
             await pilot.pause()
             _assert_exposed(app, header)

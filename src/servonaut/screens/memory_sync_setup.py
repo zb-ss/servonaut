@@ -1396,6 +1396,65 @@ class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
         if self.is_being_dismantled():
             return
         self._render_state()
+        prompt_unlock = getattr(self.app, "prompt_memory_sync_unlock", None)
+        if prompt_unlock is not None:
+            async def _unlock_then_refresh() -> None:
+                sync_svc = getattr(self.app, "memory_sync_service", None)
+                was_configured = bool(sync_svc and getattr(sync_svc, "is_configured", False))
+                await prompt_unlock()
+                if not self.is_attached:
+                    return
+                self.refresh_state()
+                now_configured = bool(sync_svc and getattr(sync_svc, "is_configured", False))
+                if not was_configured and now_configured:
+                    refresh = getattr(self.app, "_refresh_navigation_and_tab_gates", None)
+                    if callable(refresh):
+                        refresh()
+
+            self.app.run_worker(
+                _unlock_then_refresh(),
+                name="memory_sync_unlock_prompt",
+                group="memory_reactivate",
+                exclusive=True,
+                exit_on_error=False,
+            )
+
+    _suspended: bool = False
+
+    def _is_busy(self) -> bool:
+        return bool(
+            self._custody_busy
+            or self._sync_busy
+            or any(
+                w.node is self
+                and w.group in ("memory_sync", "memory_custody")
+                and w.name != "msync_resolve"
+                and w.is_running
+                for w in self.workers
+            )
+        )
+
+    def refresh_state(self) -> None:
+        """Rebuild Memory Sync cards unless dismantling, detached, or busy."""
+        if (
+            self.is_being_dismantled()
+            or not self.is_attached
+            or not self.query("#msync_body")
+            or self._is_busy()
+        ):
+            return
+        self._render_state()
+
+    def on_screen_suspend(self) -> None:
+        super().on_screen_suspend()
+        self._suspended = True
+
+    def on_screen_resume(self) -> None:
+        super().on_screen_resume()
+        if not self._suspended:
+            return
+        self._suspended = False
+        self.refresh_state()
 
     def action_back(self) -> None:
         self.app.pop_screen()

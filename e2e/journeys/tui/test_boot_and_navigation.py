@@ -145,7 +145,7 @@ async def test_palette_reaches_screens_and_respects_sign_in_gates(tui, seed):
         await t.wait_for_screen("CustomServersScreen")
 
         # Gated destinations stay out of the command palette when signed out.
-        for hidden_query in ("Go to Teams", "Go to Sync config", "Go to BW SSH vault"):
+        for hidden_query in ("Go to Teams", "Go to Config sync", "Go to BW SSH vault"):
             await t.press("ctrl+p")
             await t.wait_for_screen("CommandPalette")
             await t.type(hidden_query)

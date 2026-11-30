@@ -14,7 +14,6 @@ from textual.widgets import Button, Static
 
 from servonaut.config.schema import MemoryConfig
 from servonaut.styles import CSS_FILES
-from servonaut.screens.fleet_memory import FleetMemoryScreen
 from servonaut.screens.memory_keys import PassphraseEnrolModal
 from servonaut.screens.memory_sync_setup import (
     MemorySyncSetupScreen,
@@ -298,8 +297,6 @@ class _CustodyApp(_SetupApp):
         self.bootstrap_calls = 0
 
     def _initial_screen(self) -> Screen:
-        if self._host == "fleet_sync":
-            return FleetMemoryScreen(initial_tab="sync")
         return MemorySyncSetupScreen()
 
     def notify(self, message: str, **kwargs: object) -> None:  # type: ignore[override]
@@ -313,7 +310,7 @@ class _CustodyApp(_SetupApp):
 
 
 def _host_screen_type(app: App) -> type[Screen]:
-    return FleetMemoryScreen if getattr(app, "_host", "setup") == "fleet_sync" else MemorySyncSetupScreen
+    return MemorySyncSetupScreen
 
 
 def _ids(app: App) -> set[str]:
@@ -349,7 +346,7 @@ def _label(app: App, widget_id: str) -> str:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_active_vault_card_has_no_passphrase_controls(host: str) -> None:
     app = _CustodyApp(_KeySyncStub(configured=True, key_source="vault"), _CustodyStub(), host=host)
     with patch("servonaut.services.memory.passphrase_store.keyring_available", return_value=True):
@@ -401,7 +398,7 @@ async def test_locked_passphrase_without_vault_offers_open_vault() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_locked_vault_custody_has_no_passphrase_button(host: str) -> None:
     sync = _KeySyncStub(configured=False, key_source=None, enrolled=True)
     app = _CustodyApp(sync, _CustodyStub(marker_vault=True), host=host)
@@ -419,7 +416,7 @@ async def test_locked_vault_custody_has_no_passphrase_button(host: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_setup_with_vault_ready_enrols_without_a_modal(host: str) -> None:
     sync = _KeySyncStub(configured=False, key_source=None)
     app = _CustodyApp(sync, _CustodyStub(mode="vault"), vault_unlocked=True, host=host)
@@ -439,7 +436,7 @@ async def test_setup_with_vault_ready_enrols_without_a_modal(host: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_identity_on_another_device_shows_loading_then_guidance(host: str) -> None:
     custody = _CustodyStub(mode="needs_vault_device")
     custody.mode_gate = asyncio.Event()
@@ -531,7 +528,7 @@ async def _start_move(app: _CustodyApp, pilot) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_move_flow_confirm_recovery_key_then_toast(host: str) -> None:
     app = _movable_app(host=host)
     mover = _MoverStub()
@@ -582,7 +579,7 @@ async def test_move_asks_for_the_passphrase_only_when_the_mover_needs_it() -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_cancel_at_the_confirm_modal_never_starts_the_mover(host: str) -> None:
     app = _movable_app(host=host)
     mover = _MoverStub()
@@ -663,7 +660,7 @@ async def test_a_stopped_move_shows_the_final_text_without_markup() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_move_shows_step_lines_and_loading_while_it_runs(host: str) -> None:
     app = _movable_app(host=host)
     mover = _MoverStub()
@@ -851,7 +848,7 @@ async def test_a_key_loaded_from_an_unfinished_move_offers_to_finish_it() -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_an_open_vault_with_no_key_loaded_offers_a_retry_not_unlock_the_vault(host: str) -> None:
     app = _CustodyApp(
         _KeySyncStub(configured=False, key_source=None, enrolled=True),
@@ -868,7 +865,7 @@ async def test_an_open_vault_with_no_key_loaded_offers_a_retry_not_unlock_the_va
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["setup", "fleet_sync"])
+@pytest.mark.parametrize("host", ["setup"])
 async def test_disable_holds_in_vault_mode_until_the_user_enables_it_again(host: str) -> None:
     sync = _DisableSyncStub(configured=True, key_source="vault")
     app = _CustodyApp(sync, _CustodyStub(marker_vault=True), vault_unlocked=True, host=host)
