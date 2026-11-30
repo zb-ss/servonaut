@@ -2142,12 +2142,8 @@ async def test_server_actions_custom_edit_rename_and_delete_lifecycle(tmp_path) 
 
 
 @pytest.mark.asyncio
-async def test_server_actions_card_placement_and_power_lifecycle() -> None:
-    from servonaut.screens._demo_resolve import replace_instances
-    from servonaut.screens.power_confirm import PowerActionConfirmModal
+async def test_server_actions_card_placement_and_state_buttons() -> None:
     from servonaut.screens.server_actions import ServerActionsScreen
-    from servonaut.services.accounts.registry import UnknownAccountError
-    from servonaut.services.aws_audit import AWSAuditLogger
 
     # OVH: db_creds in #sa-diagnostics before ban_ip; Reinstall OS last in #sa-provider
     ovh_row = {
@@ -2161,7 +2157,7 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
         "is_ovh": True,
     }
     app_ovh = _make_cloud_host(lambda: ServerActionsScreen(ovh_row))
-    async with app_ovh.run_test(size=(160, 50)) as pilot:
+    async with app_ovh.run_test(size=(160, 50)) as _pilot:
         await wait_until(
             lambda: isinstance(app_ovh.screen, ServerActionsScreen)
             and app_ovh.screen.is_mounted
@@ -2182,7 +2178,7 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
     ):
         row = {"id": "i-example-2", "name": "db-1", "type": "t3.small", "state": state_val, "region": "us-east-1"}
         app_state = _make_cloud_host(lambda r=row: ServerActionsScreen(r))
-        async with app_state.run_test(size=(160, 50)) as pilot:
+        async with app_state.run_test(size=(160, 50)) as _pilot:
             await wait_until(lambda: isinstance(app_state.screen, ServerActionsScreen) and app_state.screen.is_mounted)
             sa = app_state.screen
             if not exp_provider_vis:
@@ -2197,9 +2193,22 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
                 assert stop_btn.disabled is exp_stop_dis
                 assert reboot_btn.disabled is True
 
-    # AWS real lifecycle: decline modal via click/Escape (0 calls), Stop -> Start -> Reboot with real state polling,
-    # audit failure isolation, UnknownAccountError before confirm, busy-hold preserved on demo toggle & resize,
-    # and replace_instances triggering on_fleet_refreshed.
+
+async def _focus_and_click_action(pilot, selector: str) -> None:
+    """Jump immediately to *selector*, then verify and click it via click_action."""
+    btn = pilot.app.screen.query_one(selector, Button)
+    btn.scroll_visible(animate=False, immediate=True)
+    btn.focus(scroll_visible=False)
+    await pilot.pause()
+    await click_action(pilot, selector)
+
+
+@pytest.mark.asyncio
+async def test_server_actions_aws_power_lifecycle() -> None:
+    from servonaut.screens._demo_resolve import replace_instances
+    from servonaut.screens.power_confirm import PowerActionConfirmModal
+    from servonaut.screens.server_actions import ServerActionsScreen
+
     aws_running = {
         "id": "i-example-1",
         "name": "web-1",
@@ -2216,46 +2225,35 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
     app_aws.aws_service.start_instance = AsyncMock()
     app_aws.aws_service.stop_instance = AsyncMock()
     app_aws.aws_service.reboot_instance = AsyncMock()
-    app_aws.aws_service.get_instance_state = AsyncMock(side_effect=["stopping", "stopped", "pending", "running", "running"])
-    audit_mock = MagicMock(spec=AWSAuditLogger)
-    audit_mock.log_action.side_effect = OSError("disk read-only")
-    app_aws.aws_audit = audit_mock
+    app_aws.aws_service.get_instance_state = AsyncMock(
+        side_effect=["stopping", "stopped", "pending", "running", "running"]
+    )
 
     async with app_aws.run_test(size=(160, 50)) as pilot:
-            await wait_until(
-                lambda: isinstance(app_aws.screen, ServerActionsScreen)
-                and app_aws.screen.is_mounted
-                and bool(app_aws.screen.query("#btn_power_stop"))
-            )
-            sa = app_aws.screen
+        await wait_until(
+            lambda: isinstance(app_aws.screen, ServerActionsScreen)
+            and app_aws.screen.is_mounted
+            and bool(app_aws.screen.query("#btn_power_stop"))
+        )
+        sa = app_aws.screen
 
-            # UnknownAccountError refuses BEFORE opening confirm dialog
-            with patch("servonaut.screens.server_actions.row_service", side_effect=UnknownAccountError("bad account")):
-                sa.query_one("#btn_power_stop", ActionButton).scroll_visible(animate=False, immediate=True)
-                await click_action(pilot, "#btn_power_stop")
-                await wait_until(lambda: any("bad account" in m for m, _ in app_aws.captured_notes))
-                assert app_aws.screen is sa
-                app_aws.aws_service.stop_instance.assert_not_awaited()
-
+        with patch.object(sa, "_power_poll_bounds", return_value=(0.0, 1.0)):
             # Button press -> PowerActionConfirmModal with No focused; declining sends zero provider calls
-            await wait_until(lambda: not sa.query_one("#btn_power_stop", ActionButton).has_class("-active"))
-            sa.query_one("#btn_power_stop", ActionButton).scroll_visible(animate=False, immediate=True)
-            await click_action(pilot, "#btn_power_stop")
+            await _focus_and_click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
             assert app_aws.focused is app_aws.screen.query_one("#btn_power_confirm_no", Button)
             await pilot.press("enter")
             await wait_until(lambda: app_aws.screen is sa)
             app_aws.aws_service.stop_instance.assert_not_awaited()
 
-            # Confirmed Stop completes even when aws_audit.log_action raises; polls stopping -> stopped
+            # Confirmed Stop polls stopping -> stopped
             await wait_until(lambda: not sa.query_one("#btn_power_stop", ActionButton).has_class("-active"))
-            await click_action(pilot, "#btn_power_stop")
+            await _focus_and_click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
-            await click_action(pilot, "#btn_power_confirm_yes")
+            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(lambda: app_aws.aws_service.stop_instance.await_count == 1 and sa._instance["state"] == "stopped")
             assert app_aws.screen is sa
             assert sa.query_one("#btn_power_start", ActionButton).disabled is False
-            assert audit_mock.log_action.call_count == 1
 
             # Start holds buttons across demo toggle & resize while waiting on start_instance
             hold_gate = asyncio.Event()
@@ -2264,7 +2262,7 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
                 await hold_gate.wait()
 
             app_aws.aws_service.start_instance = AsyncMock(side_effect=_slow_start)
-            await click_action(pilot, "#btn_power_start")
+            await _focus_and_click_action(pilot, "#btn_power_start")
             await wait_until(lambda: app_aws.aws_service.start_instance.await_count == 1)
             assert sa.query_one("#btn_power_start", ActionButton).disabled is True
             assert sa.query_one("#btn_power_stop", ActionButton).disabled is True
@@ -2278,26 +2276,23 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
             await wait_until(lambda: sa._instance["state"] == "running" and not sa._busy.holds("#btn_power_start"))
             await wait_until(lambda: not sa.query_one("#btn_power_reboot", ActionButton).disabled)
             assert sa.query_one("#btn_power_stop", ActionButton).disabled is False
-            sa.query_one("#btn_power_reboot", ActionButton).scroll_visible(animate=False, immediate=True)
-            await pilot.pause()
 
             # Reboot confirms and completes via poll
-            await click_action(pilot, "#btn_power_reboot")
+            await _focus_and_click_action(pilot, "#btn_power_reboot")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
-            await click_action(pilot, "#btn_power_confirm_yes")
+            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(lambda: app_aws.aws_service.reboot_instance.await_count == 1 and not sa._busy.holds("#btn_power_reboot"))
-
-            # on_fleet_refreshed refuses to rebind own row to a shared row with matching id
-            app_aws.instances = [{**aws_running, "state": "stopped", "is_shared": True, "provider": "aws"}]
-            sa.on_fleet_refreshed()
-            assert sa._instance is aws_running
-            assert sa._instance["state"] == "running"
 
             # replace_instances updates app.instances and triggers on_fleet_refreshed -> hides #sa-provider when terminated
             terminated_copy = {**aws_running, "state": "terminated"}
             replace_instances(app_aws, "aws", [terminated_copy])
             await wait_until(lambda: sa._instance.get("state") == "terminated")
             assert sa.query_one("#sa-provider").display is False
+
+
+@pytest.mark.asyncio
+async def test_server_actions_hetzner_power_lifecycle() -> None:
+    from servonaut.screens.server_actions import ServerActionsScreen
 
     # Hetzner "off" status enables Start; Stop calls shutdown (not power_off) and reports progress when still running
     hz_off = {
@@ -2318,36 +2313,96 @@ async def test_server_actions_card_placement_and_power_lifecycle() -> None:
     app_hz.hetzner_service.reboot = AsyncMock(return_value=True)
     app_hz.hetzner_service.fetch_server_status = AsyncMock(return_value="running")
 
-    async with app_hz.run_test(size=(160, 50)) as pilot:
+    async with app_hz.run_test(size=(160, 50)) as _pilot:
+        await wait_until(
+            lambda: isinstance(app_hz.screen, ServerActionsScreen)
+            and app_hz.screen.is_mounted
+            and bool(app_hz.screen.query("#btn_power_start"))
+        )
+        sa = app_hz.screen
+        assert sa.query_one("#btn_power_start", ActionButton).disabled is False
+        assert sa.query_one("#btn_power_stop", ActionButton).disabled is True
+
+        # Start calls power_on -> observes running
+        await sa._run_power_action("start")
+        app_hz.hetzner_service.power_on.assert_awaited_once_with("101")
+        assert sa._instance["state"] == "running"
+
+        # Stop calls graceful shutdown (NOT power_off); exhausted poll reports in-progress, never faked "stopped"
+        with (
+            patch.object(sa, "_power_poll_bounds", return_value=(0.01, 0.03)),
+            patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)),
+        ):
+            await sa._run_power_action("stop")
+        app_hz.hetzner_service.shutdown.assert_awaited_once_with("101")
+        app_hz.hetzner_service.power_off.assert_not_awaited()
+        assert sa._instance["state"] == "running"
+        assert any("still in progress (running)" in m for m, _ in app_hz.captured_notes)
+
+        # Reboot calls reboot -> observes running
+        with patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)):
+            await sa._run_power_action("reboot")
+        app_hz.hetzner_service.reboot.assert_awaited_once_with("101")
+
+
+@pytest.mark.asyncio
+async def test_server_actions_power_account_audit_and_shared_refusal() -> None:
+    from servonaut.screens.power_confirm import PowerActionConfirmModal
+    from servonaut.screens.server_actions import ServerActionsScreen
+    from servonaut.services.accounts.registry import UnknownAccountError
+    from servonaut.services.aws_audit import AWSAuditLogger
+
+    aws_running = {
+        "id": "i-example-1",
+        "name": "web-1",
+        "type": "t3.micro",
+        "state": "running",
+        "public_ip": "1.1.1.1",
+        "region": "us-east-1",
+    }
+    app_err = _make_cloud_host(lambda: ServerActionsScreen(aws_running))
+    app_err.instances = [aws_running]
+    app_err._instances_pristine = [dict(aws_running)]
+    app_err.aws_service.stop_instance = AsyncMock()
+    app_err.aws_service.get_instance_state = AsyncMock(side_effect=["stopping", "stopped"])
+    audit_mock = MagicMock(spec=AWSAuditLogger)
+    audit_mock.log_action.side_effect = OSError("disk read-only")
+    app_err.aws_audit = audit_mock
+
+    async with app_err.run_test(size=(160, 50)) as pilot:
+        await wait_until(
+            lambda: isinstance(app_err.screen, ServerActionsScreen)
+            and app_err.screen.is_mounted
+            and bool(app_err.screen.query("#btn_power_stop"))
+        )
+        sa = app_err.screen
+
+        # UnknownAccountError refuses BEFORE opening confirm dialog
+        with patch("servonaut.screens.server_actions.row_service", side_effect=UnknownAccountError("bad account")):
+            await _focus_and_click_action(pilot, "#btn_power_stop")
+            await wait_until(lambda: any("bad account" in m for m, _ in app_err.captured_notes))
+            assert app_err.screen is sa
+            app_err.aws_service.stop_instance.assert_not_awaited()
+
+        # on_fleet_refreshed refuses to rebind own row to a shared row with matching id
+        app_err.instances = [{**aws_running, "state": "stopped", "is_shared": True, "provider": "aws"}]
+        sa.on_fleet_refreshed()
+        assert sa._instance is aws_running
+        assert sa._instance["state"] == "running"
+        app_err.instances = [aws_running]
+
+        # Confirmed Stop completes even when aws_audit.log_action raises; polls stopping -> stopped
+        with patch.object(sa, "_power_poll_bounds", return_value=(0.0, 1.0)):
+            await wait_until(lambda: not sa.query_one("#btn_power_stop", ActionButton).has_class("-active"))
+            await _focus_and_click_action(pilot, "#btn_power_stop")
+            await wait_until(lambda: isinstance(app_err.screen, PowerActionConfirmModal) and app_err.screen.is_mounted)
+            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(
-                lambda: isinstance(app_hz.screen, ServerActionsScreen)
-                and app_hz.screen.is_mounted
-                and bool(app_hz.screen.query("#btn_power_start"))
+                lambda: app_err.aws_service.stop_instance.await_count == 1 and sa._instance["state"] == "stopped"
             )
-            sa = app_hz.screen
-            assert sa.query_one("#btn_power_start", ActionButton).disabled is False
-            assert sa.query_one("#btn_power_stop", ActionButton).disabled is True
-
-            # Start calls power_on -> observes running
-            await sa._run_power_action("start")
-            app_hz.hetzner_service.power_on.assert_awaited_once_with("101")
-            assert sa._instance["state"] == "running"
-
-            # Stop calls graceful shutdown (NOT power_off); exhausted poll reports in-progress, never faked "stopped"
-            with (
-                patch.object(sa, "_power_poll_bounds", return_value=(0.01, 0.03)),
-                patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)),
-            ):
-                await sa._run_power_action("stop")
-            app_hz.hetzner_service.shutdown.assert_awaited_once_with("101")
-            app_hz.hetzner_service.power_off.assert_not_awaited()
-            assert sa._instance["state"] == "running"
-            assert any("still in progress (running)" in m for m, _ in app_hz.captured_notes)
-
-            # Reboot calls reboot -> observes running
-            with patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)):
-                await sa._run_power_action("reboot")
-            app_hz.hetzner_service.reboot.assert_awaited_once_with("101")
+        assert app_err.screen is sa
+        assert sa.query_one("#btn_power_start", ActionButton).disabled is False
+        assert audit_mock.log_action.call_count == 1
 
 
 @pytest.mark.asyncio
