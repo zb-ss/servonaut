@@ -197,8 +197,8 @@ def test_context_holds_every_teams_notes_and_findings_in_their_own_sections():
     own = [{"id": "f-own", "title": "Already mine", "confidence": 0.9}]
     body, telemetry = _context(_memory({}, notes="my note", findings=own), combined)
     assert "my note" in body
-    a = body.split('shared by team "Team A"]')[1].split("[TEAM-SHARED DATA FENCE end]")[0]
-    b = body.split('shared by team "Team B"]')[1].split("[TEAM-SHARED DATA FENCE end]")[0]
+    a = body.split('shared by "Team A"]')[1].split("[TEAM-SHARED DATA FENCE end]")[0]
+    b = body.split('shared by "Team B"]')[1].split("[TEAM-SHARED DATA FENCE end]")[0]
     assert "restart php-fpm first" in a and TEAM_NOTES_NOTICE in a
     assert "disk fills on Sundays" in b
     assert "Cron overlaps backup" in a and "Cron overlaps backup" not in b  # once, by id
@@ -241,7 +241,7 @@ def test_pins_stay_in_the_users_part_never_the_teams_section():
     own = {"os": {"observed": {"distro": "Debian 11"},
                   "declared": {"role": {"value": "MY-PIN"}}, "probed_at": OLD}}
     body, _t = _context(_memory(own), combine_shared([_team_b()]))
-    own_part, team_part = body.split('shared by team "Team B"]')
+    own_part, team_part = body.split('shared by "Team B"]')
     assert "MY-PIN" in own_part and "MY-PIN" not in team_part
     assert "team says db" not in body          # the pinned key is the user's
     assert "gold" in team_part                 # the team's other declared value is theirs

@@ -99,14 +99,14 @@ def test_shared_memory_is_in_the_memory_message_with_the_label(tmp_path):
     _send(svc, shared_memory=_shared(), team_label=lambda n: n)
     prompt = captured["memory"]
     assert "Debian 12" in prompt
-    assert 'shared by team "Team A"' in prompt
+    assert 'shared by "Team A"' in prompt
     assert "Debian 12" not in captured["system_prompt"]
 
 
 def test_team_label_is_applied(tmp_path):
     svc, captured = _service(tmp_path)
     _send(svc, shared_memory=_shared("Real Team"), team_label=lambda n: "Stand-in Team")
-    assert 'shared by team "Stand-in Team"' in captured["memory"]
+    assert 'shared by "Stand-in Team"' in captured["memory"]
     assert "Real Team" not in captured["memory"]
 
 

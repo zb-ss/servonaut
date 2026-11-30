@@ -1043,9 +1043,11 @@ class TestShareInstanceModuleSelection:
             sel = app.screen.query_one("#share-modules-list", SelectionList)
             values = [sel.get_option_at_index(i).value for i in range(sel.option_count)]
             assert values == default_module_names() + ["annotations", "findings"]
-            # Conservative default: only what earlier releases offered is
-            # ticked; newly listed and authored modules are opt-in.
-            assert set(sel.selected) == {"os", "runtimes", "services", "git", "logs"}
+            # The probed modules earlier releases offered, plus notes and
+            # findings (the form says what they hold); the rest are opt-in.
+            assert set(sel.selected) == {
+                "os", "runtimes", "services", "git", "logs", "annotations", "findings",
+            }
 
     @pytest.mark.asyncio
     async def test_deselected_module_is_not_shared(self):
@@ -1062,7 +1064,7 @@ class TestShareInstanceModuleSelection:
         kwargs = app.team_memory_service.share_instance.call_args.kwargs
         assert kwargs["team_slug"] == "ops"
         assert sorted(kwargs["modules"]) == [
-            "databases", "logs", "os", "runtimes", "services",
+            "annotations", "databases", "findings", "logs", "os", "runtimes", "services",
         ]
 
     @pytest.mark.asyncio

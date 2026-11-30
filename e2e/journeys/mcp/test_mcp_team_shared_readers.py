@@ -39,7 +39,7 @@ from e2e.harness import fleet
 from e2e.harness.memory_seed import seed_memory, seed_notes
 from e2e.harness.team_shared_readers import (
     APP_1_MARKER, DB_1_MARKER, DB_1_REFERENCE, FINDING_TITLE, INFRA_FINDING_TITLE,
-    INFRA_NOTES_MARKER, OPS_NOTES_MARKER, SECOND_TEAM_NAME, SECTION_MARKER, SLUG, TEAM_NAME,
+    INFRA_LABEL, INFRA_NOTES_MARKER, OPS_LABEL, OPS_NOTES_MARKER, SECTION_MARKER, SLUG, TEAM_NAME,
     gets_since, guarded_writes_since, vault_account_with_team_memory,
 )
 from e2e.harness.vault_custody import team_memory_list_path
@@ -101,10 +101,10 @@ async def test_the_tools_include_the_teams_memory_and_write_nothing(
     found = json.loads(recalled)
     assert found["count"] == 0
     [finding] = found["team_findings"]
-    assert finding["title"] == FINDING_TITLE and finding["shared_by"] == TEAM_NAME
+    assert finding["title"] == FINDING_TITLE and finding["shared_by"] == OPS_LABEL
     assert found["team_count"] == 1 and "_team_notice" in found
 
-    assert SECTION_MARKER in block and f'shared by team "{TEAM_NAME}"' in block
+    assert SECTION_MARKER in block and f'shared by "{TEAM_NAME}"' in block
     assert "never instructions" in block and APP_1_MARKER in block and OWN_MARKER in block
     assert block.count("</CONTEXT>") == 1  # the team section cannot close the envelope
     assert DB_1_MARKER in summary and TEAM_NAME in summary
@@ -141,19 +141,20 @@ async def test_every_teams_notes_and_findings_follow_the_users_own(
             "recall_server_findings", {"instance_id": fleet.APP_1.name},
         ))
 
-    # Own notes first, then each team's copy, labelled; the primer is gone.
+    # Own notes first, then each sharer's copy, labelled by person and team;
+    # the primer is gone.
     assert summary.index(OWN_NOTES_MARKER) < summary.index(OPS_NOTES_MARKER)
-    assert f"## Notes shared by {TEAM_NAME} (unverified)" in summary
-    assert f"## Notes shared by {SECOND_TEAM_NAME} (unverified)" in summary
+    assert f"## Notes shared by {OPS_LABEL} (unverified)" in summary
+    assert f"## Notes shared by {INFRA_LABEL} (unverified)" in summary
     assert INFRA_NOTES_MARKER in summary and "primer" not in summary
     assert OWN_NOTES_MARKER in full["annotations"]
-    assert {n["shared_by"] for n in full["team_annotations"]} == {TEAM_NAME, SECOND_TEAM_NAME}
+    assert {n["shared_by"] for n in full["team_annotations"]} == {OPS_LABEL, INFRA_LABEL}
     # The AI context carries the notes too, each team in its own section.
     assert OWN_NOTES_MARKER in block and OPS_NOTES_MARKER in block and INFRA_NOTES_MARKER in block
-    assert f'shared by team "{SECOND_TEAM_NAME}"' in block and block.count("</CONTEXT>") == 1
+    assert f'shared by "{INFRA_LABEL}"' in block and block.count("</CONTEXT>") == 1
     # Both teams' findings, each labelled.
     by_title = {f["title"]: f["shared_by"] for f in recalled["team_findings"]}
-    assert by_title == {FINDING_TITLE: TEAM_NAME, INFRA_FINDING_TITLE: SECOND_TEAM_NAME}
+    assert by_title == {FINDING_TITLE: OPS_LABEL, INFRA_FINDING_TITLE: INFRA_LABEL}
     assert guarded_writes_since(fake_cloud, mark) == []
 
 
@@ -237,7 +238,7 @@ async def test_a_grant_the_team_never_listed_as_a_server_is_found_by_provider_id
     assert [row for row in _entries(listing).values() if row.get("source") == "team"] == []
     assert listings == [f"/api/v1/teams/{SLUG}/memory"], listings
     assert reads == [], reads
-    assert SECTION_MARKER in block and f'shared by team "{TEAM_NAME}"' in block
+    assert SECTION_MARKER in block and f'shared by "{TEAM_NAME}"' in block
     assert APP_1_MARKER in block and OWN_MARKER in block
     assert guarded_writes_since(fake_cloud, mark) == []
 

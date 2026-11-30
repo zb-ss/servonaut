@@ -220,14 +220,14 @@ class TestBuild:
                 instance=dict(_INST), prompt="", shared={"web-1": _shared()},
             )
         assert "Debian 12" in body
-        assert 'shared by team "Team A"' in body
+        assert 'shared by "Team A"' in body
 
     def test_demo_mode_labels_the_model_with_the_stand_in(self):
         with _panel(_StubLookup([]), demo=True) as panel:
             body = panel._build_memory_injection(
                 instance=dict(_INST), prompt="", shared={"web-1": _shared("Real Team")},
             )
-        assert 'shared by team "Stand-in Team"' in body
+        assert 'shared by "Stand-in Team"' in body
         assert "Real Team" not in body
 
     def test_old_signature_still_works(self):

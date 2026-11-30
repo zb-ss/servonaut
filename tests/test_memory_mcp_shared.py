@@ -89,7 +89,7 @@ def test_context_block_names_the_team_in_its_own_section():
     reader = MagicMock()
     reader.read = AsyncMock(return_value=_shared())
     out = asyncio.run(_tools(reader).get_server_memory("web-1", format="context_block"))
-    assert 'shared by team "Team A"' in out
+    assert 'shared by "Team A"' in out
     assert out.index("TEAM-SHARED DATA") < out.index("Debian 12")
 
 

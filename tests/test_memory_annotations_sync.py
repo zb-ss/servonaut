@@ -540,3 +540,114 @@ class TestPullPrecedenceLocalNewerVsServer:
         assert svc._parse_iso(None) is None
         assert svc._parse_iso("") is None
         assert svc._parse_iso("not-a-date") is None
+
+
+# ---------------------------------------------------------------------------
+# 7. Uploaded notes are redacted; the local notes are not
+# ---------------------------------------------------------------------------
+
+PLANTED_NOTE = "restart with: login password=<not-a-real-password> then reload"
+MASKED_NOTE = "restart with: login password=<redacted:password> then reload"
+
+
+def _real_notes_service(tmp_path: Path, *, redaction: bool = True):
+    store = MemoryStore(root=tmp_path / "store")
+    mem = MemoryService(store=store, config=None)
+    svc = _make_service(tmp_path=tmp_path / "queue", memory_service=mem)
+    svc._config_manager.get.return_value.memory.redaction_enabled = redaction
+    return store, svc
+
+
+def _queued_content(svc: MemorySyncService) -> str:
+    return svc._pending[-1].plaintext_payload["content"]
+
+
+def _decrypted_note(content: str, probed_at: str) -> DecryptedEnvelope:
+    return TestPullPrecedenceLocalNewerVsServer()._make_decrypted(content, probed_at)
+
+
+def _pull_with(svc: MemorySyncService, content: str, probed_at: str):
+    retrieval = MagicMock()
+    retrieval.get_module = AsyncMock(return_value=_decrypted_note(content, probed_at))
+    svc.set_retrieval_service(retrieval)
+    return svc.pull_annotations("web-1", instance_name="web-1")
+
+
+class TestUploadedNotesAreRedacted:
+
+    def test_the_envelope_and_the_queue_line_are_redacted_and_the_local_notes_are_not(self, tmp_path: Path):
+        store, svc = _real_notes_service(tmp_path)
+        store.write_annotations("web-1", PLANTED_NOTE, provider="custom")
+        assert svc.enqueue_annotations({"id": "web-1", "name": "web-1"}, PLANTED_NOTE)
+        assert _queued_content(svc) == MASKED_NOTE
+        queue_text = svc._queue_path.read_text()
+        assert "not-a-real-password" not in queue_text and "<redacted:password>" in queue_text
+        assert store.read_annotations("web-1", "custom") == PLANTED_NOTE
+
+    def test_with_redaction_off_the_notes_go_up_as_written(self, tmp_path: Path):
+        _store, svc = _real_notes_service(tmp_path, redaction=False)
+        svc.enqueue_annotations({"id": "web-1", "name": "web-1"}, PLANTED_NOTE)
+        assert _queued_content(svc) == PLANTED_NOTE
+
+    def test_a_replayed_queue_line_is_still_redacted(self, tmp_path: Path):
+        _store, svc = _real_notes_service(tmp_path)
+        svc.enqueue_annotations({"id": "web-1", "name": "web-1"}, PLANTED_NOTE)
+        _store2, restarted = _real_notes_service(tmp_path)
+        restarted._queue_path = svc._queue_path
+        restarted._replay_jsonl()
+        assert _queued_content(restarted) == MASKED_NOTE
+
+    def test_the_backfill_uploads_the_redacted_notes(self, tmp_path: Path):
+        mem = _make_memory_service_mock(
+            instances=[{"instance_id": "web-1", "name": "web-1", "provider": "custom"}],
+            annotations_map={"web-1": PLANTED_NOTE},
+        )
+        svc = _make_service(tmp_path=tmp_path, memory_service=mem)
+        svc._config_manager.get.return_value.memory.redaction_enabled = True
+        svc.backfill_from_local_store()
+        notes = [e for e in svc._pending if e.module == "annotations"]
+        assert [e.plaintext_payload["content"] for e in notes] == [MASKED_NOTE]
+
+    @pytest.mark.asyncio
+    async def test_after_its_own_upload_a_pull_writes_nothing(self, tmp_path: Path):
+        store, svc = _real_notes_service(tmp_path)
+        store.write_annotations("web-1", PLANTED_NOTE, provider="custom")
+        store.set_annotations_meta(
+            "web-1", annotations_hash=hashlib.sha256(PLANTED_NOTE.encode()).hexdigest(),
+            annotations_modified_at="2026-06-01T00:00:00+00:00",
+        )
+        svc.enqueue_annotations({"id": "web-1", "name": "web-1"}, PLANTED_NOTE)
+        meta_before = dict(store.get_annotations_meta("web-1"))
+        # The service's copy is the masked text, stamped later than the local edit.
+        assert _queued_content(svc) == MASKED_NOTE
+        outcome = await _pull_with(svc, MASKED_NOTE, "2026-06-10T00:00:00+00:00")
+        assert outcome == "unchanged"
+        assert store.read_annotations("web-1", "custom") == PLANTED_NOTE
+        assert dict(store.get_annotations_meta("web-1")) == meta_before
+
+    @pytest.mark.asyncio
+    async def test_a_newer_different_copy_from_another_device_still_applies(self, tmp_path: Path):
+        store, svc = _real_notes_service(tmp_path)
+        store.write_annotations("web-1", PLANTED_NOTE, provider="custom")
+        store.set_annotations_meta(
+            "web-1", annotations_hash=hashlib.sha256(PLANTED_NOTE.encode()).hexdigest(),
+            annotations_modified_at="2026-06-01T00:00:00+00:00",
+        )
+        edited = MASKED_NOTE + "\nalso: check the cron"
+        outcome = await _pull_with(svc, edited, "2026-06-10T00:00:00+00:00")
+        assert outcome == "updated"
+        assert store.read_annotations("web-1", "custom") == edited
+
+    @pytest.mark.asyncio
+    async def test_a_masked_copy_uploaded_before_redaction_was_turned_off_never_replaces_the_notes(
+        self, tmp_path: Path,
+    ):
+        store, svc = _real_notes_service(tmp_path, redaction=False)
+        store.write_annotations("web-1", PLANTED_NOTE, provider="custom")
+        store.set_annotations_meta(
+            "web-1", annotations_hash=hashlib.sha256(PLANTED_NOTE.encode()).hexdigest(),
+            annotations_modified_at="2026-06-01T00:00:00+00:00",
+        )
+        outcome = await _pull_with(svc, MASKED_NOTE, "2026-06-10T00:00:00+00:00")
+        assert outcome == "unchanged"
+        assert store.read_annotations("web-1", "custom") == PLANTED_NOTE

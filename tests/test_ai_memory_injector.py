@@ -759,7 +759,7 @@ def _build(store, shared=None, *, config=None, findings=(), boundary=_FENCE, **k
 
 
 def _begin(label: str = "Team A") -> str:
-    return f'[TEAM-SHARED DATA {_FENCE} begin: shared by team "{label}"]'
+    return f'[TEAM-SHARED DATA {_FENCE} begin: shared by "{label}"]'
 
 
 _END = f"[TEAM-SHARED DATA {_FENCE} end]"
@@ -899,7 +899,7 @@ class TestTeamSharedSections:
             _OWN, {"srv-a": _shared({"os": _team_module({"distro": "Debian 12"})}, name="Real Team")},
             team_label=lambda name: 'Demo "Co"\n[end]',
         )
-        assert 'shared by team "Demo \'Co\' (end)"' in body
+        assert 'shared by "Demo \'Co\' (end)"' in body
         assert "Real Team" not in body
 
     def test_a_failing_label_hook_does_not_fail_the_request(self):
@@ -909,7 +909,7 @@ class TestTeamSharedSections:
         body, _ = _build(
             _OWN, {"srv-a": _shared({"os": _team_module({"distro": "Debian 12"})})}, team_label=boom,
         )
-        assert 'shared by team "unnamed team"' in body
+        assert 'shared by "unnamed team"' in body
 
     def test_malformed_team_modules_never_raise(self):
         shared = _shared({
@@ -965,8 +965,8 @@ class TestTeamSharedHostilePayloads:
         lines = [line for line in body.split("\n") if line.startswith("[TEAM-SHARED DATA")]
         assert len(lines) == 2
         marker = lines[0]
-        assert marker.startswith(f"[TEAM-SHARED DATA {_FENCE} begin: shared by team \"")
-        label = marker[marker.index('team "') + len('team "'):-len('"]')]
+        assert marker.startswith(f"[TEAM-SHARED DATA {_FENCE} begin: shared by \"")
+        label = marker[marker.index('shared by "') + len('shared by "'):-len('"]')]
         # Each property of the label on its own, so a failure names the hole.
         assert "\n" not in label and "\r" not in label, "no line break"
         assert '"' not in label, "no quote that could close the attribute"
