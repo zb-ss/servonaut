@@ -348,13 +348,11 @@ class FleetMemoryScreen(WorkspaceScreen):
         height: 1fr;
     }
     FleetMemoryScreen #mem_tab_fleet,
-    FleetMemoryScreen #mem_tab_sync,
     FleetMemoryScreen #mem_tab_drift,
     FleetMemoryScreen #mem_tab_export {
         height: 1fr;
         padding: 0;
     }
-    FleetMemoryScreen #memory_sync_pane,
     FleetMemoryScreen #memory_drift_pane,
     FleetMemoryScreen #memory_export_pane {
         width: 1fr;
@@ -381,7 +379,6 @@ class FleetMemoryScreen(WorkspaceScreen):
 
     _TAB_IDS = {
         "fleet": "mem_tab_fleet",
-        "sync": "mem_tab_sync",
         "drift": "mem_tab_drift",
         "export": "mem_tab_export",
     }
@@ -410,6 +407,8 @@ class FleetMemoryScreen(WorkspaceScreen):
         Binding("a", "toggle_auto_scan", "Toggle auto-scan", show=True),
         Binding("a", "drift_ack", "Ack", show=True),
         Binding("u", "drift_unack", "Unacknowledged only", show=True),
+        Binding("o", "drift_open_server", "Open server", show=True),
+        Binding("m", "drift_open_memory", "Open memory", show=True),
         Binding("ctrl+s", "export_start", "Export", show=True),
     ]
 
@@ -428,11 +427,23 @@ class FleetMemoryScreen(WorkspaceScreen):
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         tab = getattr(self, "_active_tab_key", "fleet")
-        if action in ("drift_ack", "drift_unack") and tab != "drift":
+        if action in ("drift_ack", "drift_unack", "drift_open_server", "drift_open_memory") and tab != "drift":
             return False
+        if action in ("drift_open_server", "drift_open_memory"):
+            try:
+                from servonaut.widgets.memory_panes import MemoryDriftPane
+
+                pane = self.query_one("#memory_drift_pane", MemoryDriftPane)
+            except NoMatches:
+                return False
+            inv, mem = pane._cursor_drift_targets()
+            if action == "drift_open_server" and inv is None:
+                return False
+            if action == "drift_open_memory" and mem is None:
+                return False
         if action == "export_start" and tab != "export":
             return False
-        if action == "refresh_view" and tab not in {"fleet", "sync", "drift"}:
+        if action == "refresh_view" and tab not in {"fleet", "drift"}:
             return False
         if action in self._FLEET_TAB_ACTIONS and tab != "fleet":
             return False
@@ -459,7 +470,6 @@ class FleetMemoryScreen(WorkspaceScreen):
         from servonaut.widgets.memory_panes import (
             MemoryDriftPane,
             MemoryExportPane,
-            MemorySyncPane,
         )
 
         yield SafeHeader()
@@ -495,8 +505,6 @@ class FleetMemoryScreen(WorkspaceScreen):
                             self._empty_state(),
                             id="fleet-memory-table-card",
                         )
-                    with TabPane("Sync", id="mem_tab_sync"):
-                        yield MemorySyncPane(id="memory_sync_pane")
                     with TabPane("Drift", id="mem_tab_drift"):
                         yield MemoryDriftPane(busy=self._read_loading, id="memory_drift_pane")
                     with TabPane("Export", id="mem_tab_export"):
@@ -570,14 +578,6 @@ class FleetMemoryScreen(WorkspaceScreen):
                 await prompt_unlock()
                 if self.is_attached:
                     self.refresh_tab_gates()
-                    try:
-                        from servonaut.widgets.memory_panes import MemorySyncPane
-
-                        self.query_one("#memory_sync_pane", MemorySyncPane).refresh_state()
-                    except NoMatches:
-                        pass
-                    except Exception:
-                        logger.debug("Could not refresh Sync pane after mount unlock", exc_info=True)
                     if not was_configured and self._sync_is_configured():
                         self.on_memory_sync_unlocked()
 
@@ -601,13 +601,39 @@ class FleetMemoryScreen(WorkspaceScreen):
         if self._initial_tab == "fleet":
             table.focus(scroll_visible=False)
         else:
-            self.activate_tab(self._initial_tab)
+            self.call_after_refresh(self.activate_tab, self._initial_tab)
+
+    def _refresh_child_pane_sync_state(self, *, load_drift: bool = False) -> None:
+        try:
+            from servonaut.widgets.memory_panes import MemoryDriftPane
+
+            drift_pane = self.query_one("#memory_drift_pane", MemoryDriftPane)
+            drift_pane._sync_open_sync_button()
+            drift_pane._sync_target_buttons()
+            drift_pane._render_table()
+            if load_drift and not drift_pane._loaded_once and not drift_pane._is_loading_drift():
+                drift_pane._load_drift_events()
+        except NoMatches:
+            pass
+        except Exception:
+            logger.debug("Could not refresh Drift pane sync state", exc_info=True)
+        try:
+            from servonaut.widgets.memory_panes import MemoryExportPane
+
+            export_pane = self.query_one("#memory_export_pane", MemoryExportPane)
+            export_pane._sync_open_sync_button()
+        except NoMatches:
+            pass
+        except Exception:
+            logger.debug("Could not refresh Export pane sync state", exc_info=True)
+        self._sync_compact_buttons()
 
     def on_memory_sync_unlocked(self) -> None:
         """Refresh tab gates and reload merged fleet rows after Memory Sync unlocks."""
         if not self.is_attached:
             return
         self.refresh_tab_gates()
+        self._refresh_child_pane_sync_state(load_drift=True)
         if not getattr(self, "_scanning", False):
             self._launch_populate()
 
@@ -624,9 +650,8 @@ class FleetMemoryScreen(WorkspaceScreen):
         except NoMatches:
             return
         auth = getattr(self.app, "auth_service", None)
-        configured = self._sync_is_configured()
-        show_drift = bool(auth and auth.has_feature("memory_drift") and configured)
-        show_export = bool(auth and auth.has_feature("memory_compliance_export") and configured)
+        show_drift = bool(auth and auth.has_feature("memory_drift"))
+        show_export = bool(auth and auth.has_feature("memory_compliance_export"))
         for pane_id, visible in (("mem_tab_drift", show_drift), ("mem_tab_export", show_export)):
             if visible:
                 tabs.show_tab(pane_id)
@@ -639,7 +664,7 @@ class FleetMemoryScreen(WorkspaceScreen):
             tabs.hide_tab(pane_id)
 
     def activate_tab(self, tab_key: str) -> None:
-        """Switch to *tab_key* (``fleet`` | ``sync`` | ``drift`` | ``export``)."""
+        """Switch to *tab_key* (``fleet`` | ``drift`` | ``export``)."""
         key = tab_key if tab_key in self._TAB_IDS else "fleet"
         self.refresh_tab_gates()
         auth = getattr(self.app, "auth_service", None)
@@ -649,18 +674,12 @@ class FleetMemoryScreen(WorkspaceScreen):
 
                 self.app.push_screen(UpsellModal("memory_drift"))
                 return
-            if not self._sync_is_configured():
-                key = "sync"
-                self.app.notify("Set up Memory Sync to inspect drift events.", severity="information")
         elif key == "export":
             if auth and not auth.has_feature("memory_compliance_export"):
                 from servonaut.widgets.upsell_modal import UpsellModal
 
                 self.app.push_screen(UpsellModal("memory_compliance_export"))
                 return
-            if not self._sync_is_configured():
-                key = "sync"
-                self.app.notify("Set up Memory Sync to export memory archives.", severity="information")
         pane_id = self._TAB_IDS[key]
         try:
             tabs = self.query_one("#memory_tabs", TabbedContent)
@@ -680,6 +699,15 @@ class FleetMemoryScreen(WorkspaceScreen):
         else:
             self._programmatic_tab_target = key
             tabs.active = pane_id
+
+    def _open_memory_sync_setup(self) -> None:
+        open_sync = getattr(self.app, "open_memory_sync", None)
+        if callable(open_sync):
+            open_sync(push=True)
+            return
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+
+        self.app.push_screen(MemorySyncSetupScreen())
 
     def _focus_tab_target(self, tabs: TabbedContent, key: str) -> None:
         if self.navigation_focused:
@@ -736,22 +764,12 @@ class FleetMemoryScreen(WorkspaceScreen):
                     )
                 except NoMatches:
                     pass
-        elif key == "sync":
-            try:
-                from servonaut.widgets.memory_panes import MemorySyncPane
-
-                self.query_one("#memory_sync_pane", MemorySyncPane).activate()
-                if focus_content:
-                    self._focus_tab_target(self.query_one("#memory_tabs", TabbedContent), "sync")
-            except NoMatches:
-                pass
-            except Exception:
-                logger.debug("Could not activate Sync pane", exc_info=True)
         elif key == "drift":
             try:
                 from servonaut.widgets.memory_panes import MemoryDriftPane
 
                 self.query_one("#memory_drift_pane", MemoryDriftPane).activate(focus_table=focus_content)
+                self._sync_compact_buttons()
             except NoMatches:
                 pass
             except Exception:
@@ -761,6 +779,7 @@ class FleetMemoryScreen(WorkspaceScreen):
                 from servonaut.widgets.memory_panes import MemoryExportPane
 
                 self.query_one("#memory_export_pane", MemoryExportPane).activate()
+                self._sync_compact_buttons()
                 if focus_content:
                     self._focus_tab_target(self.query_one("#memory_tabs", TabbedContent), "export")
             except NoMatches:
@@ -802,29 +821,14 @@ class FleetMemoryScreen(WorkspaceScreen):
         self._tab_strip_key_nav = False
         self._activate_pane(key, focus_content=not keep_strip_focus)
 
-    def refresh_memory_sync_progress(self, message: Optional[str]) -> None:
-        """Forward live Memory Sync progress updates to the Sync tab pane."""
+    def refresh_memory_sync_progress(self, _message: Optional[str]) -> None:
+        """Keep Fleet/Drift/Export tab gates synced with Memory Sync transitions."""
         self.refresh_tab_gates()
-        try:
-            from servonaut.widgets.memory_panes import MemorySyncPane
-
-            self.query_one("#memory_sync_pane", MemorySyncPane).refresh_memory_sync_progress(message)
-        except NoMatches:
-            pass
-        except Exception:
-            logger.debug("Could not forward Sync progress", exc_info=True)
 
     def on_screen_resume(self) -> None:
         super().on_screen_resume()
         self.refresh_tab_gates()
-        try:
-            from servonaut.widgets.memory_panes import MemorySyncPane
-
-            self.query_one("#memory_sync_pane", MemorySyncPane).refresh_state()
-        except NoMatches:
-            pass
-        except Exception:
-            logger.debug("Could not refresh Sync pane on resume", exc_info=True)
+        self._refresh_child_pane_sync_state(load_drift=self._sync_is_configured())
         if self._reread_shares and self._rows:
             self._reread_shares = False
             self._start_shared_prefetch()
@@ -836,7 +840,7 @@ class FleetMemoryScreen(WorkspaceScreen):
     def refresh_after_demo_toggle(self) -> None:
         """Re-populate the fleet rows and active panes so names follow demo mode."""
         self._launch_populate()
-        for pane_id in ("#memory_sync_pane", "#memory_drift_pane"):
+        for pane_id in ("#memory_drift_pane",):
             try:
                 pane = self.query_one(pane_id)
                 refresh = getattr(pane, "refresh_after_demo_toggle", None)
@@ -1644,16 +1648,6 @@ class FleetMemoryScreen(WorkspaceScreen):
     def action_refresh_view(self) -> None:
         """Refresh whichever memory tab is currently active."""
         tab = getattr(self, "_active_tab_key", "fleet")
-        if tab == "sync":
-            try:
-                from servonaut.widgets.memory_panes import MemorySyncPane
-
-                self.query_one("#memory_sync_pane", MemorySyncPane).refresh_state()
-            except NoMatches:
-                pass
-            except Exception:
-                logger.debug("Could not refresh Sync pane", exc_info=True)
-            return
         if tab == "drift":
             try:
                 from servonaut.widgets.memory_panes import MemoryDriftPane
@@ -1687,6 +1681,26 @@ class FleetMemoryScreen(WorkspaceScreen):
             pass
         except Exception:
             logger.debug("Could not toggle unacknowledged filter", exc_info=True)
+
+    def action_drift_open_server(self) -> None:
+        try:
+            from servonaut.widgets.memory_panes import MemoryDriftPane
+
+            self.query_one("#memory_drift_pane", MemoryDriftPane).action_open_server()
+        except NoMatches:
+            pass
+        except Exception:
+            logger.debug("Could not open drifted server", exc_info=True)
+
+    def action_drift_open_memory(self) -> None:
+        try:
+            from servonaut.widgets.memory_panes import MemoryDriftPane
+
+            self.query_one("#memory_drift_pane", MemoryDriftPane).action_open_memory()
+        except NoMatches:
+            pass
+        except Exception:
+            logger.debug("Could not open drifted server memory", exc_info=True)
 
     def action_export_start(self) -> None:
         try:

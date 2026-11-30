@@ -6,79 +6,16 @@ import logging
 from typing import Any, List, Optional
 
 from textual.app import ComposeResult
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens.memory_drift import _MemoryDriftContentMixin, compose_drift_container
 from servonaut.screens.memory_export import _MemoryExportContentMixin
-from servonaut.screens.memory_sync_setup import (
-    STATE_ACTIVE_PLAIN,
-    _MemorySyncContentMixin,
-    compose_sync_container,
-)
 from servonaut.utils.theme_text import rebuild_keeping_cursor
 
 logger = logging.getLogger(__name__)
-
-
-class MemorySyncPane(_MemorySyncContentMixin, Vertical):
-    """Embedded Memory Sync tab pane inside FleetMemoryScreen."""
-
-    _rendered: bool = False
-
-    def compose(self) -> ComposeResult:
-        yield from compose_sync_container()
-
-    def _build_status_card(self, auth: Any, sync: Any, state: str = STATE_ACTIVE_PLAIN) -> Container:
-        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
-
-        return MemorySyncSetupScreen._build_status_card(self, auth, sync, state)
-
-    def _kv_row(
-        self, label: str, value: str, *, value_id: Optional[str] = None
-    ) -> Horizontal:
-        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
-
-        return MemorySyncSetupScreen._kv_row(self, label, value, value_id=value_id)
-
-    def _is_busy(self) -> bool:
-        return bool(
-            self._custody_busy
-            or self._sync_busy
-            or any(
-                w.node is self
-                and w.group in ("memory_sync", "memory_custody")
-                and w.name != "msync_resolve"
-                and w.is_running
-                for w in self.workers
-            )
-        )
-
-    def activate(self, *, force_refresh: bool = False) -> None:
-        """Render status/setup cards lazily when the Sync tab opens."""
-        if not self.is_attached or self._is_busy():
-            return
-        if force_refresh or not self._rendered:
-            self._rendered = True
-            self._render_state()
-
-    def refresh_state(self) -> None:
-        """Re-render status cards when already active/rendered and refresh tab gates."""
-        if not self.is_attached or self._is_busy():
-            return
-        active = getattr(self.screen, "_active_tab_key", "fleet")
-        if self._rendered or active == "sync":
-            self._rendered = True
-            self._render_state()
-
-    def refresh_after_demo_toggle(self) -> None:
-        if self._is_busy():
-            return
-        if self._rendered or getattr(self.screen, "_active_tab_key", "fleet") == "sync":
-            self._rendered = True
-            self._render_state()
 
 
 class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
@@ -134,17 +71,28 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
             return
         if table.row_count > 0 and table.cursor_row < 0:
             table.move_cursor(row=0)
+            self._sync_target_buttons()
         table.focus()
 
     def activate(self, *, force_refresh: bool = False, focus_table: bool = True) -> None:
         """Gate check, load events when Drift opens, and focus the table."""
+        self._sync_open_sync_button()
+        self._sync_target_buttons()
         auth = getattr(self.app, "auth_service", None)
         if auth and not auth.has_feature("memory_drift"):
             from servonaut.widgets.upsell_modal import UpsellModal
 
             self.app.push_screen(UpsellModal("memory_drift"))
             return
+        sync_svc = getattr(self.app, "memory_sync_service", None)
+        sync_unconfigured = (
+            sync_svc is not None and not getattr(sync_svc, "is_configured", False)
+        )
+        if sync_unconfigured and not self._events:
+            self._render_table()
         self._focus_table_after_load = focus_table
+        if sync_unconfigured:
+            return
         if self._is_loading_drift() and not force_refresh:
             return
         if force_refresh or not self._loaded_once:
@@ -161,30 +109,33 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
         self.app.notify("Refreshing drift events…")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        bid = event.button.id
-        if bid == "btn-drift-refresh":
-            self.action_refresh()
-        elif bid == "btn-drift-ack":
-            self.action_ack_selected()
-        elif bid == "btn-drift-unack":
-            self.action_toggle_unack()
-        elif bid == "btn-drift-diff":
-            self.action_view_diff()
-        else:
-            return
-        event.stop()
+        if self._handle_drift_button(event.button.id):
+            event.stop()
 
 
 class MemoryExportPane(_MemoryExportContentMixin, Vertical):
     """Embedded Compliance Export tab pane inside FleetMemoryScreen."""
+
+    DEFAULT_CSS = """
+    MemoryExportPane #export-presets {
+        width: 100%;
+        height: auto;
+        margin-bottom: 1;
+    }
+    """
 
     def compose(self) -> ComposeResult:
         yield from self._compose_export_body(show_back=False)
 
     def activate(self) -> None:
         """Enforce entitlement only when the user actually opens Export."""
+        self._sync_open_sync_button()
         auth = getattr(self.app, "auth_service", None)
         if auth and not auth.has_feature("memory_compliance_export"):
             from servonaut.widgets.upsell_modal import UpsellModal
 
             self.app.push_screen(UpsellModal("memory_compliance_export"))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if self._handle_export_button(event.button.id):
+            event.stop()
