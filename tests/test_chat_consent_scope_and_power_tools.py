@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import AsyncMock, MagicMock
 
+from servonaut.services.memory.service import MemoryService
+
 import pytest
 
 from servonaut.config.manager import ConfigManager
@@ -204,12 +206,15 @@ async def test_the_dialog_hint_names_what_still_asks():
 # ---------------------------------------------------------------------------
 
 
-def _config(decision="allowed", inject=True, version=0, asked=0):
+def _config(decision="allowed", inject=True, version=0, asked=0, destinations=("*",)):
     return AppConfig(
         chat_inject_server_memory_decision=decision,
         chat_inject_server_memory=inject,
         chat_inject_server_memory_version=version,
         chat_inject_server_memory_asked_version=asked,
+        chat_inject_server_memory_destinations=(
+            list(destinations) if isinstance(version, int) and version >= 2 else []
+        ),
     )
 
 
@@ -253,7 +258,7 @@ def _chat_service(tmp_path, config):
     config.chat_history_path = str(tmp_path)
     manager = MagicMock(spec=ConfigManager)
     manager.get.return_value = config
-    return ChatService(manager, ai, None, memory_service=MagicMock()), ai
+    return ChatService(manager, ai, None, memory_service=MagicMock(spec=MemoryService)), ai
 
 
 def test_own_key_chat_keeps_the_earlier_scope(tmp_path):
@@ -280,7 +285,7 @@ def _consent_panel(config, answer=None, in_scope=True):
 
     panel = MagicMock(spec=ChatPanel)
     panel.app = MagicMock(spec=App)
-    panel.app.config_manager = MagicMock()
+    panel.app.config_manager = MagicMock(spec=ConfigManager)
     panel.app.config_manager.get.return_value = config
     shown: List[Any] = []
 
@@ -291,7 +296,10 @@ def _consent_panel(config, answer=None, in_scope=True):
     panel._ask_consent = ask_consent
     panel._memory_destination = lambda: "Servonaut AI"
     panel._consent_scopes = lambda instance, prompt: ["web-1"] if in_scope else []
-    panel._record_consent_answer = lambda a, update: ChatPanel._record_consent_answer(panel, a, update)
+    panel._destination_key = lambda: "servonaut"
+    panel._record_consent_answer = (
+        lambda a, kind, destination: ChatPanel._record_consent_answer(panel, a, kind, destination)
+    )
     return panel, shown
 
 

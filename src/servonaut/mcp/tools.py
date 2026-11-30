@@ -133,6 +133,18 @@ class SharedRowsUnavailable(Exception):
     """The servers the user's teams share could not be read (offline, 5xx)."""
 
 
+class _SharedRows(list):
+    """The rows of one read of the teams' shared servers, and whether it failed.
+
+    The failure travels with the rows of the same read, so two overlapping
+    calls never mix one read's failure with another's rows.
+    """
+
+    def __init__(self, rows: Any = (), failed: bool = False) -> None:
+        super().__init__(rows)
+        self.failed = failed
+
+
 class _StderrText(str):
     """A probe's stderr; ``bw_hint`` is the Bitwarden notice for a refused login."""
 
@@ -2904,8 +2916,8 @@ class ServonautTools:
             MEMORY_TRUST_NOTICE, frame_as_untrusted,
         )
         from servonaut.services.memory.shared_render import (
-            redaction_on, render_shared_memory_text, source_line, team_authored_fields,
-            team_section_markdown,
+            redaction_on, render_shared_memory_text, scrub_output, source_line,
+            team_authored_fields, team_section_markdown,
         )
 
         config = self._config_manager.get()
@@ -2915,7 +2927,12 @@ class ServonautTools:
         if fmt == "stack_summary":
             from servonaut.services.memory.stack_summary import build_stack_summary
 
-            summary = build_stack_summary(merge.modules, provider=provider)
+            # The teams' modules are redacted like every other team output.
+            modules = {
+                name: scrub_output(module, scrub) if name in merge.from_team else module
+                for name, module in merge.modules.items()
+            }
+            summary = build_stack_summary(modules, provider=provider)
             summary["_trust_notice"] = MEMORY_TRUST_NOTICE
             if merge.from_team:
                 summary["source"] = source_line(shared, set(merge.from_team))
@@ -5497,14 +5514,14 @@ class ServonautTools:
         never wait on the team service. Each read also fetches the same
         teams' agent rules, so the rules on these rows are as fresh as they.
         """
-        return [dict(row) for row in (await self._shared_servers_read())[0].rows]
+        found, failed = await self._shared_servers_read()
+        return _SharedRows((dict(row) for row in found.rows), failed)
 
     async def _shared_servers_read(self) -> tuple[SharedServers, bool]:
         """``(what the teams share, whether reading it failed)``, kept for a minute.
 
-        A refused sign-in (401/403) is a signed-out user with nothing shared,
-        not a failure. The failure is kept with the answer it belongs to, so
-        overlapping reads never mix one call's failure with another's rows.
+        A signed-out user (no sign-in, or a sign-in that ended) and a plan
+        without teams have nothing shared: not a failure.
         """
         now = time.monotonic()
         if self._shared_memo is not None and self._shared_memo[0] > now:
@@ -5526,9 +5543,18 @@ class ServonautTools:
                 found.update_problems.append(str(exc))
             except Exception as exc:  # noqa: BLE001 — signed out, offline, no team plan
                 logger.debug("Team shared servers not listed (%s)", type(exc).__name__)
-                failed = getattr(exc, "status", None) not in (401, 403)
+                failed = not self._nothing_to_read(exc)
         self._shared_memo = (now + _SHARED_SERVERS_MEMO_TTL_SECONDS, found, failed)
         return found, failed
+
+    def _nothing_to_read(self, exc: BaseException) -> bool:
+        """Whether *exc* means the user has no teams to read, rather than a failure."""
+        from servonaut.services.api_client import ForbiddenEntitlementError, SignInEndedError
+
+        if isinstance(exc, (SignInEndedError, ForbiddenEntitlementError)):
+            return True
+        auth = self._auth_service
+        return auth is not None and getattr(auth, "is_authenticated", None) is False
 
     async def _shared_server_rows_or_raise(self) -> List[Dict]:
         """:meth:`_shared_server_rows`, raising when the teams could not be read.
@@ -5537,10 +5563,9 @@ class ServonautTools:
         must read as "unavailable", never as "nothing shared".
         """
         rows = await self._shared_server_rows()
-        memo = self._shared_memo
-        if memo is not None and memo[2]:
+        if getattr(rows, "failed", False):
             raise SharedRowsUnavailable("the teams' shared servers could not be read")
-        return rows
+        return list(rows)
 
     async def connection_rows(self) -> tuple[List[Dict], List[Dict]]:
         """``(team_rows, fleet_rows)``: where a team key and a bastion's vault key are looked up.

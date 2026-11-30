@@ -131,6 +131,7 @@ def _panel(
     cfg = MagicMock()
     cfg.chat_inject_server_memory_decision = decision
     cfg.chat_inject_server_memory_version = 2  # the current wording
+    cfg.chat_inject_server_memory_destinations = ["*"]
     cfg.chat_inject_server_memory_asked_version = 2
     cfg.chat_inject_server_memory = inject
     cfg.memory = MemoryConfig(enabled=True, team_memory_in_ai_context=team_in_context)

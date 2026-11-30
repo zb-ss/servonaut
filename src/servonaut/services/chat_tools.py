@@ -431,6 +431,7 @@ class ChatToolExecutor:
         confirm: Optional[ConfirmTool] = None,
         conversation_id: str = "",
         declined: Optional[set] = None,
+        destination: str = "",
     ) -> str:
         """Execute a tool call and return the (possibly truncated) text result.
 
@@ -518,7 +519,8 @@ class ChatToolExecutor:
             status_callback(f"Running {tool_name}...")
 
         try:
-            with servonaut_ai_call():
+            # Marked with where the result goes (the consent is per destination).
+            with servonaut_ai_call(destination or "servonaut"):
                 result = await handler(**arguments)
         except Exception as exc:
             logger.exception("Chat tool execution error: %s", tool_name)

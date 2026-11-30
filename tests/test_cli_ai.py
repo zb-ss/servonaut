@@ -1041,6 +1041,7 @@ def _team_chat_setup(monkeypatch, *, lookup, enabled=True):
     config = SimpleNamespace(
         chat_inject_server_memory_decision="allowed",
         chat_inject_server_memory_version=2,  # the current wording
+        chat_inject_server_memory_destinations=["*"],
         chat_inject_server_memory=True,
         memory=memory,
     )

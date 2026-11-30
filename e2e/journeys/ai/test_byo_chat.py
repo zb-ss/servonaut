@@ -308,6 +308,7 @@ async def test_server_memory_is_a_data_message_never_the_system_prompt(
         seed, fake_cloud, provider, fake_ai.url, signed_in=False, preferred=True,
         chat_inject_server_memory_decision="allowed", chat_inject_server_memory=True,
         chat_inject_server_memory_version=2, chat_inject_server_memory_asked_version=2,
+        chat_inject_server_memory_destinations=["*"],
     )
     seed_memory(seed.home, fleet.APP_1, {"services": {"nginx": MEMORY_MARKER}})
     seed_notes(seed.home, fleet.APP_1, annotations=f"Runbook {NOTES_MARKER}", finding="noted")

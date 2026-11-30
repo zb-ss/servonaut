@@ -65,12 +65,20 @@ def redaction_on(config_memory: Any) -> bool:
     return getattr(config_memory, "redaction_enabled", True) is not False
 
 
-def scrub_output(value: Any, enabled: bool = True) -> Any:
+#: How deep :func:`scrub_output` goes. Past it a value is replaced by an
+#: ellipsis, as bounding does (at a smaller depth), so redaction never depends
+#: on the interpreter's recursion limit and never passes anything through.
+SCRUB_DEPTH_CAP = 32
+
+
+def scrub_output(value: Any, enabled: bool = True, _depth: int = 0) -> Any:
     """*value* (text, or JSON-like data) with secrets redacted in every string.
 
     Memory a team shares was redacted, if at all, on the sharer's computer
     under their settings; output that holds it is redacted again here when
     the reader's ``memory.redaction_enabled`` is on. Mapping keys are kept.
+    Run it on whole texts and values, before they are quoted, cut or split
+    into lines, so a secret spread over lines (a key block) is matched whole.
     """
     if not enabled:
         return value
@@ -78,10 +86,12 @@ def scrub_output(value: Any, enabled: bool = True) -> Any:
 
     if isinstance(value, str):
         return default_redactor(value)
+    if isinstance(value, (list, dict)) and _depth >= SCRUB_DEPTH_CAP:
+        return "…"
     if isinstance(value, list):
-        return [scrub_output(item) for item in value]
+        return [scrub_output(item, True, _depth + 1) for item in value]
     if isinstance(value, dict):
-        return {key: scrub_output(item) for key, item in value.items()}
+        return {key: scrub_output(item, True, _depth + 1) for key, item in value.items()}
     return value
 
 
@@ -270,12 +280,14 @@ def team_authored_lines(
     own = own or OwnAuthored()
     out: List[str] = []
     for notes in team_notes(shared, own.notes):
-        quoted = _quoted_notes(notes.text, full=full)
+        # Redacted as one text before quoting, cutting or splitting: a secret
+        # spread over lines (a key block) must be matched whole.
+        quoted = _quoted_notes(scrub_output(notes.text, scrub), full=full)
         if quoted:
             label = _inert_labels(notes.labels, redact)
             out += ["", f"## Notes shared by {label} (unverified)", *quoted]
     for label, records in _team_finding_groups(shared, own.ids, redact, threshold):
-        listed = _finding_title_lines(records)
+        listed = _finding_title_lines(scrub_output(records, scrub))
         if listed:
             out += ["", f"## Findings shared by {label} (unverified)", TEAM_FINDINGS_NOTICE, *listed]
     return scrub_output(out, scrub)
@@ -410,7 +422,7 @@ def team_section_markdown(
     head = [f"## {_header_line(shared, labels, label)}", f"_{TEAM_SHARED_NOTICE}_", ""]
     sections = [
         (name, [f"### {one_line(name, 40)} ({labels[name]})",
-                *scrub_output(_module_lines(shared.modules[name], TEAM_ITEMS_CAP), scrub),
+                *_module_lines(scrub_output(shared.modules[name], scrub), TEAM_ITEMS_CAP),
                 *_pinned_lines((pinned or {}).get(name))])
         for name in sorted(labels)
     ]
@@ -455,7 +467,7 @@ def render_shared_summary(
         suffix = f" (from {labels[name]})" if name in labels else ""
         section = [f"## {one_line(name, 40)}{suffix}"]
         if name in labels:
-            section += scrub_output(_module_lines(shared.modules[name], TEAM_ITEMS_CAP), scrub)
+            section += _module_lines(scrub_output(shared.modules[name], scrub), TEAM_ITEMS_CAP)
             section += _pinned_lines((pinned or {}).get(name))
         else:
             section += _module_lines(modules[name])
@@ -483,13 +495,15 @@ def team_authored_fields(
         return {}
     own = own or OwnAuthored()
     notes = [
-        {"shared_by": _inert_labels(n.labels, redact), "content": "\n".join(_quoted_notes(n.text))}
+        {"shared_by": _inert_labels(n.labels, redact),
+         # Redacted whole before quoting and cutting (see team_authored_lines).
+         "content": "\n".join(_quoted_notes(scrub_output(n.text, scrub)))}
         for n in team_notes(shared, own.notes)
     ]
     findings = [
         record
         for _label, records in _team_finding_groups(shared, own.ids, redact)
-        for record in records[:FINDINGS_CAP]
+        for record in scrub_output(records[:FINDINGS_CAP], scrub)
     ]
     out: Dict[str, Any] = {}
     if notes:
@@ -580,7 +594,7 @@ def render_shared_full(
         "shared_modules": labels,
         "modules": {
             name: (
-                scrub_output(module_view(name, mod, labels[name]), scrub) if name in labels
+                module_view(name, scrub_output(mod, scrub), labels[name]) if name in labels
                 else module_view(name, mod, None)
             )
             for name, mod in modules.items() if name not in AUTHORED_MODULES

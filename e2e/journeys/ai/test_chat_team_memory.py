@@ -24,7 +24,7 @@ import time
 
 import pytest
 
-from servonaut.config.schema import MemoryConfig
+from servonaut.config.schema import DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS, MemoryConfig
 
 from e2e.harness import fleet
 from e2e.harness.ai_chat import open_chat, panel, plain, seed_hosted, send, wait_for_reply
@@ -44,13 +44,15 @@ pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 ALLOWED = {
     "chat_inject_server_memory_decision": "allowed", "chat_inject_server_memory": True,
     "chat_inject_server_memory_version": 2, "chat_inject_server_memory_asked_version": 2,
+    "chat_inject_server_memory_destinations": ["*"],
 }
 ANSWER = "app-1 runs the web tier."
 QUESTION = "What runs on app-1?"
 OWN_MARKER = "own-service-marker-52b0"
 SHORT_TIMEOUT = 0.5
-#: Well below how long a held route keeps a turn that does not time out.
-HELD_ROUTE_BOUND = 8.0
+#: Below the default wait (what an ignored setting would give) by a margin
+#: for a busy machine: a turn that took longer did not honour SHORT_TIMEOUT.
+HELD_ROUTE_BOUND = DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS - 1.0
 
 
 def _memory_banner(t) -> str:
@@ -187,13 +189,15 @@ async def test_a_team_route_that_does_not_answer_costs_at_most_the_timeout(
         await wait_for_async(
             lambda: 200 in fake_cloud.statuses(path)[answered:], desc="the held team route to be answered",
         )
+        started = time.monotonic()
         await _ask(t, fake_cloud)  # the chat is healthy afterwards
+        plain_turn = time.monotonic() - started
 
     assert APP_1_MARKER not in body and OWN_MARKER in body
     assert notice and "Using memory shared by" not in notice, notice  # the user was told
-    # Bounded by the short timeout: the held route would have kept the turn
-    # waiting until it was released, far longer than this.
-    assert waited < HELD_ROUTE_BOUND, waited
+    # Bounded by the short timeout: beyond a plain turn, the held route cost
+    # about SHORT_TIMEOUT, not the default wait (nor the hold itself).
+    assert waited - plain_turn < HELD_ROUTE_BOUND, (waited, plain_turn)
     assert guarded_writes_since(fake_cloud, mark) == []
 
 

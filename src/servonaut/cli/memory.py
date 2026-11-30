@@ -64,7 +64,7 @@ def _connection_rows_supplier(vault_runtime: Any, fleet: Any) -> Any:
     or fails for the team service) and the cached fleet plus those.
     """
     teams_service = getattr(vault_runtime, "teams", None)
-    state: Dict[str, Any] = {"rows": None, "lock": None}
+    state: Dict[str, Any] = {"rows": None, "lock": None, "failed": False}
 
     async def shared_rows() -> List[Dict[str, Any]]:
         if teams_service is None:
@@ -81,13 +81,24 @@ def _connection_rows_supplier(vault_runtime: Any, fleet: Any) -> Any:
                 except Exception as exc:  # noqa: BLE001 - signed out, offline, no team plan
                     logger.debug("Team shared servers not listed (%s)", type(exc).__name__)
                     state["rows"] = []
+                    # A build goes on without them; a reader of team memory
+                    # says they could not be read (see read_failed).
+                    state["failed"] = not _nothing_to_read(exc)
         return list(state["rows"])
 
     async def supply() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         shared = await shared_rows()
         return shared, [*fleet.instances(), *shared]
 
+    supply.read_failed = lambda: state["failed"] is True  # type: ignore[attr-defined]
     return supply
+
+
+def _nothing_to_read(exc: BaseException) -> bool:
+    """Whether *exc* means the user has no teams to read (not a failure)."""
+    from servonaut.services.api_client import ForbiddenEntitlementError, SignInEndedError
+
+    return isinstance(exc, (SignInEndedError, ForbiddenEntitlementError))
 
 
 def _init_headless_services() -> Tuple[Any, Any, Any]:
@@ -477,6 +488,11 @@ def _headless_lookup(memory_service: Any) -> Any:
 
         async def team_rows() -> List[Dict[str, Any]]:
             rows, _fleet_rows = await memory_service.connection_rows()
+            supplier = getattr(memory_service, "connection_rows_supplier", None)
+            failed = getattr(supplier, "read_failed", None)
+            if callable(failed) and failed() is True:
+                # Not read: "unavailable", never "nothing shared".
+                raise RuntimeError("the teams' shared servers could not be read")
             return list(rows or [])
 
         def timeouts() -> Tuple[float, float]:
@@ -536,7 +552,8 @@ def _team_labelled(shared: Any, merge: Any, own: Any = None, scrub: bool = False
         if name not in labels:
             out[name] = mod
             continue
-        view = {**scrub_output(module_view(name, mod, labels[name]), scrub), "shared_by": labels[name]}
+        # Redacted before bounding, so a long secret is matched whole.
+        view = {**module_view(name, scrub_output(mod, scrub), labels[name]), "shared_by": labels[name]}
         pins = merge.pinned.get(name)
         if pins:
             view["pinned_by_you"] = sorted(str(k) for k in pins)
@@ -574,7 +591,9 @@ def _own_authored_for_show(memory_service: Any, iid: str, provider: str) -> Any:
     )
 
 
-def _authored_module_view(own: Any, module: str, shared: Any) -> Optional[Dict[str, Any]]:
+def _authored_module_view(
+    own: Any, module: str, shared: Any, scrub: bool = False,
+) -> Optional[Dict[str, Any]]:
     """``--module annotations|findings``: the user's own copy, then every team's.
 
     ``None`` when neither the user nor a team has any.
@@ -587,7 +606,7 @@ def _authored_module_view(own: Any, module: str, shared: Any) -> Optional[Dict[s
         data["content"] = strip_comments(own.notes)
     if module == "findings" and own.findings:
         data["findings"] = list(own.findings)
-    copies = team_authored_fields(shared, own) if shared is not None else {}
+    copies = team_authored_fields(shared, own, scrub=scrub) if shared is not None else {}
     key = "team_annotations" if module == "annotations" else "team_findings"
     if copies.get(key):
         data[key] = copies[key]
@@ -631,26 +650,6 @@ def _team_only_unavailable(answer: Any, use_json: bool) -> int:
     else:
         print(f"Error: {msg}", file=sys.stderr)
     return _EXIT_NOT_FOUND
-
-
-def _scrubbed(data: Any, config: Any) -> Any:
-    """*data* with secrets redacted when ``memory.redaction_enabled`` is on.
-
-    Own memory was redacted when it was stored; a team's copy under the
-    sharer's settings, so output that may hold one is redacted again.
-    """
-    from servonaut.services.memory.shared_render import redaction_on, scrub_output
-
-    return scrub_output(data, redaction_on(getattr(config, "memory", None)))
-
-
-def _scrubbed_team_parts(data: Dict[str, Any], config: Any) -> Dict[str, Any]:
-    """*data* with only the teams' copies redacted (see :func:`_scrubbed`).
-
-    The user's own notes and findings are shown as they are stored.
-    """
-    team_keys = ("team_annotations", "team_findings")
-    return {key: _scrubbed(value, config) if key in team_keys else value for key, value in data.items()}
 
 
 def _findings_threshold(config: Any) -> float:
@@ -705,7 +704,12 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
             shared = answer.shared if answer is not None else None
             own = OwnAuthored() if team_only else _own_authored_for_show(memory_service, iid, provider)
             try:
-                data = _authored_module_view(own, module_filter, shared)
+                from servonaut.services.memory.shared_render import redaction_on
+
+                data = _authored_module_view(
+                    own, module_filter, shared,
+                    scrub=redaction_on(getattr(config, "memory", None)),
+                )
             except Exception as exc:  # noqa: BLE001 - the team part is an extra
                 logger.warning("Team memory not rendered (%s)", type(exc).__name__)
                 data = _authored_module_view(own, module_filter, None)
@@ -718,19 +722,22 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                 else:
                     print(f"Error: {msg}", file=sys.stderr)
                 return _EXIT_NOT_FOUND
-            print(json.dumps(_scrubbed_team_parts(data, config), indent=2))
+            print(json.dumps(data, indent=2))
             return _EXIT_SUCCESS
 
         if module_filter:
             data = None if team_only else memory_service.get(iid, module_filter, provider)
-            from_team = False
             if data is None:
                 answer, _lookup = await _shared_for_show(memory_service, inst)
                 shared = answer.shared if answer is not None else None
                 mod = shared.modules.get(module_filter) if shared is not None else None
                 if mod is not None:
-                    data = _team_labelled(shared, merge_team({}, shared))[module_filter]
-                    from_team = True
+                    from servonaut.services.memory.shared_render import redaction_on
+
+                    data = _team_labelled(
+                        shared, merge_team({}, shared),
+                        scrub=redaction_on(getattr(config, "memory", None)),
+                    )[module_filter]
                 elif team_only and shared is None:
                     # Nothing of the team's could be read at all (locked, too
                     # slow, signed out); a team copy that was read but lacks
@@ -743,7 +750,7 @@ def _cmd_show(args: Any, config: Any, memory_service: Any, inst: Dict[str, Any])
                 else:
                     print(f"Error: {msg}", file=sys.stderr)
                 return _EXIT_NOT_FOUND
-            print(json.dumps(_scrubbed(data, config) if from_team else data, indent=2))
+            print(json.dumps(data, indent=2))
             return _EXIT_SUCCESS
 
         shared = None

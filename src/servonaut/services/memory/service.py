@@ -1424,6 +1424,11 @@ class MemoryService(MemoryServiceInterface):
         """
         self._connection_rows = supplier
 
+    @property
+    def connection_rows_supplier(self) -> Any:
+        """The rows supplier set with :meth:`set_connection_rows` (``None`` when unset)."""
+        return self._connection_rows
+
     async def connection_rows(self) -> tuple[list, Optional[list]]:
         """``(team_rows, fleet_rows)`` from the supplier; no rows when none is set."""
         return await self._load_connection_rows()

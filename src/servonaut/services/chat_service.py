@@ -115,7 +115,9 @@ def _with_memory_guidance(system_prompt: str) -> str:
 
 
 #: The words of the memory message's first and last lines, in any spacing or case.
-_MEMORY_MARKER_RE = re.compile(r"SERVONAUT[\W_]*SERVER[\W_]*MEMORY", flags=re.IGNORECASE)
+_MEMORY_MARKER_RE = re.compile(
+    r"SERVONAUT[\W_\u0300-\u036f]*SERVER[\W_\u0300-\u036f]*MEMORY", flags=re.IGNORECASE,
+)
 
 
 def memory_data_text(block: str) -> str:
@@ -542,9 +544,12 @@ class ChatService:
         # The consent gate (see memory_consent): the chat panel asks, and
         # waits for the answer, before the turn reaches this service; here
         # the decision only sets what the block may carry.
-        from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
+        from servonaut.services.memory.memory_consent import (
+            MemoryScope, destination_of, memory_scope,
+        )
 
-        scope = memory_scope(config)
+        provider = getattr(getattr(config, "ai_provider", None), "provider", "")
+        scope = memory_scope(config, destination_of(provider))
         if scope is MemoryScope.NONE:
             return ""
         full = scope is MemoryScope.FULL
@@ -668,7 +673,7 @@ class ChatService:
                 tool_result = await self._tool_executor.execute(
                     tc.name, tc.arguments, status_callback,
                     confirm=confirm_tool, conversation_id=session.id,
-                    declined=declined_in_turn,
+                    declined=declined_in_turn, destination=provider_name,
                 )
                 tool_outputs.append(f"**{tc.name}**:\n{tool_result}")
                 self._append_tool_result(api_messages, tc, tool_result, provider_name)

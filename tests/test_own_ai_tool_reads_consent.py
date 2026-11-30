@@ -28,7 +28,8 @@ CONSENTS: Dict[str, Dict[str, Any]] = {
               "chat_inject_server_memory": False},
 }
 CURRENT = {"chat_inject_server_memory_decision": "allowed", "chat_inject_server_memory": True,
-           "chat_inject_server_memory_version": 2}
+           "chat_inject_server_memory_version": 2,
+           "chat_inject_server_memory_destinations": ["*"]}
 
 TEAM_TEXT = ("Team A runbook", "disk fills on Sundays", "Only team B knows")
 OWN_FINDING = [{"id": "f-own", "title": "Own finding", "body": "b", "confidence": 0.9,

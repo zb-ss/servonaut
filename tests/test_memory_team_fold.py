@@ -134,6 +134,7 @@ class TestChatScope:
         config = MagicMock()
         config.chat_inject_server_memory_decision = "allowed"
         config.chat_inject_server_memory_version = 2
+        config.chat_inject_server_memory_destinations = ["*"]
         config.chat_inject_server_memory = True
         app = _app([twin, own], memory_service=memory)
         app.config_manager.get.return_value = config

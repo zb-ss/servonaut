@@ -686,9 +686,13 @@ class AuthService(AuthServiceInterface):
         except ValueError as e:
             logger.warning("list_teams error: %s", e)
             return None
-        if isinstance(data, dict):
-            data = data.get("teams", [])
-        teams = data if isinstance(data, list) else []
+        if isinstance(data, dict) and "teams" in data:
+            data = data["teams"]
+        if not isinstance(data, list):
+            # An answer that is not a team list is a failure, never "no teams".
+            logger.warning("list_teams: unexpected answer shape (%s)", type(data).__name__)
+            return None
+        teams = data
         # Persist to cache + disk so re-loads across a
         # restart still see the cached list within the TTL.
         self._token.teams_cached = list(teams)

@@ -13,6 +13,10 @@ import json
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
 
+from servonaut.config.schema import AppConfig
+from servonaut.services.memory.service import MemoryService
+from servonaut.services.chat_tools import ChatToolExecutor
+
 import pytest
 
 from servonaut.config.manager import ConfigManager
@@ -54,7 +58,7 @@ def _service(tmp_path, provider: str, *, custom_prompt: str = "", tool_rounds: i
     ai.analyze_text = AsyncMock(side_effect=analyze_text)
     ai.build_server_memory_block = AsyncMock(return_value=BLOCK)
 
-    config = MagicMock()
+    config = AppConfig()
     config.ai_provider.provider = provider
     config.chat_history_path = str(tmp_path / "chats")
     config.chat_max_history_messages = max_history
@@ -62,6 +66,7 @@ def _service(tmp_path, provider: str, *, custom_prompt: str = "", tool_rounds: i
     config.chat_system_prompt = custom_prompt
     config.chat_inject_server_memory_decision = "allowed"
     config.chat_inject_server_memory_version = 2  # the current wording
+    config.chat_inject_server_memory_destinations = ["*"]
     config.chat_inject_server_memory = True
     config.memory = MemoryConfig(enabled=True)
     manager = MagicMock(spec=ConfigManager)
@@ -69,10 +74,10 @@ def _service(tmp_path, provider: str, *, custom_prompt: str = "", tool_rounds: i
 
     executor = None
     if with_tools:
-        executor = MagicMock()
+        executor = MagicMock(spec=ChatToolExecutor)
         executor.get_tool_definitions.return_value = [TOOL]
         executor.execute = AsyncMock(return_value="tool output")
-    svc = ChatService(manager, ai, executor, memory_service=MagicMock())
+    svc = ChatService(manager, ai, executor, memory_service=MagicMock(spec=MemoryService))
     return svc, calls
 
 

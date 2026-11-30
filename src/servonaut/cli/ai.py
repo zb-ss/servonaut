@@ -467,7 +467,11 @@ def _build_cli_memory_block(prompt: str, instance_ids: List[str]) -> str:
     # findings) keeps that scope here: the CLI never asks about the new one.
     from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
 
-    full = memory_scope(config) is MemoryScope.FULL
+    scope = memory_scope(config, "servonaut")
+    if scope is MemoryScope.NONE:
+        # The current wording was accepted for other destinations only.
+        return ""
+    full = scope is MemoryScope.FULL
     shared = _team_shared_for_scopes(scopes, memory_service, fleet, config_memory) if full else {}
 
     try:

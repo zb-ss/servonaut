@@ -1935,6 +1935,12 @@ class AppConfig:
     chat_inject_server_memory_version: int = 0
     # The newest wording the chat has already asked about (asked once).
     chat_inject_server_memory_asked_version: int = 0
+    # Where the current wording was accepted for: "servonaut" (Servonaut AI),
+    # an own provider by name ("openai", ...), or "*" (every destination,
+    # accepted in Settings). A chat sent elsewhere asks once first.
+    chat_inject_server_memory_destinations: List[str] = field(default_factory=list)
+    # Destinations the user declined memory for (asked, not asked again).
+    chat_inject_server_memory_declined_destinations: List[str] = field(default_factory=list)
     sync_encryption_enabled: bool = True
     # Switching install method (pipx <-> desktop package) removes the old
     # executable that agent MCP configs and the terminal shortcut still name.

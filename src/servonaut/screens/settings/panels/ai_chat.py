@@ -189,7 +189,8 @@ class AiChatPanel(SettingsPanel):
                 "teams share of that server. "
                 "Disable for compliance scenarios where memory must not leave the local store. "
                 "Toggling this also sets the memory-inject consent decision; "
-                "switching it on here accepts sending what this text describes.",
+                "switching it on here accepts sending what this text describes to "
+                "whichever AI the chat uses (Servonaut AI or your own provider).",
                 classes="ai-chat-help",
             )
             with Vertical(id="ai_chat_memory_scope_row"):
@@ -394,9 +395,7 @@ class AiChatPanel(SettingsPanel):
         ``chat_inject_server_memory_decision`` to ``"allowed"`` or ``"denied"``
         so the consent modal does not re-prompt after an explicit Settings toggle.
         """
-        from servonaut.services.memory.memory_consent import (
-            MemoryScope, accepted_fields, memory_scope,
-        )
+        from servonaut.services.memory.memory_consent import accepted_fields
 
         fields = self.collect()
         inject = bool(fields["chat_inject_server_memory"])
@@ -405,15 +404,17 @@ class AiChatPanel(SettingsPanel):
         fields["chat_inject_server_memory_decision"] = (
             "allowed" if inject else "denied"
         )
-        if inject and (
-            memory_scope(before) is MemoryScope.NONE
-            or getattr(self, "_accept_current_wording", False)
-        ):
+        was_on = (
+            getattr(before, "chat_inject_server_memory_decision", "unset") == "allowed"
+            and getattr(before, "chat_inject_server_memory", False) is True
+        )
+        if inject and (not was_on or getattr(self, "_accept_current_wording", False)):
             # Switched on here, next to the current wording, or "Include notes
             # and teammates' memory" pressed: that wording is what was
-            # accepted. Saving with it already on and the button not pressed
-            # changes nothing about which wording was accepted.
-            fields.update(accepted_fields())
+            # accepted, for every destination (the text names none). Saving
+            # with it already on and the button not pressed changes nothing
+            # about which wording was accepted, or where.
+            fields.update(accepted_fields(before))
         self._accept_current_wording = False
         self.app.config_manager.update(**fields)
         self._refresh_memory_scope_note(self.app.config_manager.get())

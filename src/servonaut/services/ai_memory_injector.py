@@ -186,30 +186,35 @@ def _tokens(text: str) -> List[str]:
     return [t.lower() for t in _WORD_RE.findall(text or "")]
 
 
-def _contains_run(tokens: Sequence[str], run: Sequence[str]) -> bool:
-    """Whether *run* (non-empty) appears in *tokens* as consecutive tokens."""
-    size = len(run)
-    return size > 0 and any(
-        list(tokens[start:start + size]) == list(run)
-        for start in range(len(tokens) - size + 1)
-    )
+def _names_it(prompt: str, name: str, team_slug: str = "") -> bool:
+    """Whether *prompt* names a team's server called *name*.
 
+    A teammate's server name is someone else's word, so it counts only when
+    it cannot be an ordinary part of a question:
 
-def _names_it(prompt_tokens: Sequence[str], name: str) -> bool:
-    """Whether the prompt names a team's server called *name*.
+    * written with its team, ``<team>/<name>`` (any name); or
+    * written as it is, when it is one word holding a letter, a digit and a
+      ``-``, ``_`` or ``.`` (``web-1``, ``db_prod.2``).
 
-    A name of several words matches when they appear together. A one-word
-    name matches only when it is distinctive (holds a digit or a ``-``, ``_``
-    or ``.``): a plain word such as ``nginx`` or ``web`` is also what people
-    ask about, so it must not pull teammates' memory into every such prompt.
-    The server's id, or selecting the server, always works.
+    Plain or common names (``nginx``, ``php-fpm``, ``k8s``, ``443``, ``how
+    do``) never match by themselves: the server's id, its team-qualified
+    name, or selecting the server always works.
     """
-    words = _tokens(name)
-    if not words:
+    text = (prompt or "").lower()
+    name = (name or "").strip().lower()
+    if not text or not name:
         return False
-    if len(words) == 1 and not re.search(r"[0-9_.\-]", words[0]):
-        return False
-    return _contains_run(prompt_tokens, words)
+    edge_l, edge_r = r"(?<![A-Za-z0-9_.\-/])", r"(?![A-Za-z0-9_\-]|\.[A-Za-z0-9])"
+    slug = (team_slug or "").strip().lower()
+    if slug and re.search(edge_l + re.escape(f"{slug}/{name}") + edge_r, text):
+        return True
+    distinctive = (
+        _WORD_RE.fullmatch(name) is not None
+        and re.search(r"[a-z]", name) is not None
+        and re.search(r"[0-9]", name) is not None
+        and re.search(r"[_.\-]", name) is not None
+    )
+    return distinctive and re.search(edge_l + re.escape(name) + edge_r, text) is not None
 
 
 def select_conditional_modules(prompt: str) -> List[str]:
@@ -285,17 +290,15 @@ def resolve_instance_scope(
                 _add({"id": raw, "name": raw, "provider": "custom"})
 
     if candidate_instances and prompt:
-        prompt_tokens = _tokens(prompt)
-        tokens = set(prompt_tokens)
+        tokens = set(_tokens(prompt))
         for inst in candidate_instances:
             iid = (inst.get("id") or "").lower()
             iname = (inst.get("name") or "").lower()
             if is_shared_row(inst):
-                # A server only a team lists is named by someone else, so a
-                # word of its name, or a plain one-word name such as
-                # "nginx", must not pull teammates' memory into the prompt:
-                # its id, or its whole distinctive name, must be there.
-                if (iid and iid in tokens) or _names_it(prompt_tokens, iname):
+                # A server only a team lists is named by someone else, so an
+                # ordinary word must not pull teammates' memory into the
+                # prompt: its id, team-qualified or distinctive name only.
+                if (iid and iid in tokens) or _names_it(prompt, iname, str(inst.get("team_slug") or "")):
                     _add(inst)
             elif (iid and iid in tokens) or (iname and iname in tokens):
                 # The user's own server: its name as one word of the prompt.
@@ -469,7 +472,9 @@ _PROCESS_SECRET = secrets.token_bytes(16)
 
 #: The words of the section markers, in any spacing or case. Payload text
 #: holding them is rewritten so it can never read as a marker.
-_MARKER_WORDS_RE = re.compile(r"TEAM[\W_]*SHARED[\W_]*DATA", flags=re.IGNORECASE)
+_MARKER_WORDS_RE = re.compile(
+    r"TEAM[\W_\u0300-\u036f]*SHARED[\W_\u0300-\u036f]*DATA", flags=re.IGNORECASE,
+)
 
 _UNNAMED_TEAM = "unnamed team"
 
@@ -552,7 +557,7 @@ class _Block:
         return bool(self.team_modules or self.team_findings or self.team_notes)
 
 
-def _clean_shared(shared: Any) -> Optional[SharedMemory]:
+def _clean_shared(shared: Any, redaction_enabled: bool = False) -> Optional[SharedMemory]:
     """*shared* with only dict modules and string stamps (it is teammate data).
 
     Every value is bounded by :func:`shared_authored.bounded_value`.
@@ -563,13 +568,14 @@ def _clean_shared(shared: Any) -> Optional[SharedMemory]:
     for name, module in shared.modules.items():
         if not isinstance(name, str) or not isinstance(module, dict) or name in AUTHORED_MODULES:
             continue
-        cleaned = bounded_value(module)
+        # Redacted before it is bounded: a long secret is matched whole.
+        cleaned = bounded_value(_redacted(module, redaction_enabled))
         if not isinstance(cleaned.get("probed_at"), str):
             cleaned["probed_at"] = ""
         modules[name] = cleaned
     authored = tuple(
         AuthoredCopy(copy.module, copy.label if isinstance(copy.label, str) else "",
-                     bounded_value(copy.data))
+                     bounded_value(_redacted(copy.data, redaction_enabled)))
         for name in sorted(AUTHORED_MODULES)
         for copy in authored_copies(shared, name)
     )
@@ -596,12 +602,21 @@ def team_memory_selectable(shared: Any, prompt: str) -> bool:
         return False
 
 
-def _team_for(shared: Optional[Mapping[str, SharedMemory]], instance_id: str) -> Optional[SharedMemory]:
+def _redacted(value: Any, enabled: bool) -> Any:
+    """*value* with secrets redacted in every string (JSON-like data), when *enabled*."""
+    from servonaut.services.memory.shared_render import scrub_output
+
+    return scrub_output(value, enabled)
+
+
+def _team_for(
+    shared: Optional[Mapping[str, SharedMemory]], instance_id: str, redaction_enabled: bool = False,
+) -> Optional[SharedMemory]:
     """The bounded team copy for *instance_id*, or ``None`` (also on any failure)."""
     if not shared:
         return None
     try:
-        return _clean_shared(shared.get(instance_id))
+        return _clean_shared(shared.get(instance_id), redaction_enabled)
     except Exception as exc:  # noqa: BLE001 — teammate data must never fail the request
         logger.warning("memory_injector: team memory skipped (%s)", type(exc).__name__)
         return None
@@ -642,8 +657,14 @@ def _cap_bytes(text: str, limit: int) -> str:
     return raw[:room].decode("utf-8", "ignore").rstrip() + _NOTES_CUT
 
 
-def _own_notes(memory_service: Any, inst: "InstanceScope", limit: int) -> Tuple[str, str]:
-    """``(raw notes, notes for the model)`` of *inst*: comments removed, capped."""
+def _own_notes(
+    memory_service: Any, inst: "InstanceScope", limit: int, redaction_enabled: bool = False,
+) -> Tuple[str, str]:
+    """``(raw notes, notes for the model)`` of *inst*: comments removed, capped.
+
+    Redacted (when *redaction_enabled*) as one text before it is cut, so a
+    secret spread over lines (a key block) is matched whole.
+    """
     from servonaut.services.memory.notes import notes_for_display
 
     try:
@@ -653,7 +674,10 @@ def _own_notes(memory_service: Any, inst: "InstanceScope", limit: int) -> Tuple[
         return "", ""
     if not isinstance(raw, str):
         return "", ""
-    shown = inert_note_lines(notes_for_display(raw))
+    text = notes_for_display(raw)
+    if redaction_enabled:
+        text = default_redactor(text)
+    shown = inert_note_lines(text)
     return raw, (_cap_bytes(shown, limit) if shown else "")
 
 
@@ -1001,9 +1025,10 @@ def build_memory_context(
                 inst.provider, inst.id, exc,
             )
             continue
-        team = _team_for(shared, inst.id)
+        team = _team_for(shared, inst.id, redaction_enabled)
         raw_notes, notes = (
-            _own_notes(memory_service, inst, notes_limit) if include_notes else ("", "")
+            _own_notes(memory_service, inst, notes_limit, redaction_enabled) if include_notes
+            else ("", "")
         )
         if not stored and team is None and not notes:
             continue
@@ -1235,7 +1260,9 @@ def _fit_team_notes(
         label = "; ".join(dict.fromkeys(
             _label_text(raw, team_label) for raw in shared_notes.labels
         )) or _UNNAMED_TEAM
-        text = _cap_bytes(inert_note_lines(shared_notes.text), notes_limit)
+        # Redacted whole before it is cut (see _own_notes).
+        raw = default_redactor(shared_notes.text) if redaction_enabled else shared_notes.text
+        text = _cap_bytes(inert_note_lines(raw), notes_limit)
         if not text:
             continue
         held = found.get(label, "")

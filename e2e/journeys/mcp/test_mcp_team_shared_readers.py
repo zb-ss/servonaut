@@ -33,7 +33,7 @@ import time
 
 import pytest
 
-from servonaut.config.schema import MemoryConfig
+from servonaut.config.schema import DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS, MemoryConfig
 
 from e2e.harness import fleet
 from e2e.harness.memory_seed import seed_memory, seed_notes
@@ -51,8 +51,9 @@ pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio, pytest.mark.xdist_group("
 OWN_MARKER = "own-service-marker-52b0"
 OWN_MODULES = {"services": {"nginx": OWN_MARKER}}
 SHORT_TIMEOUT = 0.5
-#: Well below how long a held route keeps a caller that does not time out.
-HELD_ROUTE_BOUND = 8.0
+#: Below the default wait (what an ignored setting would give) by a margin
+#: for a busy machine: a call that took longer did not honour SHORT_TIMEOUT.
+HELD_ROUTE_BOUND = DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS - 2.0
 
 
 async def _account(tui, fake_cloud, journey, servonaut_cmd, signed_in_home, **config):

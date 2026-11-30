@@ -16,13 +16,18 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator
 
-_OWN_AI_CALL: ContextVar[bool] = ContextVar("servonaut_own_ai_tool_call", default=False)
+#: The chat destination the current tool call serves ("" when not Servonaut's own AI).
+_OWN_AI_CALL: ContextVar[str] = ContextVar("servonaut_own_ai_tool_call", default="")
 
 
 @contextmanager
-def servonaut_ai_call() -> Iterator[None]:
-    """Mark the tool calls made inside this block as Servonaut's own AI's."""
-    token = _OWN_AI_CALL.set(True)
+def servonaut_ai_call(destination: str = "servonaut") -> Iterator[None]:
+    """Mark the tool calls made inside this block as Servonaut's own AI's.
+
+    *destination* is where their results go: ``"servonaut"`` (Servonaut AI,
+    also the relay's AI tool executor) or the user's own provider by name.
+    """
+    token = _OWN_AI_CALL.set(str(destination or "servonaut"))
     try:
         yield
     finally:
@@ -31,15 +36,16 @@ def servonaut_ai_call() -> Iterator[None]:
 
 def is_servonaut_ai_call() -> bool:
     """Whether the current tool call is made by Servonaut's own AI."""
-    return _OWN_AI_CALL.get()
+    return bool(_OWN_AI_CALL.get())
 
 
 def team_memory_withheld(app_config: Any) -> bool:
     """Whether the current call must not be given teammates' memory.
 
     For Servonaut's own AI (its chats and the relay's AI tool executor) it is
-    withheld unless the user accepted the current memory consent wording
-    (see ``memory_consent``) and ``memory.team_memory_in_ai_context`` is on;
+    withheld unless the user accepted the current memory consent wording for
+    the destination the call serves (see ``memory_consent``) and
+    ``memory.team_memory_in_ai_context`` is on;
     anything unsure withholds it. External MCP clients always read it. The
     user's own notes and findings are not affected.
     """
@@ -48,7 +54,7 @@ def team_memory_withheld(app_config: Any) -> bool:
     from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
 
     try:
-        if memory_scope(app_config) is not MemoryScope.FULL:
+        if memory_scope(app_config, _OWN_AI_CALL.get()) is not MemoryScope.FULL:
             return True
         enabled = getattr(getattr(app_config, "memory", None), "team_memory_ai_context_enabled", None)
         return not (callable(enabled) and enabled() is True)

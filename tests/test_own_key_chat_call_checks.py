@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import AsyncMock, MagicMock
 
+from servonaut.config.schema import AppConfig
+
 import pytest
 
 from servonaut.config.manager import ConfigManager
@@ -183,7 +185,7 @@ def test_the_chat_loop_keeps_the_declined_calls_for_one_turn(tmp_path):
 
     ai = MagicMock(spec=AIAnalysisService)
     ai.chat = AsyncMock(side_effect=chat)
-    config = MagicMock()
+    config = AppConfig()
     config.ai_provider.provider = "openai"
     config.chat_history_path = str(tmp_path)
     config.chat_max_history_messages = 20

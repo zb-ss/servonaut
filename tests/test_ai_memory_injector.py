@@ -210,10 +210,34 @@ class TestResolveInstanceScope:
                  "provider": "Team T"}
         cands = [team, multi]
         assert resolve_instance_scope(prompt="how do I reload nginx?", candidate_instances=cands) == []
+        # A name of ordinary words needs its team: "t/billing api".
+        assert resolve_instance_scope(prompt="is the billing api slow", candidate_instances=cands) == []
         assert [s.id for s in resolve_instance_scope(
-            prompt="is the billing api slow", candidate_instances=cands)] == ["share-2"]
+            prompt="is t/billing api slow", candidate_instances=cands)] == ["share-2"]
         assert [s.id for s in resolve_instance_scope(
             prompt="check share-1", candidate_instances=cands)] == ["share-1"]
+
+    @pytest.mark.parametrize("name", ["php-fpm", "k8s", "443", "how do", "web"])
+    def test_a_team_servers_common_name_never_matches_by_itself(self, name):
+        cands = [{"id": "share-9", "name": name, "is_shared": True, "team_slug": "ops",
+                  "provider": "Team Ops"}]
+        prompt = f"how do I restart {name} on 443 with k8s and php-fpm on web?"
+        assert resolve_instance_scope(prompt=prompt, candidate_instances=cands) == []
+        assert [s.id for s in resolve_instance_scope(
+            prompt=f"how is ops/{name} doing?", candidate_instances=cands)] == ["share-9"]
+
+    @pytest.mark.parametrize("prompt,matched", [
+        ("what runs on web-1?", True),
+        ("compare web-1.", True),
+        ("what runs on web-12?", False),
+        ("see web-1.example.org", False),
+        ("see api/web-1", False),
+    ])
+    def test_a_team_servers_distinctive_name_matches_as_written(self, prompt, matched):
+        cands = [{"id": "share-3", "name": "web-1", "is_shared": True, "team_slug": "ops",
+                  "provider": "Team Ops"}]
+        found = [s.id for s in resolve_instance_scope(prompt=prompt, candidate_instances=cands)]
+        assert found == (["share-3"] if matched else [])
 
     def test_token_match_against_id(self):
         cands = [{"id": "srv-a", "name": "alpha", "provider": "custom"}]

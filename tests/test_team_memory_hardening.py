@@ -200,8 +200,10 @@ class TestScopeNamesWholeTeamOnlyRows:
         assert [s.id for s in self._scope("is the billing queue ok")] == []
         assert [s.id for s in self._scope("what about api latency")] == []
 
-    def test_the_whole_name_does(self):
-        assert [s.id for s in self._scope("check the Billing API now")] == ["share-9"]
+    def test_the_whole_name_does_only_with_its_team(self):
+        # Ordinary words are not enough on their own: the team-qualified name is.
+        assert [s.id for s in self._scope("check the Billing API now")] == []
+        assert [s.id for s in self._scope("check t/Billing API now")] == ["share-9"]
 
     def test_the_explicitly_selected_server_is_always_in_scope(self):
         assert [s.id for s in self._scope("hello", explicit=[self.TEAM_ONLY])] == ["share-9"]
@@ -375,7 +377,8 @@ class TestSettingMeaning:
         from servonaut.config.schema import AppConfig
 
         accepted = {"chat_inject_server_memory_decision": "allowed", "chat_inject_server_memory": True,
-                    "chat_inject_server_memory_version": 2}
+                    "chat_inject_server_memory_version": 2,
+                    "chat_inject_server_memory_destinations": ["*"]}
         off = AppConfig(memory=MemoryConfig(team_memory_in_ai_context=False), **accepted)
         on = AppConfig(memory=MemoryConfig(), **accepted)
         assert team_memory_withheld(off) is False
@@ -461,6 +464,7 @@ class TestToolsHonourTheSetting:
         config.chat_inject_server_memory_decision = "allowed"
         config.chat_inject_server_memory = True
         config.chat_inject_server_memory_version = 2
+        config.chat_inject_server_memory_destinations = ["*"]
         with servonaut_ai_call():
             out = str(run(tools.get_server_memory("web-1", format="full")))
         assert "Debian 12" in out

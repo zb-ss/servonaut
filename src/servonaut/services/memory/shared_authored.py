@@ -48,7 +48,10 @@ _INVISIBLE = (
 )
 #: Variation selectors beyond the Basic Multilingual Plane.
 _INVISIBLE_SUPPLEMENT = range(0xE0100, 0xE01F0)
-_GAP = f"[\\s{_INVISIBLE}\U000E0100-\U000E01EF]*"
+#: Combining marks: between ``<``, ``/`` and a word they hide nothing a
+#: reader would miss, so the tag checks skip them.
+_COMBINING = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
+_GAP = f"[\\s{_INVISIBLE}{_COMBINING}\U000E0000-\U000E0FFF]*"
 
 #: ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive, also with spaces or
 #: invisible characters between ``<``, ``/`` and the word): the opener of the
@@ -87,9 +90,11 @@ def clean_text(text: Any) -> str:
     if not isinstance(text, str):
         return ""
     normal = strip_invisible(unicodedata.normalize("NFKC", text))
+    # Control, format and unassigned characters (the unassigned ones include
+    # code points reserved as invisible, such as U+2065 and U+FFF0-U+FFF8).
     return "".join(
         ch for ch in normal
-        if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf")
+        if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf", "Cn")
     )
 
 
@@ -222,7 +227,7 @@ def model_finding(record: Any, team: str) -> Optional[Dict[str, Any]]:
     shown["source"] = one_line(shown["source"], TAG_CAP) or "unknown"
     tags = (one_line(t, TAG_CAP) for t in shown["tags"])
     shown["tags"] = [t for t in tags if t][:TAG_COUNT_CAP]
-    shown["body"] = truncate(shown["body"], BODY_CAP)
+    shown["body"] = truncate(clean_text(shown["body"]), BODY_CAP)
     for key in ("created_at", "updated_at"):
         shown[key] = stamp_text(shown[key])
     shown["superseded_by"] = stamp_text(shown["superseded_by"]) or None

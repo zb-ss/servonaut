@@ -1,9 +1,10 @@
-"""First-run consent modal for chat memory injection.
+"""Consent modal for chat memory injection.
 
 Surfaces the privacy trade-off the moment it would actually fire: a chat
 turn is about to send locally-probed server data (OS, services, configs,
-log paths, runtimes, …) to ``api.servonaut.dev/api/ai/chat`` over TLS.
-The server forwards plaintext to the active LLM provider for inference.
+log paths, runtimes, …) to the chat's destination. For Servonaut AI that is
+``api.servonaut.dev`` over TLS, which forwards plaintext to the active LLM
+provider for inference; for the user's own provider it goes straight there.
 
 This is a step DOWN from Memory Sync (E2E encrypted, server can never
 read) so the consent decision is captured separately and persisted to
@@ -43,6 +44,8 @@ class _ConsentBody(DialogBody):
 
 #: The destination name of the hosted chat.
 SERVONAUT_AI = "Servonaut AI"
+#: The destination name of a chat with the user's Ollama server.
+OLLAMA = "Ollama"
 
 
 class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
@@ -183,6 +186,13 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
                 "Cloud) for inference.\n"
             )
         name = escape(self._destination)
+        if self._destination == OLLAMA:
+            return (
+                "  • Memory is sent with each chat request straight to the "
+                "Ollama server set in Settings → AI chat (on your network, "
+                "or Ollama Cloud with your key). Servonaut's service does not "
+                "see it.\n"
+            )
         return (
             f"  • Memory is sent with each chat request straight to {name}, "
             "with your own API key. Servonaut's service does not see it.\n"
@@ -198,6 +208,20 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
 
     def action_dismiss_none(self) -> None:
         self.dismiss(None)
+
+    def expire(self) -> None:
+        """Close without an answer: the chat stopped waiting for one.
+
+        Under another screen (one opened while the dialog waited) it closes
+        as soon as it is shown again, so it never lingers unanswered.
+        """
+        self._expired = True
+        if self.app.screen is self:
+            self.dismiss(None)
+
+    def on_screen_resume(self) -> None:
+        if getattr(self, "_expired", False):
+            self.dismiss(None)
 
     def _toggle_details(self) -> None:
         details = self.query_one("#consent_details", Static)

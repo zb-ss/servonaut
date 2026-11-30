@@ -17,6 +17,8 @@ from types import SimpleNamespace
 from typing import Any, List
 from unittest.mock import AsyncMock, MagicMock
 
+from servonaut.screens.memory_consent_modal import MemoryInjectionConsentModal
+
 import httpx
 import pytest
 
@@ -137,17 +139,20 @@ def _consent_panel(screen_stack, seconds=5.0):
 def test_the_consent_wait_ends_at_the_deadline_and_closes_the_dialog():
     from servonaut.widgets.chat_panel import ChatPanel
 
-    modal = MagicMock()
+    modal = MagicMock(spec=MemoryInjectionConsentModal)
     panel, pushed = _consent_panel([object(), modal], seconds=0.3)
     panel.app.screen = modal
+    panel.app.notify = MagicMock()
     assert run(ChatPanel._ask_consent(panel, modal)) is None
-    modal.dismiss.assert_called_once_with(None)
+    modal.expire.assert_called_once_with()
+    # The user is told the turn went out without an answer.
+    assert "No answer about server memory" in panel.app.notify.call_args.args[0]
 
 
 def test_the_consent_wait_ends_when_navigation_closes_the_dialog():
     from servonaut.widgets.chat_panel import ChatPanel
 
-    modal = MagicMock()
+    modal = MagicMock(spec=MemoryInjectionConsentModal)
     stack = [object(), modal]
     panel, pushed = _consent_panel(stack, seconds=30)
 
@@ -163,7 +168,7 @@ def test_the_consent_wait_ends_when_navigation_closes_the_dialog():
 def test_the_consent_wait_returns_the_answer():
     from servonaut.widgets.chat_panel import ChatPanel
 
-    modal = MagicMock()
+    modal = MagicMock(spec=MemoryInjectionConsentModal)
     panel, pushed = _consent_panel([object(), modal], seconds=30)
 
     async def scenario():
@@ -178,7 +183,7 @@ def test_the_consent_wait_returns_the_answer():
 def test_a_cancelled_turn_closes_the_consent_dialog():
     from servonaut.widgets.chat_panel import ChatPanel
 
-    modal = MagicMock()
+    modal = MagicMock(spec=MemoryInjectionConsentModal)
     panel, _pushed = _consent_panel([object(), modal], seconds=30)
     panel.app.screen = modal
 
@@ -190,7 +195,7 @@ def test_a_cancelled_turn_closes_the_consent_dialog():
             await task
 
     run(scenario())
-    modal.dismiss.assert_called_once_with(None)
+    modal.expire.assert_called_once_with()
 
 
 # ---------------------------------------------------------------------------
@@ -384,12 +389,13 @@ def test_the_own_row_the_team_recorded_wins_over_an_address_match():
 def test_a_signed_out_server_list_read_is_not_unavailable():
     from tests.test_memory_mcp_tools import _make_memory_service, _make_tools
 
-    class Refused(Exception):
-        status = 401
+    from servonaut.services.api_client import SignInEndedError
 
     tools = _make_tools(memory_service=_make_memory_service(), instance_to_find=None)
     team_service = MagicMock()
-    team_service.list_teams = AsyncMock(side_effect=Refused())
+    team_service.list_teams = AsyncMock(side_effect=SignInEndedError(
+        code="sign_in_ended", message="sign in again", status=401,
+    ))
     tools._team_service = team_service
     rows = run(tools._shared_server_rows_or_raise())
     assert rows == []
