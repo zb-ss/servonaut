@@ -171,7 +171,7 @@ def test_a_finding_saved_during_the_upload_stays_for_the_next_one(tmp_path: Path
 def test_a_process_without_an_app_writes_no_queue_file(tmp_path: Path):
     memory = _with_a_finding(tmp_path)
     sync, _api = _sync(tmp_path, memory)
-    sync.keep_queue_in_memory()
+    sync.restrict_to_findings_uploads()
     sync.pick_up_saved_findings()
     assert sync.pending_count("i-1") == 1
     assert not (tmp_path / "queue.jsonl").exists()
@@ -221,7 +221,7 @@ def test_unlocked_it_uploads_and_says_so(tmp_path: Path):
 
     memory = _with_a_finding(tmp_path)
     sync, api = _sync(tmp_path, memory)
-    sync.keep_queue_in_memory()
+    sync.restrict_to_findings_uploads()
     with patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
         encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
         outcome, _detail = run(_headless(sync).upload_saved_findings(memory, "i-1", timeout=5))
@@ -235,15 +235,34 @@ def test_locked_it_keeps_the_finding_and_never_unlocks_otherwise(tmp_path: Path,
 
     memory = _with_a_finding(tmp_path)
     sync, api = _sync(tmp_path, memory)
-    sync.unlock_local = AsyncMock()
     outcome, detail = run(_headless(sync, LockReason(reason)).upload_saved_findings(
         memory, "i-1", timeout=5,
     ))
     assert outcome is FindingsUpload.LOCKED
     assert "Saved on this computer only for now" in detail and "uploaded the next time" in detail
     api.post.assert_not_awaited()
-    sync.unlock_local.assert_not_awaited()
     assert set(memory.findings_outbox().entries()) == {"i-1"}
+
+
+def test_the_real_unlock_check_never_asks_for_a_passphrase(tmp_path: Path):
+    """No vault key and no remembered passphrase: locked, nothing derived or asked."""
+    from servonaut.services.memory.headless_shared import FindingsUpload, HeadlessSharedMemory
+    from servonaut.services.memory.sync_service import VaultUnlock
+
+    memory = _with_a_finding(tmp_path)
+    sync, api = _sync(tmp_path, memory)
+    sync._self_pubkey = None  # locked in this process
+    sync.unlock_from_vault = AsyncMock(return_value=VaultUnlock.NOT_VAULT)
+    sync.unlock_local = AsyncMock()
+    manager = MagicMock(spec=ConfigManager)
+    manager.get.return_value = AppConfig()
+    manager.read_saved_memory_remember.return_value = (False, "")
+    headless = HeadlessSharedMemory(MagicMock(spec=SharedMemoryReader), sync, manager)
+    with patch.object(sync, "is_enrolled_locally", return_value=True):
+        outcome, detail = run(headless.upload_saved_findings(memory, "i-1", timeout=5))
+    assert outcome is FindingsUpload.LOCKED and "Keep unlocked for 30 days" in detail
+    sync.unlock_local.assert_not_awaited()
+    api.post.assert_not_awaited()
 
 
 def test_a_failed_upload_is_reported_and_kept(tmp_path: Path):
@@ -255,7 +274,9 @@ def test_a_failed_upload_is_reported_and_kept(tmp_path: Path):
     with patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
         encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
         outcome, detail = run(_headless(sync).upload_saved_findings(memory, "i-1", timeout=5))
-    assert outcome is FindingsUpload.FAILED and "retried later" in detail
+    assert outcome is FindingsUpload.FAILED and detail == (
+        "the service could not be reached or answered with an error"
+    )
     assert set(memory.findings_outbox().entries()) == {"i-1"}
 
 
@@ -275,8 +296,15 @@ def _tools(tmp_path: Path, uploader: Any = None, has_sync: bool = False):
 @pytest.mark.parametrize("outcome,detail,expected", [
     ("uploaded", "", "sync: uploaded to Memory Sync"),
     ("locked", "Saved on this computer only for now. x", "sync: Saved on this computer only for now. x"),
-    ("failed", "down; it is retried later", "sync: saved on this computer; the upload did not go "
-                                           "through (down; it is retried later)"),
+    ("failed", "the service asked to slow down",
+     "sync: saved on this computer; the upload did not go through (the service asked to slow "
+     "down); it is retried later"),
+    ("kept", "the server is not registered with Memory Sync yet",
+     "sync: saved on this computer; not uploaded here (the server is not registered with Memory "
+     "Sync yet); the Servonaut app uploads it the next time Memory Sync runs there"),
+    ("off", "findings sync is off (memory.findings_sync_enabled)",
+     "sync: saved on this computer only; not uploaded (findings sync is off "
+     "(memory.findings_sync_enabled))"),
 ])
 def test_the_tool_result_says_what_became_of_the_upload(tmp_path: Path, outcome, detail, expected):
     from servonaut.services.memory.headless_shared import FindingsUpload
@@ -349,13 +377,18 @@ def test_the_bulk_share_reports_a_share_without_notes_and_findings():
     from servonaut.services.memory import bulk_share as bulk
 
     grant = SimpleNamespace(modules=["os"], required_role="viewer")
+    form = ["os", "annotations", "findings"]
     outcome = bulk.BulkMemoryShareService._without_request(
-        _resolved_target(), grant, update_existing=False,
+        _resolved_target(), grant, update_existing=False, chosen=form,
     )
     assert outcome.status == bulk.ALREADY_SHARED and outcome.reason == bulk.WITHOUT_AUTHORED
     full = SimpleNamespace(modules=None, required_role="viewer")
     assert bulk.BulkMemoryShareService._without_request(
-        _resolved_target(), full, update_existing=False,
+        _resolved_target(), full, update_existing=False, chosen=form,
+    ).reason == ""
+    # The user unticked notes and findings in this form: nothing to advise.
+    assert bulk.BulkMemoryShareService._without_request(
+        _resolved_target(), grant, update_existing=False, chosen=["os"],
     ).reason == ""
 
 
@@ -388,7 +421,9 @@ def _team_service(copies: Any, listings: List[Any], single: Any = None):
 
     service = MagicMock(spec=TeamMemoryService)
     service.list_shared_instances = AsyncMock(return_value=listings)
-    service.read_shared_copies = AsyncMock(return_value=copies)
+    service.read_shared_copies = AsyncMock(
+        return_value=None if copies is None else {"copies": copies, "omitted": 0},
+    )
     service.read_shared_module = AsyncMock(side_effect=single or (lambda *a: {
         "observed": {"distro": "Debian 12"}, "declared": {}, "probed_at": NEW,
     }))
@@ -435,15 +470,13 @@ def test_an_older_service_gives_the_single_copy_labelled_with_the_team():
     assert copy.label == "Ops" and copy.data["content"] == "team runbook"
 
 
-def test_copies_of_a_custom_server_from_two_people_carry_a_notice():
-    copies = [
-        {"opened": _note("one"), "shared_by": "Ana", "granted_by_user_id": 7},
-        {"opened": _note("two"), "shared_by": "Ben", "granted_by_user_id": 8},
-    ]
-    service = _team_service(copies, [_listing("custom-db", ["annotations"], "g-1", 7)])
-    assert _read(service, "custom-db").notices == (CUSTOM_SERVER_NOTICE,)
-    single = _team_service(copies[:1], [_listing("custom-db", ["annotations"], "g-1", 7)])
-    assert _read(single, "custom-db").notices == ()
+def test_any_teammates_copy_of_a_custom_server_carries_a_notice():
+    copies = [{"opened": _note("one"), "shared_by": "Ana", "granted_by_user_id": 7}]
+    # One teammate is enough: their custom server may be another machine.
+    single = _team_service(copies, [_listing("custom-db", ["annotations"], "g-1", 7)])
+    assert _read(single, "custom-db").notices == (CUSTOM_SERVER_NOTICE,)
+    provider_id = _team_service(copies, [_listing("i-1", ["annotations"], "g-1", 7)])
+    assert _read(provider_id, "i-1").notices == ()
 
 
 @pytest.mark.parametrize("shared_by,user_id,expected", [
@@ -500,6 +533,7 @@ def test_the_ai_context_labels_each_person_and_carries_the_notice():
         config_memory=MemoryConfig(), shared={"i-1": _two_sharers()}, boundary="FENCE",
     )
     assert "Ana runbook" in body and "Ben runbook" in body
+    assert 'shared by "Ana (Ops)"' in body and 'shared by "Ben (Ops)"' in body
     assert CUSTOM_SERVER_NOTICE in body
 
 
@@ -579,8 +613,10 @@ def test_the_copies_route_opens_each_sharers_copy_but_not_the_users_own():
         return answer
 
     service, _api = _real_team_service(get)
-    copies = run(service.read_shared_copies("ops", "i-1", "annotations"))
-    assert [(c["shared_by"], c["opened"]["content"]) for c in copies] == [("Ana", "Ana runbook")]
+    answer = run(service.read_shared_copies("ops", "i-1", "annotations"))
+    assert [(c["shared_by"], c["opened"]["content"]) for c in answer["copies"]] == [
+        ("Ana", "Ana runbook"),
+    ]
 
 
 def test_a_service_without_the_copies_route_reads_as_none():

@@ -1134,25 +1134,46 @@ class MemoryService(MemoryServiceInterface):
         """Use *outbox* instead of the default file (tests, a sandbox)."""
         self._findings_outbox = outbox
 
-    def enqueue_findings_for(self, instance: Dict[str, Any]) -> None:
+    def mark_findings_for_upload(self, instance: Dict[str, Any]) -> Optional[str]:
+        """Note *instance* in the findings outbox; the new stamp, or None.
+
+        File I/O under a lock shared with other processes: callers on an
+        event loop run it in a worker thread, then queue with
+        :meth:`enqueue_findings_for` on the loop.
+        """
+        instance = self._resolve_instance(instance)
+        instance_id = instance.get("id") or instance.get("name", "")
+        if self.is_memory_disabled(instance_id, instance.get("name", "")):
+            return None
+        return self.findings_outbox().add(
+            instance_id, instance.get("name", ""), instance_provider(instance),
+        )
+
+    def enqueue_findings_for(
+        self, instance: Dict[str, Any], *, stamp: Optional[str] = None, marked: bool = False,
+    ) -> None:
         """Queue *instance*'s findings for sync (best-effort; never raises).
 
         The server is also noted in the findings outbox first, so the
         findings are uploaded by the next process that drains Memory Sync
         when this one cannot (no sync service here, or Memory Sync locked).
+        With *marked* the caller already noted it
+        (:meth:`mark_findings_for_upload`, off the event loop) under *stamp*.
         """
         instance = self._resolve_instance(instance)
         instance_id = instance.get("id") or instance.get("name", "")
         provider = instance_provider(instance)
-        if not self.is_memory_disabled(instance_id, instance.get("name", "")):
-            self.findings_outbox().add(instance_id, instance.get("name", ""), provider)
+        if not marked and not self.is_memory_disabled(instance_id, instance.get("name", "")):
+            stamp = self.findings_outbox().add(instance_id, instance.get("name", ""), provider)
         if self._sync_service is None:
             return
         try:
             all_findings = self._store.list_findings(
                 instance_id, provider, include_superseded=True
             )
-            self._sync_service.enqueue_findings(instance, all_findings)
+            # Read after the stamp was written: this envelope is what the
+            # outbox entry stands for, so it is not queued a second time.
+            self._sync_service.enqueue_findings(instance, all_findings, outbox_stamp=stamp)
         except Exception as exc:
             logger.warning("sync enqueue_findings failed for %s: %s", instance_id, exc)
 

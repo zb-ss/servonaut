@@ -585,7 +585,7 @@ class BulkShareScreen(WorkspaceScreen):
         hint = (
             "Tick \"Update existing shares to these settings\" to change them, "
             "or to add members who cannot read them yet."
-        ) if not report.update_existing and any(not o.reason for o in left) else ""
+        ) if not report.update_existing and left else ""
         self._group(parts, left, "Already shared, left as it was", hint)
         self._group(parts, report.with_status(bulk.SKIPPED), "Skipped")
         self._group(parts, report.with_status(bulk.FAILED), "Failed")

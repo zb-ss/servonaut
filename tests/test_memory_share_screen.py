@@ -557,8 +557,11 @@ async def test_an_existing_share_without_notes_is_offered_them_never_widened():
         screen = await _live_panel(app, pilot)
         add = screen.query_one("#share-btn-add-authored", Button)
         assert add.display and "Not shared: annotations, findings" in _text(screen, "#share-existing-text")
-        # Loading the share changed nothing: Share again keeps its modules.
+        # Loading the share changed nothing: the form holds the share's own modules.
+        from textual.widgets import SelectionList
+
         assert backend.posted == []
+        assert list(screen.query_one("#share-modules-list", SelectionList).selected) == ["os"]
         add.press()
         await _settle(pilot, screen, lambda: backend.posted, "grant")
     assert (backend.posted[-1]["required_role"], backend.posted[-1]["modules"]) == (
@@ -574,3 +577,14 @@ async def test_a_share_that_has_notes_and_findings_offers_nothing_more():
         screen = await _live_panel(app, pilot)
         assert not screen.query_one("#share-btn-add-authored", Button).display
         assert "Not shared" not in _text(screen, "#share-existing-text")
+
+
+async def test_share_again_on_a_share_without_notes_never_adds_them():
+    backend = _Backend(members=[_member(1, "Kim Admin", "admin")],
+                       live=[_grant("g-1", required_role="admin", modules=["os"])])
+    app = _Host(backend)
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _live_panel(app, pilot)
+        screen.query_one("#share-btn-reshare", Button).press()
+        await _settle(pilot, screen, lambda: backend.posted, "grant")
+    assert backend.posted[-1]["modules"] == ["os"]

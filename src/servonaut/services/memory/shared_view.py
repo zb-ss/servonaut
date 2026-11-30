@@ -72,10 +72,14 @@ class SharedMemory:
         team_slug: Slug of the team sharing it.
         team_name: Name of that team, for display.
         modules: ``{module: {"observed", "declared", "probed_at"}}``.
-        authored: Every copy of the authored modules, when several copies
-            were combined (see :func:`combine_shared`); empty for a single
-            team's answer, whose authored modules are in ``modules``. Read it
-            through :func:`authored_copies`.
+        authored: Every copy of the authored modules (notes and findings),
+            each labelled with who shared it: one per sharer from the
+            reader, every team's from :func:`combine_shared`. A
+            :class:`SharedMemory` built by hand may instead keep a single
+            team's authored modules in ``modules``. Read them through
+            :func:`authored_copies`.
+        instance_id: The id the team's grant is keyed on (``""`` when built
+            by hand); a ``custom-<name>`` id names a server by name only.
     """
 
     team_slug: str
@@ -88,6 +92,7 @@ class SharedMemory:
     #: client, never from a teammate), e.g. that copies of a custom server
     #: may describe different machines.
     notices: Tuple[str, ...] = ()
+    instance_id: str = ""
 
     @property
     def probed_at(self) -> str:
@@ -104,7 +109,8 @@ class SharedListing:
         team_name: Name of that team.
         module_count: How many modules the user can read.
         last_probe_at: When the server was last probed (``""`` if unknown).
-        granted_by_user_id: Who shared it (None if the list did not say).
+        granted_by_user_id: Who shared it (None if the list did not say); the
+            caller when the caller is one of several sharers (see ``granters``).
         required_role: The lowest team role that may read it.
     """
 
@@ -116,6 +122,8 @@ class SharedListing:
     modules: tuple = ()
     granted_by_user_id: Optional[int] = None
     required_role: str = ""
+    #: Everyone who shared the server with the team (one grant each).
+    granters: tuple = ()
 
     @property
     def instance_id(self) -> str:
@@ -203,7 +211,7 @@ class SharedMemoryReader:
         wanted = {str(i) for i in instance_ids if i}
         found: Dict[str, SharedListing] = {}
         for (slug, instance_id), listing in self._listings.items():
-            if instance_id in wanted and listing.granted_by_user_id == user_id:
+            if instance_id in wanted and user_id in (listing.granters or (listing.granted_by_user_id,)):
                 found.setdefault(slug, listing)
         return sorted(found.values(), key=lambda item: (item.team_name.lower(), item.team_slug))
 
@@ -281,17 +289,29 @@ class SharedMemoryReader:
         # The fresh answer replaces the team's old one whole, so a grant that
         # was revoked or narrowed disappears instead of lingering.
         fresh: Dict[Tuple[str, str], SharedListing] = {}
+        caller = self._caller_user_id()
         for item in shared:
             instance_id = item.grant.instance_id or str(item.instance.get("instance_id") or "")
-            fresh[(team_slug, instance_id)] = SharedListing(
+            key = (team_slug, instance_id)
+            # One row per grant: every person who shared the server gives one,
+            # so the rows of one server are merged (modules: their union).
+            held = fresh.get(key)
+            modules = tuple(dict.fromkeys([*(held.modules if held else ()), *item.readable_modules]))
+            granter = item.grant.granted_by_user_id
+            granters = tuple(dict.fromkeys([*(held.granters if held else ()),
+                                            *([granter] if granter is not None else [])]))
+            mine = held is None or granter == caller
+            fresh[key] = SharedListing(
                 team_slug=team_slug,
                 team_name=team_name or team_slug,
-                module_count=len(item.readable_modules),
-                last_probe_at=str(item.instance.get("last_probe_at") or ""),
-                instance=dict(item.instance),
-                modules=tuple(item.readable_modules),
-                granted_by_user_id=item.grant.granted_by_user_id,
-                required_role=str(item.grant.required_role or ""),
+                module_count=len(modules),
+                last_probe_at=max(str(item.instance.get("last_probe_at") or ""),
+                                  held.last_probe_at if held else ""),
+                instance=dict(item.instance) if mine else held.instance,
+                modules=modules,
+                granted_by_user_id=granter if mine else held.granted_by_user_id,
+                required_role=str(item.grant.required_role or "") if mine else held.required_role,
+                granters=granters,
             )
         self._listings = {k: v for k, v in self._listings.items() if k[0] != team_slug}
         self._listings.update(fresh)
@@ -300,6 +320,14 @@ class SharedMemoryReader:
             k: v for k, v in self._reads.items() if k[0] != team_slug or k in fresh
         }
         return True
+
+    def _caller_user_id(self) -> Optional[int]:
+        probe = getattr(self._team_service, "caller_user_id", None)
+        try:
+            found = probe() if callable(probe) else None
+        except Exception:  # noqa: BLE001 — unknown caller
+            return None
+        return found if isinstance(found, int) and not isinstance(found, bool) else None
 
     async def read(
         self, team_slug: str, team_name: str, instance_id: str
@@ -332,10 +360,16 @@ class SharedMemoryReader:
                 readable += [m for m in match.readable_modules if m not in readable]
             modules: Dict[str, Dict[str, Any]] = {}
             authored: List[AuthoredCopy] = []
+            notices: List[str] = []
             for module in readable:
                 try:
                     if module in AUTHORED_MODULES:
-                        authored += await self._read_authored(team_slug, team_name, owner_id, module)
+                        copies, omitted = await self._read_authored(
+                            team_slug, team_name, owner_id, module,
+                        )
+                        authored += copies
+                        if omitted:
+                            notices.append(omitted_notice(module, omitted, team_name))
                         continue
                     opened = await self._team_service.read_shared_module(team_slug, owner_id, module)
                 except ValueError as exc:  # an unsafe id from the service: skip it
@@ -354,26 +388,27 @@ class SharedMemoryReader:
             return None
         return SharedMemory(
             team_slug, team_name, modules, authored=tuple(authored),
-            notices=_custom_server_notices(instance_id, authored),
+            notices=(*_custom_server_notices(owner_id, authored), *notices), instance_id=owner_id,
         )
 
     async def _read_authored(
         self, team_slug: str, team_name: str, instance_id: str, module: str,
-    ) -> List[AuthoredCopy]:
-        """Every sharer's copy of the notes or findings *module*, labelled by person and team.
+    ) -> Tuple[List[AuthoredCopy], int]:
+        """``(copies, omitted)`` of the notes or findings *module*, labelled by person and team.
 
+        ``omitted`` counts the sharers' copies the service did not return.
         An older service without the copies route gives its single newest
         copy, labelled with the team.
         """
         reader = getattr(self._team_service, "read_shared_copies", None)
-        copies = await reader(team_slug, instance_id, module) if reader is not None else None
-        if copies is None:
+        answer = await reader(team_slug, instance_id, module) if reader is not None else None
+        if answer is None:
             opened = await self._team_service.read_shared_module(team_slug, instance_id, module)
             if opened is None:
-                return []
-            return [AuthoredCopy(module, team_name, _for_display(opened))]
+                return [], 0
+            return [AuthoredCopy(module, team_name, _for_display(opened))], 0
         found = []
-        for copy in copies:
+        for copy in answer.get("copies") or []:
             try:
                 data = _for_display(copy["opened"])
             except Exception as exc:  # noqa: BLE001 — one bad copy must not hide the rest
@@ -382,42 +417,63 @@ class SharedMemoryReader:
             sharer = copy.get("granted_by_user_id")
             label = sharer_label(copy.get("shared_by"), sharer, team_name)
             found.append(AuthoredCopy(module, label, data, sharer))
-        return found
+        omitted = answer.get("omitted")
+        return found, omitted if isinstance(omitted, int) and omitted > 0 else 0
 
 
-#: Anything shaped like an e-mail address in a sharer's name.
-_EMAIL_SHAPE = re.compile(r"[^\s@<>()]+@[^\s@<>()]+")
+#: Anything shaped like an e-mail address in a sharer's name (after NFKC,
+#: so a full-width or small "@" counts too).
+_EMAIL_SHAPE = re.compile(r"[^\s@<>()]+\s*@\s*[^\s@<>()]+")
+
+#: Longest person and team name in a label: the team is never cut off.
+_PERSON_CAP = 40
+_TEAM_CAP = 36
 
 
 def sharer_label(shared_by: Any, user_id: Optional[int], team_name: str) -> str:
     """``"<person> (<team>)"`` for a copy one person shared, as plain text.
 
     The person is what the service sends (``shared_by``: a teammate's chosen
-    name, so untrusted text), with anything shaped like an e-mail address
-    hidden; ``member <id>`` when it sends none. The team's name alone when
-    neither is known. Readers still make the label inert before showing it.
+    name, so untrusted text): normalised and cleaned first (NFKC, control,
+    format and invisible characters removed), then anything shaped like an
+    e-mail address is hidden, and each part is capped on its own so a long
+    name cannot push the team out. ``member <id>`` when it sends none. The
+    team's name alone when neither is known. Readers still make the label
+    inert before showing it.
     """
-    person = shared_by.strip() if isinstance(shared_by, str) else ""
-    person = _EMAIL_SHAPE.sub("(e-mail hidden)", person)
+    from servonaut.services.memory.shared_authored import one_line
+
+    person = one_line(shared_by, 200) if isinstance(shared_by, str) else ""
+    person = _EMAIL_SHAPE.sub("(e-mail hidden)", person)[:_PERSON_CAP].strip()
     if not person and isinstance(user_id, int) and not isinstance(user_id, bool):
         person = f"member {user_id}"
-    return f"{person} ({team_name})" if person else team_name
+    team = one_line(team_name, _TEAM_CAP) if isinstance(team_name, str) else ""
+    return f"{person} ({team})" if person else team
 
 
-#: Said once when people shared copies of a custom server (see below).
+#: Said once when a custom server's notes or findings come from a teammate.
 CUSTOM_SERVER_NOTICE = (
-    "Several people shared notes or findings for a custom server with this "
-    "name. A custom server is known by its name only, so their copies may "
-    "describe different machines."
+    "This is a custom server, known by its name only: notes and findings "
+    "teammates shared for a server with this name may describe a different machine."
 )
 
 
+def omitted_notice(module: str, omitted: int, team_name: str) -> str:
+    """Says that *omitted* more copies of *module* were not returned."""
+    what = "notes" if module == "annotations" else "findings"
+    copies = "copy" if omitted == 1 else "copies"
+    return f"{omitted} more {copies} of the {what} shared through {team_name} are not shown."
+
+
 def _custom_server_notices(instance_id: str, authored: Iterable[AuthoredCopy]) -> Tuple[str, ...]:
-    """The notice for copies of a ``custom-<name>`` server from more than one person."""
-    if not instance_id.lower().startswith("custom-"):
+    """The notice when a ``custom-<name>`` server has any teammate's notes or findings.
+
+    A teammate's custom server with the same name can be a different
+    machine, so one copy from another person is enough.
+    """
+    if not str(instance_id or "").lower().startswith("custom-"):
         return ()
-    people = {c.sharer if c.sharer is not None else c.label for c in authored}
-    return (CUSTOM_SERVER_NOTICE,) if len(people) > 1 else ()
+    return (CUSTOM_SERVER_NOTICE,) if any(True for _ in authored) else ()
 
 
 def shared_with_text(listings: Iterable[SharedListing], redact: Callable[[str], str]) -> str:
@@ -764,6 +820,7 @@ def combine_shared(found: Any) -> Optional[SharedMemory]:
     sources: Dict[str, str] = {}
     authored: List[AuthoredCopy] = []
     notices: List[str] = []
+    instance_id = next((p.instance_id for p in parts if p.instance_id), "")
     for part in parts:
         notices += [n for n in part.notices if n not in notices]
         for name, module in part.modules.items():
@@ -776,8 +833,13 @@ def combine_shared(found: Any) -> Optional[SharedMemory]:
         authored.extend(_all_authored(part))
     if not modules and not authored:
         return None
+    # Over every team: one teammate's copy in each of two teams counts too.
+    for notice in _custom_server_notices(instance_id, authored):
+        if notice not in notices:
+            notices.insert(0, notice)
     return SharedMemory(
         parts[0].team_slug, parts[0].team_name, modules, sources, tuple(authored), tuple(notices),
+        instance_id,
     )
 
 

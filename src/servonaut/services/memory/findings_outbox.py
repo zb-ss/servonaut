@@ -47,27 +47,29 @@ class FindingsOutbox:
     def path(self) -> Path:
         return self._path
 
-    def add(self, instance_id: str, name: str = "", provider: str = "") -> bool:
-        """Note that *instance_id* has findings to upload. Never raises.
+    def add(self, instance_id: str, name: str = "", provider: str = "") -> Optional[str]:
+        """Note that *instance_id* has findings to upload; returns the new stamp.
 
         Each call gives the server a new stamp, so a finding saved while an
-        upload of the server runs is not taken off by that upload.
+        upload of the server runs is not taken off by that upload. ``None``
+        when the file could not be written. Never raises.
         """
         if not instance_id:
-            return False
+            return None
+        stamp = uuid.uuid4().hex
         try:
             with self._lock().hold(LOCK_WAIT_SECONDS, _LOCK_POLL_SECONDS):
                 entries = self._read()
                 entries[instance_id] = {
                     "name": str(name or instance_id),
                     "provider": str(provider or ""),
-                    "stamp": uuid.uuid4().hex,
+                    "stamp": stamp,
                 }
                 self._write(entries)
-            return True
+            return stamp
         except OSError as exc:
             logger.warning("Saved findings not marked for upload (%s)", type(exc).__name__)
-            return False
+            return None
 
     def entries(self) -> Dict[str, Dict[str, str]]:
         """``{instance_id: {"name", "provider", "stamp"}}``; empty when unreadable."""

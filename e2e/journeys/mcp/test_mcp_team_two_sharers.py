@@ -37,6 +37,7 @@ OWN_NOTES_MARKER = "own-notes-marker-2b91"
 TEAMMATE_NOTES_MARKER = "teammate-notes-marker-5e07"
 ANA_NOTES_MARKER = "ana-notes-marker-c4d8"
 ANA_FINDING_TITLE = "Logrotate runs twice a day"
+SELF_SHARED_MARKER = "self-shared-marker-71d3"
 
 
 def _the_same_finding() -> dict:
@@ -128,3 +129,54 @@ async def test_an_older_service_gives_the_newest_copy_labelled_with_the_team(
     assert (TEAMMATE_NOTES_MARKER in summary) != (ANA_NOTES_MARKER in summary)
     assert OWN_NOTES_MARKER in summary
     assert guarded_writes_since(fake_cloud, mark) == []
+
+
+async def test_the_users_own_share_is_not_shown_as_a_teammates_copy(
+    tui, mcp, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    """The account shares app-1 with Ops too: the copies route marks that copy its own."""
+    sandbox = await _account(tui, fake_cloud, journey, servonaut_cmd, signed_in_home)
+    account = fake_cloud.entitlements()["user_id"]
+    key = fake_cloud.memory.enrolled_key()
+    seed_incoming_share(
+        fake_cloud, team_slug=SLUG, from_user_id=account, instance_id=fleet.APP_1.instance_id,
+        module="annotations", observed={}, teammate_name="Me",
+        teammate_public_key_b64=key["public_key"],
+        payload={"content": f"My shared copy {SELF_SHARED_MARKER}"},
+    )
+    summary, full, _recalled = await _reads(mcp, sandbox)
+    assert SELF_SHARED_MARKER not in summary and SELF_SHARED_MARKER not in json.dumps(full)
+    assert {n["shared_by"] for n in full["team_annotations"]} == {OPS_LABEL, ANA_LABEL}
+
+
+async def test_copies_come_newest_first_and_more_than_twenty_are_noted(
+    tui, mcp, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    sandbox = await _account(tui, fake_cloud, journey, servonaut_cmd, signed_in_home)
+    # Ana shared after Teammate: newest first.
+    summary, _full, _recalled = await _reads(mcp, sandbox)
+    assert summary.index(ANA_NOTES_MARKER) < summary.index(TEAMMATE_NOTES_MARKER)
+
+    for n in range(21):  # 2 + 21 sharers: the service returns 20 and omits 3
+        seed_incoming_share(
+            fake_cloud, team_slug=SLUG, from_user_id=8000 + n, instance_id=fleet.APP_1.instance_id,
+            module="annotations", observed={}, teammate_name=f"Member{n}",
+            payload={"content": f"Runbook {n}"},
+        )
+    summary, full, _recalled = await _reads(mcp, sandbox)
+    assert len(full["team_annotations"]) == 20
+    assert "3 more copies of the notes shared through Ops are not shown." in summary
+
+
+async def test_a_name_holding_an_at_sign_is_not_shown(
+    tui, mcp, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    sandbox = await _account(tui, fake_cloud, journey, servonaut_cmd, signed_in_home)
+    seed_incoming_share(
+        fake_cloud, team_slug=SLUG, from_user_id=7010, instance_id=fleet.APP_1.instance_id,
+        module="annotations", observed={}, teammate_name="lee@example.com",
+        payload={"content": "Lee's runbook"},
+    )
+    summary, full, _recalled = await _reads(mcp, sandbox)
+    assert "example.com" not in summary and "example.com" not in json.dumps(full)
+    assert f"## Notes shared by member 7010 ({TEAM_NAME}) (unverified)" in summary

@@ -70,8 +70,31 @@ async def test_a_finding_saved_while_locked_is_uploaded_with_the_next_one(
     before = fake_cloud.memory.envelopes(module="findings")
     uploaded = await _remember(mcp, sandbox, "Cron mails go to a dead address")
 
-    assert _sync_line(uploaded) == "sync: uploaded to Memory Sync", uploaded
+    assert _sync_line(uploaded).startswith("sync: uploaded to Memory Sync"), uploaded
     # One findings envelope: both findings, the one saved while locked included.
     after = fake_cloud.memory.envelopes(module="findings")
     assert len(after) == len(before) + 1, after
+    assert _outbox(sandbox.home) == {}
+
+
+async def test_two_mcp_servers_saving_at_once_both_upload_and_leave_nothing_waiting(
+    tui, mcp, fake_cloud, journey, servonaut_cmd, custody_device, signed_in_home,
+):
+    import asyncio
+
+    sandbox = await vault_account_with_team_memory(
+        tui=tui, fake_cloud=fake_cloud, journey=journey, servonaut_cmd=servonaut_cmd,
+        signed_in_home=signed_in_home,
+    )
+    seed_memory(sandbox.home, fleet.APP_1, {"services": {"nginx": "own"}})
+    before = len(fake_cloud.memory.envelopes(module="findings"))
+
+    first, second = await asyncio.gather(
+        _remember(mcp, sandbox, "Backups run at 02:00"),
+        _remember(mcp, sandbox, "Cron mails go to a dead address"),
+    )
+
+    assert _sync_line(first).startswith("sync: uploaded to Memory Sync"), first
+    assert _sync_line(second).startswith("sync: uploaded to Memory Sync"), second
+    assert len(fake_cloud.memory.envelopes(module="findings")) > before
     assert _outbox(sandbox.home) == {}

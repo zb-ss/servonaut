@@ -614,6 +614,8 @@ def _authored_module_view(
     if copies.get(key):
         data[key] = copies[key]
         data["_team_notice"] = copies["_team_notice"]
+        if copies.get("team_notices"):
+            data["team_notices"] = copies["team_notices"]
     return data or None
 
 

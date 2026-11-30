@@ -296,7 +296,7 @@ class BulkMemoryShareService:
             if stop is None and should_stop is not None and should_stop():
                 stop = _Stopped(STOPPED)
             grant = live.get(target.instance_id)
-            outcome = self._without_request(target, grant, update_existing)
+            outcome = self._without_request(target, grant, update_existing, chosen)
             if outcome is None and stop is not None:
                 outcome = ShareOutcome(target, NOT_SENT, stop.reason, stop.detail, stop.retry_after)
             elif outcome is None and grant is not None and _same_settings(grant, required_role, chosen):
@@ -343,7 +343,7 @@ class BulkMemoryShareService:
 
     @staticmethod
     def _without_request(
-        target: ShareTarget, grant: Any, update_existing: bool
+        target: ShareTarget, grant: Any, update_existing: bool, chosen: Sequence[str] = (),
     ) -> Optional[ShareOutcome]:
         """The outcome when no request is needed for it, else None."""
         if not target.resolved:
@@ -355,8 +355,10 @@ class BulkMemoryShareService:
         if grant is not None and not update_existing:
             from servonaut.services.memory.shared_view import missing_authored
 
-            # Never widened here: the report offers it instead.
-            reason = WITHOUT_AUTHORED if missing_authored(grant.modules) else ""
+            # Never widened here: the report offers it instead, when this
+            # form shares notes or findings and the existing share lacks them.
+            wanted = [m for m in missing_authored(grant.modules) if m in chosen]
+            reason = WITHOUT_AUTHORED if wanted else ""
             return ShareOutcome(target, ALREADY_SHARED, reason)
         return None
 

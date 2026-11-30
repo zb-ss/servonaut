@@ -5,7 +5,10 @@ a team shares only with an unlocked Memory Sync key, and nothing here may
 change state the way the app's unlock does: no key is enrolled, no setting,
 config value, keychain entry or cache is written. The one upload is the
 user's own findings, saved through the MCP tool
-(:meth:`HeadlessSharedMemory.upload_saved_findings`); nothing else is.
+(:meth:`HeadlessSharedMemory.upload_saved_findings`); nothing else is. That
+upload never registers a server, never seals keys for team members and never
+writes a key pin: those stay with the app, and a finding that needs them
+waits in the findings outbox for it.
 
 So the only unlocks offered are the ones the user already granted. A key
 kept in the vault is read through a read-only
@@ -52,6 +55,37 @@ class FindingsUpload(str, Enum):
     LOCKED = "locked"
     #: The upload did not go through: kept, retried at the next drain.
     FAILED = "failed"
+    #: Not uploaded here (the service needs the app first, or refused it):
+    #: kept on this computer for the app.
+    KEPT = "kept"
+    #: Not uploaded at all: findings sync is off, or memory is off for the server.
+    OFF = "off"
+
+
+#: Why a finding was not uploaded, by outcome: fixed texts, never the service's.
+_NOT_UPLOADED = {
+    "findings_sync_off": (FindingsUpload.OFF, "findings sync is off (memory.findings_sync_enabled)"),
+    "memory_off": (FindingsUpload.OFF, "memory is off for this server"),
+    "unknown_instance": (FindingsUpload.KEPT, "the server is not registered with Memory Sync yet"),
+    "memory_disabled": (FindingsUpload.KEPT, "memory is off for this server at the service"),
+    "too_large": (FindingsUpload.KEPT, "the findings are too large to upload"),
+    "quota_exceeded": (FindingsUpload.FAILED, "the Memory Sync quota is used up"),
+    "no_active_keypair": (FindingsUpload.KEPT, "the service holds no Memory Sync key for you"),
+}
+_REFUSED = (FindingsUpload.KEPT, "the service did not accept it")
+_ERROR_TEXT = {
+    "rate_limited": "the service asked to slow down",
+}
+_GENERIC_ERROR = "the service could not be reached or answered with an error"
+
+
+def _error_text(code: Optional[str]) -> str:
+    """A fixed reason for the sync service's error *code* (never its message)."""
+    if code in _ERROR_TEXT:
+        return _ERROR_TEXT[code]
+    if code in _NOT_UPLOADED:
+        return _NOT_UPLOADED[code][1]
+    return _GENERIC_ERROR
 
 
 #: Where findings saved while Memory Sync is locked go (one line per reason).
@@ -253,33 +287,49 @@ class HeadlessSharedMemory:
         """Upload the findings saved on this computer, *instance_id*'s included.
 
         Uses only the unlock the user already granted (see :meth:`check_lock`):
-        never prompts, never enrols. Returns ``(outcome, detail)``: ``detail``
-        is the lock reason's text or the error. Whatever is not uploaded stays
-        in the findings outbox for the next process that drains.
+        never prompts, never enrols. The unlock and the upload together wait
+        at most *timeout* seconds. Returns ``(outcome, detail)``; ``detail``
+        is a fixed plain-text reason, never the service's own words.
+        ``UPLOADED`` only when the service accepted *instance_id*'s findings;
+        whatever is not uploaded stays in the findings outbox.
         """
+        try:
+            return await asyncio.wait_for(self._upload(memory_service, instance_id), timeout)
+        except asyncio.TimeoutError:
+            return FindingsUpload.FAILED, "it was not uploaded in time"
+        except Exception as exc:  # noqa: BLE001 - a saved finding must never fail the tool
+            logger.warning("Saved findings not uploaded (%s)", type(exc).__name__)
+            return FindingsUpload.FAILED, _GENERIC_ERROR
+
+    async def _upload(self, memory_service: Any, instance_id: str) -> Tuple[FindingsUpload, str]:
         reason = await self.check_lock()
         if reason is not None:
             return FindingsUpload.LOCKED, upload_locked_text(reason)
         self._sync.set_memory_service(memory_service)
-        try:
-            await asyncio.wait_for(self._drain_saved_findings(instance_id), timeout)
-        except asyncio.TimeoutError:
-            return FindingsUpload.FAILED, "the upload did not finish in time; it is retried later"
-        except Exception as exc:  # noqa: BLE001 - a saved finding must never fail the tool
-            logger.warning("Saved findings not uploaded (%s)", type(exc).__name__)
-            return FindingsUpload.FAILED, type(exc).__name__
-        if instance_id in memory_service.findings_outbox().entries():
-            error = self._sync.status.last_error or "the upload did not go through"
-            return FindingsUpload.FAILED, f"{error}; it is retried later"
-        return FindingsUpload.UPLOADED, ""
-
-    async def _drain_saved_findings(self, instance_id: str) -> None:
-        """Drain until *instance_id*'s findings left the queue (bounded)."""
+        self._sync.resume_for_this_run()
+        outbox = memory_service.findings_outbox()
         for _ in range(_MAX_DRAINS):
+            stamp = (await asyncio.to_thread(outbox.entries)).get(instance_id, {}).get("stamp")
             await self._sync.drain_now()
-            pending = self._sync.pending_count(instance_id)
-            if not pending or self._sync.status.last_error:
-                return
+            result = self._sync.findings_result(instance_id)
+            if result is not None and (stamp is None or result[0] == stamp):
+                if result[1] == "accepted":
+                    return FindingsUpload.UPLOADED, (
+                        "teammates can read it once the Servonaut app has synced"
+                        if self._sync.wraps_left_for_app else ""
+                    )
+                return _NOT_UPLOADED.get(result[1], _REFUSED)
+            status = self._sync.status
+            if status.last_error or status.halted_reason:
+                return FindingsUpload.FAILED, _error_text(status.halted_reason or status.last_error)
+            if stamp is None:
+                # Taken off the outbox by another process: that happens only
+                # when the service accepted a read made after this save, or
+                # when memory is off for the server.
+                if self._sync._memory_off(self._sync._memory_settings(), instance_id, ""):
+                    return FindingsUpload.OFF, "memory is off for this server"
+                return FindingsUpload.UPLOADED, "by another Servonaut process on this computer"
+        return FindingsUpload.FAILED, "it is still waiting to be uploaded"
 
     @staticmethod
     def _stored_passphrase() -> Optional[str]:
@@ -420,7 +470,10 @@ def build_headless_shared_memory(
     )
     # Its only uploads are the user's saved findings, which wait in the
     # findings outbox: the app's queue file is not written.
-    sync.keep_queue_in_memory()
+    sync.restrict_to_findings_uploads()
+    # The opt-outs, the findings gate and the redaction switch as saved now:
+    # the app may have changed them since this process started.
+    sync.use_memory_settings(config_manager.read_saved_memory)
     sync.set_key_custody(build_read_only_key_custody(
         api_client, auth_service, rate_limiter, config_manager, vault_runtime,
     ))

@@ -67,13 +67,15 @@ def notes_renderable(
     can_edit: bool,
     redact: Redact = Redact(),
     team_notes: Sequence[Tuple[Any, str]] = (),
+    notices: Sequence[str] = (),
 ) -> Text:
     """The Notes panel: the user's notes, then each team's, or how to add some.
 
     *team_notes* holds every team's notes as ``(label or labels, text)``;
     *shared* / *shared_by* add one more. Each part shows at most
     *preview_lines* lines, then how many more there are. A bare template
-    counts as no notes.
+    counts as no notes. *notices* (this app's own notes about what teammates
+    shared, never their text) close the panel.
     """
     own_text = notes_for_display(own)
     copies = [*team_notes, *([(shared_by, shared)] if shared else [])]
@@ -93,6 +95,8 @@ def notes_renderable(
     if not out.plain:
         message = "No notes yet. Press a to add some." if can_edit else "No notes shared."
         out.append(message, style="dim")
+    for notice in notices:
+        out.append(f"\n\n{notice}", style="dim italic")
     return out
 
 

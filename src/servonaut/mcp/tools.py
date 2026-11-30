@@ -507,12 +507,28 @@ class ServonautTools:
             outcome, detail = await uploader(self._memory_service, instance_id, timeout=wait)
         except Exception as exc:  # noqa: BLE001 - the finding is saved either way
             logger.warning("Saved finding not uploaded (%s)", type(exc).__name__)
-            outcome, detail = FindingsUpload.FAILED, type(exc).__name__
+            outcome, detail = FindingsUpload.FAILED, "the upload could not be started"
         if outcome is FindingsUpload.UPLOADED:
-            return "sync: uploaded to Memory Sync"
+            return f"sync: uploaded to Memory Sync; {detail}" if detail else "sync: uploaded to Memory Sync"
         if outcome is FindingsUpload.LOCKED:
             return f"sync: {detail}"
-        return f"sync: saved on this computer; the upload did not go through ({detail})"
+        if outcome is FindingsUpload.KEPT:
+            return (f"sync: saved on this computer; not uploaded here ({detail}); the Servonaut "
+                    "app uploads it the next time Memory Sync runs there")
+        if outcome is FindingsUpload.OFF:
+            return f"sync: saved on this computer only; not uploaded ({detail})"
+        return (f"sync: saved on this computer; the upload did not go through ({detail}); "
+                "it is retried later")
+
+    def _uploads_redacted(self) -> bool:
+        """Whether uploaded findings are redacted (the setting as saved now)."""
+        manager = self._config_manager
+        try:
+            reader = getattr(manager, "read_saved_memory", None)
+            memory = reader() if callable(reader) else manager.get().memory
+            return getattr(memory, "redaction_enabled", True) is not False
+        except Exception:  # noqa: BLE001
+            return True
 
     def set_shared_memory_reader(self, reader, unlock=None) -> None:
         """Bind the reader of team-shared memory.
@@ -3444,7 +3460,10 @@ class ServonautTools:
             msg = f"Memory is disabled for instance {instance_id}; finding not saved."
             self._audit.log('remember_server_finding', args, msg, False, 'memory_disabled')
             return msg
-        self._memory_service.enqueue_findings_for(instance)
+        # The outbox file may wait for another process: off the event loop;
+        # the sync queue is the loop's, so the queuing stays on it.
+        stamp = await asyncio.to_thread(self._memory_service.mark_findings_for_upload, instance)
+        self._memory_service.enqueue_findings_for(instance, stamp=stamp, marked=True)
         sync_line = await self._finding_sync_line(str(instance.get("id") or instance_id))
 
         finding_id = result.get("finding_id", "")
@@ -3465,6 +3484,11 @@ class ServonautTools:
                 else str(secret_warning)
             )
             lines.append(f"WARNING possible secret in body: {categories}")
+            if self._uploads_redacted():
+                lines.append(
+                    "The possible secret is redacted from the copy Memory Sync uploads; "
+                    "the copy on this computer is unchanged."
+                )
         lines.append(sync_line)
 
         result_str = "\n".join(lines)
@@ -3629,11 +3653,14 @@ class ServonautTools:
         )
         fields = ['id', 'title', 'body', 'tags', 'confidence', 'source', 'created_at', 'shared_by']
         listed = [{k: r.get(k) for k in fields} for r in ranked]
-        return {
+        found_fields: Dict[str, Any] = {
             "_team_notice": TEAM_FINDINGS_NOTICE,
             "team_count": len(ranked),
             "team_findings": scrub_output(listed, scrub),
         }
+        if found.shared.notices and records:
+            found_fields["team_notices"] = list(found.shared.notices)
+        return found_fields
 
     # ------------------------------------------------------------------
     # Hetzner Cloud tools (read + lifecycle)

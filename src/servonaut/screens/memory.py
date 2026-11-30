@@ -38,6 +38,7 @@ from servonaut.services.shared_servers import own_twin
 from servonaut.services.memory.shared_view import (
     apply_display_names,
     combine_shared,
+    has_team_authored,
     merge_team,
     share_candidates,
     shared_source_text,
@@ -940,6 +941,7 @@ class MemoryScreen(WorkspaceScreen):
             can_edit=not self._read_only,
             redact=redact,
             team_notes=shared_notes,
+            notices=self._shared.notices if has_team_authored(self._shared) else (),
         ))
         own_ids = {record["id"] for record in own_findings if record["id"]}
         team_findings = [

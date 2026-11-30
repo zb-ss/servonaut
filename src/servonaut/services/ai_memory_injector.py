@@ -525,6 +525,9 @@ class _Block:
     #: The user's own pinned (``declared``) values on a module a team's copy
     #: supplied: shown in the user's part, never in the team's section.
     own_pins: Mapping[str, Dict[str, Any]] = field(default_factory=dict)
+    #: This app's notes about the teammates' copies (never their text), shown
+    #: after the teams' sections, outside every one of them.
+    team_notices: Tuple[str, ...] = ()
 
     def without_team(self) -> "_Block":
         """This block with no teammates' data and the user's own modules restored.
@@ -539,6 +542,7 @@ class _Block:
             self, modules=modules, snapshot_at=snapshot_at,
             stale_days=_stale_age_days(snapshot_at),
             team_modules={}, team_findings={}, team_notes={}, displaced={}, own_pins={},
+            team_notices=(),
         )
 
     def with_modules(
@@ -915,7 +919,7 @@ def _format_block(
             )
             for label in sorted({*block.team_modules, *block.team_findings, *block.team_notes})
         ]
-        body = "\n".join(part for part in [body, *sections] if part)
+        body = "\n".join(part for part in [body, *sections, notices_text(block.team_notices)] if part)
 
     # Defense-in-depth: instance.id is operator/control-plane chosen (not host
     # attacker controlled), but neutralise breakout tokens so a self-chosen id
@@ -1078,7 +1082,12 @@ def build_memory_context(
 
         team_findings: Dict[str, str] = {}
         team_note_texts: Dict[str, str] = {}
+        notices: Tuple[str, ...] = ()
         if team is not None:
+            # The notices' bytes come out of the team budget before anything
+            # of the teams' is fitted, so the section never outgrows it.
+            notices = tuple(team.notices)
+            team_left -= len(notices_text(notices).encode("utf-8")) + (1 if notices else 0)
             try:
                 own_ids = _own_finding_ids(memory_service, inst, raw_findings)
                 team_findings, team_left = _fit_team_findings(
@@ -1098,7 +1107,8 @@ def build_memory_context(
             except Exception as exc:  # noqa: BLE001 — see above
                 logger.warning("memory_injector: team notes skipped (%s)", type(exc).__name__)
                 team_note_texts = {}
-            team_note_texts, team_findings = _with_notices(team, team_note_texts, team_findings)
+            if not (team_findings or team_note_texts):
+                notices = ()  # nothing of the teams' notes or findings: no notice
 
         if not selected and not notes and not team_modules and not team_findings \
                 and not team_note_texts:
@@ -1112,7 +1122,7 @@ def build_memory_context(
 
         blocks.append(_Block(
             inst, selected, snapshot_at, stale_days, findings_index,
-            team_modules, team_findings, displaced, notes, team_note_texts, own_pins,
+            team_modules, team_findings, displaced, notes, team_note_texts, own_pins, notices,
         ))
 
     if not blocks:
@@ -1241,22 +1251,9 @@ def _fit_team_findings(
     return found, left
 
 
-def _with_notices(
-    team: SharedMemory, notes: Dict[str, str], findings: Dict[str, str],
-) -> Tuple[Dict[str, str], Dict[str, str]]:
-    """*notes* and *findings* with the copies' notices (this client's own text)
-    leading the first section that holds notes, else findings."""
-    if not team.notices:
-        return notes, findings
-    lead = "\n".join(f"[{n}]" for n in team.notices)
-    for texts in (notes, findings):
-        if texts:
-            first = next(iter(texts))
-            return (
-                ({**texts, first: f"{lead}\n{texts[first]}"}, findings) if texts is notes
-                else (notes, {**texts, first: f"{lead}\n{texts[first]}"})
-            )
-    return notes, findings
+def notices_text(notices: Iterable[str]) -> str:
+    """This app's notices about teammates' copies, one marked line each (``""`` when none)."""
+    return "\n".join(f"[Servonaut note: {n}]" for n in notices)
 
 
 def _fit_team_notes(

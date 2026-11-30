@@ -433,7 +433,10 @@ def test_the_real_reader_path_only_calls_read_methods():
     run(lookup.for_server(dict(SHARED_ROW)))
     run(lookup.team_listings([dict(SHARED_ROW)]))
     called = {call[0] for call in team_service.method_calls}
-    assert called <= {"is_unlocked", "list_shared_instances", "read_shared_module"}, called
+    # Reads only: the caller's own id (to merge the listing) and every
+    # sharer's copies are read methods too.
+    assert called <= {"is_unlocked", "list_shared_instances", "read_shared_module",
+                      "read_shared_copies", "caller_user_id"}, called
     assert "list_shared_instances" in called
 
 
