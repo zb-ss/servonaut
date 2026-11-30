@@ -822,3 +822,11 @@ def test_an_accepted_upload_is_not_settled_while_the_outbox_cannot_be_read(tmp_p
     outbox.entries_or_none = lambda: None  # and so does the read
     sync._settle_saved_findings()
     assert ("i-1", stamp) not in sync._findings_settled
+
+
+def test_the_test_outboxes_share_one_directory_and_differ_by_file(request):
+    from servonaut.services.memory.findings_outbox import FindingsOutbox
+
+    shared_directory = request.getfixturevalue("_outbox_directory")
+    path = FindingsOutbox().path
+    assert path.parent == shared_directory and path.suffix == ".json"
