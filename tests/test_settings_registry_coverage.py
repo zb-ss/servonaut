@@ -103,6 +103,8 @@ _FIELD_TO_PANEL = {
     "memory": "memory",
     "memory_first_connect_dismissed_count": "_no_ui",  # dismissal counter
     "vault": "vault",  # local vault verification, custody and polling policy
+    "power_poll_interval_seconds": "_no_ui",  # advanced power-action verification polling tuning; editable via config.json, not surfaced in the Settings TUI
+    "power_poll_timeout_seconds": "_no_ui",  # advanced power-action verification timeout tuning; editable via config.json, not surfaced in the Settings TUI
 }
 
 

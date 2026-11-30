@@ -43,7 +43,7 @@ from servonaut.services.vault.errors import NO_LOCAL_IDENTITY, VaultUserError
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultStateError
 from servonaut.widgets.action_button import ActionButton, ActionRow
-from tests._async_bounds import wait_until
+from tests._async_bounds import wait_for_screen_ready, wait_until
 from tests._native_actions import click_action
 
 
@@ -826,7 +826,7 @@ async def test_ca_revoke_lookup_status_and_demo_scrub(tmp_path, caplog) -> None:
     svc_demo = _CaFullService()
     svc_demo.ca_certificate_summary = AsyncMock(return_value={  # type: ignore[method-assign]
         "serial": 77,
-        "key_id": "alice@realteam.example.com",
+        "key_id": "alice@example.com",
         "principals": ["deploy@10.10.20.30"],
         "user_id": "u-1",
     })
@@ -841,17 +841,17 @@ async def test_ca_revoke_lookup_status_and_demo_scrub(tmp_path, caplog) -> None:
         await click_action(pilot, "#ca_revoke_confirm")
         await wait_until(lambda: isinstance(app_demo.screen, CaRevokeConfirmModal) and app_demo.screen.is_mounted)
         body = " ".join(_static_text(s) for s in app_demo.screen.query(Static))
-        assert "alice@realteam.example.com" not in body
+        assert "alice@example.com" not in body
         assert "10.10.20.30" not in body
         app_demo.demo_mode = False
         app_demo.screen.refresh_after_demo_toggle()
         restored = _static_text(app_demo.screen.query_one("#ca_revoke_final_summary", Static))
-        assert "alice@realteam.example.com" in restored
+        assert "alice@example.com" in restored
         assert "10.10.20.30" in restored
         app_demo.demo_mode = True
         app_demo.screen.refresh_after_demo_toggle()
         rescrubbed = _static_text(app_demo.screen.query_one("#ca_revoke_final_summary", Static))
-        assert "alice@realteam.example.com" not in rescrubbed
+        assert "alice@example.com" not in rescrubbed
         assert "10.10.20.30" not in rescrubbed
 
     # 4. Absent ca_certificate_summary attribute -> still warns operator lookup failed
@@ -946,7 +946,7 @@ def test_ssh_service_list_public_keys_parses_valid_and_skips_certs_and_oversize(
         encoding="utf-8",
     )
     (ssh_dir / "misnamed_cert.pub").write_text(
-        f"ecdsa-sha2-nistp256-cert-v01@openssh.com AAAAC3NzaC1lZDI1NTE5 {good_line}\n",
+        f"ssh-ed25519-cert-v01@openssh.com AAAAC3NzaC1lZDI1NTE5 {good_line}\n",
         encoding="utf-8",
     )
     (ssh_dir / "broken.pub").write_text("not-a-valid-key\n", encoding="utf-8")
@@ -1345,22 +1345,27 @@ async def test_ssh_key_pickers_policy_demo_refusal_and_inline_create_flows() -> 
             and modal.query_one("#vault_pubkey_vault", Select).value == "v1"
         )
         vault_svc.vault_choices.assert_awaited_once_with()
-        await wait_until(lambda: len(modal._keys) == 1)
+        await wait_until(lambda: len(modal._keys) == 1 and bool(modal.query("#vault_pubkey_item")))
         modal.query_one("#vault_pubkey_item", Select).value = "k1"
         await wait_until(lambda: modal.query_one("#vault_pubkey_confirm", Button).disabled is False)
         modal.query_one("#vault_pubkey_confirm", Button).press()
-        await wait_until(lambda: app.screen is keys_screen)
-        assert keys_screen.query_one("#hetzner_ssh_input_public_key", Input).value == vault_pub_line
-        assert keys_screen.query_one("#hetzner_ssh_input_name", Input).value == "ops-key"
+        await wait_until(
+            lambda: app.screen is keys_screen
+            and keys_screen.query_one("#hetzner_ssh_input_public_key", Input).value == vault_pub_line
+            and keys_screen.query_one("#hetzner_ssh_input_name", Input).value == "ops-key"
+        )
 
         # Save + Back returns added key name and reloads + selects it in HetznerCreateScreen
         keys_screen.query_one("#btn_hetzner_ssh_save", Button).press()
         await wait_until(lambda: any(k.get("name") == "ops-key" for k in keys_screen._keys))
         keys_screen.action_back()
         await wait_until(lambda: app.screen is wizard)
-        await wait_until(lambda: any(k.get("name") == "ops-key" for k in wizard._ssh_keys))
         tbl = wizard.query_one("#hetzner_keys_table")
-        assert wizard._ssh_keys[tbl.cursor_row]["name"] == "ops-key"
+        await wait_until(
+            lambda: len(wizard._ssh_keys) == tbl.row_count
+            and 0 <= tbl.cursor_row < len(wizard._ssh_keys)
+            and wizard._ssh_keys[tbl.cursor_row].get("name") == "ops-key"
+        )
 
     # OVHCloudCreateScreen -> #btn_ovh_register_key -> OVHSSHKeysScreen -> #btn_ovh_ssh_pick_vault
     vault_svc.vault_choices.reset_mock()
@@ -1377,9 +1382,11 @@ async def test_ssh_key_pickers_policy_demo_refusal_and_inline_create_flows() -> 
     }]
     app_ovh.vault_command_service = vault_svc
     async with app_ovh.run_test(size=(160, 50)) as pilot:
-        await wait_until(lambda: isinstance(app_ovh.screen, OVHCloudCreateScreen) and app_ovh.screen.is_mounted)
-        await wait_until(lambda: bool(app_ovh.screen.query("#btn_ovh_register_key")))
-        app_ovh.screen.query_one("#btn_ovh_register_key", Button).press()
+        ovh_wizard = await wait_for_screen_ready(
+            app_ovh, OVHCloudCreateScreen, required=("#btn_ovh_register_key",),
+        )
+        await wait_until(lambda: bool(ovh_wizard._project_id))
+        ovh_wizard.query_one("#btn_ovh_register_key", Button).press()
         await wait_until(lambda: isinstance(app_ovh.screen, OVHSSHKeysScreen) and app_ovh.screen.is_mounted)
         ovh_keys = app_ovh.screen
         await wait_until(
@@ -1403,8 +1410,10 @@ async def test_ssh_key_pickers_policy_demo_refusal_and_inline_create_flows() -> 
         ovh_modal.query_one("#vault_pubkey_item", Select).value = "k1"
         await wait_until(lambda: ovh_modal.query_one("#vault_pubkey_confirm", Button).disabled is False)
         ovh_modal.query_one("#vault_pubkey_confirm", Button).press()
-        await wait_until(lambda: app_ovh.screen is ovh_keys)
-        assert ovh_keys.query_one("#input_public_key", Input).value == vault_pub_line
+        await wait_until(
+            lambda: app_ovh.screen is ovh_keys
+            and ovh_keys.query_one("#input_public_key", Input).value == vault_pub_line
+        )
 
     # Without vault_command_service, vault picker button is hidden; demo mode refuses local .pub autofill & resets to Select.NULL
     app_demo = _make_cloud_host(lambda: HetznerSSHKeysScreen(open_add_form=True), demo=True)
@@ -1420,8 +1429,15 @@ async def test_ssh_key_pickers_policy_demo_refusal_and_inline_create_flows() -> 
         "public_key": pub_line,
     }]
     async with app_demo.run_test(size=(160, 50)) as pilot:
-        await wait_until(lambda: isinstance(app_demo.screen, HetznerSSHKeysScreen) and app_demo.screen.is_mounted)
-        hk = app_demo.screen
+        hk = await wait_for_screen_ready(
+            app_demo,
+            HetznerSSHKeysScreen,
+            required=("#hetzner_ssh_add_form", "#btn_hetzner_ssh_pick_vault", "#hetzner_ssh_select_local_pub"),
+        )
+        await wait_until(
+            lambda: not hk.query_one("#hetzner_ssh_add_form").has_class("hidden")
+            and bool(hk._local_pub_keys)
+        )
         assert hk.query_one("#btn_hetzner_ssh_pick_vault", Button).display is False
         sel = hk.query_one("#hetzner_ssh_select_local_pub", Select)
         sel.value = "/tmp/id_ed25519.pub"
