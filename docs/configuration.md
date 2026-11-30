@@ -621,8 +621,8 @@ passphrase (see [Memory Sync](memory.md#memory-sync)).
 ### Config sync
 
 Config sync stores encrypted snapshots of your `config.json` on your Servonaut
-account (**Account → Manage config snapshots**, **Settings → Backups**, or the
-command palette; sign in with `servonaut login` first). Tokens, keys and
+account (**Vault & sync → Config sync**, **Account → Manage config snapshots**, or the
+command palette `Go to Config sync`; sign in with `servonaut login` first). Tokens, keys and
 client secrets are removed before a snapshot is uploaded, and the service only
 holds ciphertext. The key that encrypts snapshots is kept one of two ways:
 

@@ -89,7 +89,6 @@ SettingsScreen MemorySyncPanel #settings_msync_section .settings-operations-remo
 
 MemorySyncPanel #btn_msync_save,
 MemorySyncPanel #btn_msync_reload,
-BackupsPanel #backups_open_snapshots,
 BackupsPanel #backups_open_restore {
     width: 100%;
     height: auto;

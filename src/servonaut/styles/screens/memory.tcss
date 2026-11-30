@@ -474,13 +474,8 @@ PassphraseEnrolModal:ansi #enrol-mismatch {
     width: 90%;
     height: 80%;
     border: round $primary;
-    background: $surface;
+    background: transparent;
     padding: 1 2;
-}
-
-#drift-diff-title {
-    text-style: bold;
-    margin-bottom: 1;
 }
 
 #drift-diff-body {
@@ -490,81 +485,63 @@ PassphraseEnrolModal:ansi #enrol-mismatch {
     padding: 0 1;
 }
 
-#drift-diff-close-row {
-    height: auto;
-    align: right middle;
-    margin-top: 1;
-}
-
 
 
 /* Memory Sync: a device ledger with separate key and sync controls. */
-MemorySyncSetupScreen #msync_container,
-FleetMemoryScreen #msync_container {
+MemorySyncSetupScreen #msync_container {
     width: 1fr;
     height: 1fr;
     padding: 0 1;
 }
 
-MemorySyncSetupScreen #msync_context,
-FleetMemoryScreen #msync_context {
+MemorySyncSetupScreen #msync_context {
     height: auto;
     padding: 0 1;
     margin-bottom: 1;
 }
 
-MemorySyncSetupScreen #msync_heading_row,
-FleetMemoryScreen #msync_heading_row {
+MemorySyncSetupScreen #msync_heading_row {
     height: auto;
 }
 
 MemorySyncSetupScreen #msync_title,
 MemorySyncSetupScreen #msync_subtitle,
-MemorySyncSetupScreen #msync_status,
-FleetMemoryScreen #msync_title,
-FleetMemoryScreen #msync_subtitle,
-FleetMemoryScreen #msync_status {
+MemorySyncSetupScreen #msync_status {
     height: auto;
     margin: 0;
     text-align: left;
 }
 
-MemorySyncSetupScreen #msync_title,
-FleetMemoryScreen #msync_title {
+MemorySyncSetupScreen #msync_title {
     width: 1fr;
     color: $text;
     text-style: bold;
 }
 
-MemorySyncSetupScreen #msync_subtitle,
-FleetMemoryScreen #msync_subtitle {
+MemorySyncSetupScreen #msync_subtitle {
     color: $text-muted;
     max-width: 96;
 }
 
-MemorySyncSetupScreen #msync_status,
-FleetMemoryScreen #msync_status {
+MemorySyncSetupScreen #msync_status {
     width: auto;
     max-width: 50%;
     min-height: 1;
     text-align: right;
 }
 
-MemorySyncSetupScreen #msync_body,
-FleetMemoryScreen #msync_body {
+MemorySyncSetupScreen #msync_body {
     height: 1fr;
     min-height: 6;
 }
 
-MemorySyncSetupScreen .msync_card_stack,
-FleetMemoryScreen .msync_card_stack {
+MemorySyncSetupScreen .msync_card_stack {
     layout: horizontal;
     height: auto;
     width: 1fr;
 }
 
-MemorySyncSetupScreen .msync_card,
-FleetMemoryScreen .msync_card {
+MemorySyncSetupScreen .msync_card {
     border: round $panel;
     background: transparent;
     padding: 0 1;
@@ -573,39 +550,33 @@ FleetMemoryScreen .msync_card {
     width: 100%;
 }
 
-MemorySyncSetupScreen .msync_card_stack > .msync_card,
-FleetMemoryScreen .msync_card_stack > .msync_card {
+MemorySyncSetupScreen .msync_card_stack > .msync_card {
     width: 2fr;
 }
 
-MemorySyncSetupScreen .msync_card_stack > .msync_card:first-child,
-FleetMemoryScreen .msync_card_stack > .msync_card:first-child {
+MemorySyncSetupScreen .msync_card_stack > .msync_card:first-child {
     width: 3fr;
     margin-right: 1;
 }
 
-MemorySyncSetupScreen .msync_card_title,
-FleetMemoryScreen .msync_card_title {
+MemorySyncSetupScreen .msync_card_title {
     height: auto;
     color: $text;
     text-style: bold;
     margin-bottom: 1;
 }
 
-MemorySyncSetupScreen .msync_card_body,
-FleetMemoryScreen .msync_card_body {
+MemorySyncSetupScreen .msync_card_body {
     padding: 0 0 1 0;
     color: $text;
     height: auto;
 }
 
-MemorySyncSetupScreen .msync_card_warning,
-FleetMemoryScreen .msync_card_warning {
+MemorySyncSetupScreen .msync_card_warning {
     color: $text-warning;
 }
 
-MemorySyncSetupScreen .msync_card_actions,
-FleetMemoryScreen .msync_card_actions {
+MemorySyncSetupScreen .msync_card_actions {
     layout: grid;
     grid-size: 2;
     grid-columns: 1fr 1fr;
@@ -615,8 +586,7 @@ FleetMemoryScreen .msync_card_actions {
     padding: 0;
 }
 
-MemorySyncSetupScreen .msync_card_actions Button,
-FleetMemoryScreen .msync_card_actions Button {
+MemorySyncSetupScreen .msync_card_actions Button {
     width: 1fr;
     height: auto;
     min-height: 3;
@@ -625,25 +595,21 @@ FleetMemoryScreen .msync_card_actions Button {
     min-width: 0;
 }
 
-MemorySyncSetupScreen .msync_benefits,
-FleetMemoryScreen .msync_benefits {
+MemorySyncSetupScreen .msync_benefits {
     height: auto;
     padding: 0 0 1 0;
 }
 
-MemorySyncSetupScreen .msync_benefit_row,
-FleetMemoryScreen .msync_benefit_row {
+MemorySyncSetupScreen .msync_benefit_row {
     height: auto;
     color: $text;
 }
 
-MemorySyncSetupScreen .msync_kv_grid,
-FleetMemoryScreen .msync_kv_grid {
+MemorySyncSetupScreen .msync_kv_grid {
     height: auto;
 }
 
-MemorySyncSetupScreen .msync_kv_row,
-FleetMemoryScreen .msync_kv_row {
+MemorySyncSetupScreen .msync_kv_row {
     height: auto;
     layout: horizontal;
     padding: 0 1;
@@ -651,40 +617,33 @@ FleetMemoryScreen .msync_kv_row {
     background: $boost;
 }
 
-MemorySyncSetupScreen .msync_kv_label,
-FleetMemoryScreen .msync_kv_label {
+MemorySyncSetupScreen .msync_kv_label {
     width: 18;
     height: auto;
     color: $text-muted;
 }
 
-MemorySyncSetupScreen .msync_kv_value,
-FleetMemoryScreen .msync_kv_value {
+MemorySyncSetupScreen .msync_kv_value {
     width: 1fr;
     height: auto;
     color: $text;
 }
 
-MemorySyncSetupScreen .msync_configured_actions,
-FleetMemoryScreen .msync_configured_actions {
+MemorySyncSetupScreen .msync_configured_actions {
     layout: vertical;
 }
 
-MemorySyncSetupScreen.-content-narrow .msync_card_stack,
-FleetMemoryScreen.-content-narrow .msync_card_stack {
+MemorySyncSetupScreen.-content-narrow .msync_card_stack {
     layout: vertical;
 }
 
 MemorySyncSetupScreen.-content-narrow .msync_card_stack > .msync_card,
-MemorySyncSetupScreen.-content-narrow .msync_card,
-FleetMemoryScreen.-content-narrow .msync_card_stack > .msync_card,
-FleetMemoryScreen.-content-narrow .msync_card {
+MemorySyncSetupScreen.-content-narrow .msync_card {
     width: 100%;
     margin-right: 0;
 }
 
-MemorySyncSetupScreen.-content-narrow .msync_card_actions,
-FleetMemoryScreen.-content-narrow .msync_card_actions {
+MemorySyncSetupScreen.-content-narrow .msync_card_actions {
     layout: vertical;
 }
 
@@ -820,15 +779,12 @@ FleetMemoryScreen #fleet-empty-text {
 
 /* Memory Sync: key-custody loading and move progress. */
 MemorySyncSetupScreen #msync_loading,
-MemorySyncSetupScreen #msync_move_loading,
-FleetMemoryScreen #msync_loading,
-FleetMemoryScreen #msync_move_loading {
+MemorySyncSetupScreen #msync_move_loading {
     height: 3;
     width: 100%;
 }
 
-MemorySyncSetupScreen #msync_loading_text,
-FleetMemoryScreen #msync_loading_text {
+MemorySyncSetupScreen #msync_loading_text {
     height: auto;
     color: $text-muted;
     text-align: center;
@@ -838,15 +794,10 @@ FleetMemoryScreen #msync_loading_text {
 MemorySyncSetupScreen #msync_vault_body,
 MemorySyncSetupScreen #msync_vault_hint,
 MemorySyncSetupScreen #msync_move_hint,
-MemorySyncSetupScreen #msync_move_steps,
-FleetMemoryScreen #msync_vault_body,
-FleetMemoryScreen #msync_vault_hint,
-FleetMemoryScreen #msync_move_hint,
-FleetMemoryScreen #msync_move_steps {
+MemorySyncSetupScreen #msync_move_steps {
     height: auto;
 }
 
-MemorySyncSetupScreen #msync_key_value,
-FleetMemoryScreen #msync_key_value {
+MemorySyncSetupScreen #msync_key_value {
     color: $text-success;
 }

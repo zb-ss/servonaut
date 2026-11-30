@@ -110,7 +110,7 @@ async def test_login_starts_the_relay_and_unlocks_account_features(tui, seed, fa
         assert (seed.home / ".servonaut" / "auth.json").stat().st_mode & 0o777 == 0o600
 
         # A fresh screen's sidebar and Account view reflect the signed-in Solo plan:
-        # Teams stays hidden in the sidebar while Sync config snapshots appear on LoginScreen.
+        # Teams stays hidden in the sidebar while Config sync remains reachable on LoginScreen.
         await t.nav("nav_list")
         await t.wait_for_screen("InstanceListScreen")
         assert not t.nav_reachable("nav_teams")

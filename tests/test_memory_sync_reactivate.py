@@ -68,7 +68,9 @@ def _make_auth_service(
     auth = MagicMock()
     auth.is_authenticated = is_authenticated
     auth.has_feature = MagicMock(
-        side_effect=lambda slug: has_memory_sync if slug == "memory_sync" else False
+        side_effect=lambda slug: (
+            has_memory_sync if slug in ("memory_sync", "personal_vault") else False
+        )
     )
     return auth
 
@@ -173,6 +175,12 @@ def _make_login_lifecycle_stub(
         run_worker=MagicMock(),
         _init_relay_manager=MagicMock(),
         _note_saved_team_options=MagicMock(),
+        _refresh_navigation_and_tab_gates=MagicMock(
+            spec=ServonautApp._refresh_navigation_and_tab_gates
+        ),
+    )
+    stub._refresh_teams_after_login = types.MethodType(
+        ServonautApp._refresh_teams_after_login, stub
     )
     stub._reactivate_memory_sync = types.MethodType(
         ServonautApp._reactivate_memory_sync, stub

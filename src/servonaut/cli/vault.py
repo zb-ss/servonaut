@@ -180,6 +180,10 @@ def add_vault_parser(subparsers: Any) -> None:
         "--unbind", action="store_true",
         help="Also remove the key's saved server assignments, for every member, then delete it (vault owner or admin).",
     )
+    delete.add_argument(
+        "--break-glass", action="store_true",
+        help="Allow deleting a team vault's emergency root break-glass key (owner or admin).",
+    )
     delete.add_argument("--yes", action="store_true")
 
     imports = commands.add_parser("import", help="Import SSH material into the encrypted vault.")
@@ -912,8 +916,17 @@ async def _import_key(services: Any, args: argparse.Namespace, output: bool, sou
 
 async def _delete_ssh_key(services: Any, args: argparse.Namespace, output: bool) -> int:
     servers = _auto_bind_servers()
-    usage = await _invoke(services, "ssh_key_usage", vault_id=args.vault, item_id=args.item_id, servers=servers)
-    print(f"Vault key: {terminal_safe(usage.get('name') or 'Unnamed SSH key')} "
+    want_break_glass = bool(getattr(args, "break_glass", False))
+    usage_kwargs: dict[str, Any] = {"vault_id": args.vault, "item_id": args.item_id, "servers": servers}
+    if want_break_glass:
+        usage_kwargs["allow_break_glass"] = True
+    usage = await _invoke(services, "ssh_key_usage", **usage_kwargs)
+    if want_break_glass and usage.get("type") != "break_glass":
+        raise VaultUserError("this item is not a break-glass key; omit --break-glass to delete a regular SSH key")
+    is_break_glass = want_break_glass or usage.get("type") == "break_glass"
+    label = "Break-glass key" if is_break_glass else "Vault key"
+    default_name = "Unnamed break-glass key" if is_break_glass else "Unnamed SSH key"
+    print(f"{label}: {terminal_safe(usage.get('name') or default_name)} "
           f"({terminal_safe(usage.get('fingerprint') or args.item_id)})", file=sys.stderr)
     refusal = VaultKeyInUse.from_usage(usage)
     unbind = bool(getattr(args, "unbind", False))
@@ -925,20 +938,36 @@ async def _delete_ssh_key(services: Any, args: argparse.Namespace, output: bool)
     if refusal.in_use:
         if not _confirm_unbind(args, refusal):
             return _EXIT_ABORTED
-        return await _delete_with(services, args, servers, output, unbind=True, confirmed=refusal)
-    print("This removes the key from the vault only. Servers that accept it keep accepting it "
-          "until it is removed from their authorized_keys.", file=sys.stderr)
-    if not _confirm(args, "Delete this key from the vault"):
+        return await _delete_with(
+            services, args, servers, output, unbind=True, confirmed=refusal, allow_break_glass=is_break_glass,
+        )
+    if is_break_glass:
+        print(
+            "This removes the emergency root break-glass key from the team vault so it can no longer be chosen "
+            "during SSH CA enrollment. Enrolled hosts that already trust it in root's authorized_keys keep accepting "
+            "it until CA enrollment is re-run or it is removed manually.",
+            file=sys.stderr,
+        )
+        prompt = "Delete this emergency break-glass key from the team vault"
+    else:
+        print("This removes the key from the vault only. Servers that accept it keep accepting it "
+              "until it is removed from their authorized_keys.", file=sys.stderr)
+        prompt = "Delete this key from the vault"
+    if not _confirm(args, prompt):
         return _EXIT_ABORTED
     try:
-        return await _delete_with(services, args, servers, output, unbind=False)
+        return await _delete_with(
+            services, args, servers, output, unbind=False, allow_break_glass=is_break_glass,
+        )
     except VaultKeyInUse as exc:
         # Another device bound the key since the review: with --unbind the user may still choose to remove it.
         if not (unbind and exc.in_use and exc.can_unbind) or exc.unchecked:
             raise
         if not _confirm_unbind(args, exc):
             return _EXIT_ABORTED
-        return await _delete_with(services, args, servers, output, unbind=True, confirmed=exc)
+        return await _delete_with(
+            services, args, servers, output, unbind=True, confirmed=exc, allow_break_glass=is_break_glass,
+        )
 
 
 def _confirm_unbind(args: argparse.Namespace, usage: VaultKeyInUse) -> bool:
@@ -952,9 +981,11 @@ def _confirm_unbind(args: argparse.Namespace, usage: VaultKeyInUse) -> bool:
 
 async def _delete_with(
     services: Any, args: argparse.Namespace, servers: Any, output: bool, *, unbind: bool,
-    confirmed: VaultKeyInUse | None = None,
+    confirmed: VaultKeyInUse | None = None, allow_break_glass: bool = False,
 ) -> int:
-    extra = {"unbind": True, "confirmed_usage": confirmed.usage()} if unbind and confirmed else {}
+    extra: dict[str, Any] = {"unbind": True, "confirmed_usage": confirmed.usage()} if unbind and confirmed else {}
+    if allow_break_glass:
+        extra["allow_break_glass"] = True
     _print(await _invoke(services, "delete_ssh_key", vault_id=args.vault, item_id=args.item_id, servers=servers, **extra),
            json_output=output)
     return _EXIT_OK
