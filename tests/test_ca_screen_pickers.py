@@ -10,6 +10,7 @@ from textual.app import App
 from textual.pilot import Pilot
 from textual.screen import Screen
 from textual.widgets import Button, OptionList, Select, Static
+from textual.worker import Worker, WorkerState
 
 from servonaut.screens.ca import _EVERY_ENROLLED_SERVER, CaEnableConfirmModal, CaScreen
 from servonaut.services.api_client import APIError, FeatureDisabledError
@@ -852,61 +853,86 @@ async def test_the_switch_on_names_the_team_as_demo_mode_shows_it() -> None:
 
 @pytest.mark.asyncio
 async def test_ca_workers_exit_cleanly_when_screen_dismantles_mid_flight() -> None:
-    """Workers resuming after child widgets are pruned must return cleanly without NoMatches."""
+    """Workers resuming after child widgets are pruned exit cleanly without WorkerState.ERROR."""
+
+    class _DismantleBase(_PickerService):
+        def __init__(self, *, teams: list[dict[str, str]] | None = None) -> None:
+            super().__init__(teams=teams)
+            self.app: Any = None
+            self.returned = False
+            self.observed: set[Worker[Any]] = set()
+
+        async def _prune_children(self) -> None:
+            self.observed.update(self.app.workers)
+            await self.app.screen.remove_children()
+            self.returned = True
+
+    async def _assert_workers_clean(app: App, svc: _DismantleBase) -> None:
+        await wait_until(lambda: svc.returned)
+        await wait_until(lambda: all(w.is_finished for w in svc.observed) and not list(app.workers))
+        assert svc.observed
+        assert [w for w in svc.observed if w.state == WorkerState.ERROR] == []
+        assert not app.screen.query("#ca_status")
 
     # Sub-case 1: ca_hosts completes after screen children are pruned during shutdown/dismantle.
-    class _HostsDismantleService(_PickerService):
+    class _HostsDismantleService(_DismantleBase):
         async def ca_hosts(self, *, team: str) -> dict[str, Any]:
-            await self.app.screen.remove_children()
+            await self._prune_children()
             return {"hosts": []}
 
     hosts_svc = _HostsDismantleService(teams=[_TEAMS[0]])
     app = _StyledHost(hosts_svc)
     hosts_svc.app = app
-    async with app.run_test(size=(160, 50)) as pilot:
-        await pilot.pause()
-        for _ in range(10):
-            await pilot.pause()
+    async with app.run_test(size=(160, 50)):
+        await _assert_workers_clean(app, hosts_svc)
 
     # Sub-case 2a: team_choices completes after screen children are pruned.
-    class _TeamsDismantleService(_PickerService):
+    class _TeamsDismantleService(_DismantleBase):
         async def team_choices(self) -> list[dict[str, str]]:
-            await self.app.screen.remove_children()
+            await self._prune_children()
             return list(self.teams)
 
     teams_svc = _TeamsDismantleService()
     app_teams = _StyledHost(teams_svc)
     teams_svc.app = app_teams
-    async with app_teams.run_test(size=(160, 50)) as pilot:
-        await pilot.pause()
-        for _ in range(5):
-            await pilot.pause()
+    async with app_teams.run_test(size=(160, 50)):
+        await _assert_workers_clean(app_teams, teams_svc)
 
     # Sub-case 2b: shared_server_choices completes after screen children are pruned.
-    class _ServersDismantleService(_PickerService):
+    class _ServersDismantleService(_DismantleBase):
         async def shared_server_choices(self, *, team: str) -> list[dict[str, str]]:
-            await self.app.screen.remove_children()
+            await self._prune_children()
             return self.servers.get(team, [])
 
     servers_svc = _ServersDismantleService(teams=[_TEAMS[0]])
     app_servers = _StyledHost(servers_svc)
     servers_svc.app = app_servers
-    async with app_servers.run_test(size=(160, 50)) as pilot:
-        await pilot.pause()
-        for _ in range(10):
-            await pilot.pause()
+    async with app_servers.run_test(size=(160, 50)):
+        await _assert_workers_clean(app_servers, servers_svc)
 
-    # Sub-case 3: _post_action_status resumes after screen children are pruned inside ca_status.
+    # Sub-case 3: _post_action_status and _notify_failure behave safely when screen children are pruned.
     post_svc = _PickerService(teams=[_TEAMS[0]])
     app_post = _StyledHost(post_svc)
     async with app_post.run_test(size=(160, 50)) as pilot:
         screen = app_post.screen
         await _team_settled(pilot, screen)
+        post_returned = False
 
         async def _dismantling_status(*, team: str) -> dict[str, Any]:
+            nonlocal post_returned
             await screen.remove_children()
+            post_returned = True
             return {"enabled": True, "user_ca_fingerprint": f"SHA256:{team}-user-ca"}
 
         post_svc.ca_status = _dismantling_status  # type: ignore[method-assign]
         await screen._post_action_status("ops", "Done")
+        assert post_returned
+        assert not screen.query("#ca_status")
+
+        screen._notify_failure(
+            "ops",
+            "CA audit",
+            FeatureDisabledError(code="feature_disabled", message="off", status=503, details={"feature": "ssh_ca"}),
+        )
+        assert (SSH_CA_SWITCHED_OFF, {"severity": "information", "markup": False}) in app_post.notes
 

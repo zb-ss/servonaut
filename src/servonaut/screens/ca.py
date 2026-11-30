@@ -446,19 +446,10 @@ class CaScreen(WorkspaceScreen):
         sync_compact_buttons(self)
 
     def _screen_live(self) -> bool:
-        """True while the screen is attached with its composed pickers, status and action rows."""
+        """True while the screen is attached with its composed widgets intact."""
         if self.is_being_dismantled() or not self.is_attached:
             return False
-        return bool(
-            self.query("#ca_team")
-            and self.query("#ca_server")
-            and self.query("#ca_break_glass")
-            and self.query("#ca_hint")
-            and self.query("#ca_status")
-            and self.query("#ca_enable")
-            and self.query("#ca_inspect_actions")
-            and self.query("#ca_server_actions")
-        )
+        return bool(self.query("#ca_status"))
 
     def on_mount(self) -> None:
         if not self._screen_live():
@@ -876,8 +867,6 @@ class CaScreen(WorkspaceScreen):
         self._sync_actions()
 
     def _notify_failure(self, team: str, action: str, exc: Exception) -> None:
-        if not self._screen_live():
-            return
         if is_feature_disabled(exc, "ssh_ca"):
             self._show_switched_off(team)
             self.app.notify(SSH_CA_SWITCHED_OFF, severity="information", markup=False)
@@ -1006,8 +995,6 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running("Checking servers to share…"):
                 shared = await team_svc.list_shared_servers(team)
         except Exception as exc:
-            if not self._screen_live():
-                return
             self.app.notify(f"Could not read shared servers ({vault_failure_reason(exc)}).", severity="error", markup=False)
             return
         if not self._screen_live():
@@ -1038,14 +1025,10 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running(f"Sharing servers with {self._team_label(team)}…"):
                 results = await team_svc.push_servers(team, [share_payload(row) for row in chosen])
         except Exception as exc:
-            if not self._screen_live():
-                return
             self.app.notify(f"Could not share servers: {vault_failure_reason(exc)}", severity="error", markup=False)
             return
 
         if not any(r.status == SHARED for r in results):
-            if not self._screen_live():
-                return
             err = next((r.error for r in results if getattr(r, "error", None)), "unknown error")
             self.app.notify(f"Could not share servers: {err}", severity="error", markup=False)
             return
@@ -1059,10 +1042,8 @@ class CaScreen(WorkspaceScreen):
         except Exception:  # noqa: BLE001
             pass
 
-        if not self._screen_live():
-            return
         self.app.notify(f"Shared servers with {self._team_label(team)}.", markup=False)
-        if self._team() == team:
+        if self._screen_live() and self._team() == team:
             self._load_team(team, keep_break_glass=self._break_glass_item())
 
     def _start_action(self, work: Coroutine[Any, Any, None]) -> None:
@@ -1162,15 +1143,11 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running("Switching on SSH certificates…"):
                 result = await self._call(method, team=team)
         except Exception as exc:
-            if not self._screen_live():
-                return
             self._notify_failure(team, "Switching on SSH certificates", exc)
             return
-        if not self._screen_live():
-            return
         self.app.notify(f"SSH certificates are on for {self._team_label(team)}.", markup=False)
-        if self._team() != team:
-            return  # another team is on screen now; its status stays
+        if not self._screen_live() or self._team() != team:
+            return  # screen left or another team is on screen now; its status stays
         if isinstance(result, Mapping):
             self._set_not_enabled(None if result.get("enabled") else team)
             self._show_ca_status(team, result)
@@ -1184,8 +1161,6 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running("Auditing the certificate issuance chain…"):
                 result = await self._call(method, team=team)
         except Exception as exc:
-            if not self._screen_live():
-                return
             self._notify_failure(team, "CA audit", exc)
             return
         if not self._screen_live():
@@ -1260,8 +1235,6 @@ class CaScreen(WorkspaceScreen):
                     kwargs["break_glass_item_id"] = break_glass_item
                 result = await self._call(method, **kwargs)
         except Exception as exc:
-            if not self._screen_live():
-                return
             self._notify_failure(team, label, exc)
             return
         if not self._screen_live():
@@ -1321,13 +1294,11 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running(f"Revoking certificate #{serial}…"):
                 result = await self._call(method, team=team, serial=serial, note=note)
         except Exception as exc:
-            if not self._screen_live():
-                return
             self._notify_failure(team, "Certificate revocation", exc)
             return
+        self.app.notify(f"Revoked certificate serial {serial}.", markup=False)
         if not self._screen_live():
             return
-        self.app.notify(f"Revoked certificate serial {serial}.", markup=False)
         await self._post_action_status(team, report_text("Certificate revoked", result))
 
     async def _deliver_krl(self, team: str, servers: list[str]) -> None:
@@ -1342,8 +1313,6 @@ class CaScreen(WorkspaceScreen):
             ):
                 result = await self._call(method, team=team, servers=servers)
         except Exception as exc:
-            if not self._screen_live():
-                return
             self._notify_failure(team, "KRL delivery", exc)
             return
         if not self._screen_live():
@@ -1362,14 +1331,11 @@ class CaScreen(WorkspaceScreen):
             ):
                 result = await self._call(method, team=team, servers=servers or None)
         except Exception as exc:
-            if not self._screen_live():
-                return
             self._notify_failure(team, "Break-glass scan", exc)
             return
-        if not self._screen_live():
-            return
         reported = result.get("reported", 0) if isinstance(result, Mapping) else 0
-        self._set_status(report_text("Break-glass scan", result))
+        if self._screen_live():
+            self._set_status(report_text("Break-glass scan", result))
         if reported:
             self.app.notify(
                 f"Reported {reported} break-glass login(s) to the team.", severity="warning", markup=False,
