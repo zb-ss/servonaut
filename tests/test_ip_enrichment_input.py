@@ -64,3 +64,19 @@ def test_tool_handles_a_value_that_is_not_text(value):
     tools = make_tools()
     result = _run(tools.enrich_ips(value))
     assert result.startswith("Error:")
+
+
+def test_only_globally_routable_addresses_are_looked_up():
+    values = ["10.1.2.3", "192.168.0.9", "127.0.0.1", "169.254.1.1", "::1", "fe80::1", "9.9.9.9"]
+    assert ip_address_values(values) == ["9.9.9.9"]
+
+
+def test_tool_gives_a_validation_error_for_private_addresses_only():
+    tools = make_tools()
+    service = MagicMock()
+    service.max_ips = 100
+    service.enrich = AsyncMock(return_value=[])
+    tools._ip_enrichment_service = service
+    result = _run(tools.enrich_ips("10.0.0.5, 127.0.0.1"))
+    assert result.startswith("validation:")
+    service.enrich.assert_not_called()

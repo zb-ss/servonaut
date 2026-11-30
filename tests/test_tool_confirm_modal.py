@@ -291,3 +291,10 @@ def test_the_approval_note_also_covers_a_listed_command_that_needs_asking():
     # tail is on the list; following a file is what needs approval.
     assert "not on the read-only command list" in READONLY_NOTE_TEXT
     assert "an option or a path that needs your approval" in READONLY_NOTE_TEXT
+
+
+def test_dialog_arguments_escape_a_quote_inside_a_text_value():
+    from servonaut.screens.tool_confirm_modal import _format_args
+
+    shown = _format_args({"command": 'echo "a"'}).plain
+    assert shown == 'command: "echo \\"a\\""'

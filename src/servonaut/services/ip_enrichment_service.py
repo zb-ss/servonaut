@@ -83,11 +83,12 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def ip_address_values(values: Iterable[Any]) -> List[str]:
-    """The values that are IP addresses, in canonical form, without repeats.
+    """The values that are public IP addresses, in canonical form, without repeats.
 
     Surrounding whitespace is ignored. Host names, networks, scoped
     addresses and anything else ``ipaddress.ip_address`` does not parse are
-    left out, so only addresses are ever sent to a lookup service.
+    left out, and so are private, loopback and link-local addresses: only
+    globally routable addresses are ever sent to a lookup service.
     """
     found: List[str] = []
     for value in values:
@@ -97,9 +98,11 @@ def ip_address_values(values: Iterable[Any]) -> List[str]:
         if not text or "%" in text:
             continue
         try:
-            found.append(str(ipaddress.ip_address(text)))
+            address = ipaddress.ip_address(text)
         except ValueError:
             continue
+        if address.is_global:
+            found.append(str(address))
     return list(dict.fromkeys(found))
 
 
