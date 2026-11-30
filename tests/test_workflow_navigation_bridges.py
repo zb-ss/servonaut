@@ -1917,21 +1917,24 @@ async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -
 @pytest.mark.asyncio
 async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> None:
     from textual.widgets import DataTable
+    from unittest.mock import create_autospec
+
     from servonaut.screens.vault import VaultScreen
     from servonaut.screens.vault_import_modal import VaultImportModal
     from servonaut.services.vault.command_service import VaultCommandService
 
-    vault_svc = MagicMock(spec=VaultCommandService)
-    vault_svc.status = AsyncMock(return_value={
+    vault_svc = create_autospec(VaultCommandService, instance=True)
+    vault_svc.has_existing_identity = True
+    vault_svc.status.return_value = {
         "remote": {"identity": {"identity_id": "id-1", "trust_status": "confirmed"}},
         "local_identity": "local-id",
         "fingerprint": "SHA256:me",
-    })
-    vault_svc.unlock_existing_identity = MagicMock(return_value=False)
-    vault_svc.can_create_personal_vault = MagicMock(return_value=False)
-    vault_svc.drain_device_pending_events = MagicMock(return_value=[])
-    vault_svc.records_new_host_keys = MagicMock(return_value=True)
-    vault_svc.list_vaults = AsyncMock(return_value=[
+    }
+    vault_svc.unlock_existing_identity.return_value = False
+    vault_svc.can_create_personal_vault.return_value = False
+    vault_svc.drain_device_pending_events.return_value = []
+    vault_svc.records_new_host_keys.return_value = True
+    vault_svc.list_vaults.return_value = [
         {
             "vault_id": "v-team", "kind": "team", "name": "Ops team",
             "team": {"slug": "ops", "name": "Ops"},
@@ -1949,13 +1952,13 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
             "team": None, "my_role": "owner", "my_grant": {"version": 1},
             "permissions": {"grant": True}, "counts": {"items": 0},
         },
-    ])
-    vault_svc.list_items = AsyncMock(return_value={
+    ]
+    vault_svc.list_items.return_value = {
         "data": [{
             "item_id": "bg-1", "type": "break_glass", "revision": 1,
             "public_fingerprint": "SHA256:bgkey", "bound_server_ids": [], "deleted_at": None,
         }]
-    })
+    }
     vault_svc.ssh_key_choices.return_value = [
         {"item_id": "bg-1", "name": "Emergency CA Root", "label": "Emergency CA Root", "fingerprint": "SHA256:bgkey"}
     ]
@@ -2056,27 +2059,6 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
             )
         assert confirmed[0]._title == "Delete break-glass key"
         assert any("authorized_keys" in item for item in confirmed[0]._consequences)
-
-
-def test_vault_screen_accepts_kwarg_across_mocks_and_fakes() -> None:
-    """_accepts_kwarg handles real services, spec'd/autospec'd mocks, and plain fakes safely."""
-    from unittest.mock import AsyncMock, MagicMock, create_autospec
-    from servonaut.screens.vault import VaultScreen
-    from servonaut.services.vault.command_service import VaultCommandService
-
-    class _FakeNoBreakGlass:
-        async def ssh_key_choices(self, *, vault_id: str, name_limit: int = 60):
-            return []
-
-    real_svc = object.__new__(VaultCommandService)
-    assert VaultScreen._accepts_kwarg(real_svc, "ssh_key_choices", "include_break_glass") is True
-    assert VaultScreen._accepts_kwarg(real_svc, "ssh_key_choices", "nonexistent") is False
-    assert VaultScreen._accepts_kwarg(_FakeNoBreakGlass(), "ssh_key_choices", "include_break_glass") is False
-    assert VaultScreen._accepts_kwarg(MagicMock(spec=VaultCommandService), "ssh_key_choices", "include_break_glass") is True
-    assert VaultScreen._accepts_kwarg(create_autospec(VaultCommandService, instance=True), "ssh_key_choices", "include_break_glass") is True
-    assert VaultScreen._accepts_kwarg(create_autospec(VaultCommandService, instance=True), "ssh_key_choices", "nonexistent") is False
-    assert VaultScreen._accepts_kwarg(create_autospec(_FakeNoBreakGlass, instance=True), "ssh_key_choices", "include_break_glass") is False
-    assert VaultScreen._accepts_kwarg({"ssh_key_choices": AsyncMock()}, "ssh_key_choices", "include_break_glass") is True
 
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 import logging
 import math
 import secrets
@@ -2268,29 +2267,6 @@ class VaultScreen(WorkspaceScreen):
         else:
             self._status("Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press V to reveal.")
 
-    @staticmethod
-    def _accepts_kwarg(service: Any, method: str, kwarg: str) -> bool:
-        from unittest.mock import NonCallableMock
-
-        target = getattr(service, method, None)
-        if target is None and isinstance(service, Mapping):
-            target = service.get(method)
-        if target is None or not callable(target):
-            return False
-        if isinstance(target, NonCallableMock):
-            spec_sig = getattr(target, "_spec_signature", None)
-            if spec_sig is None:
-                return True
-            params = spec_sig.parameters
-        else:
-            try:
-                params = inspect.signature(target).parameters
-            except (ValueError, TypeError):
-                return False
-        return kwarg in params or any(
-            param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
-        )
-
     async def _read_key_names(
         self,
         service: Any,
@@ -2300,7 +2276,7 @@ class VaultScreen(WorkspaceScreen):
     ) -> tuple[dict[str, Optional[str]], Optional[str]]:
         try:
             kwargs: dict[str, Any] = {"vault_id": vault_id, "name_limit": None}
-            if include_break_glass and self._accepts_kwarg(service, "ssh_key_choices", "include_break_glass"):
+            if include_break_glass:
                 kwargs["include_break_glass"] = True
             choices = await _invoke(service, "ssh_key_choices", **kwargs)
         except Exception as exc:
