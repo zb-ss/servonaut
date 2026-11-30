@@ -291,12 +291,13 @@ class AIProviderConfig:
             every ~15 s. Accepted range 20–600 s; values outside it are
             clamped. Time spent answering a tool prompt or running a tool is
             not counted.
-        tool_confirm_timeout_seconds: Hosted Servonaut AI only. How long a
-            tool confirmation prompt stays open. Once it passes, the prompt
-            closes and the tool is not run. The service waits about 60 s for
-            a tool result by default, so keep this below that. When the
-            service pauses the reply while the tools run, its own time
-            limit applies instead.
+        tool_confirm_timeout_seconds: How long a tool confirmation prompt
+            stays open, in the Servonaut AI chat and in the chat with your own
+            provider keys. Once it passes, the prompt closes and the tool is
+            not run. For Servonaut AI the service waits about 60 s for a tool
+            result by default, so keep this below that; when the service
+            pauses the reply while the tools run, its own time limit applies
+            instead.
     """
     provider: str = "openai"  # openai, anthropic, ollama, gemini, servonaut
     api_key: str = ""  # legacy single-key field; kept for backward compat
@@ -1245,6 +1246,11 @@ MAX_POWER_POLL_INTERVAL_SECONDS = 30.0
 DEFAULT_POWER_POLL_TIMEOUT_SECONDS = 90.0
 MIN_POWER_POLL_TIMEOUT_SECONDS = 1.0
 MAX_POWER_POLL_TIMEOUT_SECONDS = 300.0
+DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS = 3.0
+DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS = 10.0
+DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES = 24_000
+#: Most bytes of one server's notes (own, or one team's copy) in an AI request.
+DEFAULT_NOTES_CONTEXT_MAX_BYTES = 4_000
 
 
 def _usable_seconds(value: Any, default: float) -> float:
@@ -1343,6 +1349,24 @@ class MemoryConfig:
         team_memory_cache_seconds: How long the list of servers a team shares
             is reused before the Servonaut service is asked again. ``0`` asks
             every time.
+        team_memory_context_timeout_seconds: The longest an AI request waits
+            for the memory teammates share before it is sent without it.
+        team_memory_read_timeout_seconds: The longest an explicit read (an MCP
+            tool, ``memory show``) waits for the memory teammates share.
+        team_memory_in_ai_context: Keeps memory teammates share out of the
+            prompts Servonaut's own AI sends (chat, ``servonaut ai chat
+            --instance``) and out of what its AI tool calls read. External MCP
+            clients that ask for it explicitly still get it.
+        team_memory_context_max_bytes: The most bytes of teammates' memory
+            (modules and finding titles, all servers together) one AI request
+            carries. A module that does not fit is left out, and when the
+            request is too large teammates' memory is dropped before any of
+            your own.
+        notes_context_max_bytes: The most bytes of one server's notes that
+            one AI request carries: your own notes, and each team's copy
+            (which also counts against ``team_memory_context_max_bytes``).
+            Longer notes are cut. Notes are given up late when a request is
+            too large: after teammates' memory and every probed module.
         team_memory_future_skew_seconds: How far ahead of now a team's shared
             copy may claim to have been probed before the stamp is replaced by
             the current time (so it cannot outrank a newer local snapshot).
@@ -1462,6 +1486,11 @@ class MemoryConfig:
     # How long a team's list of shared servers is reused (see above).
     team_memory_cache_seconds: float = 60.0
     team_memory_future_skew_seconds: float = 300.0
+    team_memory_context_timeout_seconds: float = DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS
+    team_memory_read_timeout_seconds: float = DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS
+    team_memory_in_ai_context: bool = True
+    team_memory_context_max_bytes: int = DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+    notes_context_max_bytes: int = DEFAULT_NOTES_CONTEXT_MAX_BYTES
 
     # Rate-limited team memory writes: catch-up wraps after an upload and the
     # servers of a bulk share (see the docstring).
@@ -1509,6 +1538,45 @@ class MemoryConfig:
         return _usable_seconds(
             self.vault_key_recheck_seconds, DEFAULT_VAULT_KEY_RECHECK_SECONDS
         )
+
+    def team_memory_context_wait(self) -> float:
+        """The validated seconds an AI request waits for team-shared memory."""
+        return _usable_seconds(
+            self.team_memory_context_timeout_seconds,
+            DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS,
+        )
+
+    def team_memory_read_wait(self) -> float:
+        """The validated seconds an explicit read waits for team-shared memory."""
+        return _usable_seconds(
+            self.team_memory_read_timeout_seconds,
+            DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS,
+        )
+
+    def team_memory_ai_context_enabled(self) -> bool:
+        """Whether team-shared memory goes into AI context.
+
+        Fails closed: only a real ``True`` (the default, also what an absent
+        key gives) enables it, so a hand-edited ``"false"``, ``0`` or
+        ``null`` keeps teammates' memory out of prompts.
+        """
+        return self.team_memory_in_ai_context is True
+
+    def team_memory_context_budget(self) -> int:
+        """The validated byte budget of teammates' memory in one AI request
+        (a positive whole number, else the default)."""
+        value = self.team_memory_context_max_bytes
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            return DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
+        return value
+
+    def notes_context_budget(self) -> int:
+        """The validated byte cap of one server's notes in one AI request
+        (a positive whole number, else the default)."""
+        value = self.notes_context_max_bytes
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            return DEFAULT_NOTES_CONTEXT_MAX_BYTES
+        return value
 
     def keys_me_wait(self) -> int:
         """The validated key lookups per hour (a positive whole number)."""
@@ -1829,6 +1897,12 @@ class AppConfig:
     # providers use ``chat_max_tool_iterations`` above instead.
     chat_max_tool_rounds: Optional[int] = None
     chat_tool_guard_level: str = "standard"  # readonly, standard, dangerous
+    # Own-key chat: the highest tool tier that runs without asking
+    # (readonly asks for everything that changes state; standard runs
+    # state-changing tools unasked but still wants the typed RUN for a
+    # dangerous one; dangerous runs everything the guard level allows).
+    # Never widens chat_tool_guard_level. Invalid values mean "readonly".
+    chat_tool_auto_approve: str = "readonly"
     # When True (default), tool-result rows are persisted in the local
     # chat session so they re-appear when the session is reloaded — useful
     # for debugging "what did the model see?". Toggle off if the noise
@@ -1859,6 +1933,17 @@ class AppConfig:
     # until the user actually says yes.
     chat_inject_server_memory: bool = False
     chat_inject_server_memory_decision: str = "unset"
+    # Which wording of the memory consent holds where the current one is not
+    # accepted (see services/memory/memory_consent.py). Below 2: the earlier
+    # wording (probed facts and findings only), which the user accepted;
+    # 2: none (the user never accepted the earlier one, or replaced it).
+    chat_inject_server_memory_version: int = 0
+    # Where the current wording was accepted for: "servonaut" (Servonaut AI),
+    # an own provider by name ("openai", ...), or "*" (every destination,
+    # accepted in Settings). A chat sent elsewhere asks once first.
+    chat_inject_server_memory_destinations: List[str] = field(default_factory=list)
+    # Destinations the user was asked about and declined (not asked again).
+    chat_inject_server_memory_declined_destinations: List[str] = field(default_factory=list)
     sync_encryption_enabled: bool = True
     # Switching install method (pipx <-> desktop package) removes the old
     # executable that agent MCP configs and the terminal shortcut still name.

@@ -568,6 +568,15 @@ class AuthService(AuthServiceInterface):
         return None
 
     async def list_teams(self, *, force_refresh: bool = False) -> List[dict]:
+        """The user's teams; ``[]`` also when they could not be read.
+
+        See :meth:`list_teams_or_none` for a caller that must tell "no teams"
+        from "could not read them".
+        """
+        teams = await self.list_teams_or_none(force_refresh=force_refresh)
+        return teams if teams is not None else []
+
+    async def list_teams_or_none(self, *, force_refresh: bool = False) -> Optional[List[dict]]:
         """Return the current user's teams as
         ``[{"slug": ..., "name": ..., "role": ...}]``.
 
@@ -592,6 +601,10 @@ class AuthService(AuthServiceInterface):
             in ``active_team_slug()`` bootstrap until the cache expires.
             Acceptable for the MVP — same staleness as entitlements,
             and the explicit refresh path bypasses it.
+
+        Returns ``None`` when the list could not be read (network error, a
+        refused token, an unexpected status, a body that is not JSON), and
+        ``[]`` for a signed-out user, who has no teams.
         """
         if not self.is_authenticated or not HAS_HTTPX:
             return []
@@ -609,10 +622,10 @@ class AuthService(AuthServiceInterface):
                     for t in self._token.teams_cached]
         return await self._fetch_teams(retry_after_refresh=True)
 
-    async def _fetch_teams(self, *, retry_after_refresh: bool) -> List[dict]:
+    async def _fetch_teams(self, *, retry_after_refresh: bool) -> Optional[List[dict]]:
         """Fetch and cache the team list; on a 401, refresh and retry at most once.
 
-        A failure is never cached: the next call asks again.
+        A failure is never cached and returns ``None``: the next call asks again.
         """
         if not self.is_authenticated or not HAS_HTTPX:
             return []
@@ -627,7 +640,7 @@ class AuthService(AuthServiceInterface):
                 )
         except Exception as e:
             logger.warning("list_teams error: %s", e)
-            return []
+            return None
         if response_is_update_required(response):
             from servonaut.services.api_client import ClientUpdateRequiredError
 
@@ -664,18 +677,22 @@ class AuthService(AuthServiceInterface):
             if retry_after_refresh and await self.refresh_token():
                 return await self._fetch_teams(retry_after_refresh=False)
             logger.warning("list_teams: the access token was refused (401)")
-            return []
+            return None
         if response.status_code != 200:
             logger.warning("list_teams: unexpected status %s", response.status_code)
-            return []
+            return None
         try:
             data = response.json()
         except ValueError as e:
             logger.warning("list_teams error: %s", e)
-            return []
-        if isinstance(data, dict):
-            data = data.get("teams", [])
-        teams = data if isinstance(data, list) else []
+            return None
+        if isinstance(data, dict) and "teams" in data:
+            data = data["teams"]
+        if not isinstance(data, list):
+            # An answer that is not a team list is a failure, never "no teams".
+            logger.warning("list_teams: unexpected answer shape (%s)", type(data).__name__)
+            return None
+        teams = data
         # Persist to cache + disk so re-loads across a
         # restart still see the cached list within the TTL.
         self._token.teams_cached = list(teams)

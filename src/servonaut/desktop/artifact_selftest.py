@@ -497,7 +497,7 @@ def _open_window(origin: str) -> None:
                 window.destroy()
 
         window.events.loaded += on_loaded
-        with private_webview_options() as options:
+        with private_webview_options(cleanup_seconds=_CHILD_EXIT_SECONDS) as options:
             webview.start(close_when_stalled, debug=False, http_server=False, **options)
     except Exception:
         raise _SelftestFailure("window-failed") from None

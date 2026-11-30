@@ -17,6 +17,11 @@ from textual.containers import Container, Horizontal, VerticalScroll
 from textual.widgets import Button, Footer, Static
 
 from servonaut.services.memory.notes import notes_for_display
+from servonaut.services.memory.shared_authored import (  # noqa: F401 — re-exported for the Memory screen
+    display_record,
+    shared_findings,
+    shared_notes_text,
+)
 from servonaut.services.memory.trust_notices import FINDINGS_READER_NOTICE
 from servonaut.styles import CSS_FILES as _APP_CSS_FILES
 from servonaut.utils.instance_resolver import display_name
@@ -53,17 +58,6 @@ class Redact:
 # ---------------------------------------------------------------------------
 
 
-def shared_notes_text(module: Optional[Dict[str, Any]]) -> str:
-    """The notes text of a shared ``annotations`` module (``""`` if none)."""
-    if not isinstance(module, dict):
-        return ""
-    content = module.get("content")
-    if not isinstance(content, str):
-        observed = module.get("observed")
-        content = observed.get("note") if isinstance(observed, dict) else None
-    return content if isinstance(content, str) else ""
-
-
 def notes_renderable(
     own: str,
     shared: str = "",
@@ -72,21 +66,29 @@ def notes_renderable(
     preview_lines: int,
     can_edit: bool,
     redact: Redact = Redact(),
+    team_notes: Sequence[Tuple[Any, str]] = (),
 ) -> Text:
-    """The Notes panel: the user's notes, then a team's, or how to add some.
+    """The Notes panel: the user's notes, then each team's, or how to add some.
 
-    Each part shows at most *preview_lines* lines, then how many more there
-    are. A bare template counts as no notes.
+    *team_notes* holds every team's notes as ``(label or labels, text)``;
+    *shared* / *shared_by* add one more. Each part shows at most
+    *preview_lines* lines, then how many more there are. A bare template
+    counts as no notes.
     """
     own_text = notes_for_display(own)
-    shared_text = notes_for_display(shared)
+    copies = [*team_notes, *([(shared_by, shared)] if shared else [])]
     out = Text()
     if own_text:
         out.append_text(_preview(redact.text(own_text), preview_lines, can_edit))
-    if shared_text:
+    for label, text in copies:
+        shared_text = notes_for_display(text)
+        if not shared_text:
+            continue
         if out.plain:
             out.append("\n\n")
-        out.append(f"Shared by {redact.name(shared_by)} (read-only)\n", style="dim italic")
+        labels = [label] if isinstance(label, str) else list(label)
+        named = ", ".join(redact.name(name) for name in labels)
+        out.append(f"Shared by {named} (read-only)\n", style="dim italic")
         out.append_text(_preview(redact.text(shared_text), preview_lines, False))
     if not out.plain:
         message = "No notes yet. Press a to add some." if can_edit else "No notes shared."
@@ -109,48 +111,6 @@ def _preview(text: str, preview_lines: int, can_edit: bool) -> Text:
 # ---------------------------------------------------------------------------
 # Findings
 # ---------------------------------------------------------------------------
-
-
-def _text_or_none(value: Any) -> Optional[str]:
-    return value if isinstance(value, str) and value else None
-
-
-def display_record(record: Any, *, team: str = "") -> Optional[Dict[str, Any]]:
-    """*record* in the shape the panels read, or ``None`` when it is not a finding.
-
-    Findings a team shares are written by someone else and not validated on
-    the way in, so every field is checked: wrong types become empty values
-    instead of breaking the screen.
-    """
-    if isinstance(record, str) and record.strip():
-        record = {"title": record}
-    if not isinstance(record, dict):
-        return None
-    try:
-        confidence: Optional[float] = float(record.get("confidence"))
-    except (TypeError, ValueError):
-        confidence = None
-    tags = record.get("tags")
-    return {
-        "id": _text_or_none(record.get("id")) or "",
-        "title": str(record.get("title") or "") or "(untitled)",
-        "body": record.get("body") if isinstance(record.get("body"), str) else "",
-        "source": _text_or_none(record.get("source")) or "unknown",
-        "confidence": confidence,
-        "tags": [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else [],
-        "created_at": _text_or_none(record.get("created_at")) or "",
-        "updated_at": _text_or_none(record.get("updated_at")) or "",
-        "superseded_by": _text_or_none(record.get("superseded_by")),
-        "shared_by": team,
-    }
-
-
-def shared_findings(module: Optional[Dict[str, Any]], team: str) -> List[Dict[str, Any]]:
-    """The findings of a shared ``findings`` module, as display records."""
-    if not isinstance(module, dict) or not isinstance(module.get("findings"), list):
-        return []
-    found = (display_record(record, team=team) for record in module["findings"])
-    return [record for record in found if record is not None]
 
 
 @dataclass(frozen=True)

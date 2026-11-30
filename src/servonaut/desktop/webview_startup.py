@@ -5,10 +5,13 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -20,14 +23,39 @@ _PYWEBVIEW_INIT_ERROR = "WebView2 initialization failed"
 _PYWEBVIEW_SCRIPT_ERROR = "Error occurred in script"
 
 
+# Removal attempts spread across the caller's cleanup budget.
+_CLEANUP_ATTEMPTS = 20
+
+
+def _remove_private_profile(storage: str, cleanup_seconds: float) -> None:
+    """Retry removal while browser processes release their files; never raise."""
+    interval = cleanup_seconds / _CLEANUP_ATTEMPTS
+    deadline = time.monotonic() + cleanup_seconds
+    while True:
+        shutil.rmtree(storage, ignore_errors=True)
+        if not Path(storage).exists():
+            return
+        if time.monotonic() >= deadline:
+            logger.warning("Windows desktop private profile could not be removed.")
+            return
+        time.sleep(interval)
+
+
 @contextlib.contextmanager
-def private_webview_options() -> Iterator[dict[str, Any]]:
-    """Hold the private profile until the native event loop returns."""
+def private_webview_options(*, cleanup_seconds: float) -> Iterator[dict[str, Any]]:
+    """Hold the private profile until the native event loop returns.
+
+    After the loop returns, removal is retried for up to ``cleanup_seconds``
+    because browser processes can outlive a failed initialization.
+    """
     if sys.platform != "win32":
         yield {"private_mode": True}
         return
-    with tempfile.TemporaryDirectory(prefix="servonaut-wv2-", ignore_cleanup_errors=True) as storage:
+    storage = tempfile.mkdtemp(prefix="servonaut-wv2-")
+    try:
         yield {"private_mode": True, "storage_path": storage}
+    finally:
+        _remove_private_profile(storage, cleanup_seconds)
 
 
 class WindowsWebViewStartup(logging.Filter):

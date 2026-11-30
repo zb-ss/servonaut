@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import logging
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -878,3 +879,77 @@ def test_glib_takes_the_program_name() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def profile_cleanup(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(webview_startup, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(webview_startup.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(webview_startup.time, "sleep", clock.sleep)
+    calls: list[str] = []
+    real_rmtree = shutil.rmtree
+    failures = {"count": 0}
+
+    def rmtree(path, ignore_errors=False):
+        calls.append(path)
+        if failures["count"] > 0:
+            failures["count"] -= 1
+            return
+        real_rmtree(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(webview_startup.shutil, "rmtree", rmtree)
+    return clock, calls, failures
+
+
+def test_private_profile_removed_first_time_without_waiting(profile_cleanup) -> None:
+    clock, calls, _failures = profile_cleanup
+    with webview_startup.private_webview_options(cleanup_seconds=8.0) as options:
+        storage = options["storage_path"]
+        assert Path(storage).is_dir()
+
+    assert not Path(storage).exists()
+    assert len(calls) == 1
+    assert clock.sleeps == []
+
+
+def test_private_profile_removal_is_retried_until_it_succeeds(profile_cleanup) -> None:
+    clock, calls, failures = profile_cleanup
+    failures["count"] = 2
+    with webview_startup.private_webview_options(cleanup_seconds=8.0) as options:
+        storage = options["storage_path"]
+
+    assert not Path(storage).exists()
+    assert len(calls) == 3
+    assert len(clock.sleeps) == 2
+
+
+def test_private_profile_removal_gives_up_after_the_deadline(
+    profile_cleanup, caplog, monkeypatch
+) -> None:
+    clock, _calls, failures = profile_cleanup
+    failures["count"] = 10_000
+    with caplog.at_level(logging.WARNING, logger=webview_startup.logger.name):
+        with webview_startup.private_webview_options(cleanup_seconds=8.0) as options:
+            storage = options["storage_path"]
+
+    try:
+        assert Path(storage).exists()
+        assert clock.now == pytest.approx(8.0)
+        assert "could not be removed" in caplog.text
+        assert storage not in caplog.text
+    finally:
+        shutil.rmtree(storage, ignore_errors=True)

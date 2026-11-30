@@ -176,7 +176,9 @@ def main() -> None:
     )
     storage = None
     try:
-        with private_webview_options() as options, startup or contextlib.nullcontext():
+        with private_webview_options(
+            cleanup_seconds=config.shutdown_seconds,
+        ) as options, startup or contextlib.nullcontext():
             storage_path = options.get("storage_path")
             if storage_path is not None:
                 storage = Path(storage_path)

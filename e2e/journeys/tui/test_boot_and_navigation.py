@@ -28,6 +28,7 @@ DESTINATIONS = {
     "nav_memory": "FleetMemoryScreen",
     "nav_secrets": "SecretsScreen",
     "nav_findings": "FindingsScreen",
+    "nav_agent_activity": "AgentActivityScreen",
     "nav_settings": "SettingsScreen",
     "nav_aws_manage": "AWSManagerScreen",
     "nav_aws_s3": "ObjectStorageScreen",
@@ -45,7 +46,7 @@ DESTINATIONS = {
 TOUR_LEGS = {
     "fleet": ("nav_list", "nav_custom_servers", "nav_keys", "nav_memory", "nav_secrets"),
     "account": (
-        "nav_findings", "nav_settings", "nav_login", "nav_bug_report",
+        "nav_findings", "nav_agent_activity", "nav_settings", "nav_login", "nav_bug_report",
     ),
     "aws": ("nav_aws_manage", "nav_aws_s3", "nav_cloudwatch", "nav_ip_ban", "nav_cloudtrail"),
 }

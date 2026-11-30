@@ -45,6 +45,18 @@ All configuration is stored in `~/.servonaut/config.json`. The file is created a
 | `connection_profiles` | array | `[]` | SSH connection profiles (see [Connection Profiles](#connection-profiles)) |
 | `connection_rules` | array | `[]` | Rules for applying profiles (see [Connection Rules](#connection-rules)) |
 
+### Team-shared memory (`memory`)
+
+Four `memory` settings bound how memory that teammates share is read (see [Memory](memory.md)):
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `team_memory_context_timeout_seconds` | float | `3.0` | Longest an AI request (TUI chat, `servonaut ai chat --instance`) waits for team-shared memory; then the request goes on with your own memory only |
+| `team_memory_read_timeout_seconds` | float | `10.0` | Longest an explicit read (MCP tools, `servonaut memory show`) waits for team-shared memory |
+| `team_memory_in_ai_context` | bool | `true` | `false` keeps team-shared memory out of the prompts Servonaut's own AI sends (TUI chat, `servonaut ai chat --instance`) and out of what its AI tool calls read (`get_server_memory`, `recall_server_findings`, `list_server_memories`). Those also need the current memory consent wording accepted (see [Consent versions](memory.md#chat-integration)). MCP clients you connect yourself still get it when they ask |
+| `notes_context_max_bytes` | int | `4000` | Most bytes of one server's notes one AI request carries: your own notes (comment primer removed), and each team's copy, which also counts against `team_memory_context_max_bytes`. Longer notes are cut, and a request that is too large drops your notes only after team-shared memory and every probed module. A value that is not a positive whole number uses the default |
+| `team_memory_context_max_bytes` | int | `24000` | Most bytes of team-shared memory (modules, notes and finding titles, all servers together) one AI request carries; a module that does not fit is left out, and a request that is too large drops team-shared memory before any of your own. A value that is not a positive whole number uses the default |
+
 ## Match Conditions
 
 Match conditions are used by both scan rules and connection rules to target specific instances. All conditions in a rule are AND-ed together — every condition must match.
@@ -558,7 +570,7 @@ Configure AI log analysis under the `ai_provider` key. Each provider has its own
 | `max_tokens` | int | `2000` | Maximum response tokens |
 | `temperature` | float | `0.3` | Sampling temperature |
 | `stream_silence_timeout_seconds` | float | `35.0` | Servonaut AI only: how long a streamed reply may go without any data (the service sends a keep-alive about every 15 s) before the connection counts as lost. Accepted range 20–600; values outside it are clamped. Time spent answering a tool prompt or running a tool does not count |
-| `tool_confirm_timeout_seconds` | float | `50.0` | Servonaut AI only: how long a tool confirmation prompt stays open. When it passes, the prompt closes and the tool is not run. The service waits about 60 s for a tool result by default, so keep this below that. When the service pauses the reply while your tools run, its own time limit applies instead, which leaves longer to decide |
+| `tool_confirm_timeout_seconds` | float | `50.0` | How long a tool confirmation prompt stays open, in the Servonaut AI chat and in the chat with your own provider keys. When it passes, the prompt closes and the tool is not run. The service waits about 60 s for a tool result by default, so keep this below that. When the service pauses the reply while your tools run, its own time limit applies instead, which leaves longer to decide |
 | `readonly_command_allowlist` | array | `ls`, `cat`, `grep`, `ps`, `df`, `du`, `top`, `free`, `uptime`, `whoami`, `hostname`, `uname`, `date`, `w`, `netstat`, `ss`, `ip`, `ifconfig`, `head`, `tail`, `wc`, `sort`, `find`, `file`, `stat` | Servonaut AI only: the commands the AI may run through `ssh_exec_readonly` without asking, alone or piped into each other. Anything else (`sudo`, `&&`, `;`, redirects, `$(...)`, or a command not on the list such as `systemctl status`, `journalctl`, `docker ps`, `dig`, `nslookup` or `ping`) asks first in the app, with "This command is not on the read-only command list, so Servonaut asks before running it." In a `servonaut connect` session, such a command is refused unless `relay.ai_tool_auto_approve` is `"dangerous"` and the account allows dangerous AI tools; on an account without dangerous AI tools it is refused in the app too. The argument rules of the [MCP standard level](mcp-tools.md#guard-levels) apply to the listed commands too. A name you add runs with any arguments, so do not add shells or tools that change the system. A value that is not a list of strings counts as empty, so every command asks. There is no Settings field for it yet |
 
 Default models per provider: OpenAI → `gpt-4o-mini`, Anthropic → `claude-sonnet-4-20250514`, Gemini → `gemini-2.0-flash`, Ollama → `llama3`. When using Ollama Cloud, model names take **no `-cloud` suffix** (e.g. `gpt-oss:120b`); the suffix is only used by local Ollama proxying to a cloud model.
@@ -566,6 +578,18 @@ Default models per provider: OpenAI → `gpt-4o-mini`, Anthropic → `claude-son
 **`base_url` and API keys.** When a request carries an API key (OpenAI, Anthropic, Gemini, or Ollama with `ollama_api_key` set), `base_url` must follow the same rule as the [endpoint variables](#environment-variables): `https://`, or `http://` only for `127.0.0.1`, `::1` and `localhost`, with no credentials, query, fragment, spaces or backslashes. Otherwise the request is refused before anything is sent, with an error such as `The OpenAI API key was not sent: ai_provider.base_url must be an https:// URL (...)`. Gemini sends its key in the URL itself, so plain `http://` would expose it to anyone on the path. A keyless Ollama is not affected: `http://192.168.1.20:11434` (a model server elsewhere on your network) keeps working.
 
 No extra install needed — `httpx` ships as a base dependency.
+
+**Tools in the chat with your own provider keys.**
+
+- `chat_tool_guard_level` (`readonly`, `standard` or `dangerous`; Settings → AI chat) decides which tools the model is offered at all.
+- Read-only tools run at once. A command on `readonly_command_allowlist` (`run_command`) counts as read-only: it runs over SSH, exactly in the form that was checked.
+- A tool that changes something (a command on a server, a power action, saving a finding, a firewall change) asks you first, with the same dialog as the Servonaut AI chat: yes/no, or typing RUN for a dangerous tool. A tool Servonaut does not know as read-only always asks.
+- `aws_call` asks with the typed confirmation whenever it can write: `mutate` set, or an operation that is not a read (reads are `describe_*`, `list_*` and the like).
+- A call whose arguments do not fit the tool (a wrong type, an unknown name) is refused before anything is shown. A call you declined is not asked again in the same turn.
+- The yes/no dialog also offers an **Allow all for this chat** button (no key, so typing cannot choose it). Later yes/no tools of that conversation then run without asking until you switch conversation, close the chat or restart the app. It is never saved. It never covers commands or dangerous tools, nor starting, stopping, rebooting or powering servers on or off (`aws_start_instance`, `aws_stop_instance`, `aws_reboot_instance`, `hetzner_power_on`, `hetzner_power_off`, `hetzner_shutdown`, `hetzner_reboot`, `ovh_start_instance`, `ovh_stop_instance`, `ovh_reboot_instance`): those ask every time, and their dialog does not offer the button.
+- `chat_tool_auto_approve` (`readonly`, `standard` or `dangerous`, default `readonly`; Settings → AI chat → "Run without asking up to") lets tools run unasked for unattended use. `standard` runs state-changing tools without asking but still wants RUN typed for a dangerous one; `dangerous` runs everything the guard level allows. It never widens `chat_tool_guard_level`, the command blocklist still applies, and an invalid value counts as `readonly`. With it raised, server data and teammates' notes in the prompt could trigger actions with nobody checking.
+- If you decline, close the dialog, do not answer within `tool_confirm_timeout_seconds`, or switch to another conversation, the tool is not run and the model is told so.
+- Each answer is recorded in the MCP audit trail (`source` `ai_chat`, `provider` `own_key`, reason `user_approved`, `user_declined`, `confirm_timeout` and so on). A call run without asking has reason `auto_approved` and `approved_by` `setting` or `chat`.
 
 ## Vault
 

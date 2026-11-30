@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from servonaut.config.schema import AIProviderConfig
 from servonaut.mcp.agent_guidance import RECORD_FINDINGS_GUIDANCE
+from servonaut.services.memory.trust_notices import CHAT_MEMORY_DATA_GUIDANCE
 from servonaut.services.chat_service import ChatService
 
 _HEADING = "Record what you learn"
@@ -90,7 +91,7 @@ class TestChatPrompt:
             tmp_path, tool_defs=[_REMEMBER_DEF], custom_prompt=custom,
         )
         _send(svc)
-        assert prompts[0] == f"{custom}\n\n{RECORD_FINDINGS_GUIDANCE}"
+        assert prompts[0] == f"{custom}\n\n{CHAT_MEMORY_DATA_GUIDANCE}\n\n{RECORD_FINDINGS_GUIDANCE}"
 
     def test_no_guidance_without_tools(self, tmp_path):
         svc, prompts = _chat_service(tmp_path, tool_defs=None)

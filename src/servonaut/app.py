@@ -873,7 +873,7 @@ class ServonautApp(App):
             connection_service=self.connection_service,
             scp_service=self.scp_service,
             guard=CommandGuard(config.mcp, self.config_manager),
-            audit=AuditTrail(config.mcp.audit_path),
+            audit=AuditTrail(config.mcp.audit_path, default_origin="ui"),
             ovh_service=self.ovh_service,
             hetzner_service=self.hetzner_service,
             cloudtrail_service=self.cloudtrail_service,
@@ -892,9 +892,10 @@ class ServonautApp(App):
         # snapshots, …) the constructor is not handed, so the chat tools
         # match the MCP server's.
         self.servonaut_tools.bind_accounts(self.accounts)
-        # Follows chat_tool_guard_level live: bring-your-own providers run
-        # tools without per-call prompts, so a lowered level must apply to
-        # the next call, not after a restart.
+        # Follows chat_tool_guard_level live (the level decides which tools
+        # the model is offered at all), so a lowered level applies to the
+        # next call, not after a restart. A tool that changes state still
+        # asks first, with the Servonaut AI chat's dialogs (see chat_tools).
         tool_executor = ChatToolExecutor.from_config(
             self.servonaut_tools, self.config_manager,
         )
@@ -1738,6 +1739,7 @@ class ServonautApp(App):
                     mcp_audit=ai_audit,
                     confirm_callback=build_modal_confirm(self),
                     auth_service=self.auth_service,
+                    audit_origin="ui",
                     # Inject the same ServonautTools the MCP server uses
                     # so AI-driven readonly tools (list_instances,
                     # describe_instance) execute via the local CLI
@@ -1969,7 +1971,7 @@ class ServonautApp(App):
             self.shared_memory_reader = SharedMemoryReader(
                 self.team_memory_service,
                 lambda: self.config_manager.get().memory.team_memory_cache_seconds,
-                teams_provider=self.auth_service.list_teams,
+                teams_provider=self.auth_service.list_teams_or_none,
             )
             if getattr(self, "servonaut_tools", None) is not None:
                 self.servonaut_tools.set_shared_memory_reader(self.shared_memory_reader)
@@ -3491,6 +3493,7 @@ class ServonautApp(App):
         ("SSH certificates", "nav_ca", "Team SSH certificate authority and audit"),
         ("BW SSH vault", "nav_bw_vault", "Bitwarden SSH-key items and the servers using them"),
         ("Findings", "nav_findings", "Proactive monitoring findings across the fleet"),
+        ("Agent activity", "nav_agent_activity", "Read-only audit log of MCP, UI chat, and proactive agent calls"),
         ("Drift events", "nav_drift", "Configuration drift and anomaly events"),
         ("Memory export", "nav_memory_export", "Signed compliance export of server memory"),
         ("Settings", "nav_settings", "Configuration, scan rules and AI provider"),
@@ -4147,6 +4150,9 @@ class ServonautApp(App):
             self._open_fleet_memory_tab("drift")
         elif target_id == "nav_memory_export":
             self._open_fleet_memory_tab("export")
+        elif target_id == "nav_agent_activity":
+            from servonaut.screens.agent_activity import AgentActivityScreen
+            self.switch_screen(AgentActivityScreen())
         elif target_id == "nav_bug_report":
             if self.bug_report_service is None:
                 self.notify(

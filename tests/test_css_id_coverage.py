@@ -36,6 +36,26 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # duplicate per-ID declarations are needed.
         # settings_updates.tcss: UpdatesPanel .updates-label, including narrow layouts.
         "updates_installed_label",
+        # agent_activity.tcss: "#aa_filters Vertical" and "#aa_filters Select"
+        "aa_filter_time",
+        "aa_filter_origin",
+        "aa_filter_scope",
+        "aa_filter_category",
+        "aa_filter_transport",
+        "aa_select_time",
+        "aa_select_origin",
+        "aa_select_scope",
+        "aa_select_category",
+        "aa_select_transport",
+        # agent_activity: widget defaults apply
+        "aa_context",
+        "aa_search_input",
+        "aa_btn_refresh",
+        "aa_btn_clear",
+        "aa_btn_back",
+        "aa_btn_prev",
+        "aa_btn_next",
+        "aa_title",
         # key_management.tcss: KeyManagementScreen .key-section
         "agent_key_section",
         "available_key_section",
@@ -579,6 +599,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_sync_now",
         "btn_toggle",
         "btn_toggle_auto_scan",
+        "btn_tool_allow_all",
         "btn_tool_cancel",
         "btn_tool_confirm",
         "btn_topup_cancel",
@@ -640,6 +661,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "consent_details",
         "consent-title",        # Reason: Static; inherits global heading style
         "consent_title",
+        "consent_update",
         "consequences_label",   # Reason: Static warning label; content-driven color
         # ---- Conversations screen ----
         "convs_actions",
@@ -1130,13 +1152,18 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'ai_chat',
         'ai_chat_chat_system_prompt',
         'ai_chat_chunk_size',
+        'ai_chat_auto_approve_warning',
         'ai_chat_guard_warning',
         'ai_chat_inject_server_memory',
         'ai_chat_keep_tool_results',
         'ai_chat_max_history_messages',
         'ai_chat_max_tool_iterations',
         'ai_chat_max_tool_rounds',
+        'ai_chat_memory_scope_note',
+        'ai_chat_memory_scope_row',
+        'btn_ai_chat_include_team_memory',
         'ai_chat_system_prompt',
+        'ai_chat_tool_auto_approve',
         'ai_chat_tool_guard_level',
         'ai_provider',
         'ai_provider_anthropic_key',
