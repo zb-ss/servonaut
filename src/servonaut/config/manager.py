@@ -845,6 +845,27 @@ class ConfigManager:
             str(section.get("sync_remember_expires_at") or ""),
         )
 
+    def read_saved_memory(self) -> MemoryConfig:
+        """The ``memory`` section as saved now, read-only.
+
+        ``get()`` keeps what was read at start-up; a process that keeps
+        running while the app changes settings (the standalone MCP server)
+        reads the opt-outs, the findings gate and the redaction switch here
+        before it uploads. Nothing is migrated, written or replaced. Falls
+        back to the loaded section when the file cannot be read.
+        """
+        try:
+            raw = _parse_config_bytes(self._config_path.read_bytes())
+        except (OSError, ValueError):
+            return self.get().memory
+        section = raw.get("memory") if isinstance(raw, dict) else None
+        if not isinstance(section, dict):
+            return MemoryConfig()
+        try:
+            return _coerce(MemoryConfig, section, "memory")
+        except (TypeError, ValueError):
+            return self.get().memory
+
     @property
     def load_error(self) -> Optional[str]:
         """Return the error message from the last load attempt, or None if OK."""

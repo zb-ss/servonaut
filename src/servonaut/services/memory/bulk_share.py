@@ -68,6 +68,8 @@ NEVER_PROBED = "never_probed"
 MEMORY_OFF = "memory_off"
 UNRESOLVED = "unresolved"
 SAME_SETTINGS = "same_settings"
+#: Already shared, without the notes and findings modules (left as it was).
+WITHOUT_AUTHORED = "without_authored"
 RATE_LIMITED = "rate_limited"
 KEY_RACE = "key_race"
 UNAVAILABLE = "unavailable"
@@ -294,7 +296,7 @@ class BulkMemoryShareService:
             if stop is None and should_stop is not None and should_stop():
                 stop = _Stopped(STOPPED)
             grant = live.get(target.instance_id)
-            outcome = self._without_request(target, grant, update_existing)
+            outcome = self._without_request(target, grant, update_existing, chosen)
             if outcome is None and stop is not None:
                 outcome = ShareOutcome(target, NOT_SENT, stop.reason, stop.detail, stop.retry_after)
             elif outcome is None and grant is not None and _same_settings(grant, required_role, chosen):
@@ -341,7 +343,7 @@ class BulkMemoryShareService:
 
     @staticmethod
     def _without_request(
-        target: ShareTarget, grant: Any, update_existing: bool
+        target: ShareTarget, grant: Any, update_existing: bool, chosen: Sequence[str] = (),
     ) -> Optional[ShareOutcome]:
         """The outcome when no request is needed for it, else None."""
         if not target.resolved:
@@ -351,7 +353,13 @@ class BulkMemoryShareService:
         if not memory_sync_accepts(target.instance_id):
             return ShareOutcome(target, SKIPPED, ID_NOT_ACCEPTED)
         if grant is not None and not update_existing:
-            return ShareOutcome(target, ALREADY_SHARED)
+            from servonaut.services.memory.shared_view import missing_authored
+
+            # Never widened here: the report offers it instead, when this
+            # form shares notes or findings and the existing share lacks them.
+            wanted = [m for m in missing_authored(grant.modules) if m in chosen]
+            reason = WITHOUT_AUTHORED if wanted else ""
+            return ShareOutcome(target, ALREADY_SHARED, reason)
         return None
 
     async def _complete(self, team_slug: str, target: ShareTarget, grant: Any) -> ShareOutcome:

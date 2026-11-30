@@ -457,6 +457,10 @@ class SyncEnvelope:
     memory_disabled: bool
     safe_metrics: Optional[Dict[str, Any]]
     plaintext_payload: Dict[str, Any]
+    #: For a findings envelope: the findings-outbox stamp the server's
+    #: findings were read under (see ``findings_outbox``); the server comes
+    #: off the outbox only when the service accepted this envelope.
+    outbox_stamp: Optional[str] = None
 
 
 @dataclass

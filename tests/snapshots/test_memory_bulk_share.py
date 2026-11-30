@@ -126,7 +126,11 @@ async def _open_form(pilot: Any) -> Any:
 
 
 async def _bulk_form(pilot: Any) -> None:
-    await _open_form(pilot)
+    screen = await _open_form(pilot)
+    # Every module (notes and findings last), the hint, the update option and
+    # the buttons are in view at both sizes: nothing to scroll to.
+    assert screen.query_one("#bulk-form-scroll").max_scroll_y == 0
+    assert screen.query_one("#bulk-modules-list").region.height >= 12
 
 
 async def _bulk_sending(pilot: Any) -> None:

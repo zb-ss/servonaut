@@ -13,22 +13,21 @@ BulkShareScreen #bulk-container {
 /* Errors and live progress remain visible without consuming the whole form. */
 BulkShareScreen #bulk-state {
     height: auto;
-    min-height: 1;
+    min-height: 0;
     max-height: 5;
     overflow-y: auto;
 }
 
-BulkShareScreen #bulk-status {
-    height: auto;
-    min-height: 1;
-}
-
-BulkShareScreen #bulk-progress {
+BulkShareScreen #bulk-status,
+BulkShareScreen #bulk-progress,
+BulkShareScreen #bulk-summary,
+BulkShareScreen #bulk-btn-stop {
     height: auto;
     display: none;
 }
 
-BulkShareScreen #bulk-progress.-shown {
+/* Wins over the id rules above. */
+#bulk-container .-shown {
     display: block;
 }
 
@@ -47,13 +46,18 @@ BulkShareScreen #bulk-form.-done {
     display: none;
 }
 
-BulkShareScreen #bulk-selection-panel,
+BulkShareScreen #bulk-selection-panel {
+    height: auto;
+    background: transparent;
+}
+
 BulkShareScreen #bulk-access-panel,
 BulkShareScreen #bulk-modules-panel {
     height: auto;
     border: round $panel;
+    border-title-color: $text;
+    border-title-style: bold;
     background: transparent;
-    margin-bottom: 1;
 }
 
 BulkShareScreen #bulk-servers {
@@ -62,45 +66,44 @@ BulkShareScreen #bulk-servers {
 }
 
 BulkShareScreen #bulk-access-panel {
-    width: 2fr;
+    width: 4fr;
     margin-right: 1;
 }
 
 BulkShareScreen #bulk-modules-panel {
-    width: 3fr;
-}
-
-BulkShareScreen .bulk-section-heading {
-    height: auto;
-    padding: 0 1;
-    margin-bottom: 1;
-    text-style: bold;
-    color: $text;
+    width: 5fr;
 }
 
 BulkShareScreen .bulk-field-row {
     height: auto;
-    margin: 0 1 1 1;
+    margin: 0 1;
 }
 
 BulkShareScreen #bulk-readers {
     height: auto;
     padding: 0 1;
-    margin-bottom: 1;
 }
 
 BulkShareScreen #bulk-update-existing {
     width: 1fr;
     height: auto;
-    margin: 0 1 1 1;
+    border: none;
+    padding: 0 1;
+    margin: 0 1;
     text-wrap: wrap;
     text-overflow: fold;
 }
 
 BulkShareScreen #bulk-modules-list {
-    height: 12;
+    height: auto;
+    max-height: 16;
     min-height: 6;
-    margin: 0 1 1 1;
+    margin: 0 1;
+    border: none;
+}
+
+BulkShareScreen #bulk-modules-list:focus {
+    border: none;
 }
 
 BulkShareScreen #bulk-access-panel:focus-within,
@@ -109,7 +112,6 @@ BulkShareScreen #bulk-modules-panel:focus-within {
 }
 
 BulkShareScreen #bulk-summary {
-    height: auto;
     padding: 0 1;
 }
 
@@ -130,14 +132,6 @@ BulkShareScreen #bulk-btn-row Button {
 BulkShareScreen #bulk-btn-cancel,
 BulkShareScreen #bulk-btn-stop {
     margin-right: 1;
-}
-
-BulkShareScreen #bulk-btn-stop {
-    display: none;
-}
-
-BulkShareScreen #bulk-btn-stop.-shown {
-    display: block;
 }
 
 BulkShareScreen.-content-narrow #bulk-settings {

@@ -61,6 +61,7 @@ def seed_incoming_share(
     to_user_id: Optional[int] = None,
     teammate_public_key_b64: Optional[str] = None,
     payload: Optional[Mapping[str, Any]] = None,
+    teammate_name: str = "Teammate",
 ) -> dict[str, str]:
     """A teammate's memory for *instance_id*, readable by the account through a grant.
 
@@ -69,8 +70,9 @@ def seed_incoming_share(
     generated key unless *teammate_public_key_b64* is given. *payload* adds
     keys to the sealed record next to ``observed`` (``{"findings": [...]}`` for
     a ``findings`` module, ``{"content": "..."}`` for ``annotations``), so a
-    journey can share authored text as well as probe results. Returns the
-    envelope id and the teammate's public key.
+    journey can share authored text as well as probe results. *teammate_name*
+    is the name the service gives the teammate (``shared_by`` on the copies
+    route). Returns the envelope id and the teammate's public key.
     """
     import nacl.public
 
@@ -83,7 +85,7 @@ def seed_incoming_share(
         raise ValueError("enrol or seed the account's Memory Sync key before sharing memory with it")
     if teammate_public_key_b64 is None:
         teammate_public_key_b64 = base64.b64encode(bytes(nacl.public.PrivateKey.generate().public_key)).decode()
-    memory.add_team_member(team_slug, from_user_id, teammate_public_key_b64, name="Teammate")
+    memory.add_team_member(team_slug, from_user_id, teammate_public_key_b64, name=teammate_name)
 
     record = {"module": module, "instance_id": instance_id, "observed": dict(observed), **dict(payload or {})}
     plaintext = json.dumps(record).encode()

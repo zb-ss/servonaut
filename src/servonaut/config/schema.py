@@ -1248,8 +1248,10 @@ MIN_POWER_POLL_TIMEOUT_SECONDS = 1.0
 MAX_POWER_POLL_TIMEOUT_SECONDS = 300.0
 DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS = 3.0
 DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS = 10.0
+#: Longest a process without the app waits to upload the findings it saved.
+DEFAULT_FINDINGS_UPLOAD_TIMEOUT_SECONDS = 15.0
 DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES = 24_000
-#: Most bytes of one server's notes (own, or one team's copy) in an AI request.
+#: Most bytes of one server's notes (own, or one sharer's copy) in an AI request.
 DEFAULT_NOTES_CONTEXT_MAX_BYTES = 4_000
 
 
@@ -1353,6 +1355,10 @@ class MemoryConfig:
             for the memory teammates share before it is sent without it.
         team_memory_read_timeout_seconds: The longest an explicit read (an MCP
             tool, ``memory show``) waits for the memory teammates share.
+        findings_upload_timeout_seconds: The longest the standalone MCP server
+            (and ``servonaut connect``) waits to upload a finding it just
+            saved; what is not uploaded in time stays on this computer and is
+            uploaded by a later run. ``0`` leaves every upload for later.
         team_memory_in_ai_context: Keeps memory teammates share out of the
             prompts Servonaut's own AI sends (chat, ``servonaut ai chat
             --instance``) and out of what its AI tool calls read. External MCP
@@ -1363,7 +1369,7 @@ class MemoryConfig:
             request is too large teammates' memory is dropped before any of
             your own.
         notes_context_max_bytes: The most bytes of one server's notes that
-            one AI request carries: your own notes, and each team's copy
+            one AI request carries: your own notes, and each sharer's copy
             (which also counts against ``team_memory_context_max_bytes``).
             Longer notes are cut. Notes are given up late when a request is
             too large: after teammates' memory and every probed module.
@@ -1488,6 +1494,7 @@ class MemoryConfig:
     team_memory_future_skew_seconds: float = 300.0
     team_memory_context_timeout_seconds: float = DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS
     team_memory_read_timeout_seconds: float = DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS
+    findings_upload_timeout_seconds: float = DEFAULT_FINDINGS_UPLOAD_TIMEOUT_SECONDS
     team_memory_in_ai_context: bool = True
     team_memory_context_max_bytes: int = DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES
     notes_context_max_bytes: int = DEFAULT_NOTES_CONTEXT_MAX_BYTES
@@ -1551,6 +1558,13 @@ class MemoryConfig:
         return _usable_seconds(
             self.team_memory_read_timeout_seconds,
             DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS,
+        )
+
+    def findings_upload_wait(self) -> float:
+        """The validated seconds a saved finding's upload is waited for."""
+        return _usable_seconds(
+            self.findings_upload_timeout_seconds,
+            DEFAULT_FINDINGS_UPLOAD_TIMEOUT_SECONDS,
         )
 
     def team_memory_ai_context_enabled(self) -> bool:

@@ -28,6 +28,7 @@ from textual.widgets import Button, Checkbox, Footer, Label, Select, SelectionLi
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.screens.memory_share import (
+    AUTHORED_MODULES_TEXT,
     _NO_TEAM_VALUES,
     _ROLE_OPTIONS,
     _module_options,
@@ -51,6 +52,10 @@ _REASON_TEXT: Dict[str, str] = {
     bulk.MEMORY_OFF: "memory is turned off for this server",
     bulk.UNRESOLVED: "the real server is not known in demo mode",
     bulk.SAME_SETTINGS: "it already has these settings, and every member who may read it can",
+    bulk.WITHOUT_AUTHORED: (
+        "shared without notes and findings; to add them, tick \"Update existing shares to "
+        "these settings\" with annotations and findings ticked, or use Share on the server"
+    ),
     bulk.KEY_RACE: "a member's key changed while sharing; nothing was shared for it",
     bulk.REVOKED_ONLY: "the old share was stopped but the new one was not created; share it again",
     bulk.NOT_ADDED: "the service did not add the members who cannot read it yet; try again",
@@ -96,6 +101,10 @@ def headline(report: bulk.BulkShareReport) -> str:
         if report.with_status(status)
     ]
     return ", ".join(parts) or "nothing to share"
+
+
+#: Lines that take no row while they say nothing.
+_QUIET_WHEN_EMPTY = ("bulk-status", "bulk-summary")
 
 
 class BulkShareScreen(WorkspaceScreen):
@@ -173,8 +182,10 @@ class BulkShareScreen(WorkspaceScreen):
                             with Container(id="bulk-selection-panel"):
                                 yield Static("", id="bulk-servers")
                             with Horizontal(id="bulk-settings"):
-                                with Container(id="bulk-access-panel"):
-                                    yield Static("Team access", classes="bulk-section-heading")
+                                with Container(id="bulk-access-panel") as access:
+                                    # The title sits on the border: a heading row
+                                    # would be one row less for the form.
+                                    access.border_title = "Team access"
                                     with Container(classes="bulk-field-row"):
                                         yield Label("Team")
                                         yield Select(
@@ -187,9 +198,10 @@ class BulkShareScreen(WorkspaceScreen):
                                         yield Select(options=_ROLE_OPTIONS, value="viewer",
                                                      id="bulk-role-select")
                                     yield Static("", id="bulk-readers")
-                                with Container(id="bulk-modules-panel"):
-                                    yield Label("Modules to share", classes="bulk-section-heading")
+                                with Container(id="bulk-modules-panel") as modules:
+                                    modules.border_title = "Modules to share"
                                     yield SelectionList(*_module_options(), id="bulk-modules-list")
+                                    yield Static(AUTHORED_MODULES_TEXT, id="bulk-authored-hint")
                             yield Checkbox(
                                 "Update existing shares to these settings",
                                 value=False,
@@ -254,6 +266,10 @@ class BulkShareScreen(WorkspaceScreen):
         if self._demo():
             value = scrub(value, self.app.redaction_service.scrub_stream)
         widget.update(value)
+        if widget.id in _QUIET_WHEN_EMPTY:
+            # An empty line would take a row from a small terminal.
+            text = getattr(value, "plain", value)
+            widget.set_class(bool(str(text or "").strip()), "-shown")
 
     def _say_to(self, selector: str, value: Any) -> None:
         self._say(self.query_one(selector, Static), value)
@@ -579,7 +595,7 @@ class BulkShareScreen(WorkspaceScreen):
         hint = (
             "Tick \"Update existing shares to these settings\" to change them, "
             "or to add members who cannot read them yet."
-        ) if not report.update_existing and any(not o.reason for o in left) else ""
+        ) if not report.update_existing and left else ""
         self._group(parts, left, "Already shared, left as it was", hint)
         self._group(parts, report.with_status(bulk.SKIPPED), "Skipped")
         self._group(parts, report.with_status(bulk.FAILED), "Failed")

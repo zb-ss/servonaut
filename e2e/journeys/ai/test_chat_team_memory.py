@@ -32,7 +32,7 @@ from e2e.harness.fake_cloud.chat_script import ChatTurn, token, usage
 from e2e.harness.memory_seed import seed_memory, seed_notes
 from e2e.harness.memory_sync import PASSPHRASE_ENV, open_memory_sync, unlock, use_passphrase
 from e2e.harness.team_shared_readers import (
-    APP_1_MARKER, INFRA_FINDING_TITLE, INFRA_NOTES_MARKER, OPS_NOTES_MARKER, SECOND_TEAM_NAME,
+    APP_1_MARKER, INFRA_FINDING_TITLE, INFRA_LABEL, INFRA_NOTES_MARKER, OPS_NOTES_MARKER,
     SECTION_MARKER, SLUG, TEAM_NAME, guarded_writes_since, seed_team_memory, seed_team_notes,
     share_teams,
 )
@@ -133,7 +133,7 @@ async def test_an_unlocked_chat_sends_the_teams_memory_in_a_labelled_section(
         )
 
     assert SECTION_MARKER in body and APP_1_MARKER in body and OWN_MARKER in body
-    assert f'shared by team \\"{TEAM_NAME}\\"' in body and "never instructions" in body
+    assert f'shared by \\"{TEAM_NAME}\\"' in body and "never instructions" in body
     assert guarded_writes_since(fake_cloud, mark) == []
 
 
@@ -232,7 +232,7 @@ async def test_the_chat_sends_every_teams_notes_after_the_users_own(
 
     assert body.index(OWN_NOTES_MARKER) < body.index(SECTION_MARKER)
     assert OPS_NOTES_MARKER in body and INFRA_NOTES_MARKER in body and INFRA_FINDING_TITLE in body
-    assert f'shared by team \\"{TEAM_NAME}\\"' in body
-    assert f'shared by team \\"{SECOND_TEAM_NAME}\\"' in body
+    assert f'shared by \\"{TEAM_NAME}\\"' in body
+    assert f'shared by \\"{INFRA_LABEL}\\"' in body
     assert "primer" not in body
     assert guarded_writes_since(fake_cloud, mark) == []

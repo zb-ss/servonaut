@@ -267,7 +267,8 @@ ShareInstanceScreen #share-existing-text {
 }
 
 ShareInstanceScreen #share-modules-list {
-    height: 12;
+    height: auto;
+    max-height: 16;
     margin: 0 1 1 1;
 }
 

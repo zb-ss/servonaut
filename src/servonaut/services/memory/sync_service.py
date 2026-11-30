@@ -296,6 +296,8 @@ class MemorySyncService:
 
         # Persistent queue path
         self._queue_path = Path.home() / ".servonaut" / "memory" / "sync_queue.jsonl"
+        # Whether queued envelopes are also written to the queue file.
+        self._persist_queue = True
 
         # Local keypair cache path (overridable in tests via svc._key_cache_path)
         self._key_cache_path = _KEY_CACHE_PATH
@@ -324,6 +326,25 @@ class MemorySyncService:
         # Optional collaborator wired after construction to avoid an import
         # cycle (sync_service ← retrieval_service would be circular).
         self._retrieval_service: Optional["MemoryRetrievalService"] = None
+
+        # Servers whose saved findings this process queued from the shared
+        # outbox (see ``findings_outbox``), by id, with the outbox stamp they
+        # were queued under: taken off the outbox once uploaded.
+        self._outbox_picked: Dict[str, str] = {}
+        # What became of each server's findings, by id: ``(outbox stamp,
+        # outcome)``, the outcome ``"accepted"``, a rejection reason, or one of
+        # ``"findings_sync_off"``, ``"memory_off"``.
+        self._findings_results: Dict[str, Tuple[str, str]] = {}
+        # (server, stamp) pairs already taken off the outbox: a later drain
+        # does not try again.
+        self._findings_settled: set = set()
+        # A process without the app uploads findings only (see
+        # ``restrict_to_findings_uploads``).
+        self._findings_only = False
+        # Where the memory settings are read from (``config.memory`` when None).
+        self._memory_settings_provider: Optional[Callable[[], Any]] = None
+        # Whether the last accepted batch left team members without a key.
+        self._wraps_left_for_app = False
 
         # Optional entitlement predicate injected by the app after construction.
         # When set, enqueue_module is a no-op if it returns False.
@@ -710,7 +731,8 @@ class MemorySyncService:
                 _QUEUE_WATCHDOG_WARN,
             )
 
-        self._append_to_jsonl(env)
+        if self._persist_queue:
+            self._append_to_jsonl(env)
         self._notify_listeners()
 
     def set_retrieval_service(self, svc: Optional["MemoryRetrievalService"]) -> None:
@@ -764,6 +786,10 @@ class MemorySyncService:
             )
             return False
 
+        if self._redaction_on():
+            # Redacted when the envelope is built, so neither the queue file
+            # nor the upload holds the secret; the local notes are unchanged.
+            content = _redacted_notes(content)
         env = SyncEnvelope(
             instance_id=instance_id,
             module="annotations",
@@ -787,11 +813,59 @@ class MemorySyncService:
                 len(self._pending),
                 _QUEUE_WATCHDOG_WARN,
             )
-        if not self._append_to_jsonl(env):
+        if self._persist_queue and not self._append_to_jsonl(env):
             self._pending.remove(env)
             return False
         self._notify_listeners()
         return True
+
+    def restrict_to_findings_uploads(self) -> None:
+        """Upload the user's saved findings and nothing else (a process without the app).
+
+        The queue file is the app's (only its unlock replays it), so it is
+        not written: the findings outbox keeps what is not uploaded yet. No
+        setting is saved from a rejection, no server is registered, no team
+        member is sealed a key and no key pin is written; those stay with the
+        app, and what they hold back stays in the outbox for it.
+        """
+        self._persist_queue = False
+        self._findings_only = True
+
+    def use_memory_settings(self, provider: Callable[[], Any]) -> None:
+        """Read the memory settings from *provider* (the settings as saved now)."""
+        self._memory_settings_provider = provider
+
+    def _memory_settings(self) -> Any:
+        if self._memory_settings_provider is not None:
+            try:
+                return self._memory_settings_provider()
+            except Exception as exc:  # noqa: BLE001 — fall back to the loaded settings
+                logger.debug("Saved memory settings not read (%s)", type(exc).__name__)
+        try:
+            return self._config_manager.get().memory
+        except Exception:  # noqa: BLE001
+            return None
+
+    def resume_for_this_run(self) -> None:
+        """Start an upload afresh: a process without the app's loop has no later round.
+
+        A quota halt and the last error belong to an earlier upload; this one
+        asks the service again. A key mismatch or a missing key stays halted.
+        """
+        if self._halted_reason == "quota_exceeded":
+            self._halted_reason = None
+            self._state = "idle"
+        if self._halted_reason is None:
+            self._last_error = None
+
+    def findings_result(self, instance_id: str) -> Optional[Tuple[str, str]]:
+        """``(outbox stamp, outcome)`` of *instance_id*'s last findings upload here, or None."""
+        return self._findings_results.get(instance_id)
+
+    @property
+    def wraps_left_for_app(self) -> bool:
+        """Whether the last upload left team members for the app to seal keys for."""
+        return self._wraps_left_for_app
 
     def _parse_iso(self, ts: Optional[str]) -> Optional[datetime]:
         """Parse an ISO-8601 timestamp string into an aware datetime.
@@ -958,6 +1032,10 @@ class MemorySyncService:
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
         if content_hash == local_hash:
             return "unchanged"
+        if self._is_redacted_copy_of_local_notes(instance_id, provider, content):
+            # What this device uploaded comes back redacted: it is not a newer
+            # edit, and the user's own text must not be replaced by it.
+            return "unchanged"
 
         local_dt = self._parse_iso(local_modified)
         server_dt = self._parse_iso(server_ts)
@@ -980,6 +1058,18 @@ class MemorySyncService:
             annotations_modified_at=server_ts,
         )
         return "updated"
+
+    def _is_redacted_copy_of_local_notes(self, instance_id: str, provider: str, content: str) -> bool:
+        """Whether *content* is the redacted form of the notes on disk (record lock held).
+
+        Checked whatever the redaction setting says now: a copy uploaded while
+        it was on must not replace the user's text after it was turned off.
+        """
+        try:
+            local_text = self._memory_service.read_annotations_strict(instance_id, provider)
+        except (OSError, ValueError):
+            return False
+        return content == _redacted_notes(local_text)
 
     @staticmethod
     def _nothing_to_protect(on_disk: Optional[NotesFingerprint], recorded_hash: str) -> bool:
@@ -1037,8 +1127,7 @@ class MemorySyncService:
         missing or raises.
         """
         try:
-            cfg = self._config_manager.get()
-            return getattr(cfg.memory, "findings_sync_enabled", False) == True  # noqa: E712
+            return getattr(self._memory_settings(), "findings_sync_enabled", False) == True  # noqa: E712
         except Exception:
             return False
 
@@ -1048,6 +1137,7 @@ class MemorySyncService:
         records: List[Dict[str, Any]],
         *,
         probed_at: Optional[str] = None,
+        outbox_stamp: Optional[str] = None,
     ) -> bool:
         """Append a findings envelope to the pending queue.
 
@@ -1070,6 +1160,13 @@ class MemorySyncService:
             instance: Instance dict with at least an ``"id"`` key.
             records: List of finding dicts to bundle into a single envelope.
             probed_at: ISO-8601 timestamp to stamp the envelope; defaults to now.
+            outbox_stamp: The findings-outbox stamp the records were read
+                under; an older queued findings envelope of the server is
+                replaced, and the server comes off the outbox once the
+                service accepts this one.
+
+        With ``memory.redaction_enabled`` on, each finding's title and body
+        are redacted, whole, in the uploaded copy; the local copy is unchanged.
         """
         if not self.is_configured:
             return False
@@ -1092,6 +1189,14 @@ class MemorySyncService:
             )
             return False
 
+        if self._redaction_on():
+            records = [_redacted_finding(record) for record in records]
+        if outbox_stamp is not None:
+            # The newer read replaces an older one still waiting (never one in flight).
+            self._pending = deque(
+                e for e in self._pending
+                if not (e.module == "findings" and e.instance_id == instance_id)
+            )
         env = SyncEnvelope(
             instance_id=instance_id,
             module="findings",
@@ -1103,8 +1208,16 @@ class MemorySyncService:
             memory_disabled=False,
             safe_metrics=None,
             plaintext_payload={"findings": records},
+            outbox_stamp=outbox_stamp,
         )
-        return self._store_envelope(env)
+        stored = self._store_envelope(env)
+        if stored and outbox_stamp is not None:
+            self._outbox_picked[instance_id] = outbox_stamp
+            self._findings_results.pop(instance_id, None)
+        return stored
+
+    def _redaction_on(self) -> bool:
+        return getattr(self._memory_settings(), "redaction_enabled", True) is not False
 
     async def pull_findings(
         self,
@@ -1578,12 +1691,168 @@ class MemorySyncService:
         self._pending.extendleft(reversed(held))
         return [env for env in batch if not self._is_held(env.instance_id)]
 
+    def set_memory_service(self, memory_service: Any) -> None:
+        """Wire the local memory store reader (a headless process builds it later)."""
+        self._memory_service = memory_service
+
+    def _findings_outbox(self) -> Optional[Any]:
+        getter = getattr(self._memory_service, "findings_outbox", None)
+        try:
+            return getter() if callable(getter) else None
+        except Exception:  # noqa: BLE001 — no outbox, nothing to pick up
+            return None
+
+    def pick_up_saved_findings(
+        self, instance_id: Optional[str] = None, *, entries: Optional[List[Dict[str, str]]] = None,
+    ) -> int:
+        """Queue the findings saved on this computer that are not uploaded yet.
+
+        Any process may have saved them (the app, the MCP server, the CLI)
+        while Memory Sync was locked there; see ``findings_outbox``. Each
+        server's findings are read from the local store under its outbox
+        stamp. A server is skipped while its findings are in flight, or when
+        this run already holds the outcome for that stamp (a rejection is
+        retried by a later run or after the next save). A server whose memory
+        is off is taken off the outbox (its findings stay on this computer).
+        Returns how many servers were queued. Never raises.
+        """
+        outbox = self._findings_outbox()
+        if outbox is None or not self.is_configured:
+            return 0
+        from servonaut.services.memory.findings_outbox import outbox_instances
+
+        settings = self._memory_settings()
+        inflight = {e.instance_id for e in (self._inflight or ()) if e.module == "findings"}
+        queued = 0
+        for entry in entries if entries is not None else outbox_instances(outbox):
+            iid, stamp, name = entry["id"], entry["stamp"], entry["name"]
+            if instance_id is not None and iid != instance_id:
+                continue
+            if iid in inflight or self._outbox_picked.get(iid) == stamp:
+                continue
+            if not self._findings_sync_enabled():
+                self._findings_results[iid] = (stamp, "findings_sync_off")
+                continue
+            if self._memory_off(settings, iid, name):
+                outbox.remove(iid, stamp)
+                self._findings_results[iid] = (stamp, "memory_off")
+                continue
+            try:
+                records = self._memory_service.list_findings(
+                    iid, entry["provider"] or "custom", include_superseded=True,
+                )
+                if not records:
+                    outbox.remove(iid, stamp)  # nothing left to upload
+                    continue
+                stored = self.enqueue_findings(
+                    {"id": iid, "name": name, "provider": entry["provider"]}, records,
+                    outbox_stamp=stamp,
+                )
+            except Exception as exc:  # noqa: BLE001 — one server must not stop the rest
+                logger.warning("Saved findings of %s not queued (%s)", iid, type(exc).__name__)
+                continue
+            if stored:
+                queued += 1
+        return queued
+
+    def _memory_off(self, settings: Any, instance_id: str, name: str) -> bool:
+        """Whether memory is off for the server, by the settings as saved now."""
+        try:
+            if getattr(settings, "enabled", True) is False:
+                return True
+            check = getattr(settings, "is_instance_disabled", None)
+            if callable(check) and check(instance_id, name) is True:
+                return True
+            return bool(self._memory_service.is_memory_disabled(instance_id, name))
+        except Exception:  # noqa: BLE001 — unsure: not uploaded
+            return True
+
+    def _record_findings_results(
+        self, batch: List[SyncEnvelope], rejected: List[SyncRejection],
+    ) -> None:
+        """Note what the service did with each findings envelope of *batch*."""
+        reasons = {r.index: r.reason for r in rejected}
+        for index, env in enumerate(batch):
+            if env.module != "findings" or env.outbox_stamp is None:
+                continue
+            reason = reasons.get(index)
+            if reason is None or reason == "duplicate_hash":
+                self._findings_results[env.instance_id] = (env.outbox_stamp, "accepted")
+            elif any(e is env for e in self._pending):
+                continue  # queued again (a registered server): the next drain says
+            else:
+                self._findings_results[env.instance_id] = (env.outbox_stamp, reason)
+
+    def _drop_superseded_findings(self) -> int:
+        """Drop queued findings envelopes the outbox no longer stands behind.
+
+        An envelope that went back to the queue after an error is older than
+        the outbox entry once another process uploaded a newer list (the entry
+        is gone) or saved again (the stamp differs); posting it would put the
+        old list over the newer one. Envelopes in flight and envelopes
+        without a stamp are left alone. Returns how many were dropped.
+        """
+        outbox = self._findings_outbox()
+        if outbox is None:
+            return 0
+        stamped = [e for e in self._pending if e.module == "findings" and e.outbox_stamp is not None]
+        if not stamped:
+            return 0
+        try:
+            held_now = outbox.entries_or_none()
+        except Exception:  # noqa: BLE001 — no readable outbox: leave the queue as it is
+            return 0
+        if held_now is None:  # cannot tell: nothing is dropped
+            return 0
+        current = {iid: held.get("stamp") for iid, held in held_now.items()}
+        stale = [e for e in stamped if current.get(e.instance_id) != e.outbox_stamp]
+        for env in stale:
+            self._pending.remove(env)
+            if self._outbox_picked.get(env.instance_id) == env.outbox_stamp:
+                del self._outbox_picked[env.instance_id]
+        if stale:
+            self._notify_listeners()
+        return len(stale)
+
+    def _settle_saved_findings(self) -> None:
+        """Take the servers whose findings the service accepted off the outbox."""
+        outbox = self._findings_outbox()
+        if outbox is None:
+            return
+        for iid, (stamp, outcome) in list(self._findings_results.items()):
+            if (
+                outcome == "accepted"
+                and self._outbox_picked.get(iid) == stamp
+                and (iid, stamp) not in self._findings_settled
+            ):
+                if outbox.remove(iid, stamp):
+                    self._findings_settled.add((iid, stamp))
+                    continue
+                # Not removed: settled only when the file shows the entry gone
+                # or newer; an unreadable file settles nothing.
+                held_now = outbox.entries_or_none()
+                if held_now is not None and held_now.get(iid, {}).get("stamp") != stamp:
+                    self._findings_settled.add((iid, stamp))
+
     async def drain_now(self, *, instance_id: Optional[str] = None) -> SyncBatchResult:
-        """Serialize one manual or background queue drain."""
+        """Serialize one manual or background queue drain.
+
+        Findings saved on this computer and not uploaded yet (by this or
+        another process) are queued first, and taken off the outbox once the
+        service accepted them. In a process restricted to findings uploads
+        (see :meth:`restrict_to_findings_uploads`) the team key top-up is left
+        to the app.
+        """
+        self.pick_up_saved_findings(instance_id)
         async with self._drain_lock:
+            self._drop_superseded_findings()
             self._team_top_up = None
             result = await self._drain_now_unlocked(instance_id=instance_id)
+            self._settle_saved_findings()
             top_up, self._team_top_up = self._team_top_up, None
+        if self._findings_only:
+            self._wraps_left_for_app = bool(top_up and top_up[0])
+            return result
         # Outside the lock and after the batch is final: a cancellation or a
         # slow wait here can no longer requeue an upload the service accepted.
         if top_up is not None:
@@ -1678,6 +1947,15 @@ class MemorySyncService:
             # 413 only fires for "too many envelopes per batch" or "single
             # envelope exceeds the listener cap". For a size-1 batch, splitting
             # makes no progress — park the envelope as a poison pill instead.
+            if len(batch) == 1 and self._findings_only:
+                # Nothing of this process's queue is written to disk.
+                self._record_findings_results(
+                    batch, [SyncRejection(index=0, reason="too_large", message="")],
+                )
+                self._inflight = None
+                self._state = "idle"
+                self._notify_listeners()
+                return SyncBatchResult(accepted=[], rejected=[], quota=self._quota)
             if len(batch) == 1:
                 self._handle_poison_envelope(batch[0])
                 self._inflight = None
@@ -1774,6 +2052,9 @@ class MemorySyncService:
                 quota_halt_count = 0
                 self._halted_reason = None
 
+            # Findings another process saved while Memory Sync was locked
+            # there are picked up here, without "Sync now".
+            self.pick_up_saved_findings()
             if not self._pending:
                 continue
 
@@ -2437,6 +2718,7 @@ class MemorySyncService:
             self._quota = quota
 
         self._team_top_up = (response.get("missing_team_wraps"), self_wraps)
+        self._record_findings_results(batch, rejected)
 
         return SyncBatchResult(accepted=accepted, rejected=rejected, quota=quota)
 
@@ -2690,7 +2972,11 @@ class MemorySyncService:
                 "sync rejection[%d]: memory_disabled — recording opt-out locally",
                 rejection.index,
             )
-            if rejection.index < len(batch):
+            if self._findings_only:
+                # This process never writes the config: the app records the
+                # opt-out; the finding stays in the outbox, reported.
+                pass
+            elif rejection.index < len(batch):
                 env = batch[rejection.index]
                 try:
                     cfg = self._config_manager.get()
@@ -2775,6 +3061,10 @@ class MemorySyncService:
             return
         env = batch[rejection.index]
         instance_id = env.instance_id
+        if self._findings_only:
+            # Registering a server is the app's; the finding waits for it.
+            logger.info("unknown_instance for %s: left for the app to register", instance_id)
+            return
 
         # Skip the round-trip when this id was already (re-)registered this
         # session — a second envelope for the same id will succeed without
@@ -2888,6 +3178,7 @@ class MemorySyncService:
                     "memory_disabled": env.memory_disabled,
                     "safe_metrics": env.safe_metrics,
                     "plaintext_payload": env.plaintext_payload,
+                    "outbox_stamp": env.outbox_stamp,
                 }
             )
 
@@ -3012,6 +3303,10 @@ class MemorySyncService:
                                 memory_disabled=data.get("memory_disabled", False),
                                 safe_metrics=data.get("safe_metrics"),
                                 plaintext_payload=data.get("plaintext_payload", {}),
+                                outbox_stamp=(
+                                    data["outbox_stamp"]
+                                    if isinstance(data.get("outbox_stamp"), str) else None
+                                ),
                             )
                             if len(self._pending) < _QUEUE_CAP:
                                 self._pending.append(env)
@@ -3031,3 +3326,25 @@ class MemorySyncService:
                 logger.info("Replayed %d envelopes from JSONL queue", replayed)
         except Exception as exc:
             logger.warning("JSONL replay failed: %s", exc)
+
+
+def _redacted_notes(text: str) -> str:
+    """*text* with secrets redacted (a copy; the notes on disk are unchanged)."""
+    from servonaut.services.memory.redaction import default_redactor
+
+    return default_redactor(text) if isinstance(text, str) else text
+
+
+def _redacted_finding(record: Any) -> Any:
+    """*record* with its title and body redacted, whole (a copy; the record is unchanged)."""
+    if not isinstance(record, dict):
+        return record
+    from servonaut.services.memory.redaction import default_redactor
+
+    shown = dict(record)
+    for key in ("title", "body"):
+        if isinstance(shown.get(key), str):
+            shown[key] = default_redactor(shown[key])
+    if isinstance(shown.get("tags"), list):
+        shown["tags"] = [default_redactor(t) if isinstance(t, str) else t for t in shown["tags"]]
+    return shown
