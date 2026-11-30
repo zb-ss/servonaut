@@ -455,7 +455,7 @@ A team's server counts as one of yours when the team recorded your server's id, 
 - **Different server** stops using that team's memory for that server: its probed modules, notes and findings are no longer shown on the Memory screen, added to AI chats (Servonaut AI or your own key, context and tool reads), or returned by `get_server_memory`, `recall_server_findings`, `list_server_memories`, `servonaut memory show` and `servonaut ai chat --instance`. The Memory screen keeps one line, "Not using Ops's memory for this server", with **Undo**.
 - **Decide later** saves nothing, and the notice stays.
 
-Only memory follows the answer. The team's SSH keys, agent rules and vault bindings for the server stay as they are. In the AI chat, the memory banner adds "Matched by private address only · same server?" while the team's memory is in use, and opens the same question. Answers are saved per server and team under `memory.team_server_answers` in `config.json` (an empty list by default); only the app writes them, and the CLI and MCP server read the saved file.
+Only memory follows the answer. The team's SSH keys, agent rules and vault bindings for the server stay as they are. In the AI chat, the memory banner adds "Matched by private address only · same server?" while the team's memory is in use, and opens the same question. Answers are saved per server and team under `memory.team_server_answers` in `config.json` (an empty list by default); only the app writes them, and the CLI and MCP server read the saved file. After "Different server", the team's copy is no longer merged into your own record; anything merged earlier stays merged.
 
 ### Sharing memory with a team
 

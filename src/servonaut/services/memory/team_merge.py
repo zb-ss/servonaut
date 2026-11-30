@@ -518,8 +518,27 @@ Discover = Callable[[str], Sequence[str]]
 CloudImport = Callable[[str, str], Optional[Dict[str, Any]]]
 
 
+def _answered_different(
+    twin: Optional[Mapping[str, Any]], row: Mapping[str, Any],
+    answers: Optional[Mapping[Tuple[str, str], bool]],
+) -> bool:
+    """Whether the user said the team's *row* is not their server *twin*."""
+    if twin is None or not answers:
+        return False
+    return answers.get((str(twin.get("id") or ""), str(row.get("team_slug") or ""))) is False
+
+
+def _saved_answers(memory_service: Any) -> Dict[Tuple[str, str], bool]:
+    """The same-server answers the memory service's config holds (none when unreadable)."""
+    try:
+        return dict(memory_service._config.team_server_answer_map())
+    except Exception:  # noqa: BLE001 — unreadable means unanswered
+        return {}
+
+
 def plan_merges(
-    rows: Sequence[Mapping[str, Any]], discover: Discover, cloud_import: CloudImport
+    rows: Sequence[Mapping[str, Any]], discover: Discover, cloud_import: CloudImport,
+    answers: Optional[Mapping[Tuple[str, str], bool]] = None,
 ) -> List[MergePlan]:
     """What to fold, from the real *rows* and the folders on disk.
 
@@ -540,6 +559,10 @@ def plan_merges(
         if not (is_shared_row(row) and row.get("id")):
             continue
         twin = own_twin(row, rows)
+        if _answered_different(twin, row, answers):
+            # The user said it is another server: the copy stays its own
+            # record. Earlier merges are not undone.
+            twin = None
         target_row = twin if twin is not None else row
         target = own_key(target_row)
         share_id = str(row.get("id") or "")
@@ -582,14 +605,20 @@ def sync_state(sync_service: Any) -> str:
     return SYNC_LOCKED if callable(enrolled) and bool(enrolled()) else SYNC_OFF
 
 
-def _record_identities(memory_service: Any, rows: Sequence[Mapping[str, Any]]) -> None:
+def _record_identities(
+    memory_service: Any, rows: Sequence[Mapping[str, Any]],
+    answers: Optional[Mapping[Tuple[str, str], bool]] = None,
+) -> None:
     """Note which server each shared-only row is (see :func:`same_share`).
 
     Recorded for a later release to use; nothing here merges by it.
     """
     store = memory_service._store
     for row in rows:
-        if is_shared_row(row) and row.get("id") and own_twin(row, rows) is None:
+        if not (is_shared_row(row) and row.get("id")):
+            continue
+        twin = own_twin(row, rows)
+        if twin is None or _answered_different(twin, row, answers):
             store.set_share_identity(str(row["id"]), share_identity(row))
 
 
@@ -964,8 +993,9 @@ async def _merge_pass(
     merger = TeamCopyMerger(memory_service)
     store = memory_service._store
     merged_on = today or datetime.now(tz=timezone.utc).date().isoformat()
-    _record_identities(memory_service, rows)
-    plans = plan_merges(rows, store.find_instance_dirs, store.get_cloud_import)
+    answers = _saved_answers(memory_service)
+    _record_identities(memory_service, rows, answers)
+    plans = plan_merges(rows, store.find_instance_dirs, store.get_cloud_import, answers)
     plans = [p for p in plans if p.cloud_only or store.is_addressable(p.source.instance_id, p.source.provider)]
     run = _Pass(
         merger, memory_service, sync_service, sync_state(sync_service), merged_on, report,
