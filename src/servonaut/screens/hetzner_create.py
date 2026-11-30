@@ -183,6 +183,10 @@ class HetznerCreateScreen(WorkspaceScreen):
                                 classes="note",
                             ),
                             DataTable(id="hetzner_keys_table"),
+                            Button(
+                                "Register SSH key",
+                                id="btn_hetzner_register_key",
+                            ),
                             classes="compute-form-section",
                         ),
                         classes="compute-catalog-column",
@@ -385,11 +389,13 @@ class HetznerCreateScreen(WorkspaceScreen):
             self.notify(f"Could not load locations: {exc}",
                         severity="error", markup=False)
 
-    async def _load_ssh_keys(self) -> None:
+    async def _load_ssh_keys(self, *, preferred_key: str = "") -> None:
         svc = self._project_service()
         if svc is None:
             return
         tbl = self.query_one("#hetzner_keys_table", DataTable)
+        tbl.clear()
+        self._ssh_keys = []
         try:
             with self._read_loading.running('Loading SSH keys…'):
                 self._ssh_keys = await svc.list_ssh_keys()
@@ -412,7 +418,7 @@ class HetznerCreateScreen(WorkspaceScreen):
             # "Refusing to create…without SSH keys" error if the
             # default_hetzner_ssh_key happens to be empty.
             self._preselect_default(
-                tbl, self._ssh_keys, "name", self._default_ssh_key(),
+                tbl, self._ssh_keys, "name", preferred_key or self._default_ssh_key(),
             )
         except Exception as exc:
             logger.error("Failed to load Hetzner SSH keys: %s", exc)
@@ -454,12 +460,32 @@ class HetznerCreateScreen(WorkspaceScreen):
         # directly here.
         if event.button.id == "btn_hetzner_create_back":
             self.action_back()
+        elif event.button.id == "btn_hetzner_register_key":
+            self._open_register_ssh_key()
         elif event.button.id == "btn_hetzner_create_submit":
             self.run_worker(
                 self._on_create(),
                 exclusive=True,
                 name="hetzner_create_submit",
             )
+
+    def _open_register_ssh_key(self) -> None:
+        from servonaut.screens.hetzner_ssh_keys import HetznerSSHKeysScreen
+
+        self.app.push_screen(
+            HetznerSSHKeysScreen(account=self._account, open_add_form=True),
+            callback=self._on_register_ssh_key_closed,
+        )
+
+    def _on_register_ssh_key_closed(self, added_key: object) -> None:
+        if not added_key:
+            return
+        preferred = added_key if isinstance(added_key, str) else ""
+        self.run_worker(
+            self._load_ssh_keys(preferred_key=preferred),
+            group="hetzner_create_keys",
+            exclusive=True,
+        )
 
     def action_back(self) -> None:
         self.app.pop_screen()

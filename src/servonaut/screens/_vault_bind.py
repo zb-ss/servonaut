@@ -161,7 +161,8 @@ async def resolve_bw_ssh_key_path(
         return None
     except BwItemNotFoundError:
         app.notify(
-            "Bitwarden item not found. Verify the item UUID or re-register via Settings.",
+            "Bitwarden item not found — update this server's Bitwarden key (press k / r) "
+            "or check Secrets → Bitwarden SSH vault.",
             severity="error",
             markup=False,
         )

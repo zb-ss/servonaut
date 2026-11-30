@@ -96,6 +96,12 @@ OVHSSHKeysScreen .provider-key-workspace .provider_key_editor {
     margin: 0 0 1 0;
 }
 
+.provider-key-workspace .provider_key_editor Select,
+.provider-key-workspace .provider_key_editor Button {
+    width: 1fr;
+    margin: 0 0 1 0;
+}
+
 HetznerSSHKeysScreen .provider-key-workspace #hetzner_ssh_keys_actions,
 OVHSSHKeysScreen .provider-key-workspace #ovh_ssh_keys_actions {
     dock: bottom;

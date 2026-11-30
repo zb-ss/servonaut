@@ -1054,13 +1054,14 @@ class VaultCommandService:
             seen.add(next_cursor)
             cursor = next_cursor
 
-    async def vault_choices(self, *, team: str | None = None) -> list[dict[str, str]]:
+    async def vault_choices(
+        self, *, team: str | None = None,
+    ) -> list[dict[str, str]]:
         """Vaults this user can read, as ``{"vault_id", "label"}`` for a picker.
 
         With *team*, only that team's vault. Without it (a server of the
-        user's own), the personal vault first, then only team vaults whose
-        keys the user's own servers may use. A vault still waiting for this
-        user's access is left out: nothing in it can be used yet.
+        user's own), the personal vault first, then team vaults unless
+        ``own_server_key_refusal`` excludes them.
         """
         choices: list[tuple[int, dict[str, str]]] = []
         for vault in await self.list_vaults():
@@ -1071,7 +1072,11 @@ class VaultCommandService:
             if team is not None and owner.get("slug") != team:
                 continue
             personal = vault.get("kind") == "personal"
-            if team is None and not personal and self.own_server_key_refusal(vault) is not None:
+            if (
+                team is None
+                and not personal
+                and self.own_server_key_refusal(vault) is not None
+            ):
                 continue
             where = "your personal vault" if personal else f"team {owner.get('slug') or '?'}"
             label = f"{terminal_safe(vault.get('name') or 'Vault')} ({terminal_safe(where)})"
@@ -1206,6 +1211,53 @@ class VaultCommandService:
         if item.get("deleted") or item.get("deleted_at"):
             raise VaultUserError("this vault key has already been deleted")
         return item
+
+    async def get_ssh_public_key(self, *, vault_id: str, item_id: str) -> dict[str, str]:
+        """Return only the verified name, fingerprint and OpenSSH public key of an SSH key item."""
+        item = await self._ssh_key_record(vault_id, item_id)
+        vault = await self.vaults.get_vault(vault_id)
+        payload = self.items.read_item(vault, item)
+        try:
+            raw_pub = payload.get("public_key")
+            if not isinstance(raw_pub, str) or not raw_pub.strip():
+                raise VaultUserError("this vault SSH key has no public key")
+            public_key = raw_pub.strip()
+            if "\n" in public_key or "\r" in public_key:
+                raise VaultStateError("vault SSH public key must be a single line")
+            parts = public_key.split()
+            if len(parts) < 2 or "-cert-" in parts[0]:
+                raise VaultStateError("vault SSH public key is invalid")
+            try:
+                from cryptography.hazmat.primitives.serialization import load_ssh_public_key
+
+                load_ssh_public_key(f"{parts[0]} {parts[1]}".encode("ascii"))
+            except Exception as exc:
+                raise VaultStateError("vault SSH public key is invalid") from exc
+            comment = terminal_safe(" ".join(parts[2:])) if len(parts) > 2 else ""
+            safe_public_key = (
+                f"{parts[0]} {parts[1]} {comment}" if comment else f"{parts[0]} {parts[1]}"
+            )
+            try:
+                actual_fp = crypto.ssh_public_fingerprint(safe_public_key)
+            except crypto.VaultCryptoError as exc:
+                raise VaultStateError("vault SSH public key is invalid") from exc
+            item_fp = item.get("public_fingerprint")
+            payload_fp = payload.get("public_fingerprint")
+            expected_fp = item_fp if isinstance(item_fp, str) and item_fp else None
+            if not expected_fp:
+                raise VaultStateError("vault SSH key item has no fingerprint")
+            if payload_fp is not None and payload_fp != expected_fp:
+                raise VaultStateError("vault SSH public key fingerprint does not match payload")
+            if actual_fp != expected_fp:
+                raise VaultStateError("vault SSH public key fingerprint does not match item metadata")
+            return {
+                "item_id": item_id,
+                "name": clean_item_name(payload["name"]),
+                "public_key": safe_public_key,
+                "fingerprint": actual_fp,
+            }
+        finally:
+            payload.clear()
 
     async def rename_ssh_key(self, *, vault_id: str, item_id: str, name: str) -> dict[str, Any]:
         """Rename a verified SSH key without overwriting a concurrent change."""
@@ -3314,6 +3366,45 @@ class VaultCommandService:
             "revoked_at": certificate.get("revoked_at"),
             "krl_version": response.get("krl_version"),
         }
+
+    async def ca_certificate_summary(self, *, team: str, serial: int) -> dict[str, Any] | None:
+        """Look up holder metadata for issued certificate *serial* from the team's CA log."""
+        from urllib.parse import urlencode
+
+        cursor: str | None = None
+        seen: set[str] = set()
+        while True:
+            query: dict[str, str] = {"limit": "500"}
+            if cursor:
+                query["cursor"] = cursor
+            page = await self.api.get(f"/api/v1/teams/{team}/ssh-ca/issued?{urlencode(query)}")
+            rows = page.get("data") if isinstance(page, Mapping) else None
+            if not isinstance(rows, list):
+                return None
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                try:
+                    row_serial = int(row.get("serial"))
+                except (TypeError, ValueError):
+                    continue
+                if row_serial == int(serial):
+                    principals = row.get("principals")
+                    return {
+                        "serial": row_serial,
+                        "key_id": str(row.get("key_id") or ""),
+                        "principals": [str(p) for p in principals] if isinstance(principals, Sequence) and not isinstance(principals, str) else [],
+                        "user_id": row.get("user_id"),
+                        "cert_type": row.get("cert_type"),
+                    }
+                if row_serial > int(serial):
+                    return None
+            meta = page.get("meta") if isinstance(page, Mapping) else None
+            next_cursor = meta.get("next_cursor") if isinstance(meta, Mapping) else None
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
+                return None
+            seen.add(next_cursor)
+            cursor = next_cursor
 
     async def ca_audit(self, *, team: str) -> dict[str, Any]:
         anchored = self.state.load().get("ca_audit_heads", {}).get(team)

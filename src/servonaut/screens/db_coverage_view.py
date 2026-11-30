@@ -20,6 +20,7 @@ from textual.widgets import (
 )
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._demo_resolve import connection_instance
 from servonaut.services.db_coverage import (
     DbCoverageRow,
     compute_db_coverage,
@@ -109,12 +110,15 @@ class DbCoverageScreen(WorkspaceScreen):
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
         Binding("r", "refresh", "Refresh", show=True),
+        Binding("s", "scan_selected", "Scan selected", show=True),
+        Binding("f", "scan_fleet", "Scan fleet", show=True),
         Binding("d", "remove", "Remove", show=True),
     ]
 
     def __init__(self) -> None:
         super().__init__()
         self._rows: List[DbCoverageRow] = []
+        self._refresh_on_resume = False
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
@@ -145,8 +149,13 @@ class DbCoverageScreen(WorkspaceScreen):
                             classes="db-filter-row",
                         ),
                         Static("", id="db_cov_summary", classes="db-status-band"),
+                        Static(
+                            "Select a stored credential to rescan or remove its profile.",
+                            classes="db-action-hint",
+                        ),
                         Horizontal(
-                            Static("Select a stored credential to remove its profile.", classes="db-action-hint"),
+                            Button("Scan selected", id="db_cov_scan_one", variant="primary"),
+                            Button("Scan fleet", id="db_cov_scan_fleet"),
                             Button("Remove selected", id="db_cov_remove", variant="error"),
                             classes="db-action-row",
                         ),
@@ -201,11 +210,81 @@ class DbCoverageScreen(WorkspaceScreen):
         if event.input.id == "db_cov_filter":
             self._repaint()
 
+    def on_screen_resume(self) -> None:
+        if getattr(self, "_refresh_on_resume", False):
+            self._refresh_on_resume = False
+            self.action_refresh()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "db_cov_refresh":
             self.action_refresh()
+        elif event.button.id == "db_cov_scan_one":
+            self.action_scan_selected()
+        elif event.button.id == "db_cov_scan_fleet":
+            self.action_scan_fleet()
         elif event.button.id == "db_cov_remove":
             self.action_remove()
+
+    def _instance_for_row(self, row: DbCoverageRow) -> Optional[dict]:
+        instances = [
+            inst for inst in list(getattr(self.app, "instances", None) or [])
+            if isinstance(inst, dict)
+        ]
+        target_id = str(row.instance_id or "")
+        if target_id:
+            id_matches: list[dict] = []
+            for inst in instances:
+                real = connection_instance(self.app, inst) or inst
+                if (
+                    str(inst.get("id") or inst.get("name") or "") == target_id
+                    or str(real.get("id") or real.get("name") or "") == target_id
+                ):
+                    id_matches.append(inst)
+            return id_matches[0] if len(id_matches) == 1 else None
+
+        target_name = str(row.instance_name or "")
+        if target_name:
+            name_matches: list[dict] = []
+            for inst in instances:
+                real = connection_instance(self.app, inst) or inst
+                if (
+                    str(real.get("name") or "") == target_name
+                    or str(inst.get("name") or "") == target_name
+                ):
+                    name_matches.append(inst)
+            if len(name_matches) == 1:
+                return name_matches[0]
+        return None
+
+    def action_scan_selected(self) -> None:
+        """Scan DB credentials on the highlighted server."""
+        row = self._selected_row()
+        if row is None:
+            self.notify("Select a server row first.", severity="warning")
+            return
+        instance = self._instance_for_row(row)
+        if instance is None:
+            self.notify(
+                "Cannot scan: server is missing or ambiguous in the current fleet. Refresh Instances first.",
+                severity="warning",
+                markup=False,
+            )
+            return
+        from servonaut.screens.db_credential_scan import DbCredentialScanScreen
+
+        self._refresh_on_resume = True
+        self.app.push_screen(DbCredentialScanScreen(instance))
+
+    def action_scan_fleet(self) -> None:
+        """Open the fleet DB-credential scan over all known instances."""
+        instances = list(getattr(self.app, "instances", None) or [])
+        if not instances:
+            self.notify("No instances to scan.", severity="warning")
+            return
+        from servonaut.screens.db_fleet_scan import DbFleetScanScreen
+
+        self._refresh_on_resume = True
+        self.app.push_screen(DbFleetScanScreen(instances))
 
     # ------------------------------------------------------------------
     # Remove a stored credential

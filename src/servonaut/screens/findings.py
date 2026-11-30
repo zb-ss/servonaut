@@ -28,7 +28,6 @@ Pinned invariants:
 from __future__ import annotations
 
 import logging
-import webbrowser
 from typing import Any, Dict, List, Optional, Union
 
 from rich.markup import escape
@@ -39,6 +38,8 @@ from textual.content import Content
 from textual.widgets import Button, DataTable, Footer, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._browser import open_browser_url
+from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens._provider_accounts import UnknownAccountError, registry_for
 from servonaut.services.findings_service import (
@@ -46,6 +47,7 @@ from servonaut.services.findings_service import (
     FINDING_STATUSES,
     DEFAULT_PAGE_SIZE,
 )
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.utils.instance_resolver import (
     AmbiguousInstanceError,
     display_name,
@@ -62,9 +64,8 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 logger = logging.getLogger(__name__)
 
 # App-level pointers (not per-render strings) — one-line patch if the
-# pricing/docs pages ever move. The server's 402 payload carries its own
+# docs page ever moves. The server's 402 payload carries its own
 # upgrade_url/doc_url which take precedence when present.
-_UPGRADE_URL = "https://servonaut.dev/pricing"
 _DOCS_URL = "https://servonaut.dev/docs/proactive-monitoring"
 
 # Severity / status → the theme style they are shown in.
@@ -264,6 +265,12 @@ class FindingsScreen(WorkspaceScreen):
                 )
                 yield Static("", id="findings_progress", classes="hidden")
                 yield VerticalScroll(id="findings_state_body", classes="hidden")
+                yield ActionRow(
+                    ActionButton("Reconnect relay", role="primary", id="btn_findings_reconnect_relay"),
+                    ActionButton("Relay settings", id="btn_findings_relay_settings"),
+                    id="findings_relay_bridge",
+                    classes="hidden",
+                )
                 with Horizontal(id="findings_triage_workspace"):
                     yield ActionRow(
                         ActionButton("Scan now", "s", role="primary", id="btn_findings_scan"),
@@ -368,18 +375,15 @@ class FindingsScreen(WorkspaceScreen):
             classes=classes,
         )
 
-    def _actions_list(self, *items: tuple[str, str]) -> Vertical:
-        return Vertical(
-            *[
-                Horizontal(
-                    Static(key, classes="findings_action_key"),
-                    Static(label, classes="findings_action_label"),
-                    classes="findings_action_row",
-                )
-                for key, label in items
-            ],
-            classes="findings_actions_list",
-        )
+    def sync_workspace_controls(self) -> None:
+        super().sync_workspace_controls()
+        sync_compact_buttons(self)
+
+    def _set_relay_bridge(self, show: bool) -> None:
+        bridge = self.query_one("#findings_relay_bridge", ActionRow)
+        bridge.set_class(not show, "hidden")
+        if show:
+            sync_compact_buttons(self)
 
     def _show_state_body(self, show: bool) -> None:
         """Toggle between the state-card body and the findings table."""
@@ -432,6 +436,7 @@ class FindingsScreen(WorkspaceScreen):
             )
             return
         self._set_gate_state("active")
+        self._set_relay_bridge(False)
         self._show_state_body(False)
         self.action_refresh()
 
@@ -454,11 +459,12 @@ class FindingsScreen(WorkspaceScreen):
         ))
         body.mount(self._card(
             "Actions",
-            self._actions_list(
-                ("l", "Open login"),
-                ("o", "Open docs"),
+            ActionRow(
+                ActionButton("Open login", "l", role="primary", id="btn_findings_login"),
+                ActionButton("Open docs", "o", id="btn_findings_docs"),
             ),
         ))
+        sync_compact_buttons(self)
 
     def _render_upgrade(self, pill: Static, reason: Optional[str]) -> None:
         """Free-tier empty state — mirrors the secrets upgrade card."""
@@ -487,11 +493,12 @@ class FindingsScreen(WorkspaceScreen):
         body.mount(self._card("Upgrade required", *children, primary=True))
         body.mount(self._card(
             "Actions",
-            self._actions_list(
-                ("u", "Open pricing"),
-                ("o", "Open docs"),
+            ActionRow(
+                ActionButton("Open pricing", "u", role="primary", id="btn_findings_upgrade"),
+                ActionButton("Open docs", "o", id="btn_findings_docs"),
             ),
         ))
+        sync_compact_buttons(self)
 
     def _handle_payment_required(self, exc: Any) -> None:
         """Server said 402 — authoritative upgrade card."""
@@ -553,6 +560,7 @@ class FindingsScreen(WorkspaceScreen):
             )
             return
 
+        self._set_relay_bridge(False)
         self._show_state_body(False)
         self._rows = list(payload.get("findings") or [])
         try:
@@ -691,6 +699,7 @@ class FindingsScreen(WorkspaceScreen):
         if svc is None:
             return
         self._scanning = True
+        self._set_relay_bridge(False)
         self._set_progress("[$text-accent]Scan requested…[/$text-accent]")
         # CONTRACT: GET /scan/stream is the SSE VARIANT of the scan —
         # opening it STARTS a scan and streams that scan's own progress.
@@ -713,6 +722,7 @@ class FindingsScreen(WorkspaceScreen):
             code = getattr(exc, "code", "")
             message = getattr(exc, "message", "") or str(exc)
             if code == "cli_not_connected":
+                self._set_relay_bridge(True)
                 self.app.notify(
                     message
                     or "Connect your CLI (servonaut connect) to enable "
@@ -841,6 +851,41 @@ class FindingsScreen(WorkspaceScreen):
             self.action_cycle_status()
         elif button_id == "btn_findings_severity_filter":
             self.action_cycle_severity()
+        elif button_id == "btn_findings_login":
+            self.action_open_login()
+        elif button_id == "btn_findings_upgrade":
+            self.action_open_upgrade()
+        elif button_id == "btn_findings_docs":
+            self.action_open_docs()
+        elif button_id == "btn_findings_reconnect_relay":
+            self._reconnect_relay()
+        elif button_id == "btn_findings_relay_settings":
+            self._open_relay_settings()
+
+    def _reconnect_relay(self) -> None:
+        from servonaut.widgets.relay_indicator import _restart_relay, open_relay_status
+
+        mgr = getattr(self.app, "relay_manager", None)
+        if mgr is None:
+            open_relay_status(self.app)
+            return
+        self._set_relay_bridge(False)
+        self.app.run_worker(
+            _restart_relay(self.app, mgr),
+            exclusive=True,
+            group="findings_relay_reconnect",
+            name="findings_relay_reconnect",
+            exit_on_error=False,
+        )
+
+    def _open_relay_settings(self) -> None:
+        opener = getattr(self.app, "open_settings_screen", None)
+        if callable(opener):
+            opener("relay")
+            return
+        from servonaut.widgets.relay_indicator import open_relay_status
+
+        open_relay_status(self.app)
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -848,15 +893,13 @@ class FindingsScreen(WorkspaceScreen):
     def action_open_upgrade(self) -> None:
         # The override comes from the server's 402 payload — only trust
         # it into webbrowser.open when it is a plain https URL.
-        url = self._upgrade_url_override or _UPGRADE_URL
+        url = self._upgrade_url_override or PRICING_URL
         if not url.startswith("https://"):
-            url = _UPGRADE_URL
-        webbrowser.open(url)
-        self.notify(f"Opened {url}", markup=False)
+            url = PRICING_URL
+        open_browser_url(self.notify, url)
 
     def action_open_docs(self) -> None:
-        webbrowser.open(_DOCS_URL)
-        self.notify(f"Opened {_DOCS_URL}", markup=False)
+        open_browser_url(self.notify, _DOCS_URL)
 
     def action_open_login(self) -> None:
         from servonaut.screens.login import LoginScreen
@@ -928,8 +971,17 @@ class FindingDetailScreen(WorkspaceScreen):
                         ActionButton("Back", "esc", id="btn_finding_back"),
                         id="finding_detail_actions",
                     )
+                    yield ActionRow(
+                        ActionButton("Configure IP ban", role="primary", id="btn_finding_open_ip_ban"),
+                        id="finding_remediation_bridge",
+                        classes="hidden",
+                    )
                     yield VerticalScroll(id="finding_detail_body")
         yield Footer()
+
+    def sync_workspace_controls(self) -> None:
+        super().sync_workspace_controls()
+        sync_compact_buttons(self)
 
     def on_mount(self) -> None:
         self.query_one("#finding_detail_body").border_title = "Evidence and remediation"
@@ -950,6 +1002,7 @@ class FindingDetailScreen(WorkspaceScreen):
         title = self.query_one("#finding_detail_title", Static)
         pill = self.query_one("#finding_detail_pill", Static)
         body = self.query_one("#finding_detail_body", VerticalScroll)
+        self.query_one("#finding_remediation_bridge", ActionRow).add_class("hidden")
         body.remove_children()
         # Rebuilt below alongside the DOM buttons — clear here so a
         # re-render with no remediations can't leave a stale mapping.
@@ -1197,6 +1250,8 @@ class FindingDetailScreen(WorkspaceScreen):
             self.action_suppress()
         elif button_id == "btn_finding_back":
             self.action_back()
+        elif button_id == "btn_finding_open_ip_ban":
+            self._open_ip_ban_settings()
         elif button_id == "btn_finding_revert":
             self._launch_revert(dry_run=False)
         elif button_id in self._remediation_buttons:
@@ -1346,6 +1401,19 @@ class FindingDetailScreen(WorkspaceScreen):
             "connection and try again."
         )
 
+    def _show_remediation_bridge(self) -> None:
+        try:
+            bridge = self.query_one("#finding_remediation_bridge", ActionRow)
+        except Exception:  # noqa: BLE001
+            return
+        bridge.remove_class("hidden")
+        sync_compact_buttons(self)
+
+    def _open_ip_ban_settings(self) -> None:
+        from servonaut.screens.settings import SettingsScreen
+
+        self.app.push_screen(SettingsScreen(initial_panel="ip_ban"))
+
     def _launch_remediation(
         self, remediation: Dict[str, Any], *, dry_run: bool,
     ) -> None:
@@ -1387,6 +1455,7 @@ class FindingDetailScreen(WorkspaceScreen):
         if action in self._ACTIONS_REQUIRING_METHOD:
             method, method_error = await self._resolve_block_ip_method()
             if method_error:
+                self._show_remediation_bridge()
                 self.app.notify(
                     method_error, severity="warning", markup=False,
                 )

@@ -2413,6 +2413,7 @@ class TestServerActionsRdnsDemoMode:
 
         mock_app.ovh_vps_service.get_reverse_dns = _fake_get_rdns
         screen = object.__new__(ServerActionsScreen)
+        screen._busy = BusyWork(screen, "#sa_busy")
         screen._instance = shown
         info_widget = MagicMock()
         rendered: list = []

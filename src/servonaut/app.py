@@ -3267,9 +3267,11 @@ class ServonautApp(App):
             self.notify("Copied (via terminal)", severity="information")
 
     def action_show_help(self) -> None:
-        """Show help screen from any context."""
-        from servonaut.screens.help import HelpScreen
-        self.push_screen(HelpScreen())
+        """Show help screen from any context, scrolled to the active screen's topic."""
+        from servonaut.screens.help import HelpScreen, topic_for_screen
+        if isinstance(self.screen, HelpScreen):
+            return
+        self.push_screen(HelpScreen(topic=topic_for_screen(self.screen)))
 
     def action_toggle_chat(self) -> None:
         """Collapse or restore this screen's chat without ending its text turn."""

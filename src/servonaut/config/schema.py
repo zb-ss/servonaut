@@ -1240,6 +1240,12 @@ DEFAULT_TEAM_WRAP_MAX_WAIT_SECONDS = 30.0
 DEFAULT_CUSTODY_CHECK_INTERVAL_HOURS = 24.0
 DEFAULT_VAULT_KEY_RECHECK_SECONDS = 60.0
 DEFAULT_KEYS_ME_PER_HOUR = 20
+DEFAULT_POWER_POLL_INTERVAL_SECONDS = 2.0
+MIN_POWER_POLL_INTERVAL_SECONDS = 0.2
+MAX_POWER_POLL_INTERVAL_SECONDS = 30.0
+DEFAULT_POWER_POLL_TIMEOUT_SECONDS = 90.0
+MIN_POWER_POLL_TIMEOUT_SECONDS = 1.0
+MAX_POWER_POLL_TIMEOUT_SECONDS = 300.0
 DEFAULT_TEAM_MEMORY_CONTEXT_TIMEOUT_SECONDS = 3.0
 DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS = 10.0
 #: Longest a process without the app waits to upload the findings it saved.
@@ -1978,6 +1984,9 @@ class AppConfig:
     # Additive default — old configs without this key load cleanly (uses
     # VoiceConfig() defaults) and no config migration is required.
     voice: VoiceConfig = field(default_factory=VoiceConfig)
+    # Provider power action verification polling interval & timeout (seconds).
+    power_poll_interval_seconds: float = DEFAULT_POWER_POLL_INTERVAL_SECONDS
+    power_poll_timeout_seconds: float = DEFAULT_POWER_POLL_TIMEOUT_SECONDS
 
     def db_profile_for(
         self, instance_id: str, instance_name: str = "",

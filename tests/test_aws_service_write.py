@@ -5,10 +5,25 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import MagicMock, patch, call
 
+import boto3
+import botocore.session
 import pytest
 
 from servonaut.services.aws_service import AWSService, AWSError, AWSNotConfiguredError
 from servonaut.services.cache_service import CacheService
+
+_EC2_SPEC = type(
+    botocore.session.Session().create_client(
+        "ec2",
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )
+)
+
+
+def _mock_ec2() -> MagicMock:
+    return MagicMock(spec=_EC2_SPEC)
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +113,7 @@ class TestValidators:
 class TestStartInstance:
 
     def test_calls_start_instances_api(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.start_instances.return_value = {"StartingInstances": []}
         with patch("boto3.client", return_value=mock_ec2):
             result = asyncio.run(aws_service.start_instance("i-0abc12345678def90", "us-east-1"))
@@ -120,7 +135,7 @@ class TestStartInstance:
 class TestStopInstance:
 
     def test_calls_stop_instances_api(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.stop_instances.return_value = {}
         with patch("boto3.client", return_value=mock_ec2):
             asyncio.run(aws_service.stop_instance("i-0abc12345678def90", "eu-west-1"))
@@ -138,7 +153,7 @@ class TestStopInstance:
 class TestRebootInstance:
 
     def test_calls_reboot_instances_api(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.reboot_instances.return_value = {}
         with patch("boto3.client", return_value=mock_ec2):
             asyncio.run(aws_service.reboot_instance("i-0abc12345678def90", "us-west-2"))
@@ -152,7 +167,7 @@ class TestRebootInstance:
 class TestTerminateInstance:
 
     def test_calls_terminate_instances_api(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.terminate_instances.return_value = {}
         with patch("boto3.client", return_value=mock_ec2):
             asyncio.run(aws_service.terminate_instance("i-0abc12345678def90", "us-east-1"))
@@ -166,7 +181,7 @@ class TestTerminateInstance:
 class TestRunInstances:
 
     def _make_mock_ec2(self):
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.run_instances.return_value = {
             "Instances": [
                 {
@@ -252,7 +267,7 @@ class TestRunInstances:
 class TestListAmis:
 
     def test_applies_name_filter(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_images.return_value = {"Images": []}
         with patch("boto3.client", return_value=mock_ec2):
             asyncio.run(aws_service.list_amis("us-east-1", name_filter="al2023"))
@@ -261,7 +276,7 @@ class TestListAmis:
         assert "al2023" in name_filter["Values"][0]
 
     def test_caps_results(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         images = [
             {
                 "ImageId": f"ami-{i:017x}",
@@ -278,7 +293,7 @@ class TestListAmis:
         assert len(result) == 3
 
     def test_returns_plain_dicts(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_images.return_value = {
             "Images": [
                 {
@@ -305,7 +320,7 @@ class TestListAmis:
 class TestListRegions:
 
     def test_returns_sorted_list(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_regions.return_value = {
             "Regions": [
                 {"RegionName": "us-west-2"},
@@ -325,21 +340,21 @@ class TestListRegions:
         region" whenever no ambient AWS_DEFAULT_REGION / ~/.aws/config region
         is set — caught by tpmcp E2E on the launch wizard.
         """
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_regions.return_value = {"Regions": []}
         with patch("boto3.client", return_value=mock_ec2) as mock_client:
             asyncio.run(aws_service.list_regions())
         assert mock_client.call_args.kwargs.get("region_name") == "us-east-1"
 
     def test_honors_explicit_bootstrap_region(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_regions.return_value = {"Regions": []}
         with patch("boto3.client", return_value=mock_ec2) as mock_client:
             asyncio.run(aws_service.list_regions(bootstrap_region="ap-southeast-2"))
         assert mock_client.call_args.kwargs.get("region_name") == "ap-southeast-2"
 
     def test_empty_bootstrap_region_falls_back(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_regions.return_value = {"Regions": []}
         with patch("boto3.client", return_value=mock_ec2) as mock_client:
             asyncio.run(aws_service.list_regions(bootstrap_region=""))
@@ -353,7 +368,7 @@ class TestListRegions:
 class TestListInstanceTypes:
 
     def test_returns_plain_dicts(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_instance_types.return_value = {
             "InstanceTypes": [
                 {
@@ -377,7 +392,7 @@ class TestListInstanceTypes:
 class TestListKeyPairs:
 
     def test_returns_plain_dicts(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_key_pairs.return_value = {
             "KeyPairs": [
                 {
@@ -399,7 +414,7 @@ class TestListKeyPairs:
 class TestListSubnets:
 
     def test_returns_plain_dicts(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_subnets.return_value = {
             "Subnets": [
                 {
@@ -424,7 +439,7 @@ class TestListSubnets:
 class TestListSecurityGroups:
 
     def test_returns_plain_dicts(self, aws_service) -> None:
-        mock_ec2 = MagicMock()
+        mock_ec2 = _mock_ec2()
         mock_ec2.describe_security_groups.return_value = {
             "SecurityGroups": [
                 {
@@ -439,3 +454,32 @@ class TestListSecurityGroups:
             result = asyncio.run(aws_service.list_security_groups("us-east-1"))
         assert result[0]["group_id"] == "sg-0abc12345678def90"
         assert result[0]["group_name"] == "web-sg"
+
+
+class TestGetInstanceState:
+
+    def test_reads_running_stopped_and_terminated_via_moto(self, aws_service) -> None:
+        moto = pytest.importorskip("moto")
+        with moto.mock_aws():
+            ec2 = boto3.client("ec2", region_name="us-east-1")
+            instance_id = ec2.run_instances(MinCount=1, MaxCount=1)["Instances"][0]["InstanceId"]
+
+            assert asyncio.run(aws_service.get_instance_state(instance_id, "us-east-1")) == "running"
+
+            ec2.stop_instances(InstanceIds=[instance_id])
+            assert asyncio.run(aws_service.get_instance_state(instance_id, "us-east-1")) == "stopped"
+
+            ec2.terminate_instances(InstanceIds=[instance_id])
+            assert asyncio.run(aws_service.get_instance_state(instance_id, "us-east-1")) == "terminated"
+
+    def test_empty_reservations_returns_none(self, aws_service) -> None:
+        mock_ec2 = _mock_ec2()
+        mock_ec2.describe_instances.return_value = {"Reservations": []}
+        with patch("boto3.client", return_value=mock_ec2):
+            assert asyncio.run(aws_service.get_instance_state("i-0abc12345678def90", "us-east-1")) is None
+
+    def test_validates_instance_id_and_region(self, aws_service) -> None:
+        with pytest.raises(ValueError, match="instance ID"):
+            asyncio.run(aws_service.get_instance_state("bad-id", "us-east-1"))
+        with pytest.raises(ValueError, match="region"):
+            asyncio.run(aws_service.get_instance_state("i-0abc12345678def90", "notaregion"))

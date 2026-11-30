@@ -156,6 +156,10 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                             Static("[bold]SSH key (optional)[/bold]", classes="section_header"),
                             Static("", id="keys_hint", classes="note hidden"),
                             DataTable(id="keys_table"),
+                            Button(
+                                "Register SSH key",
+                                id="btn_ovh_register_key",
+                            ),
                             classes="compute-form-section",
                         ),
                         classes="compute-catalog-column",
@@ -239,7 +243,9 @@ class OVHCloudCreateScreen(WorkspaceScreen):
         self._flavors, self._images, self._keys = [], [], []
         for selector in ("#flavors_table", "#images_table", "#keys_table"):
             self.query_one(selector, DataTable).clear()
-        self.query_one("#keys_hint", Static).display = False
+        hint = self.query_one("#keys_hint", Static)
+        hint.set_class(True, "hidden")
+        hint.display = False
         region = self.query_one("#input_region", Select)
         region.set_options([])
         self._load_account()
@@ -436,10 +442,15 @@ class OVHCloudCreateScreen(WorkspaceScreen):
             logger.error("Failed to load images: %s", exc)
             self.notify(f"Error loading images: {exc}", severity="error", markup=False)
 
-    async def _load_keys(self) -> None:
+    async def _load_keys(self, *, preferred_key: str = "") -> None:
         svc = self._cloud_service()
         tbl = self.query_one("#keys_table", DataTable)
         hint = self.query_one("#keys_hint", Static)
+        tbl.clear()
+        self._keys = []
+        hint.update("")
+        hint.set_class(True, "hidden")
+        hint.display = False
         if svc is None:
             return
         try:
@@ -464,14 +475,22 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                 # so the user knows where to add one.
                 hint.update(
                     "[$text-warning]No SSH keys configured on this OVH "
-                    "project. Add one via [b]OVH → SSH Keys[/b] "
-                    "(sidebar) — without a key the new instance "
-                    "boots without your public key in "
+                    "project. Use [b]Register SSH key[/b] below (or "
+                    "[b]OVH → SSH Keys[/b] in the sidebar) — without a key "
+                    "the new instance boots without your public key in "
                     "authorized_keys.[/$text-warning]"
                 )
+                hint.set_class(False, "hidden")
                 hint.display = True
             else:
+                hint.update("")
+                hint.set_class(True, "hidden")
                 hint.display = False
+                if preferred_key:
+                    for idx, key in enumerate(self._keys):
+                        if str(key.get("name") or "") == preferred_key:
+                            tbl.move_cursor(row=idx)
+                            break
         except Exception as exc:
             logger.error("Failed to load SSH keys: %s", exc)
             self.notify(f"Error loading SSH keys: {exc}", severity="error", markup=False)
@@ -520,12 +539,32 @@ class OVHCloudCreateScreen(WorkspaceScreen):
         # directly here.
         if event.button.id == "btn_back":
             self.action_back()
+        elif event.button.id == "btn_ovh_register_key":
+            self._open_register_ssh_key()
         elif event.button.id == "btn_create":
             self.run_worker(
                 self._on_create(),
                 exclusive=True,
                 name="ovh_cloud_create_submit",
             )
+
+    def _open_register_ssh_key(self) -> None:
+        from servonaut.screens.ovh_ssh_keys import OVHSSHKeysScreen
+
+        self.app.push_screen(
+            OVHSSHKeysScreen(account=self._account, open_add_form=True),
+            callback=self._on_register_ssh_key_closed,
+        )
+
+    def _on_register_ssh_key_closed(self, added_key: object) -> None:
+        if not added_key:
+            return
+        preferred = added_key if isinstance(added_key, str) else ""
+        self.run_worker(
+            self._load_keys(preferred_key=preferred),
+            group="ovh_create_keys",
+            exclusive=True,
+        )
 
     def action_back(self) -> None:
         self.app.pop_screen()

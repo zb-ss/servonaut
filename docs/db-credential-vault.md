@@ -53,7 +53,7 @@ you can name one.
 
 ## Scanning, coverage & management
 
-- **Scan a server:** click an instance → **Scan DB creds**. Already-vaulted
+- **Scan a server:** click an instance → **Scan DB** (`d`). Already-vaulted
   sites are flagged on re-scan.
 - **From the command line:** `servonaut db setup <instance>` lists what it
   found by number and stores your pick in one step (`--yes` stores everything,
@@ -62,7 +62,9 @@ you can name one.
   See the [CLI reference](cli-reference.md#servonaut-db-setup).
 - **Coverage view:** **Secrets → DB coverage** lists one row per stored site
   (Server · Site · Secret · status) so you can see which instances are covered
-  and which are gaps across the fleet.
+  and which are gaps across the fleet:
+  - Press `s` (**Scan selected**) to run a DB credential scan for the highlighted server row.
+  - Press `f` (**Scan fleet**) to launch a fleet-wide DB credential scan across all instances.
 - **Remove:** press `d` on a coverage row to remove a stored credential, with an
   optional "also delete the secret from the vault" toggle.
 

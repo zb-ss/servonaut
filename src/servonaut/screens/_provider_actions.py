@@ -11,12 +11,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widgets import Static
 
+from servonaut.screens._demo_resolve import (
+    connection_instance,
+    real_instance_id,
+    row_source,
+)
+from servonaut.screens._footer_fit import fit_footer
 from servonaut.widgets.action_button import ActionButton, ActionRole, ActionRow
 
 
@@ -59,6 +66,7 @@ def action_rail(
     *,
     inventory: Sequence[ActionSpec],
     selection: Vertical,
+    inspect: Sequence[ActionSpec] = (),
     power: Sequence[ActionSpec],
     danger: Sequence[ActionSpec],
     power_label: str = "Selected server",
@@ -69,11 +77,18 @@ def action_rail(
     holds the actions that destroy something (their confirmation dialogs stay
     with the screens).
     """
-    return Vertical(
+    groups = [
         _group("Inventory", inventory),
         selection,
+    ]
+    if inspect:
+        groups.append(_group("Server workspace", inspect))
+    groups.extend([
         _group(power_label, power),
         _group("Danger zone", danger, classes="provider-manager-danger"),
+    ])
+    return Vertical(
+        *groups,
         id=rail_id,
         classes="provider-manager-actions",
     )
@@ -86,6 +101,24 @@ class ProviderActionsMixin:
     keyboard shortcuts both follow it, so a shortcut can never do what its
     disabled button refuses.
     """
+
+    FOOTER_PRIORITY: tuple[str, ...] = (
+        "back",
+        "open",
+        "new",
+        "refresh",
+        "start",
+        "power_on",
+        "stop",
+        "shutdown",
+        "reboot",
+        "terminate",
+        "delete",
+    )
+
+    @property
+    def active_bindings(self):
+        return fit_footer(super().active_bindings, self, self.FOOTER_PRIORITY)
 
     def unavailable_actions(self) -> Mapping[str, str | None]:
         """Button id -> why it cannot be used now (``None`` when it can)."""
@@ -105,6 +138,7 @@ class ProviderActionsMixin:
     def sync_workspace_controls(self) -> None:
         super().sync_workspace_controls()
         self.sync_compact_actions()
+        self.refresh_bindings()
 
     def _place_rail(self, narrow: bool) -> None:
         """Narrow: the rail comes before the table, so the actions are on the first screen."""
@@ -155,3 +189,77 @@ def action_unavailable(has_row: bool, available: bool, reason: str) -> str | Non
     if not has_row:
         return "Select a server first."
     return None if available else reason
+
+
+def resolve_manager_instance(
+    app: Any,
+    provider: str,
+    shown_rows: Sequence[Mapping[str, Any]],
+    raw_rows: Sequence[Mapping[str, Any]],
+    inst: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Resolve a manager's selected row to the live fleet row in ``app.instances``.
+
+    Does not mutate ``app.instances``, so opening Server actions never writes back
+    stale manager snapshots or drops another account's rows.
+    """
+    raw: dict[str, Any] = dict(inst)
+    shown_id = str(inst.get("id") or "")
+    matched_idx = next((idx for idx, row in enumerate(shown_rows) if row is inst), None)
+    if matched_idx is None and shown_id:
+        want_acct = str(inst.get("account") or "")
+        want_reg = str(inst.get("region") or "")
+        matched_idx = next(
+            (
+                idx
+                for idx, row in enumerate(shown_rows)
+                if str(row.get("id") or "") == shown_id
+                and (not want_acct or not row.get("account") or str(row.get("account")) == want_acct)
+                and (not want_reg or not row.get("region") or str(row.get("region")) == want_reg)
+            ),
+            None,
+        )
+    if matched_idx is not None and 0 <= matched_idx < len(raw_rows):
+        raw = dict(raw_rows[matched_idx])
+    else:
+        mapped_id = real_instance_id(app, shown_id)
+        if mapped_id:
+            raw = dict(
+                next(
+                    (row for row in raw_rows if str(row.get("id") or "") == mapped_id),
+                    raw,
+                )
+            )
+            if not raw.get("id"):
+                raw["id"] = mapped_id
+
+    real_id = str(raw.get("id") or "")
+    real_id = real_instance_id(app, real_id) or real_id
+    want_account = str(raw.get("account") or "")
+    want_region = str(raw.get("region") or "")
+
+    for candidate in getattr(app, "instances", None) or ():
+        if not isinstance(candidate, Mapping):
+            continue
+        if row_source(dict(candidate)) != provider:
+            continue
+        real_cand = (
+            connection_instance(app, candidate)
+            if isinstance(candidate, dict)
+            else dict(candidate)
+        )
+        raw_cand = real_cand if isinstance(real_cand, Mapping) else candidate
+        cand_id = (
+            real_instance_id(app, str(raw_cand.get("id") or ""))
+            or str(raw_cand.get("id") or "")
+        )
+        if cand_id != real_id:
+            continue
+        cand_account = str(raw_cand.get("account") or "")
+        cand_region = str(raw_cand.get("region") or "")
+        if want_account and cand_account and cand_account != want_account:
+            continue
+        if want_region and cand_region and cand_region != want_region:
+            continue
+        return candidate if isinstance(candidate, dict) else dict(candidate)
+    return dict(inst)

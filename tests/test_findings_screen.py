@@ -200,7 +200,7 @@ class TestFindingsScreenStates:
             await wait_until(lambda: "Sign in required" in _rendered_text(app))
             text = _rendered_text(app)
             assert "Sign in required" in text
-            assert "Open login" in text
+            assert "Open login" in str(app.screen.query_one("#btn_findings_login").label)
 
     @pytest.mark.asyncio
     async def test_free_tier_shows_upgrade_card(self):
@@ -214,7 +214,7 @@ class TestFindingsScreenStates:
             await wait_until(lambda: "Upgrade required" in _rendered_text(app))
             text = _rendered_text(app)
             assert "Upgrade required" in text
-            assert "Open pricing" in text
+            assert "Open pricing" in str(app.screen.query_one("#btn_findings_upgrade").label)
 
     @pytest.mark.asyncio
     async def test_server_402_shows_upgrade_card(self):

@@ -29,10 +29,15 @@ from textual.containers import Container, Horizontal, ScrollableContainer, Verti
 from textual.css.query import NoMatches
 from textual.events import Resize
 from textual.widgets import (
-    Button, DataTable, Footer, Input, Label, Static,
+    Button, DataTable, Footer, Input, Label, Select, Static,
 )
 
 from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._ssh_key_sources import (
+    VaultPublicKeyPickerModal,
+    apply_picked_public_key,
+    populate_local_public_key_select,
+)
 from contextlib import nullcontext
 
 from rich.cells import cell_len
@@ -114,10 +119,20 @@ class OVHSSHKeysScreen(WorkspaceScreen):
             return super().check_action(action, parameters)
         return check_action_passthrough(self, action)
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        account: Optional[str] = None,
+        *,
+        open_add_form: bool = False,
+    ) -> None:
         super().__init__()
         self._keys: List[dict] = []
         self._project_id: str = ""
+        self._initial_account: Optional[str] = account
+        self._open_add_form: bool = open_add_form
+        self._local_pub_keys: dict[str, dict] = {}
+        self._last_added_key_name: Optional[str] = None
+        self._keys_mutated: bool = False
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -133,6 +148,7 @@ class OVHSSHKeysScreen(WorkspaceScreen):
                     ),
                     AccountPicker.for_provider(
                         registry_for(self.app, "ovh"), "ovh",
+                        value=self._initial_account or None,
                         id="ovh_ssh_keys_account",
                     ),
                     Static("", id="ovh_ssh_keys_project_label", classes="note"),
@@ -167,6 +183,17 @@ class OVHSSHKeysScreen(WorkspaceScreen):
                         Static(
                             "[bold]Add SSH key[/bold]",
                             classes="section_header",
+                        ),
+                        Label("Fill from existing key (optional):"),
+                        Select(
+                            [],
+                            prompt="Pick from ~/.ssh/*.pub…",
+                            allow_blank=True,
+                            id="ovh_ssh_select_local_pub",
+                        ),
+                        Button(
+                            "Pick public key from vault",
+                            id="btn_ovh_ssh_pick_vault",
                         ),
                         Label("Key name:"),
                         Input(placeholder="my-laptop", id="input_key_name"),
@@ -208,6 +235,7 @@ class OVHSSHKeysScreen(WorkspaceScreen):
 
     def on_mount(self) -> None:
         sync_compact_buttons(self)
+        self._sync_vault_picker_visibility()
         table = self.query_one("#ssh_keys_table", DataTable)
         table.cursor_type = "row"
         table.add_columns("Name", "Fingerprint", "Public key")
@@ -216,6 +244,15 @@ class OVHSSHKeysScreen(WorkspaceScreen):
         self._account = picker.account
         show_account_labels(picker)
         self._refresh()
+        if self._open_add_form and self._project_id:
+            self._show_form()
+
+    def _sync_vault_picker_visibility(self) -> None:
+        has_vault = getattr(self.app, "vault_command_service", None) is not None
+        try:
+            self.query_one("#btn_ovh_ssh_pick_vault", Button).display = has_vault
+        except NoMatches:
+            pass
 
     def on_account_picker_changed(self, event: AccountPicker.Changed) -> None:
         """Another account was picked: list its project's keys instead."""
@@ -305,6 +342,9 @@ class OVHSSHKeysScreen(WorkspaceScreen):
         if self._project_id:
             self._render_project_label()
         self._render_keys()
+        self._local_pub_keys = populate_local_public_key_select(
+            self, "ovh_ssh_select_local_pub", preserve=True,
+        )
 
     def _render_project_label(self) -> None:
         """Show the project id (a demo-mode fake when demo mode is on)."""
@@ -420,8 +460,12 @@ class OVHSSHKeysScreen(WorkspaceScreen):
     def _show_form(self) -> None:
         for sel in ("#add_key_form", "#add_key_form_actions"):
             self.query_one(sel).remove_class("hidden")
+        self._sync_vault_picker_visibility()
         self.query_one("#input_key_name", Input).value = ""
         self.query_one("#input_public_key", Input).value = ""
+        self._local_pub_keys = populate_local_public_key_select(
+            self, "ovh_ssh_select_local_pub",
+        )
         self.query_one("#input_key_name", Input).focus()
 
     # ------------------------------------------------------------------
@@ -440,11 +484,43 @@ class OVHSSHKeysScreen(WorkspaceScreen):
             self._save_key()
         elif button_id == "btn_cancel_form":
             self._hide_form()
+        elif button_id == "btn_ovh_ssh_pick_vault":
+            self.app.push_screen(
+                VaultPublicKeyPickerModal(),
+                callback=self._on_vault_pubkey_picked,
+            )
         elif button_id == "btn_back":
             self.action_back()
 
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "ovh_ssh_select_local_pub" or event.value is Select.NULL:
+            return
+        entry = self._local_pub_keys.get(str(event.value))
+        if not entry:
+            return
+        if not apply_picked_public_key(
+            self,
+            name_input_id="input_key_name",
+            pubkey_input_id="input_public_key",
+            name=str(entry.get("name") or ""),
+            public_key=str(entry.get("public_key") or ""),
+        ):
+            with event.select.prevent(Select.Changed):
+                event.select.value = Select.NULL
+
+    def _on_vault_pubkey_picked(self, result: Optional[dict[str, str]]) -> None:
+        if not isinstance(result, dict):
+            return
+        apply_picked_public_key(
+            self,
+            name_input_id="input_key_name",
+            pubkey_input_id="input_public_key",
+            name=str(result.get("name") or ""),
+            public_key=str(result.get("public_key") or ""),
+        )
+
     def action_back(self) -> None:
-        self.app.pop_screen()
+        self.dismiss(self._last_added_key_name or self._keys_mutated)
 
     def action_refresh(self) -> None:
         self._refresh()
@@ -519,6 +595,8 @@ class OVHSSHKeysScreen(WorkspaceScreen):
             self.notify(f"Add failed: {self._short_err(exc)}", severity="error",
                         markup=False)
             return
+        self._last_added_key_name = name
+        self._keys_mutated = True
         self.notify(
             f"SSH key {name!r} registered with project "
             f"{self._display_project_id(project_id)}.",
@@ -571,6 +649,7 @@ class OVHSSHKeysScreen(WorkspaceScreen):
             self.notify(f"Delete failed: {self._short_err(exc)}", severity="error",
                         markup=False)
             return
+        self._keys_mutated = True
         self.notify(
             f"SSH key {key_name!r} deleted from project "
             f"{self._display_project_id(project_id)}.",

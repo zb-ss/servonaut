@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from servonaut.services.interfaces import SSHServiceInterface, SecretProviderInterface
 from servonaut.services.ssh_host_keys import HostKeyPolicy, ensure_known_hosts_file, identity_file_args, pinned_host_key_options
+from servonaut.services.vault.display import terminal_safe
 from servonaut.config.manager import ConfigManager
 from servonaut.utils.ssh_names import check_ssh_target
 from servonaut.utils.ssh_option_policy import raise_if_refused
@@ -376,6 +377,70 @@ class SSHService(SSHServiceInterface):
                     key_files.append(str(key_file))
 
         return sorted(list(set(key_files)))  # Remove duplicates and sort
+
+    def list_public_keys(self) -> List[dict]:
+        """List readable OpenSSH public keys in ``~/.ssh/*.pub``.
+
+        Skips certificate files (``*-cert.pub``), non-regular files, files over
+        16 KiB, and malformed entries.
+        """
+        if not self._ssh_dir.exists() or not self._ssh_dir.is_dir():
+            return []
+        from servonaut.services.bw_key_import import (
+            DEFAULT_MAX_KEY_BYTES,
+            KeyImportError,
+            _fingerprint_from_public_line,
+            read_key_bytes,
+        )
+
+        entries: List[dict] = []
+        for path in sorted(self._ssh_dir.glob("*.pub"), key=lambda p: p.name.lower()):
+            if path.name.endswith("-cert.pub"):
+                continue
+            try:
+                raw_bytes = read_key_bytes(path, max_bytes=DEFAULT_MAX_KEY_BYTES)
+                text = raw_bytes.decode("utf-8")
+            except (OSError, ValueError, UnicodeDecodeError, KeyImportError):
+                continue
+            line = next(
+                (
+                    candidate.strip()
+                    for candidate in text.splitlines()
+                    if candidate.strip() and not candidate.lstrip().startswith("#")
+                ),
+                "",
+            )
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            key_type = parts[0]
+            if "-cert-" in key_type:
+                continue
+            if key_type not in {"ssh-ed25519", "ssh-rsa"} and not key_type.startswith(("ecdsa-", "sk-ssh-")):
+                continue
+            try:
+                from cryptography.hazmat.primitives.serialization import load_ssh_public_key
+
+                load_ssh_public_key(f"{parts[0]} {parts[1]}".encode("ascii"))
+                fingerprint = _fingerprint_from_public_line(f"{parts[0]} {parts[1]}")
+            except Exception:
+                continue
+            comment = terminal_safe(" ".join(parts[2:])) if len(parts) > 2 else ""
+            safe_public_key = (
+                f"{parts[0]} {parts[1]} {comment}" if comment else f"{parts[0]} {parts[1]}"
+            )
+            entries.append({
+                "path": str(path),
+                "name": path.stem,
+                "filename": path.name,
+                "key_type": key_type,
+                "fingerprint": fingerprint,
+                "comment": comment,
+                "public_key": safe_public_key,
+            })
+        return entries
 
     def check_ssh_agent(self) -> bool:
         """Check if SSH agent is running and accessible.

@@ -41,7 +41,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Static
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
-from servonaut.screens._demo_resolve import replace_instances
+from servonaut.screens._demo_resolve import reconcile_team_memory, replace_instances
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_service,
@@ -204,7 +204,13 @@ class AWSCreateScreen(WorkspaceScreen):
                                 "local machine (~/.ssh/).[/dim]",
                                 classes="note",
                             ),
+                            Static("", id="aws_keys_hint", classes="note hidden"),
                             DataTable(id="aws_keys_table"),
+                            Button(
+                                "Refresh key pairs",
+                                id="btn_aws_refresh_keys",
+                                classes="hidden",
+                            ),
                             Static("[bold]Select subnet[/bold]", classes="section_header"),
                             Static(
                                 "[dim]VPC subnet for network placement. Choose one in "
@@ -480,8 +486,15 @@ class AWSCreateScreen(WorkspaceScreen):
 
     async def _load_key_pairs(self, region: str) -> None:
         tbl = self.query_one("#aws_keys_table", DataTable)
+        hint = self.query_one("#aws_keys_hint", Static)
+        refresh_btn = self.query_one("#btn_aws_refresh_keys", Button)
         tbl.clear()
         self._key_pairs = []
+        hint.update("")
+        hint.add_class("hidden")
+        hint.display = False
+        refresh_btn.add_class("hidden")
+        refresh_btn.display = False
         if not region:
             return
         try:
@@ -499,6 +512,18 @@ class AWSCreateScreen(WorkspaceScreen):
             # settings (heuristic: if only one key, auto-select it).
             if self._key_pairs:
                 tbl.move_cursor(row=0)
+            else:
+                hint.update(
+                    self._demo_text(
+                        f"[$text-warning]No EC2 key pairs found in {region}. "
+                        "Create one in the AWS EC2 console, then click "
+                        "Refresh key pairs.[/$text-warning]"
+                    )
+                )
+                hint.remove_class("hidden")
+                hint.display = True
+                refresh_btn.remove_class("hidden")
+                refresh_btn.display = True
         except Exception as exc:
             logger.error("Failed to load key pairs for %s: %s", region, exc)
             exc_msg = str(exc)
@@ -651,6 +676,17 @@ class AWSCreateScreen(WorkspaceScreen):
         # async handler — otherwise it raises ``NoActiveWorker``.
         if event.button.id == "btn_aws_create_back":
             self.action_back()
+        elif event.button.id == "btn_aws_refresh_keys":
+            region = self._current_region()
+            if region:
+                self.run_worker(
+                    self._load_key_pairs(region),
+                    group="aws_create_keys",
+                    exclusive=True,
+                    name="aws_create_load_keys",
+                )
+            else:
+                self.notify("Select a region first.", severity="warning", markup=False)
         elif event.button.id == "btn_aws_create_submit":
             self.run_worker(
                 self._on_create(),
@@ -881,7 +917,7 @@ class AWSCreateScreen(WorkspaceScreen):
         except Exception as exc:
             logger.warning("Post-launch instance refresh failed: %s", exc)
 
-        self.app.pop_screen()
+        self.dismiss(True)
 
     async def _refresh_instances_after_create(self) -> None:
         """Re-merge AWS instances into ``app.instances`` after launch.
@@ -897,6 +933,7 @@ class AWSCreateScreen(WorkspaceScreen):
         new_aws = await fleet.fetch_instances_cached(force_refresh=True)
         # Keeps the real rows aside and lists them redacted in demo mode.
         replace_instances(self.app, "aws", new_aws)
+        reconcile_team_memory(self.app)
 
     # ------------------------------------------------------------------
     # Helpers

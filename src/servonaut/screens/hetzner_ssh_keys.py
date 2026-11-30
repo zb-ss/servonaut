@@ -17,7 +17,7 @@ projects configured, a picker chooses the project listed and changed.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import Optional, TYPE_CHECKING
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -25,10 +25,15 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import (
-    Button, DataTable, Footer, Input, Label, Static,
+    Button, DataTable, Footer, Input, Label, Select, Static,
 )
 
 from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._ssh_key_sources import (
+    VaultPublicKeyPickerModal,
+    apply_picked_public_key,
+    populate_local_public_key_select,
+)
 from servonaut.utils.markup import inert_text, literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_accounts import (
@@ -81,9 +86,19 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
             return super().check_action(action, parameters)
         return check_action_passthrough(self, action)
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        account: Optional[str] = None,
+        *,
+        open_add_form: bool = False,
+    ) -> None:
         super().__init__()
         self._keys: list[dict] = []
+        self._initial_account: Optional[str] = account
+        self._open_add_form: bool = open_add_form
+        self._local_pub_keys: dict[str, dict] = {}
+        self._last_added_key_name: Optional[str] = None
+        self._keys_mutated: bool = False
 
     # ------------------------------------------------------------------
     # Compose
@@ -104,6 +119,7 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
                         ),
                         AccountPicker.for_provider(
                             registry_for(self.app, "hetzner"), "hetzner",
+                            value=self._initial_account or None,
                             id="hetzner_ssh_keys_account",
                         ),
                         classes="provider-key-scope",
@@ -133,6 +149,17 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
                         Static(
                             "[bold]Add SSH key[/bold]",
                             classes="section_header",
+                        ),
+                        Label("Fill from existing key (optional):"),
+                        Select(
+                            [],
+                            prompt="Pick from ~/.ssh/*.pub…",
+                            allow_blank=True,
+                            id="hetzner_ssh_select_local_pub",
+                        ),
+                        Button(
+                            "Pick public key from vault",
+                            id="btn_hetzner_ssh_pick_vault",
                         ),
                         Label("Key name:"),
                         Input(
@@ -189,6 +216,7 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
 
     def on_mount(self) -> None:
         sync_compact_buttons(self)
+        self._sync_vault_picker_visibility()
         table = self.query_one("#hetzner_ssh_keys_table", DataTable)
         table.cursor_type = "row"
         table.add_columns("Name", "ID", "Fingerprint")
@@ -196,6 +224,15 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
         self._account = picker.account
         show_account_labels(picker)
         self._refresh()
+        if self._open_add_form and inventory(self.app, "hetzner") is not None:
+            self._show_form()
+
+    def _sync_vault_picker_visibility(self) -> None:
+        has_vault = getattr(self.app, "vault_command_service", None) is not None
+        try:
+            self.query_one("#btn_hetzner_ssh_pick_vault", Button).display = has_vault
+        except NoMatches:
+            pass
 
     def on_account_picker_changed(self, event: AccountPicker.Changed) -> None:
         """Another project was picked: list its keys instead."""
@@ -258,6 +295,12 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
         """Redraw the key rows for the new demo-mode state."""
         show_account_labels(self.query_one("#hetzner_ssh_keys_account", AccountPicker))
         self._render_keys()
+        self._populate_local_public_keys(preserve=True)
+
+    def _populate_local_public_keys(self, *, preserve: bool = False) -> None:
+        self._local_pub_keys = populate_local_public_key_select(
+            self, "hetzner_ssh_select_local_pub", preserve=preserve,
+        )
 
     def _render_keys(self) -> None:
         """Draw the fetched keys; labels become pool key names in demo mode."""
@@ -339,8 +382,10 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
             "#hetzner_ssh_add_form", "#hetzner_ssh_add_form_actions",
         ):
             self.query_one(sel).remove_class("hidden")
+        self._sync_vault_picker_visibility()
         self.query_one("#hetzner_ssh_input_name", Input).value = ""
         self.query_one("#hetzner_ssh_input_public_key", Input).value = ""
+        self._populate_local_public_keys()
         self.query_one("#hetzner_ssh_input_name", Input).focus()
 
     def _hide_form(self) -> None:
@@ -365,11 +410,46 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
             self._save_key()
         elif button_id == "btn_hetzner_ssh_cancel":
             self._hide_form()
+        elif button_id == "btn_hetzner_ssh_pick_vault":
+            self.app.push_screen(
+                VaultPublicKeyPickerModal(),
+                callback=self._on_vault_pubkey_picked,
+            )
         elif button_id == "btn_hetzner_ssh_back":
             self.action_back()
 
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "hetzner_ssh_select_local_pub" or event.value is Select.NULL:
+            return
+        entry = self._local_pub_keys.get(str(event.value))
+        if not entry:
+            return
+        if not self._apply_picked_public_key(
+            name=str(entry.get("name") or ""),
+            public_key=str(entry.get("public_key") or ""),
+        ):
+            with event.select.prevent(Select.Changed):
+                event.select.value = Select.NULL
+
+    def _on_vault_pubkey_picked(self, result: Optional[dict[str, str]]) -> None:
+        if not isinstance(result, dict):
+            return
+        self._apply_picked_public_key(
+            name=str(result.get("name") or ""),
+            public_key=str(result.get("public_key") or ""),
+        )
+
+    def _apply_picked_public_key(self, *, name: str, public_key: str) -> bool:
+        return apply_picked_public_key(
+            self,
+            name_input_id="hetzner_ssh_input_name",
+            pubkey_input_id="hetzner_ssh_input_public_key",
+            name=name,
+            public_key=public_key,
+        )
+
     def action_back(self) -> None:
-        self.app.pop_screen()
+        self.dismiss(self._last_added_key_name or self._keys_mutated)
 
     def action_refresh(self) -> None:
         self._refresh()
@@ -446,6 +526,8 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
                 f"Add failed: {exc}", severity="error", markup=False,
             )
             return
+        self._last_added_key_name = name
+        self._keys_mutated = True
         self.notify(
             f"SSH key {name!r} registered.",
             severity="information", markup=False,
@@ -493,6 +575,7 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
                 f"Delete failed: {exc}", severity="error", markup=False,
             )
             return
+        self._keys_mutated = True
         self.notify(
             f"SSH key {identifier!r} deleted.",
             severity="information", markup=False,

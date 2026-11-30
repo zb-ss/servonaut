@@ -111,7 +111,24 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "ca_enable",
         "ca_enroll",
         "ca_krl",
+        "ca_open_teams",          # Reason: ActionButton bridge; styled by components/action_button.tcss
+        "ca_open_vault",          # Reason: ActionButton bridge; styled by components/action_button.tcss
         "ca_refresh",
+        "ca_refresh_host",        # Reason: ActionButton; styled by components/action_button.tcss
+        "ca_revoke",              # Reason: ActionButton; styled by components/action_button.tcss
+        "ca_setup_bridges",       # Reason: ActionRow bridge container; styled by components/action_button.tcss
+        "ca_share_servers",       # Reason: ActionButton bridge; styled by components/action_button.tcss
+        "ca_unenroll",            # Reason: ActionButton; styled by components/action_button.tcss
+        # Reason: DialogFrame + global Input/Button styling for certificate revocation modals
+        "ca_revoke_note",         # Reason: Input inside CaRevokeModal DialogBody; global Input styling
+        "ca_revoke_serial",       # Reason: Input inside CaRevokeModal DialogBody; global Input styling
+        "ca_revoke_final_title",  # Reason: Static heading inside CaRevokeConfirmModal DialogFrame
+        "ca_revoke_final_cancel",  # Reason: Button inside CaRevokeConfirmModal DialogActions
+        "ca_revoke_final_confirm",  # Reason: Button inside CaRevokeConfirmModal DialogActions
+        # Reason: DialogFrame + global Button styling for bws CLI install confirmation modal
+        "bws_install_title",      # Reason: Static heading inside BwsInstallConfirmModal DialogFrame
+        "bws_install_cancel",     # Reason: Button inside BwsInstallConfirmModal DialogActions
+        "bws_install_confirm",    # Reason: Button inside BwsInstallConfirmModal DialogActions
         # link_button.tcss: Button.link-button (LinkButton)
         "fleet_copy_row",
         "fleet_refresh",
@@ -240,6 +257,22 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_rename_key_buttons",  # DialogActions supplies the pinned button row.
         "vault_rename_key_cancel",   # DialogActions Button rule supplies styling.
         "vault_rename_key_save",     # DialogActions Button rule supplies styling.
+        "vault_pubkey_modal",        # DialogFrame supplies bounded frame styling.
+        "vault_pubkey_title",        # DialogFrame heading role supplies styling.
+        "vault_pubkey_status",       # DialogBody supplies scrollable copy styling.
+        "vault_pubkey_vault",        # DialogBody + base Select styling.
+        "vault_pubkey_item",         # DialogBody + base Select styling.
+        "vault_pubkey_cancel",       # DialogActions Button rule supplies styling.
+        "vault_pubkey_confirm",      # DialogActions Button rule supplies styling.
+        # ---- Cloud create & SSH key registration forms ----
+        "aws_keys_hint",                # Reason: note Static; styled by compute_forms.tcss .note
+        "btn_aws_refresh_keys",         # Reason: Button; styled by compute_forms.tcss + global Button
+        "btn_hetzner_register_key",     # Reason: Button; styled by compute_forms.tcss + global Button
+        "btn_ovh_register_key",         # Reason: Button; styled by compute_forms.tcss + global Button
+        "hetzner_ssh_select_local_pub",  # Reason: Select inside .provider_key_editor; global Select + provider_key_registry.tcss
+        "btn_hetzner_ssh_pick_vault",   # Reason: Button inside .provider_key_editor; provider_key_registry.tcss
+        "ovh_ssh_select_local_pub",     # Reason: Select inside .provider_key_editor; global Select + provider_key_registry.tcss
+        "btn_ovh_ssh_pick_vault",       # Reason: Button inside .provider_key_editor; provider_key_registry.tcss
         # ---- Account / profile widgets ----
         "account_info",         # Reason: Static label; inherits global Static styling
         "account_info_header",  # Reason: Static header; inherits global Static styling
@@ -399,9 +432,11 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # container rules + global Button styling.
         "btn_finding_ack",
         "btn_finding_back",
+        "btn_finding_open_ip_ban",      # Reason: ActionButton bridge; components/action_button.tcss
         "btn_finding_resolve",
         "btn_finding_revert",   # Undo button; inherits .finding_remediation_run + global Button styling
         "btn_finding_suppress",
+        "finding_remediation_bridge",  # Reason: ActionRow bridge; inherits components/action_button.tcss + findings.tcss
         "btn_findings",         # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_use_vault_key",    # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_banner_scan",      # Reason: Fleet Memory ActionButton; styled by components/action_button.tcss
@@ -415,11 +450,26 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_copy_id",          # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_copy_summary",     # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_live",             # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_edit_server_details",  # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_local_key",        # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_power_start",      # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_power_stop",       # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_power_reboot",     # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_findings_docs",            # Reason: ActionButton in FindingsScreen gate card; action_button.tcss
+        "btn_findings_login",           # Reason: ActionButton in FindingsScreen gate card; action_button.tcss
         "btn_findings_open",
+        "btn_findings_reconnect_relay",  # Reason: ActionButton in #findings_relay_bridge; action_button.tcss
         "btn_findings_refresh",
+        "btn_findings_relay_settings",  # Reason: ActionButton in #findings_relay_bridge; action_button.tcss
         "btn_findings_scan",
         "btn_findings_severity_filter",
         "btn_findings_status_filter",
+        "btn_findings_upgrade",         # Reason: ActionButton in FindingsScreen gate card; action_button.tcss
+        "findings_relay_bridge",        # Reason: ActionRow bridge; inherits components/action_button.tcss + findings.tcss
+        # Secrets setup workflow bridges; inherit global Button styling
+        "setup_back",                   # Reason: Button in #setup_buttons; styled by db_vault.tcss + global Button
+        "setup_install_bws",            # Reason: Button in #secrets_setup_readiness; global Button styling
+        "setup_open_login",             # Reason: Button in #setup_buttons; styled by db_vault.tcss + global Button
         "btn_hetzner_back",
         "btn_hetzner_create_back",
         "btn_hetzner_create_submit",
@@ -1363,6 +1413,12 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'btn_bw_vault_open',      # Reason: Button; styled via #bw_vault_mgr_actions Button
         'btn_bw_vault_edit',      # Reason: Button; styled via #bw_vault_mgr_actions Button
         'btn_bw_vault_import',    # Reason: Button; styled via #bw_vault_mgr_actions Button
+        'btn_bw_vault_login',     # Reason: ActionButton; styled via components/action_button.tcss
+        'btn_bw_vault_upgrade',   # Reason: ActionButton; styled via components/action_button.tcss
+        'btn_bw_vault_unlock',    # Reason: ActionButton; styled via components/action_button.tcss
+        'btn_bw_vault_migrate',   # Reason: ActionButton; styled via #bw_vault_mgr_actions / action_button.tcss
+        'bw_ref_picker_select',   # Reason: Select; inherits global Select styling inside DialogBody
+        'bw_vault_target_select',  # Reason: Select; inherits global Select styling inside DialogBody
         # ---- Bitwarden key-import flow modals ----
         'bw_dir_input',           # Reason: Input; inherits global Input styling
         'bw_dir_select_btn',      # Reason: Button; styled via .bw_dir_actions Button

@@ -551,5 +551,6 @@ class InstanceTable(LayoutRefitMixin, DataTable):
             'stopping': '[yellow]stopping[/yellow]',
             'pending': '[cyan]pending[/cyan]',
             'terminated': '[dim]terminated[/dim]',
+            'deleting': '[dim]deleting[/dim]',
         }
         return state_colors.get(state, state)
