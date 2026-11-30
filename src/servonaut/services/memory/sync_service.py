@@ -1060,9 +1060,11 @@ class MemorySyncService:
         return "updated"
 
     def _is_redacted_copy_of_local_notes(self, instance_id: str, provider: str, content: str) -> bool:
-        """Whether *content* is the redacted form of the notes on disk (record lock held)."""
-        if not self._redaction_on():
-            return False
+        """Whether *content* is the redacted form of the notes on disk (record lock held).
+
+        Checked whatever the redaction setting says now: a copy uploaded while
+        it was on must not replace the user's text after it was turned off.
+        """
         try:
             local_text = self._memory_service.read_annotations_strict(instance_id, provider)
         except (OSError, ValueError):

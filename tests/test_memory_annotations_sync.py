@@ -639,7 +639,9 @@ class TestUploadedNotesAreRedacted:
         assert store.read_annotations("web-1", "custom") == edited
 
     @pytest.mark.asyncio
-    async def test_with_redaction_off_there_is_no_guard(self, tmp_path: Path):
+    async def test_a_masked_copy_uploaded_before_redaction_was_turned_off_never_replaces_the_notes(
+        self, tmp_path: Path,
+    ):
         store, svc = _real_notes_service(tmp_path, redaction=False)
         store.write_annotations("web-1", PLANTED_NOTE, provider="custom")
         store.set_annotations_meta(
@@ -647,5 +649,5 @@ class TestUploadedNotesAreRedacted:
             annotations_modified_at="2026-06-01T00:00:00+00:00",
         )
         outcome = await _pull_with(svc, MASKED_NOTE, "2026-06-10T00:00:00+00:00")
-        assert outcome == "updated"  # without redaction the masked text is just a newer copy
-        assert store.read_annotations("web-1", "custom") == MASKED_NOTE
+        assert outcome == "unchanged"
+        assert store.read_annotations("web-1", "custom") == PLANTED_NOTE
