@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import re
 import logging
+import posixpath
 import shlex
+from fnmatch import fnmatchcase
 from typing import Callable, Dict, FrozenSet, List, Sequence, Tuple
 from servonaut.utils.remote_shell import shell_quote
 
@@ -84,10 +86,8 @@ def _sort_reason(args: Sequence[str]) -> str:
     return ""
 
 
-# What ``date`` may be given when it runs unasked: options that only change
-# how the time is shown, and at most one operand, the ``+FORMAT``. Every other
-# word is refused (BusyBox and BSD read other operands, and options such as
-# ``-D`` and ``-f``, as input for setting the clock).
+# What ``date`` accepts when it runs without asking: options that change how
+# the time is shown, and at most one operand, the ``+FORMAT``.
 _DATE_FLAG_LETTERS = frozenset("uRj")
 _DATE_VALUE_LETTERS = frozenset("dr")
 _DATE_PLAIN_LONG_OPTIONS: FrozenSet[str] = frozenset({
@@ -254,6 +254,74 @@ def _unquoted_pipe_count(command: str) -> int:
     return count
 
 
+# Words that other shells treat specially, even inside single quotes. The
+# rebuilt command line is only inert for POSIX shells, so a command that runs
+# without asking may not contain them. ``%`` is allowed in the one
+# ``date +FORMAT`` operand, where it is how the format is written.
+_NON_POSIX_SHELL_CHARS = frozenset('&!^%"')
+# Directories whose files are devices or kernel settings, not data to read.
+_SPECIAL_ROOTS = ("dev", "sys")
+
+
+def _path_parts(word: str) -> List[str]:
+    """Components of the path *word* names, ``.`` and ``..`` folded away."""
+    parts = [part for part in posixpath.normpath(word).split("/") if part and part != "."]
+    while parts and parts[0] == "..":
+        parts.pop(0)  # the path climbs out of the directory: judge the rest as rooted
+    return parts
+
+
+def _is_special_path(word: str) -> bool:
+    """Is *word* a path under /dev, /sys or /proc/sys?
+
+    Reached directly, through ``..``, through a glob (a bare ``*`` as in
+    ``/proc/*/status`` is allowed) or through /proc/PID/root.
+    """
+    if not word.startswith("/") and not posixpath.normpath(word).startswith(".."):
+        return False  # relative to the working directory, not a system path
+    parts = _path_parts(word)
+    while len(parts) >= 3 and parts[0] == "proc" and parts[2] == "root":
+        parts = parts[3:]  # /proc/PID/root/... is the root directory again
+    if not parts:
+        return False
+    if any(fnmatchcase(root, parts[0]) for root in _SPECIAL_ROOTS):
+        return True
+    return (
+        parts[0] == "proc" and len(parts) > 1
+        and parts[1] != "*" and fnmatchcase("sys", parts[1])
+    )
+
+
+def _names_special_path(word: str) -> bool:
+    """Does *word*, or the value of a ``--option=VALUE`` in it, name such a path?"""
+    values = [word]
+    if word.startswith("-") and "=" in word:
+        values.append(word.split("=", 1)[1])
+    return any(_is_special_path(value) for value in values)
+
+
+def _unasked_word_reason(segment: Sequence[str]) -> str:
+    """Why a command that would run without asking must ask, or ''."""
+    command, args = segment[0], list(segment[1:])
+    format_word = -1
+    if command == "date":
+        _, format_word = _date_scan(args)
+    for index, word in enumerate([command] + args):
+        banned = _NON_POSIX_SHELL_CHARS & set(word)
+        if "%" in banned and index - 1 == format_word and word.startswith("+"):
+            banned = banned - {"%"}
+        if banned:
+            return "words that other shells treat specially are not allowed"
+        if _names_special_path(word):
+            return "device and kernel setting paths are not allowed"
+    if command == "tail" and any(
+        _long_option_matches(arg, "--follow") or {"f", "F"} & set(_short_flags(arg))
+        for arg in args
+    ):
+        return "following a file is not allowed"
+    return ""
+
+
 def _is_operator(token: str) -> bool:
     return bool(token) and all(char in "();<>|&" for char in token)
 
@@ -378,10 +446,14 @@ def standard_command_names(command: str) -> List[str]:
 
 def check_standard_command(
     command: str, allowlist: Sequence[str], *, allow_sudo: bool = True,
+    unasked: bool = False,
 ) -> Tuple[bool, str]:
     """Allow read-only allowlisted commands, optionally piped, and nothing else.
 
     With ``allow_sudo=False`` a segment that starts with ``sudo`` is refused.
+    With ``unasked=True`` (a command that would run without asking the user)
+    words that other shells treat specially, device and kernel setting paths,
+    and following a file are refused too.
     """
     if any(sequence in command for sequence in _FORBIDDEN_SEQUENCES):
         return False, "Command substitution and multiple lines are not allowed in standard mode"
@@ -405,6 +477,11 @@ def check_standard_command(
         allowed, reason = _check_segment(segment, allowlist, allow_sudo=allow_sudo)
         if not allowed:
             return False, reason
+        if unasked:
+            words = segment[1:] if segment[0] == "sudo" else segment
+            extra = _unasked_word_reason(words)
+            if extra:
+                return False, f"Not allowed without asking: {extra}"
     return True, "OK"
 
 

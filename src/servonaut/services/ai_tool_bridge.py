@@ -608,7 +608,7 @@ def check_readonly_command(command: Any, allowlist: Any) -> Tuple[bool, str]:
     if not isinstance(command, str) or not command.strip():
         return False, "No command was given"
     return check_standard_command(
-        command, readonly_command_names(allowlist), allow_sudo=False,
+        command, readonly_command_names(allowlist), allow_sudo=False, unasked=True,
     )
 
 
