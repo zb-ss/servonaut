@@ -892,9 +892,10 @@ class ServonautApp(App):
         # snapshots, …) the constructor is not handed, so the chat tools
         # match the MCP server's.
         self.servonaut_tools.bind_accounts(self.accounts)
-        # Follows chat_tool_guard_level live: bring-your-own providers run
-        # tools without per-call prompts, so a lowered level must apply to
-        # the next call, not after a restart.
+        # Follows chat_tool_guard_level live (the level decides which tools
+        # the model is offered at all), so a lowered level applies to the
+        # next call, not after a restart. A tool that changes state still
+        # asks first, with the Servonaut AI chat's dialogs (see chat_tools).
         tool_executor = ChatToolExecutor.from_config(
             self.servonaut_tools, self.config_manager,
         )
@@ -1969,7 +1970,7 @@ class ServonautApp(App):
             self.shared_memory_reader = SharedMemoryReader(
                 self.team_memory_service,
                 lambda: self.config_manager.get().memory.team_memory_cache_seconds,
-                teams_provider=self.auth_service.list_teams,
+                teams_provider=self.auth_service.list_teams_or_none,
             )
             if getattr(self, "servonaut_tools", None) is not None:
                 self.servonaut_tools.set_shared_memory_reader(self.shared_memory_reader)

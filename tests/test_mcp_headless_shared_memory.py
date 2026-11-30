@@ -93,6 +93,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keypair_cache: dict) ->
     auth.has_feature.return_value = True
     auth.fetch_user_id = AsyncMock(return_value=USER_ID)
     auth.list_teams = AsyncMock(return_value=[{"slug": "ops", "name": "ops"}])
+    auth.list_teams_or_none = AsyncMock(return_value=[{"slug": "ops", "name": "ops"}])
 
     api = MagicMock(spec=APIClient)
 
@@ -128,12 +129,15 @@ def _tools_for(shared):
     return tools
 
 
-def _assert_nothing_written(env: Env) -> None:
+def _assert_nothing_written(env: Env, *, listing_gets: int = 0) -> None:
+    """Nothing is written; *listing_gets* team listing reads are allowed."""
     env.keychain.store.assert_not_called()
     env.keychain.clear.assert_not_called()
     env.config_manager.save.assert_not_called()
     env.config_manager.update.assert_not_called()
-    assert env.api.method_calls == []
+    calls = [c for c in env.api.method_calls if c[0] != "get"]
+    assert calls == []
+    assert [c.args for c in env.api.method_calls] == [("/api/v1/teams/ops/memory",)] * listing_gets
 
 
 # --- the unlock -----------------------------------------------------------
@@ -263,6 +267,7 @@ def test_construction_makes_no_network_call_and_no_unwrap(env: Env):
     assert env.api.method_calls == []
     env.auth.fetch_user_id.assert_not_awaited()
     env.auth.list_teams.assert_not_awaited()
+    env.auth.list_teams_or_none.assert_not_awaited()
     _assert_nothing_written(env)
 
 
@@ -773,3 +778,26 @@ def test_mcp_startup_hands_the_vault_runtime_to_the_builder(env: Env, monkeypatc
     vault = object()
     server._wire_headless_shared_memory(MagicMock(), env.config_manager, env.auth, vault)
     assert seen["vault"] is vault
+
+
+def test_a_server_no_team_shares_costs_no_unlock(env: Env):
+    """The key is looked up only for a server a team shares."""
+    shared = _build(env)
+    shared.check_lock = AsyncMock(return_value=None)
+    shared.reader.read = AsyncMock()
+    service = _make_memory_service(get_all_modules_return={})
+    own = {"id": "i-own-1", "name": "db-1", "public_ip": "8.8.8.8", "port": 22}
+    tools = _make_tools(memory_service=service, instance_to_find=dict(own))
+    tools._shared_server_rows = AsyncMock(return_value=[dict(SHARED_ROW)])
+    tools._memory_target = AsyncMock(side_effect=lambda row: row)
+    tools.set_shared_memory_reader(shared.reader, shared.check_lock)
+    env.api.get = AsyncMock(return_value={"instances": []})
+
+    out = asyncio.run(tools.get_server_memory("db-1"))
+
+    assert json.loads(out)["error"]["code"] == "missing"
+    shared.check_lock.assert_not_awaited()
+    shared.reader.read.assert_not_awaited()
+    # The one team's grant listing is read (no grant covers this server), and
+    # that is all: no key, no module, no write.
+    _assert_nothing_written(env, listing_gets=1)

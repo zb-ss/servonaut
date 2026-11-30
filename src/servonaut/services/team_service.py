@@ -61,6 +61,10 @@ ROLE_PERMISSIONS = {
 }
 
 
+class TeamListUnreadable(Exception):
+    """The service answered with something that is not a team list."""
+
+
 class TeamService(TeamServiceInterface):
     """Team CRUD operations via servonaut.dev API."""
 
@@ -81,6 +85,17 @@ class TeamService(TeamServiceInterface):
         if isinstance(result, dict):
             return result.get("teams", [])
         return []
+
+    async def list_teams_or_raise(self) -> List[dict]:
+        """:meth:`list_teams`, raising :class:`TeamListUnreadable` for an answer
+        that is not a team list (in either shape), never reading it as "no teams".
+        """
+        result = await self._api.get("/api/v1/teams")
+        if isinstance(result, dict) and "teams" in result:
+            result = result["teams"]
+        if not isinstance(result, list):
+            raise TeamListUnreadable(f"unexpected team list ({type(result).__name__})")
+        return result
 
     async def get_team(self, slug: str) -> dict:
         """Get team details with members."""
@@ -484,3 +499,14 @@ class TeamService(TeamServiceInterface):
         """Check if a role has a specific permission."""
         perms = ROLE_PERMISSIONS.get(role, set())
         return permission in perms
+
+
+async def read_team_list(team_service: Any) -> List[dict]:
+    """The user's teams, for a reader that must tell "no teams" from "not read".
+
+    The service's own list is read strictly (:meth:`TeamService.list_teams_or_raise`);
+    any other team source answers through its ``list_teams``.
+    """
+    if isinstance(team_service, TeamService):
+        return await team_service.list_teams_or_raise()
+    return await team_service.list_teams()

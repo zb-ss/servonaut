@@ -101,8 +101,9 @@ def test_a_member_with_a_grant_sees_the_shared_os_module(material):
     shared = run(_reader(backend, material).read(SLUG, "Team A", OWNER_INSTANCE))
     assert shared is not None
     assert shared.modules["os"]["observed"] == {"distro": "Debian 12"}
-    assert shared.modules["os"]["probed_at"] == "2026-10-20T08:00:00Z"
-    assert shared.probed_at == "2026-10-20T08:00:00Z"
+    # The stamp comes back as its normalised UTC form, not as received.
+    assert shared.modules["os"]["probed_at"] == "2026-10-20T08:00:00+00:00"
+    assert shared.probed_at == "2026-10-20T08:00:00+00:00"
     assert shared.team_name == "Team A"
 
 

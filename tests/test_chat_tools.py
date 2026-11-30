@@ -157,7 +157,8 @@ class TestGuardEnforcement:
         result = _run(executor.execute("run_command", {
             "instance_id": "i-1", "command": "ls -la",
         }))
-        tools.run_command.assert_awaited_once_with(instance_id="i-1", command="ls -la")
+        # Run without asking, so over SSH only.
+        tools.run_command.assert_awaited_once_with(instance_id="i-1", command="ls -la", transport="ssh")
         assert "drwxr-xr-x" in result
 
 
@@ -283,6 +284,8 @@ class TestTeamRules:
 
         tools = _team_tools(role="member", level=GuardLevel.DANGEROUS)
         executor = ChatToolExecutor(tools=tools, guard_level="dangerous")
+        # The user says yes to both: the team's rule still refuses its server.
+        approve = AsyncMock(return_value=True)
         with patch(
             "servonaut.mcp.tools.run_ssh_subprocess",
             new=AsyncMock(return_value=(b"ok", b"")),
@@ -290,10 +293,12 @@ class TestTeamRules:
             shared = _run(executor.execute(
                 "run_command",
                 {"instance_id": "ops/team-web-1", "command": "systemctl restart nginx"},
+                confirm=approve,
             ))
             own = _run(executor.execute(
                 "run_command",
                 {"instance_id": "i-abc123", "command": "systemctl restart nginx"},
+                confirm=approve,
             ))
 
         assert shared == (

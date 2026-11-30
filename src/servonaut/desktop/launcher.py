@@ -430,7 +430,9 @@ def run_desktop(request: DesktopLaunchRequest) -> int:
         window.events.loaded += on_loaded
         window.events.closed += on_closed
         threading.Thread(target=monitor_child, daemon=True).start()
-        with private_webview_options() as options, startup or contextlib.nullcontext():
+        with private_webview_options(
+            cleanup_seconds=request.window_close_timeout,
+        ) as options, startup or contextlib.nullcontext():
             webview.start(gui=request.renderer, debug=False, http_server=False, **options)
             if startup is not None and window.events.closed.is_set():
                 startup.cancel()

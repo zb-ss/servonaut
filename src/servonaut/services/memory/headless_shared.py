@@ -22,9 +22,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import threading
 import time
 from enum import Enum
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 
 from servonaut.services.memory import passphrase_store
 from servonaut.services.memory import sync_service as _sync_module
@@ -48,34 +49,45 @@ class LockReason(str, Enum):
     NO_KEYCHAIN = "no_keychain"
     UNLOCK_FAILED = "unlock_failed"
     VAULT_LOCKED = "vault_locked"
+    #: The app holds the key and is locked; this process cannot unlock it.
+    LOCKED_IN_APP = "locked_in_app"
 
 
+#: What the hints call the process that reads, unless the caller names another.
+DEFAULT_SURFACE = "Servonaut's MCP server"
+
+# ``{surface}`` stands mid-sentence, ``{Surface}`` at the start of one and
+# ``{again}`` is the short second mention.
 _HINTS = {
     LockReason.NOT_SET_UP: (
         "This server is shared through a team. To read the memory the team "
         f"shares, set up Memory Sync in the Servonaut app and choose {_LABEL}. "
-        "Servonaut's MCP server then reads it without a restart."
+        "{Surface} then reads it without a restart."
     ),
     LockReason.NOT_KEPT: (
         "This server is shared through a team, and Memory Sync is locked for "
-        "Servonaut's MCP server. Unlock Memory Sync in the Servonaut app and "
-        f"choose {_LABEL}; the MCP server then reads it without a restart."
+        "{surface}. Unlock Memory Sync in the Servonaut app and "
+        f"choose {_LABEL}; {{again}} then reads it without a restart."
     ),
     LockReason.NO_KEYCHAIN: (
-        "This server is shared through a team, but Servonaut's MCP server "
+        "This server is shared through a team, but {surface} "
         "cannot unlock Memory Sync on this computer because no OS keychain is "
         "available. Read the shared memory in the Servonaut app."
     ),
     LockReason.UNLOCK_FAILED: (
-        "This server is shared through a team, and Servonaut's MCP server "
+        "This server is shared through a team, and {surface} "
         "could not unlock Memory Sync. Unlock it again in the Servonaut app "
         f"and choose {_LABEL}."
     ),
     LockReason.VAULT_LOCKED: (
         "This server is shared through a team, and the Memory Sync key is "
         "kept in your vault. Unlock your vault or add this device to it so "
-        "Servonaut's MCP server can read the shared memory, or set "
+        "{surface} can read the shared memory, or set "
         "SERVONAUT_VAULT_DEVICE_KEY on a computer without a keychain."
+    ),
+    LockReason.LOCKED_IN_APP: (
+        "Memory Sync is locked. Unlock it under Memory Sync to include what "
+        "your team shares."
     ),
 }
 
@@ -86,9 +98,17 @@ NOT_WIRED_HINT = (
 )
 
 
-def locked_hint(reason: LockReason) -> str:
-    """The ``get_server_memory`` hint for a shared server that cannot be read."""
-    return _HINTS[reason]
+def locked_hint(reason: LockReason, surface: str = DEFAULT_SURFACE) -> str:
+    """The hint for a shared server whose memory cannot be read.
+
+    Args:
+        reason: Why Memory Sync is locked.
+        surface: What is reading, named in the hint (the MCP server unless
+            the caller is the CLI or another process).
+    """
+    capitalised = surface[:1].upper() + surface[1:]
+    again = "the MCP server" if surface == DEFAULT_SURFACE else surface
+    return _HINTS[reason].format(surface=surface, Surface=capitalised, again=again)
 
 
 class HeadlessSharedMemory:
@@ -176,9 +196,9 @@ class HeadlessSharedMemory:
         remembered, expires_at = self._config_manager.read_saved_memory_remember()
         if not remembered or remember_passphrase_expired(expires_at):
             return LockReason.NOT_KEPT
-        if not await asyncio.to_thread(passphrase_store.keyring_available):
+        if not await _in_daemon_thread(passphrase_store.keyring_available):
             return LockReason.NO_KEYCHAIN
-        passphrase = await asyncio.to_thread(self._stored_passphrase)
+        passphrase = await _in_daemon_thread(self._stored_passphrase)
         if passphrase is None:
             return LockReason.NOT_KEPT
         digest = hashlib.sha256(passphrase.encode("utf-8")).hexdigest()
@@ -200,6 +220,38 @@ class HeadlessSharedMemory:
 
 #: Sentinel: the vault gave no answer, so the passphrase path decides.
 _NO_VAULT_ANSWER = object()
+
+
+async def _in_daemon_thread(func: Callable[[], Any]) -> Any:
+    """Run the blocking *func* in a daemon thread and await its result.
+
+    A keychain call can hang (a locked or unresponsive secret service). A
+    worker of ``asyncio.to_thread`` is joined when ``asyncio.run`` ends, so
+    a caller that stopped waiting (a timeout) would still be held up at exit
+    by the hung call; a daemon thread is simply left behind.
+    """
+    loop = asyncio.get_running_loop()
+    future: "asyncio.Future[Any]" = loop.create_future()
+
+    def deliver(setter: Callable[[Any], None], value: Any) -> None:
+        if not future.done():
+            setter(value)
+
+    def run() -> None:
+        try:
+            result = func()
+            args: Tuple[Callable[[Any], None], Any] = (future.set_result, result)
+        except Exception as failure:  # noqa: BLE001 - handed to the awaiting caller
+            # ``failure`` is unbound when this block ends, so it travels as an
+            # argument, not as a variable of a callback that runs later.
+            args = (future.set_exception, failure)
+        try:
+            loop.call_soon_threadsafe(deliver, *args)
+        except RuntimeError:
+            pass  # the loop has ended: nobody is waiting any more
+
+    threading.Thread(target=run, name="memory-keychain-read", daemon=True).start()
+    return await future
 
 
 async def _no_passphrase(mode: str = "unlock") -> str:
@@ -248,6 +300,18 @@ def build_read_only_key_custody(
     )
 
 
+def memory_sync_available(auth_service: Any) -> bool:
+    """Whether the user is signed in on a plan that includes Memory Sync.
+
+    The gate every shared-memory reader passes before anything is built.
+    """
+    return bool(
+        auth_service is not None
+        and auth_service.is_authenticated
+        and auth_service.has_feature(_FEATURE)
+    )
+
+
 def build_headless_shared_memory(
     config_manager: Any, auth_service: Any, api_client: Any, vault_runtime: Any = None,
 ) -> Optional[HeadlessSharedMemory]:
@@ -258,9 +322,7 @@ def build_headless_shared_memory(
     no key derivation; ``memory_service`` is deliberately not given a sync
     service, so nothing in this process starts uploading.
     """
-    if api_client is None or auth_service is None:
-        return None
-    if not auth_service.is_authenticated or not auth_service.has_feature(_FEATURE):
+    if api_client is None or not memory_sync_available(auth_service):
         return None
 
     import servonaut.services.memory.crypto as memory_crypto
@@ -317,6 +379,6 @@ def build_headless_shared_memory(
     reader = SharedMemoryReader(
         team_service,
         lambda: memory_settings().team_memory_cache_seconds,
-        teams_provider=auth_service.list_teams,
+        teams_provider=auth_service.list_teams_or_none,
     )
     return HeadlessSharedMemory(reader, sync, config_manager)

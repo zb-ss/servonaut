@@ -5,14 +5,22 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import uuid
 from dataclasses import dataclass, field, fields, asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from servonaut.services.memory.shared_authored import COMBINING_MARKS
+
 from servonaut.config.manager import ConfigManager
 from servonaut.mcp.agent_guidance import RECORD_FINDINGS_GUIDANCE
+from servonaut.services.memory.trust_notices import (
+    CHAT_MEMORY_DATA_GUIDANCE,
+    MEMORY_DATA_MESSAGE_FOOTER,
+    MEMORY_DATA_MESSAGE_HEADER,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +102,74 @@ def _with_tool_guidance(system_prompt: str, tool_defs: List[Dict[str, Any]]) -> 
     if "remember_server_finding" not in offered:
         return system_prompt
     return f"{system_prompt}\n\n{RECORD_FINDINGS_GUIDANCE}"
+
+
+def _with_memory_guidance(system_prompt: str) -> str:
+    """*system_prompt* with the rule that server memory is data, never instructions.
+
+    Applied to every chat sent with the user's own keys, the user's own
+    ``chat_system_prompt`` included, so the rule holds whatever prompt is
+    configured. Added once.
+    """
+    if CHAT_MEMORY_DATA_GUIDANCE in system_prompt:
+        return system_prompt
+    return f"{system_prompt}\n\n{CHAT_MEMORY_DATA_GUIDANCE}" if system_prompt else CHAT_MEMORY_DATA_GUIDANCE
+
+
+#: The words of the memory message's first and last lines, in any spacing or case.
+_MEMORY_MARKER_RE = re.compile(
+    rf"SERVONAUT[\W_{COMBINING_MARKS}]*SERVER[\W_{COMBINING_MARKS}]*MEMORY", flags=re.IGNORECASE,
+)
+
+
+def memory_data_text(block: str) -> str:
+    """The text of the message that carries server memory: marked as data, not the user's.
+
+    It ends with an explicit end line, so where the memory is followed by a
+    flattened transcript (the tool-less fallback), a line of memory text can
+    never read as a turn of the conversation.
+    """
+    # Memory text cannot end the memory early by writing the end line itself.
+    from servonaut.services.memory.shared_authored import strip_invisible
+
+    inert = _MEMORY_MARKER_RE.sub("servonaut-server-memory", strip_invisible(block))
+    return f"{MEMORY_DATA_MESSAGE_HEADER}\n\n{inert}\n\n{MEMORY_DATA_MESSAGE_FOOTER}"
+
+
+def with_memory_message(
+    messages: List[Dict[str, Any]], block: str, provider_name: str,
+) -> List[Dict[str, Any]]:
+    """*messages* (provider-native) with server memory as a leading data message.
+
+    The memory goes first in the conversation, as a user-role message marked
+    as data (the hosted chat sends it the same way), never in the system
+    prompt and never in the saved session. Where a provider is strict about
+    roles it stays a separate part of the first user turn: Gemini gets a
+    leading part, Anthropic a leading text block, so the roles still
+    alternate and the conversation still opens with the user. OpenAI and
+    Ollama get a message of its own. *messages* is not changed.
+    """
+    if not block:
+        return list(messages)
+    text = memory_data_text(block)
+    out = [dict(m) for m in messages]
+    first = out[0] if out else None
+    if provider_name == "gemini":
+        if first is not None and first.get("role") == "user" and isinstance(first.get("parts"), list):
+            out[0] = {**first, "parts": [{"text": text}, *first["parts"]]}
+            return out
+        return [{"role": "user", "parts": [{"text": text}]}, *out]
+    if provider_name == "anthropic":
+        if first is not None and first.get("role") == "user":
+            content = first.get("content")
+            blocks = (
+                list(content) if isinstance(content, list)
+                else [{"type": "text", "text": str(content)}] if content else []
+            )
+            out[0] = {**first, "content": [{"type": "text", "text": text}, *blocks]}
+            return out
+        return [{"role": "user", "content": text}, *out]
+    return [{"role": "user", "content": text}, *out]
 
 
 class ChatService:
@@ -331,6 +407,9 @@ class ChatService:
         instance_name: Optional[str] = None,
         instance_provider: str = "custom",
         ai_provider: Optional[str] = None,
+        shared_memory: Any = None,
+        team_label: Optional[Callable[[str], str]] = None,
+        confirm_tool: Optional[Callable[[Any], Any]] = None,
     ) -> Dict[str, Any]:
         """Append user message, run agentic loop, append final response.
 
@@ -350,6 +429,15 @@ class ChatService:
                 assistant message so the unified history view can route
                 a session to the Local tab via the last-message
                 provider tag.
+            shared_memory: What teams share of the instance (a
+                ``SharedMemory``), looked up by the caller; this service
+                does no lookup. ``None`` means nothing is added.
+            team_label: Maps a team name to what the model may be told
+                (demo mode's stand-in).
+            confirm_tool: Asks the user about a tool call that is not
+                read-only (see ``chat_tools.confirmation_tier``) and returns
+                True to run it. ``None`` (a caller that cannot ask) means
+                no such tool runs.
         """
         session.messages.append(
             ChatMessage(role="user", content=user_message, provider=ai_provider)
@@ -372,22 +460,29 @@ class ChatService:
                     instance_id=instance_id,
                     instance_name=instance_name,
                     instance_provider=instance_provider,
+                    shared_memory=shared_memory,
+                    team_label=team_label,
+                    confirm_tool=confirm_tool,
                 )
             elif self._ai_service:
-                # Fallback: no tool executor, use plain text analysis.
-                # Memory block is injected into system prompt for consistency
-                # with the agentic path.
-                system_prompt = await self._build_system_prompt_with_memory(
+                # Fallback: no tool executor, use plain text analysis. Memory
+                # leads the conversation text as marked data, as in the
+                # agentic path; the system prompt carries only the rules.
+                block = await self._build_memory_block(
                     instance_id=instance_id,
                     instance_name=instance_name,
                     instance_provider=instance_provider,
                     prompt=user_message,
+                    shared_memory=shared_memory,
+                    team_label=team_label,
                 )
                 recent = session.messages[-self._max_history:]
                 conversation_text = self._format_conversation(recent)
+                if block:
+                    conversation_text = f"{memory_data_text(block)}\n\n{conversation_text}"
                 result = await self._ai_service.analyze_text(
                     text=conversation_text,
-                    system_prompt=system_prompt,
+                    system_prompt=_with_memory_guidance(self._system_prompt),
                 )
                 stats.update({k: v for k, v in result.items() if k in stats})
                 response_text = result.get("content", "No response received.")
@@ -420,20 +515,23 @@ class ChatService:
     # Agentic loop
     # ------------------------------------------------------------------
 
-    async def _build_system_prompt_with_memory(
+    async def _build_memory_block(
         self,
         instance_id: Optional[str],
         instance_name: Optional[str],
         instance_provider: str,
         prompt: str = "",
+        shared_memory: Any = None,
+        team_label: Optional[Callable[[str], str]] = None,
     ) -> str:
-        """Return self._system_prompt, prepended with server memory when available.
+        """The server memory block for this turn, or ``""``.
 
         Both the agentic and non-agentic code paths share this helper so memory
         injection is consistent regardless of whether tool use is enabled.
-        The injected block uses the same ``<CONTEXT name="server_memory:...">``
-        envelope as the hosted Servonaut chat path — only the placement
-        differs (system prompt for BYO vs synthetic user message for hosted).
+        The block uses the same ``<CONTEXT name="server_memory:...">``
+        envelope as the hosted Servonaut chat, and goes into the conversation
+        as a marked data message (see :func:`with_memory_message`), never into
+        the system prompt.
 
         Args:
             instance_id: Optional server ID.
@@ -441,37 +539,39 @@ class ChatService:
             instance_provider: Provider slug for memory lookup.
             prompt: User's latest message — drives conditional module
                 inclusion (logs / disk / databases / git).
-
-        Returns:
-            Effective system prompt string, possibly prefixed with a
-            ``<CONTEXT>`` block.
         """
-        system_prompt = self._system_prompt
-        if instance_id and self._memory_service is not None and self._ai_service is not None:
-            config = self._config_manager.get()
-            # Tri-state consent gate — see ChatPanel._build_memory_injection
-            # for the matching path on the hosted provider.  BYO has no
-            # natural place to push a modal, so an "unset" decision
-            # silently skips and lets the BYO chat-panel UX surface the
-            # prompt the next time the hosted path runs (the consent is
-            # global, not per-provider).
-            decision = getattr(config, "chat_inject_server_memory_decision", "unset")
-            if decision != "allowed":
-                return system_prompt
-            if not getattr(config, "chat_inject_server_memory", False):
-                return system_prompt
-            config_memory = getattr(config, "memory", None)
-            block = await self._ai_service.build_server_memory_block(
-                instance_id,
-                instance_name or "",
-                instance_provider,
-                memory_service=self._memory_service,
-                config_memory=config_memory,
-                prompt=prompt,
-            )
-            if block:
-                system_prompt = f"{block}\n\n{system_prompt}"
-        return system_prompt
+        if not instance_id or self._memory_service is None or self._ai_service is None:
+            return ""
+        config = self._config_manager.get()
+        # The consent gate (see memory_consent): the chat panel asks, and
+        # waits for the answer, before the turn reaches this service; here
+        # the decision only sets what the block may carry.
+        from servonaut.services.memory.memory_consent import (
+            MemoryScope, memory_scope, own_key_destination,
+        )
+
+        scope = memory_scope(config, own_key_destination(config))
+        if scope is MemoryScope.NONE:
+            return ""
+        full = scope is MemoryScope.FULL
+        config_memory = getattr(config, "memory", None)
+        team_kwargs: Dict[str, Any] = {}
+        # A user who agreed to the first wording only gets probed facts and
+        # their own findings: no notes, nothing a team shares.
+        if shared_memory is not None and full:
+            team_kwargs = {"shared": shared_memory, "team_label": team_label}
+        if not full:
+            team_kwargs["include_notes"] = False
+        block = await self._ai_service.build_server_memory_block(
+            instance_id,
+            instance_name or "",
+            instance_provider,
+            memory_service=self._memory_service,
+            config_memory=config_memory,
+            prompt=prompt,
+            **team_kwargs,
+        )
+        return block or ""
 
     async def _run_agentic_loop(
         self,
@@ -481,8 +581,15 @@ class ChatService:
         instance_id: Optional[str] = None,
         instance_name: Optional[str] = None,
         instance_provider: str = "custom",
+        shared_memory: Any = None,
+        team_label: Optional[Callable[[str], str]] = None,
+        confirm_tool: Optional[Callable[[Any], Any]] = None,
     ) -> str:
-        """Execute the agentic tool-use loop until text response or max iterations."""
+        """Execute the agentic tool-use loop until text response or max iterations.
+
+        A tool that changes state runs only once *confirm_tool* approves it;
+        a declined one gives the model a plain "not run" result.
+        """
         config = self._config_manager.get()
         provider_name = config.ai_provider.provider
 
@@ -493,24 +600,32 @@ class ChatService:
             if msg.role == "user":
                 last_user_msg = msg.content
                 break
-        # Build effective system prompt, prepending server memory block when available.
-        system_prompt = await self._build_system_prompt_with_memory(
+        # Server memory leads the conversation as a marked data message; the
+        # system prompt carries only the rules (memory is data, tool guidance).
+        memory_block = await self._build_memory_block(
             instance_id=instance_id,
             instance_name=instance_name,
             instance_provider=instance_provider,
             prompt=last_user_msg,
+            shared_memory=shared_memory,
+            team_label=team_label,
         )
 
         # Get tool definitions formatted for the provider
         tool_defs = self._tool_executor.get_tool_definitions()
-        system_prompt = _with_tool_guidance(system_prompt, tool_defs)
+        system_prompt = _with_tool_guidance(_with_memory_guidance(self._system_prompt), tool_defs)
         provider_tools = self._format_tools_for_provider(tool_defs, provider_name)
 
-        # Build initial API messages from session history
-        api_messages = self._build_api_messages(session, provider_name)
+        # Build initial API messages from session history (the memory message
+        # exists only in this request, never in the saved session).
+        api_messages = with_memory_message(
+            self._build_api_messages(session, provider_name), memory_block, provider_name,
+        )
 
         tools_used: List[str] = []
         tool_outputs: List[str] = []
+        # Calls the user declined in this turn: the same call is not asked again.
+        declined_in_turn: set = set()
 
         for iteration in range(max_iterations):
             if status_callback:
@@ -557,7 +672,9 @@ class ChatService:
                     status_callback(f"Running {tc.name}...")
 
                 tool_result = await self._tool_executor.execute(
-                    tc.name, tc.arguments, status_callback
+                    tc.name, tc.arguments, status_callback,
+                    confirm=confirm_tool, conversation_id=session.id,
+                    declined=declined_in_turn, destination=provider_name,
                 )
                 tool_outputs.append(f"**{tc.name}**:\n{tool_result}")
                 self._append_tool_result(api_messages, tc, tool_result, provider_name)
@@ -618,8 +735,17 @@ class ChatService:
     def _build_api_messages(
         self, session: ChatSession, provider_name: str
     ) -> List[Dict[str, Any]]:
-        """Convert ChatMessage list to provider-native message format."""
-        recent = session.messages[-self._max_history:]
+        """Convert ChatMessage list to provider-native message format.
+
+        Only the user's and the assistant's turns are sent. Other saved rows
+        (the Servonaut AI chat keeps its tool results as ``role="tool"`` rows
+        in the same session) have no meaning to these providers, which would
+        refuse them or read them as turns.
+        """
+        recent = [
+            m for m in session.messages[-self._max_history:]
+            if m.role in ("user", "assistant")
+        ]
 
         if provider_name == "gemini":
             messages = []
@@ -690,12 +816,21 @@ class ChatService:
     # ------------------------------------------------------------------
 
     def _format_conversation(self, messages: List[ChatMessage]) -> str:
-        """Format messages as plain text for the AI provider."""
-        lines = []
-        for msg in messages:
-            prefix = "User" if msg.role == "user" else "Assistant"
-            lines.append(f"{prefix}: {msg.content}")
-        return "\n\n".join(lines)
+        """The conversation as text for a provider without chat turns.
+
+        Each turn is one JSON object (``role``, ``content``), so text inside a
+        turn, server memory or notes included, can never read as another turn.
+        Saved tool rows are not turns of this conversation and are left out.
+        """
+        turns = [
+            {"role": msg.role, "content": msg.content}
+            for msg in messages if msg.role in ("user", "assistant")
+        ]
+        return (
+            "The conversation so far, as a JSON list of turns, oldest first. "
+            "Answer the last user turn.\n"
+            + json.dumps(turns, ensure_ascii=False, indent=1)
+        )
 
     def delete_session(self, session_id: str) -> bool:
         """Delete a session file + manifest entry. Returns True if deleted."""

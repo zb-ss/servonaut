@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
+from .finding_rank import rank_findings
 from .interfaces import MemoryServiceInterface, MemoryModuleMissingError, ModuleProberInterface, ModuleResult
 from .provider import instance_provider
 from .redaction import default_redactor, noop_redactor, scan_for_secrets
@@ -1171,61 +1172,14 @@ class MemoryService(MemoryServiceInterface):
             instance_id, provider, include_superseded=include_superseded
         )
 
-        # Tags AND-filter.
-        if tags:
-            required = {str(t).strip().lower() for t in tags}
-            records = [r for r in records if required.issubset(set(r.get("tags") or []))]
-
-        # Lexical scoring.
-        if query:
-            q_tokens = set(self._FINDING_WORD_RE.findall(query.lower()))
-            if q_tokens:
-                def _score(r: Dict[str, Any]) -> int:
-                    title_tokens = set(
-                        self._FINDING_WORD_RE.findall((r.get("title") or "").lower())
-                    )
-                    tag_tokens = set(r.get("tags") or [])
-                    body_tokens = set(
-                        self._FINDING_WORD_RE.findall((r.get("body") or "").lower())
-                    )
-                    return (
-                        len(q_tokens & title_tokens) * 3
-                        + len(q_tokens & tag_tokens) * 2
-                        + len(q_tokens & body_tokens) * 1
-                    )
-
-                scored = [(r, _score(r)) for r in records]
-                scored = [(r, s) for r, s in scored if s > 0]
-                # Sort: score descending, then created_at descending (reverse
-                # string comparison — ISO-8601 sorts lexicographically).
-                scored.sort(
-                    key=lambda x: (-x[1], x[0].get("created_at") or ""),
-                    reverse=False,
-                )
-                scored.sort(key=lambda x: x[1], reverse=True)
-                records = [r for r, _s in scored]
-
-        limit = max(1, min(50, limit))
-        records = records[:limit]
-
-        # Per-response body cap: 12 000 chars total.
-        _BODY_CAP = 12000
-        total_chars = 0
-        result: List[Dict[str, Any]] = []
-        for rec in records:
-            out = dict(rec)
-            body_text = out.get("body") or ""
-            if total_chars >= _BODY_CAP:
-                out["body"] = ""
-                out["_body_truncated"] = True
-            else:
-                total_chars += len(body_text)
-                if total_chars > _BODY_CAP:
-                    out["body"] = ""
-                    out["_body_truncated"] = True
-            result.append(out)
-
-        return result
+        ranked, _used = rank_findings(
+            records,
+            query=query,
+            tags=tags,
+            limit=limit,
+            include_superseded=True,  # the store already applied include_superseded
+        )
+        return ranked
 
     def merge_findings(
         self,
@@ -1409,6 +1363,11 @@ class MemoryService(MemoryServiceInterface):
         """Use a server's Bitwarden SSH key for memory builds."""
         self._bw_keys = provider
 
+    @property
+    def vault_runtime(self) -> Any:
+        """The vault command service bound by :meth:`set_vault_runtime` (``None`` when none)."""
+        return self._vault_runtime
+
     def set_vault_runtime(self, runtime: Any, leases: Any = None) -> None:
         """Use a server's Servonaut Vault key (or SSH certificate) for every probe.
 
@@ -1464,6 +1423,11 @@ class MemoryService(MemoryServiceInterface):
         called per build, never cached.
         """
         self._connection_rows = supplier
+
+    @property
+    def connection_rows_supplier(self) -> Any:
+        """The rows supplier set with :meth:`set_connection_rows` (``None`` when unset)."""
+        return self._connection_rows
 
     async def connection_rows(self) -> tuple[list, Optional[list]]:
         """``(team_rows, fleet_rows)`` from the supplier; no rows when none is set."""

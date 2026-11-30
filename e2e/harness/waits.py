@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Callable, Optional, TypeVar
+from typing import Awaitable, Callable, Optional, TypeVar
 
 T = TypeVar("T")
 
@@ -61,4 +61,25 @@ async def wait_for_async(
             return value
         if time.monotonic() >= deadline:
             raise AssertionError(f"timed out after {timeout:.0f}s waiting for {desc}")
+        await asyncio.sleep(_POLL_SECONDS)
+
+
+async def wait_for_fetch(
+    fetch: Callable[[], Awaitable[T]],
+    predicate: Callable[[T], object],
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    desc: str = "condition",
+) -> T:
+    """Await *fetch* until *predicate* holds for its result; return that result.
+
+    For conditions read through an async call (an MCP tool, an HTTP request).
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        value = await fetch()
+        if predicate(value):
+            return value
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"timed out after {timeout:.0f}s waiting for {desc}: {value!r}")
         await asyncio.sleep(_POLL_SECONDS)

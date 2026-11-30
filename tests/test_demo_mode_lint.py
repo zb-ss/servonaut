@@ -533,12 +533,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("widgets/chat_panel.py", "_set_banner", "update",
                    "Updates a UI banner with hard-coded status/warning strings "
                    "— not streaming AI content or user data."),
-    AllowlistEntry("widgets/chat_panel.py", "_maybe_push_consent_modal", "update",
-                   "Inner _on_dismiss closure updates a config-flag label — "
-                   "code-controlled string, not streaming data."),
-    AllowlistEntry("widgets/chat_panel.py", "_on_dismiss", "update",
-                   "Inner closure of _maybe_push_consent_modal — same justification: "
-                   "writes a hard-coded config-decision notification string."),
+    AllowlistEntry("widgets/chat_panel.py", "_record_consent_answer", "update",
+                   "Saves the consent dialog's answer (config flags) and shows a "
+                   "hard-coded notification string — not streaming data."),
 
     # ---------------------------------------------------------------------------
     # Scope-inversion additions (iteration-3): all screens + widgets now linted.
