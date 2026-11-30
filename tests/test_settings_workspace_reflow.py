@@ -27,6 +27,7 @@ from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_for_click_target, wait_for_screen_ready, wait_until
+from tests._native_actions import enter_navigation, press_inert_workspace_keys
 from tests._workspace_reflow_conformance import (
     BoundarySample,
     ReflowCase,
@@ -471,17 +472,14 @@ async def test_navigation_crossing_and_modal_resume_keep_settings_origin(
         assert content(screen).display
         origin = screen.query_one("#general_username", Input)
         await tab_to(pilot, origin)
-        await pilot.press("shift+f6")
-        sidebar = screen.query_one(Sidebar)
-        await wait_until(lambda: sidebar.navigation_mode and sidebar.has_focus_within)
+        sidebar = await enter_navigation(pilot, screen)
         assert not content(screen).display
         modal = DiscardChangesModal("General")
         await app.push_screen(modal)
         await wait_until(lambda: app.focused is modal.query_one("#discard-cancel"))
         assert not sidebar.navigation_mode and not sidebar.display
         assert content(screen).display and screen.focused is origin
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is modal.query_one("#discard-cancel")
+        await press_inert_workspace_keys(pilot, modal, modal.query_one("#discard-cancel"))
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen and app.focused is origin)
         assert editor.document is document
