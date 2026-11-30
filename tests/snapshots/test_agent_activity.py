@@ -124,7 +124,9 @@ def test_agent_activity_screen(screen_snapshot: Any, size: str) -> None:
         screen = await _harness.wait_for_screen(pilot, "AgentActivityScreen")
         table = screen.query_one("#aa_table", DataTable)
         await _harness.wait_until(
-            pilot, lambda: table.row_count == 4 and not table.loading,
+            pilot,
+            lambda: table.row_count == 4 and not table.loading
+            and not table._require_update_dimensions,
             "the agent activity table to load",
         )
         # Keep the context latency string deterministic across machines for SVG stability.
