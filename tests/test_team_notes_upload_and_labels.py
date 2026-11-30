@@ -337,7 +337,7 @@ def test_e_mail_shapes_are_hidden_after_normalising(name):
     from servonaut.services.memory.shared_view import sharer_label
 
     label = sharer_label(name, 7, "Ops")
-    assert "example" not in label and label == "(e-mail hidden) (Ops)"
+    assert "example" not in label and label == "member 7 (Ops)"
 
 
 def test_a_long_name_cannot_push_the_team_out():

@@ -1245,7 +1245,7 @@ DEFAULT_TEAM_MEMORY_READ_TIMEOUT_SECONDS = 10.0
 #: Longest a process without the app waits to upload the findings it saved.
 DEFAULT_FINDINGS_UPLOAD_TIMEOUT_SECONDS = 15.0
 DEFAULT_TEAM_MEMORY_CONTEXT_MAX_BYTES = 24_000
-#: Most bytes of one server's notes (own, or one team's copy) in an AI request.
+#: Most bytes of one server's notes (own, or one sharer's copy) in an AI request.
 DEFAULT_NOTES_CONTEXT_MAX_BYTES = 4_000
 
 
@@ -1363,7 +1363,7 @@ class MemoryConfig:
             request is too large teammates' memory is dropped before any of
             your own.
         notes_context_max_bytes: The most bytes of one server's notes that
-            one AI request carries: your own notes, and each team's copy
+            one AI request carries: your own notes, and each sharer's copy
             (which also counts against ``team_memory_context_max_bytes``).
             Longer notes are cut. Notes are given up late when a request is
             too large: after teammates' memory and every probed module.

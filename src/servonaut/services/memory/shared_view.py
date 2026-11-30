@@ -364,12 +364,18 @@ class SharedMemoryReader:
             for module in readable:
                 try:
                     if module in AUTHORED_MODULES:
-                        copies, omitted = await self._read_authored(
-                            team_slug, team_name, owner_id, module,
-                        )
+                        try:
+                            copies, omitted = await self._read_authored(
+                                team_slug, team_name, owner_id, module,
+                            )
+                        except Exception as exc:  # noqa: BLE001 — the probed modules do not depend on this read
+                            # A 403, a 5xx, a timeout or a typed backend error alike.
+                            logger.debug("Shared %s of team %s not read (%s)", module, team_slug, type(exc).__name__)
+                            notices.append(unreadable_notice(module))
+                            continue
                         authored += copies
                         if omitted:
-                            notices.append(omitted_notice(module, omitted, team_name))
+                            notices.append(omitted_notice(module, omitted))
                         continue
                     opened = await self._team_service.read_shared_module(team_slug, owner_id, module)
                 except ValueError as exc:  # an unsafe id from the service: skip it
@@ -407,15 +413,22 @@ class SharedMemoryReader:
             if opened is None:
                 return [], 0
             return [AuthoredCopy(module, team_name, _for_display(opened))], 0
-        found = []
+        opened_copies = []
         for copy in answer.get("copies") or []:
             try:
-                data = _for_display(copy["opened"])
+                opened_copies.append((copy, _for_display(copy["opened"])))
             except Exception as exc:  # noqa: BLE001 — one bad copy must not hide the rest
                 logger.warning("Skipped a shared %r copy (%s)", module, type(exc).__name__)
-                continue
+        labels = [
+            sharer_label(c.get("shared_by"), c.get("granted_by_user_id"), team_name)
+            for c, _ in opened_copies
+        ]
+        found = []
+        for (copy, data), label in zip(opened_copies, labels):
             sharer = copy.get("granted_by_user_id")
-            label = sharer_label(copy.get("shared_by"), sharer, team_name)
+            if labels.count(label) > 1:
+                # Two people under one label would read as one: tell them apart.
+                label = sharer_label(copy.get("shared_by"), sharer, team_name, distinguish=True)
             found.append(AuthoredCopy(module, label, data, sharer))
         omitted = answer.get("omitted")
         return found, omitted if isinstance(omitted, int) and omitted > 0 else 0
@@ -430,23 +443,42 @@ _PERSON_CAP = 40
 _TEAM_CAP = 36
 
 
-def sharer_label(shared_by: Any, user_id: Optional[int], team_name: str) -> str:
+#: A name that imitates the fallback label ("member 12", "Member #12").
+_FALLBACK_SHAPE = re.compile(r"member\s*#?\s*\d+", re.IGNORECASE)
+
+#: Brackets a teammate's name may not carry: they would fake a team suffix.
+_NAME_BRACKETS = str.maketrans("", "", "()[]{}<>")
+
+_MASK = "(e-mail hidden)"
+
+
+def sharer_label(
+    shared_by: Any, user_id: Optional[int], team_name: str, *, distinguish: bool = False,
+) -> str:
     """``"<person> (<team>)"`` for a copy one person shared, as plain text.
 
     The person is what the service sends (``shared_by``: a teammate's chosen
     name, so untrusted text): normalised and cleaned first (NFKC, control,
-    format and invisible characters removed), then anything shaped like an
-    e-mail address is hidden, and each part is capped on its own so a long
-    name cannot push the team out. ``member <id>`` when it sends none. The
-    team's name alone when neither is known. Readers still make the label
-    inert before showing it.
+    format and invisible characters and brackets removed), then anything
+    shaped like an e-mail address is hidden, and each part is capped on its
+    own so a long name cannot push the team out. ``member <id>`` when it
+    sends none, only an e-mail address, or a name that imitates that
+    fallback. The team's name alone when neither is known. With *distinguish*
+    the person's user id is added, for people who would share one label.
+    Readers still make the label inert before showing it.
     """
     from servonaut.services.memory.shared_authored import one_line
 
+    known_id = isinstance(user_id, int) and not isinstance(user_id, bool)
     person = one_line(shared_by, 200) if isinstance(shared_by, str) else ""
-    person = _EMAIL_SHAPE.sub("(e-mail hidden)", person)[:_PERSON_CAP].strip()
-    if not person and isinstance(user_id, int) and not isinstance(user_id, bool):
-        person = f"member {user_id}"
+    person = person.translate(_NAME_BRACKETS)
+    person = _EMAIL_SHAPE.sub(_MASK, person)
+    person = person[:_PERSON_CAP].strip()
+    fallback = f"member {user_id}" if known_id else ""
+    if not person.replace(_MASK, "").strip() or _FALLBACK_SHAPE.fullmatch(person):
+        person = fallback
+    elif distinguish and known_id:
+        person = f"{person} #{user_id}"
     team = one_line(team_name, _TEAM_CAP) if isinstance(team_name, str) else ""
     return f"{person} ({team})" if person else team
 
@@ -458,11 +490,21 @@ CUSTOM_SERVER_NOTICE = (
 )
 
 
-def omitted_notice(module: str, omitted: int, team_name: str) -> str:
-    """Says that *omitted* more copies of *module* were not returned."""
+def omitted_notice(module: str, omitted: int) -> str:
+    """Says that *omitted* more copies of *module* were not returned.
+
+    The team's name is left out on purpose: it is chosen by a team owner, and
+    the notice is shown beside the team's own label on every surface.
+    """
     what = "notes" if module == "annotations" else "findings"
     copies = "copy" if omitted == 1 else "copies"
-    return f"{omitted} more {copies} of the {what} shared through {team_name} are not shown."
+    return f"{omitted} more {copies} of the {what} shared with this team are not shown."
+
+
+def unreadable_notice(module: str) -> str:
+    """Says that the notes or findings shared through a team could not be read just now."""
+    what = "notes" if module == "annotations" else "findings"
+    return f"The {what} shared with this team could not be read just now."
 
 
 def _custom_server_notices(instance_id: str, authored: Iterable[AuthoredCopy]) -> Tuple[str, ...]:

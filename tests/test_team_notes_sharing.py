@@ -446,7 +446,7 @@ def test_every_sharers_notes_are_read_and_labelled_by_person_and_team():
     ])
     shared = _read(service)
     labels = [c.label for c in authored_copies(shared, "annotations")]
-    assert labels == ["Ana (Ops)", "(e-mail hidden) (Ops)"]
+    assert labels == ["Ana (Ops)", "member 8 (Ops)"]
     assert shared.modules["os"]["observed"]["distro"] == "Debian 12"  # probed: one single read
     service.read_shared_copies.assert_awaited_once_with("ops", "i-1", "annotations")
     assert [c.args[2] for c in service.read_shared_module.await_args_list] == ["os"]

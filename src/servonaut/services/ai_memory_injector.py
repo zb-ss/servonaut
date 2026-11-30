@@ -917,7 +917,7 @@ def _format_block(
                 redaction_enabled=redaction_enabled,
                 notes=block.team_notes.get(label, ""),
             )
-            for label in sorted({*block.team_modules, *block.team_findings, *block.team_notes})
+            for label in dict.fromkeys([*block.team_notes, *block.team_findings, *block.team_modules])
         ]
         body = "\n".join(part for part in [body, *sections, notices_text(block.team_notices)] if part)
 
@@ -1233,7 +1233,7 @@ def _fit_team_findings(
     teams), and to the *left* bytes of the team budget.
     """
     found: Dict[str, str] = {}
-    for label, records in sorted(_team_finding_records(team, own_ids, team_label).items()):
+    for label, records in _team_finding_records(team, own_ids, team_label).items():
         if char_budget <= 0:
             break
         index = _render_findings_index(records, threshold, min(char_budget, left))
@@ -1253,7 +1253,9 @@ def _fit_team_findings(
 
 def notices_text(notices: Iterable[str]) -> str:
     """This app's notices about teammates' copies, one marked line each (``""`` when none)."""
-    return "\n".join(f"[Servonaut note: {n}]" for n in notices)
+    return "\n".join(
+        f"[Servonaut note: {_neutralise_context_tags(_neutralise_markers(n))}]" for n in notices
+    )
 
 
 def _fit_team_notes(

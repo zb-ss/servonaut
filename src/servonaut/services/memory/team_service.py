@@ -1383,8 +1383,8 @@ class TeamMemoryService:
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 
 
-#: Most copies of one module read per team: the service's own cap
-#: (``memory.team_copies_max``), kept here too in case an answer holds more.
+#: Most copies of one module read per team: the service's own limit, kept
+#: here too in case an answer holds more.
 MAX_TEAM_COPIES = 20
 
 #: Error codes a 404 carries when no route matched (an older service).
