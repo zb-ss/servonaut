@@ -112,3 +112,15 @@ async def test_a_pinned_value_on_a_team_module_is_the_users(tmp_path):
         assert [str(c) for c in cells[0][:4]] == ["os", "role", "db", "MY-PIN"]
         detail = app.screen.query_one("#memory-record-detail", TextArea).text
         assert "Team-shared memory (the declared value is your own pin)" in detail
+
+
+async def test_a_notes_read_that_failed_is_said_even_when_no_notes_are_shown(tmp_path):
+    from servonaut.services.memory.shared_view import unreadable_notice
+
+    shared = SharedMemory("team-a", "Team A", {
+        "os": {"observed": {"distro": "Debian 12"}, "declared": {}, "probed_at": NEW},
+    }, notices=(unreadable_notice("annotations"),))
+    app = _host(tmp_path, _two_teams_row(), _reader(shared, None))
+    async with app.run_test(headless=True) as pilot:
+        text = await _notes(app, pilot, "could not be read just now")
+        assert "Teammates' notes could not be read just now." in text

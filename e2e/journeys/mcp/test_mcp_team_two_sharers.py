@@ -165,7 +165,7 @@ async def test_copies_come_newest_first_and_more_than_twenty_are_noted(
         )
     summary, full, _recalled = await _reads(mcp, sandbox)
     assert len(full["team_annotations"]) == 20
-    assert "3 more copies of the notes shared with this team are not shown." in summary
+    assert "3 more teammates' copies of the notes are not shown." in summary
 
 
 async def test_a_name_holding_an_at_sign_is_not_shown(

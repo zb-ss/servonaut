@@ -60,6 +60,7 @@ from servonaut.services.memory.shared_view import (
     merge_team,
     team_finding_items,
     team_notes,
+    unreadable_notices,
 )
 from servonaut.services.memory.trust_notices import (
     MEMORY_TRUST_NOTICE,
@@ -1108,7 +1109,8 @@ def build_memory_context(
                 logger.warning("memory_injector: team notes skipped (%s)", type(exc).__name__)
                 team_note_texts = {}
             if not (team_findings or team_note_texts):
-                notices = ()  # nothing of the teams' notes or findings: no notice
+                # Nothing of the teams' notes or findings: only what holds anyway.
+                notices = unreadable_notices(notices)
 
         if not selected and not notes and not team_modules and not team_findings \
                 and not team_note_texts:

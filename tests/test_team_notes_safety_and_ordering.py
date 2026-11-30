@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import List
+from typing import Any, List
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -56,7 +56,7 @@ def _fragments_of(text: str) -> bool:
 
 def test_the_omitted_notice_does_not_carry_the_team_name():
     notices = _omitted_view().notices
-    assert notices == ("3 more copies of the notes shared with this team are not shown.",)
+    assert notices == ("3 more teammates' copies of the notes are not shown.",)
 
 
 def test_the_ai_context_keeps_a_hostile_team_name_out_of_the_notice():
@@ -71,7 +71,7 @@ def test_the_ai_context_keeps_a_hostile_team_name_out_of_the_notice():
         instances=[InstanceScope("i-1", "web-1", "aws")], prompt="", memory_service=memory,
         config_memory=MemoryConfig(), shared={"i-1": _omitted_view()}, boundary="FENCE",
     )
-    assert "[Servonaut note: 3 more copies of the notes shared with this team are not shown.]" in body
+    assert "[Servonaut note: 3 more teammates' copies of the notes are not shown.]" in body
     assert body.count("</CONTEXT>") == 1  # only the app's own closing tag
     assert "\x1b" not in body
     # The label keeps the name inert (one line, no raw tag); the notice has no name.
@@ -100,7 +100,7 @@ def test_the_cli_keeps_a_hostile_team_name_out_of_the_note_lines():
 
     out = team_section_markdown(_omitted_view(), full=True)
     notes = [line for line in out.splitlines() if line.startswith("Note:")]
-    assert notes == ["Note: 3 more copies of the notes shared with this team are not shown."]
+    assert notes == ["Note: 3 more teammates' copies of the notes are not shown."]
     assert "\x1b" not in out
 
 
@@ -110,7 +110,7 @@ def test_the_tui_panel_keeps_a_hostile_team_name_out_of_the_notice():
     shared = _omitted_view()
     panel = notes_renderable("", preview_lines=5, can_edit=False, notices=shared.notices)
     assert panel.plain.strip() == (
-        "No notes shared.\n\n3 more copies of the notes shared with this team are not shown."
+        "No notes shared.\n\n3 more teammates' copies of the notes are not shown."
     )
 
 
@@ -145,14 +145,14 @@ def test_an_error_on_the_copies_route_keeps_the_probed_modules(failure):
     code, status = failure
     shared = _read_with_copies_failure(APIError(code=code, message="x", status=status))
     assert shared.modules["os"]["observed"]["distro"] == "Debian 12"
-    assert shared.notices == ("The notes shared with this team could not be read just now.",)
+    assert shared.notices == ("Teammates' notes could not be read just now.",)
     assert not shared.authored
 
 
 def test_a_timeout_on_the_copies_route_keeps_the_probed_modules():
     shared = _read_with_copies_failure(asyncio.TimeoutError())
     assert shared.modules["os"]["observed"]["distro"] == "Debian 12"
-    assert shared.notices == ("The notes shared with this team could not be read just now.",)
+    assert shared.notices == ("Teammates' notes could not be read just now.",)
 
 
 def _read_with_copies_failure(failure: Exception) -> SharedMemory:
@@ -224,12 +224,12 @@ def test_two_fully_masked_names_do_not_merge_under_one_label():
 # ---------------------------------------------------------------------------
 
 
-def _ai_body(shared: SharedMemory, limit: int) -> str:
+def _ai_body(shared: SharedMemory, limit: int, modules: Any = None) -> str:
     from servonaut.services.ai_memory_injector import InstanceScope, build_memory_context
     from servonaut.services.memory.service import MemoryService
 
     memory = MagicMock(spec=MemoryService)
-    memory.get_all_modules.return_value = {}
+    memory.get_all_modules.return_value = modules or {}
     memory.read_annotations.return_value = ""
     memory.list_findings.return_value = []
     body, _t = build_memory_context(
@@ -262,3 +262,77 @@ def test_a_tight_budget_keeps_the_newest_sharers_copy():
     limit = len(one.encode()) + 40
     tight = _ai_body(_sharers(["Zed", "Ana"]), limit)
     assert "Zed runbook" in tight and "Ana runbook" not in tight
+
+
+# ---------------------------------------------------------------------------
+# A failed notes read is said on every surface, even with nothing to show
+# ---------------------------------------------------------------------------
+
+UNREAD = "Teammates' notes could not be read just now."
+
+
+def _only_probed_modules() -> SharedMemory:
+    return _read_with_copies_failure(asyncio.TimeoutError())
+
+
+def test_a_failed_read_is_said_in_the_cli_output_without_any_notes():
+    from servonaut.services.memory.shared_render import team_section_markdown
+
+    assert f"Note: {UNREAD}" in team_section_markdown(_only_probed_modules(), full=True)
+
+
+def test_a_failed_read_is_said_in_the_mcp_json_without_any_notes():
+    from servonaut.services.memory.shared_render import team_authored_fields
+
+    assert team_authored_fields(_only_probed_modules())["team_notices"] == [UNREAD]
+
+
+def test_a_failed_read_is_said_in_the_ai_context_without_any_notes():
+    body = _ai_body(_only_probed_modules(), 24000)  # the user holds no module: the team's os is used
+    assert f"[Servonaut note: {UNREAD}]" in body
+
+
+def test_teams_that_each_omit_copies_keep_both_counts_and_the_unreadable_note_is_said_once():
+    from servonaut.services.memory.shared_view import combine_shared, omitted_notice, unreadable_notice
+
+    def team(slug: str) -> SharedMemory:
+        return SharedMemory(slug, slug, {"os": {"observed": {}, "probed_at": NEW}}, notices=(
+            omitted_notice("annotations", 3), unreadable_notice("findings"),
+        ))
+
+    combined = combine_shared([team("a"), team("b")])
+    assert combined.notices.count("3 more teammates' copies of the notes are not shown.") == 2
+    assert combined.notices.count("Teammates' findings could not be read just now.") == 1
+
+
+# ---------------------------------------------------------------------------
+# Labels are computed over notes and findings together
+# ---------------------------------------------------------------------------
+
+
+def _two_people_one_name_in_different_modules() -> SharedMemory:
+    def copies(module: str, sharer: int):
+        data = _note("n") if module == "annotations" else {"findings": [{"id": "f-1", "title": "t"}]}
+        return {"opened": data, "shared_by": "Ana", "granted_by_user_id": sharer}
+
+    service = _team_service([], [_listing("i-1", ["annotations", "findings"], "g-1", 7)])
+
+    async def read_copies(_team, _instance, module):
+        return {"copies": [copies(module, 7 if module == "annotations" else 8)], "omitted": 0}
+
+    service.read_shared_copies = AsyncMock(side_effect=read_copies)
+    shared = run(SharedMemoryReader(service, lambda: 60.0).read("ops", "Ops", "i-1"))
+    assert shared is not None
+    return shared
+
+
+def test_two_people_with_one_name_who_share_different_modules_stay_apart():
+    shared = _two_people_one_name_in_different_modules()
+    assert {(c.module, c.label) for c in shared.authored} == {
+        ("annotations", "Ana #7 (Ops)"), ("findings", "Ana #8 (Ops)"),
+    }
+
+
+def test_a_chosen_name_cannot_equal_another_persons_distinguished_label():
+    assert sharer_label("Ana #8", 9, "Ops") == "Ana 8 (Ops)"
+    assert sharer_label("Ana", 8, "Ops", distinguish=True) == "Ana #8 (Ops)"

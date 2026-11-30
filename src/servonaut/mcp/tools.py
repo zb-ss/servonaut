@@ -3730,8 +3730,11 @@ class ServonautTools:
             "team_count": len(ranked),
             "team_findings": scrub_output(listed, scrub),
         }
-        if found.shared.notices and records:
-            found_fields["team_notices"] = list(found.shared.notices)
+        from servonaut.services.memory.shared_view import unreadable_notices
+
+        shown_notices = found.shared.notices if records else unreadable_notices(found.shared.notices)
+        if shown_notices:
+            found_fields["team_notices"] = list(shown_notices)
         return found_fields
 
     # ------------------------------------------------------------------

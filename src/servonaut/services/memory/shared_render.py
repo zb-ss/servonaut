@@ -31,6 +31,7 @@ from servonaut.services.memory.shared_view import (
     shared_source_text,
     team_finding_items,
     team_notes,
+    unreadable_notices,
 )
 from servonaut.services.memory.trust_notices import (
     FINDINGS_PROVENANCE_NOTICE,
@@ -291,9 +292,10 @@ def team_authored_lines(
         listed = _finding_title_lines(records)
         if listed:
             out += ["", f"## Findings shared by {label} (unverified)", TEAM_FINDINGS_NOTICE, *listed]
-    if out and shared.notices:
+    shown_notices = shared.notices if out else unreadable_notices(shared.notices)
+    if shown_notices:
         # This client's own notes about the copies (never a teammate's text).
-        out = ["", *(f"Note: {n}" for n in shared.notices), *out]
+        out = ["", *(f"Note: {n}" for n in shown_notices), *out]
     return scrub_output(out, scrub)
 
 
@@ -515,8 +517,9 @@ def team_authored_fields(
     if findings:
         out["team_findings"] = findings
     out = scrub_output(out, scrub)
-    if out and shared.notices:
-        out["team_notices"] = list(shared.notices)
+    shown_notices = shared.notices if out else unreadable_notices(shared.notices)
+    if shown_notices:
+        out["team_notices"] = list(shown_notices)
     if out:
         out["_team_notice"] = TEAM_SHARED_NOTICE
     return out

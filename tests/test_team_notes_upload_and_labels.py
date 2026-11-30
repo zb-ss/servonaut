@@ -374,7 +374,7 @@ def test_more_copies_than_returned_are_noted():
         "copies": [{"opened": _note("a"), "shared_by": "Ana", "granted_by_user_id": 7}], "omitted": 3,
     })
     shared = _read(service)
-    assert any("3 more copies of the notes" in n for n in shared.notices)
+    assert any("3 more teammates' copies of the notes" in n for n in shared.notices)
 
 
 def _copies_service(get: Any):

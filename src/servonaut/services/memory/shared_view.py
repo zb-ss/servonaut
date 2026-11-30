@@ -16,7 +16,7 @@ import logging
 import math
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from servonaut.services.memory.interfaces import (
@@ -62,6 +62,9 @@ class AuthoredCopy:
     #: Who shared this copy (the service's user id), when the copy is one
     #: person's (see :meth:`SharedMemoryReader.read`); ``None`` otherwise.
     sharer: Optional[int] = None
+    #: The name the sharer chose (untrusted text); only the reader uses it, to
+    #: label the copy.
+    shared_by: Any = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -392,6 +395,7 @@ class SharedMemoryReader:
             return None
         if not modules and not authored:
             return None
+        authored = _label_people(authored, team_name)
         return SharedMemory(
             team_slug, team_name, modules, authored=tuple(authored),
             notices=(*_custom_server_notices(owner_id, authored), *notices), instance_id=owner_id,
@@ -413,25 +417,46 @@ class SharedMemoryReader:
             if opened is None:
                 return [], 0
             return [AuthoredCopy(module, team_name, _for_display(opened))], 0
-        opened_copies = []
+        found = []
         for copy in answer.get("copies") or []:
             try:
-                opened_copies.append((copy, _for_display(copy["opened"])))
+                data = _for_display(copy["opened"])
             except Exception as exc:  # noqa: BLE001 — one bad copy must not hide the rest
                 logger.warning("Skipped a shared %r copy (%s)", module, type(exc).__name__)
-        labels = [
-            sharer_label(c.get("shared_by"), c.get("granted_by_user_id"), team_name)
-            for c, _ in opened_copies
-        ]
-        found = []
-        for (copy, data), label in zip(opened_copies, labels):
+                continue
             sharer = copy.get("granted_by_user_id")
-            if labels.count(label) > 1:
-                # Two people under one label would read as one: tell them apart.
-                label = sharer_label(copy.get("shared_by"), sharer, team_name, distinguish=True)
-            found.append(AuthoredCopy(module, label, data, sharer))
+            # Labelled once every module is read (see ``_label_people``).
+            found.append(AuthoredCopy(module, "", data, sharer, copy.get("shared_by")))
         omitted = answer.get("omitted")
         return found, omitted if isinstance(omitted, int) and omitted > 0 else 0
+
+
+def _label_people(copies: List["AuthoredCopy"], team_name: str) -> List["AuthoredCopy"]:
+    """*copies* with each person's label, the same in every module.
+
+    A copy that already has a label (an older service's single copy) is kept.
+    People who would share one label are told apart by their user id, over
+    notes and findings together.
+    """
+    people: Dict[Any, Any] = {}
+    for copy in copies:
+        if not copy.label and copy.sharer is not None:
+            people.setdefault(copy.sharer, copy.shared_by)
+    base = {pid: sharer_label(by, pid, team_name) for pid, by in people.items()}
+    taken = [label for label in base.values()]
+    labels: Dict[Any, str] = {
+        pid: (sharer_label(people[pid], pid, team_name, distinguish=True)
+              if taken.count(label) > 1 else label)
+        for pid, label in base.items()
+    }
+    out = []
+    for copy in copies:
+        if copy.label:
+            out.append(copy)
+        else:
+            label = labels.get(copy.sharer) or sharer_label(copy.shared_by, copy.sharer, team_name)
+            out.append(replace(copy, label=label))
+    return out
 
 
 #: Anything shaped like an e-mail address in a sharer's name (after NFKC,
@@ -447,7 +472,7 @@ _TEAM_CAP = 36
 _FALLBACK_SHAPE = re.compile(r"member\s*#?\s*\d+", re.IGNORECASE)
 
 #: Brackets a teammate's name may not carry: they would fake a team suffix.
-_NAME_BRACKETS = str.maketrans("", "", "()[]{}<>")
+_NAME_BRACKETS = str.maketrans("", "", "()[]{}<>#")
 
 _MASK = "(e-mail hidden)"
 
@@ -493,18 +518,28 @@ CUSTOM_SERVER_NOTICE = (
 def omitted_notice(module: str, omitted: int) -> str:
     """Says that *omitted* more copies of *module* were not returned.
 
-    The team's name is left out on purpose: it is chosen by a team owner, and
-    the notice is shown beside the team's own label on every surface.
+    No team is named: the name is chosen by a team owner, and the notice may
+    be shown away from any team's label (several teams are combined).
     """
     what = "notes" if module == "annotations" else "findings"
-    copies = "copy" if omitted == 1 else "copies"
-    return f"{omitted} more {copies} of the {what} shared with this team are not shown."
+    copies = "teammate's copy" if omitted == 1 else "teammates' copies"
+    return f"{omitted} more {copies} of the {what} are not shown."
 
 
 def unreadable_notice(module: str) -> str:
-    """Says that the notes or findings shared through a team could not be read just now."""
+    """Says that teammates' notes or findings could not be read just now."""
     what = "notes" if module == "annotations" else "findings"
-    return f"The {what} shared with this team could not be read just now."
+    return f"Teammates' {what} could not be read just now."
+
+
+#: Notices that are true whatever else is shown, so they are never dropped
+#: with an empty authored part, and are said once when teams are combined.
+_UNREADABLE_NOTICES = frozenset(unreadable_notice(m) for m in ("annotations", "findings"))
+
+
+def unreadable_notices(notices: Iterable[str]) -> Tuple[str, ...]:
+    """The "could not be read" notices among *notices*."""
+    return tuple(n for n in notices if n in _UNREADABLE_NOTICES)
 
 
 def _custom_server_notices(instance_id: str, authored: Iterable[AuthoredCopy]) -> Tuple[str, ...]:
@@ -864,7 +899,10 @@ def combine_shared(found: Any) -> Optional[SharedMemory]:
     notices: List[str] = []
     instance_id = next((p.instance_id for p in parts if p.instance_id), "")
     for part in parts:
-        notices += [n for n in part.notices if n not in notices]
+        notices += [
+            n for n in part.notices
+            if n not in notices or not (n == CUSTOM_SERVER_NOTICE or n in _UNREADABLE_NOTICES)
+        ]
         for name, module in part.modules.items():
             if name in AUTHORED_MODULES:
                 continue
