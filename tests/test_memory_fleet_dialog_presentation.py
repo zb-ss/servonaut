@@ -20,6 +20,7 @@ from servonaut.widgets.upsell_modal import UpsellModal
 from servonaut.widgets.dialogs import DialogActions, DialogFrame
 from servonaut.widgets.sidebar import Sidebar
 from tests._async_bounds import wait_for_screen_ready, wait_until
+from tests._native_actions import press_inert_workspace_keys
 from tests._workspace_reflow_conformance import ReflowCase, assert_layout, collapse_chat, open_case, open_chat, tab_to
 from tests.test_memory_key_change_screen import NEW_FP, OLD_FP, _change
 from tests.test_memory_summary_ui import _MemorySummaryApp
@@ -210,8 +211,7 @@ async def test_share_native_purge_callback_keeps_destructive_confirmation_bounda
         modal = app.screen
         await wait_until(lambda: modal.is_mounted and app.focused is modal.query_one("#purge-btn-cancel"))
         app.team_memory_service.purge_grant.assert_not_awaited()
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is modal.query_one("#purge-btn-cancel")
+        await press_inert_workspace_keys(pilot, modal, modal.query_one("#purge-btn-cancel"))
         await _click(pilot, "#purge-btn-confirm" if confirm else "#purge-btn-cancel")
         await wait_until(lambda: app.screen is screen)
         if confirm:
@@ -337,8 +337,7 @@ async def test_memory_entitlement_gate_keeps_native_modal_chat_barrier(kind: str
         close = modal.query_one("#upsell-btn-close", Button)
         await wait_until(lambda: app.focused is close)
         before = app.focused
-        await pilot.press("f2", "ctrl+g", "shift+f6")
-        assert app.screen is modal and app.focused is before
+        await press_inert_workspace_keys(pilot, modal, before)
         assert not modal.query("#chat-panel")
         if kind == "share":
             app.auth_service.list_teams.assert_not_awaited()
@@ -357,8 +356,7 @@ async def test_memory_child_modal_preference_resume_keeps_visible_origin(case: R
         await app.push_screen(modal)
         await wait_until(lambda: app.focused is modal.query_one("#purge-btn-cancel"))
         app.workspace_state.navigation_visible = False
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is modal.query_one("#purge-btn-cancel")
+        await press_inert_workspace_keys(pilot, modal, modal.query_one("#purge-btn-cancel"))
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen)
         await pilot.pause()

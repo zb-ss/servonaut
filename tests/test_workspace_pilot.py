@@ -25,6 +25,11 @@ from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.sidebar_section import SidebarSection
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from tests._async_bounds import wait_until
+from tests._native_actions import (
+    enter_navigation,
+    leave_navigation,
+    press_inert_workspace_keys,
+)
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -173,16 +178,12 @@ async def test_explicit_navigation_returns_to_content(visible: bool, leave: str)
         screen = app.screen
         search = screen.query_one("#search_input", Input)
         search.focus()
-        await pilot.press("shift+f6")
-        await pilot.pause()
-        sidebar = screen.query_one(Sidebar)
-        assert sidebar.navigation_mode
+        sidebar = await enter_navigation(pilot, screen)
         assert sidebar.display
         assert app.focused is sidebar.query_one("#nav_list", Button)
         assert all(not button.can_focus for button in sidebar.query(Button) if not button.visible)
-        await pilot.press(leave)
-        await pilot.pause()
-        assert app.focused is search
+        await leave_navigation(pilot, screen, key=leave)
+        await wait_until(lambda: app.focused is search)
         assert not sidebar.navigation_mode
         assert sidebar.display is visible
         assert app.workspace_state.navigation_visible is visible
@@ -195,16 +196,23 @@ async def test_navigation_blocks_fleet_letters_and_does_not_pop_actions_on_escap
     async with app.run_test(size=(100, 30)) as pilot:
         fleet = app.screen
         fleet.action_ssh_connect = Mock()
-        await pilot.press("shift+f6", "s")
+        await enter_navigation(pilot, fleet)
+        await pilot.press("s")
+        await pilot.pause()
         fleet.action_ssh_connect.assert_not_called()
-        await pilot.press("escape", "o")
+        await leave_navigation(pilot, fleet)
+        await pilot.press("o")
+        await wait_until(lambda: isinstance(app.screen, ServerActionsScreen))
         actions = app.screen
         assert isinstance(actions, ServerActionsScreen)
-        await pilot.press("shift+f6", "escape")
+        btn_ssh = actions.query_one("#btn_ssh", Button)
+        await wait_until(lambda: actions.is_mounted and app.focused is btn_ssh)
+        await enter_navigation(pilot, actions)
+        await leave_navigation(pilot, actions)
         assert app.screen is actions
-        assert app.focused is actions.query_one("#btn_ssh", Button)
+        await wait_until(lambda: app.focused is btn_ssh)
         await pilot.press("escape")
-        assert app.screen is fleet
+        await wait_until(lambda: app.screen is fleet)
 
 
 @pytest.mark.asyncio
@@ -215,10 +223,10 @@ async def test_navigation_returns_safely_if_the_previous_control_was_removed(lea
         screen = app.screen
         search = screen.query_one("#search_input", Input)
         search.focus()
-        await pilot.press("shift+f6")
+        await enter_navigation(pilot, screen)
         await search.remove()
-        await pilot.press(leave)
-        await pilot.pause()
+        await leave_navigation(pilot, screen, key=leave)
+        await wait_until(lambda: app.focused is screen.query_one(InstanceTable))
         assert app.screen is screen
         assert not screen.query_one(Sidebar).navigation_mode
         assert app.focused is screen.query_one(InstanceTable)
@@ -230,22 +238,16 @@ async def test_tab_out_and_mouse_hide_leave_navigation_without_stealing_focus() 
     async with app.run_test(size=(160, 50)) as pilot:
         screen = app.screen
         table = screen.query_one(InstanceTable)
-        sidebar = screen.query_one(Sidebar)
-        await pilot.press("shift+f6")
-        await pilot.pause()
+        sidebar = await enter_navigation(pilot, screen)
         sidebar.query_one("#nav_quit", Button).focus()
         await pilot.press("tab")
-        await pilot.pause()
-        assert not sidebar.navigation_mode
-        assert not sidebar.display
+        await wait_until(lambda: not sidebar.navigation_mode and not sidebar.display)
         assert app.focused is screen.query_one("#search_input", Input)
         table.focus()
         await _click(pilot, "#workspace_navigation")
-        await pilot.press("shift+f6")
+        await enter_navigation(pilot, screen)
         await _click(pilot, "#workspace_navigation")
-        await pilot.pause()
-        assert not sidebar.display
-        assert not sidebar.navigation_mode
+        await wait_until(lambda: not sidebar.display and not sidebar.navigation_mode)
         assert app.focused is table
 
 
@@ -254,14 +256,11 @@ async def test_mouse_hide_uses_the_temporarily_visible_navigation_state() -> Non
     app = _Host(navigation_visible=False)
     async with app.run_test(size=(100, 30)) as pilot:
         table = app.screen.query_one(InstanceTable)
-        await pilot.press("shift+f6")
-        sidebar = app.screen.query_one(Sidebar)
+        sidebar = await enter_navigation(pilot, app.screen)
         assert sidebar.display and sidebar.navigation_mode
         assert "Hide navigation" in str(app.screen.query_one("#workspace_navigation").tooltip)
         await _click(pilot, "#workspace_navigation")
-        await pilot.pause()
-        assert not sidebar.display
-        assert not sidebar.navigation_mode
+        await wait_until(lambda: not sidebar.display and not sidebar.navigation_mode)
         assert not app.workspace_state.navigation_visible
         assert app.focused is table
 
@@ -270,10 +269,11 @@ async def test_mouse_hide_uses_the_temporarily_visible_navigation_state() -> Non
 async def test_navigation_enter_and_click_emit_the_same_destination() -> None:
     app = _RoutingHost()
     async with app.run_test(size=(160, 50)) as pilot:
-        await pilot.press("shift+f6", "enter")
-        await pilot.pause()
+        await enter_navigation(pilot, app.screen)
+        await pilot.press("enter")
+        await wait_until(lambda: app.destinations == ["nav_list"])
         await _click(pilot, "#nav_list")
-        assert app.destinations == ["nav_list", "nav_list"]
+        await wait_until(lambda: app.destinations == ["nav_list", "nav_list"])
         section = app.screen.query_one("#section_access", SidebarSection)
         section.query_one(".section-header", Button).focus()
         await pilot.press("enter")
@@ -290,8 +290,7 @@ async def test_navigation_focus_has_a_non_color_cue(theme: str) -> None:
     app = _Host()
     app.theme = theme
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press("shift+f6")
-        await pilot.pause()
+        await enter_navigation(pilot, app.screen)
         button = app.screen.query_one("#nav_list", Button)
         assert app.focused is button
         label_segments = [
@@ -316,12 +315,12 @@ async def test_workspace_keys_are_inert_inside_modals(modal_kind: str) -> None:
             ))
         else:
             await pilot.press("ctrl+p")
+        await pilot.pause()
         modal = app.screen
         assert isinstance(modal, (ConfirmActionScreen, CommandPalette))
+        await wait_until(lambda: app.focused is not None and app.focused.screen is modal)
         focus = app.focused
-        await pilot.press("f2", "ctrl+g", "shift+f6")
-        assert app.screen is modal
-        assert app.focused is focus
+        await press_inert_workspace_keys(pilot, modal, focus)
         assert app.workspace_state.navigation_visible
         assert not fleet.query("#chat-panel")
         assert not fleet.query_one(Sidebar).navigation_mode
@@ -446,13 +445,14 @@ async def test_suspend_navigation_preserves_origin_and_modal_focus(
     async with app.run_test(size=(100, 30)) as pilot:
         if pilot_screen == "actions":
             await pilot.press("o")
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen))
         content_screen = app.screen
         origin = (content_screen.query_one("#search_input", Input)
                   if pilot_screen == "fleet"
                   else content_screen.query_one("#btn_browse", Button))
         origin.focus()
-        await pilot.press("shift+f6")
-        assert content_screen.query_one(Sidebar).navigation_mode
+        await wait_until(lambda: app.focused is origin)
+        await enter_navigation(pilot, content_screen)
         if modal_kind == "confirmation":
             await app.push_screen(ConfirmActionScreen(
                 title="Delete", description="Delete a server", consequences=[],
@@ -460,19 +460,20 @@ async def test_suspend_navigation_preserves_origin_and_modal_focus(
             ))
         else:
             await pilot.press("ctrl+p")
-        await pilot.pause()
+        await wait_until(lambda: isinstance(app.screen, (ConfirmActionScreen, CommandPalette)))
         modal = app.screen
-        assert isinstance(modal, (ConfirmActionScreen, CommandPalette))
+        await wait_until(lambda: modal.focused is not None and modal.focused.screen is modal)
         modal_focus = modal.focused
         assert modal_focus is not None and modal_focus.screen is modal
         assert app.focused is modal_focus
         assert content_screen.focused is origin
         assert not content_screen.query_one(Sidebar).navigation_mode
         await pilot.press("escape")
-        await pilot.pause()
-        assert app.screen is content_screen
-        assert app.focused is origin
-        assert not content_screen.query_one(Sidebar).display
+        await wait_until(
+            lambda: app.screen is content_screen
+            and app.focused is origin
+            and not content_screen.query_one(Sidebar).display
+        )
 
 
 @pytest.mark.asyncio
@@ -485,20 +486,20 @@ async def test_collapsing_previous_chat_focus_returns_to_primary_content(
     async with app.run_test(size=(100, 30)) as pilot:
         if pilot_screen == "actions":
             await pilot.press("o")
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen))
         screen = app.screen
         await pilot.press("f2")
-        await pilot.pause()
         composer = screen.query_one("#chat-input", TextArea)
+        await wait_until(lambda: composer.is_mounted and not screen.query_one(ChatPanel)._collapsed)
         composer.focus()
-        await pilot.press("shift+f6", "f2")
-        await pilot.pause()
-        assert screen.query_one(ChatPanel)._collapsed
-        await pilot.press("escape")
-        await pilot.pause()
+        await wait_until(lambda: app.focused is composer)
+        await enter_navigation(pilot, screen)
+        await pilot.press("f2")
+        await wait_until(lambda: screen.query_one(ChatPanel)._collapsed)
+        await leave_navigation(pilot, screen)
         primary = (screen.query_one(InstanceTable) if pilot_screen == "fleet"
                    else screen.query_one("#btn_ssh", Button))
-        assert app.screen is screen
-        assert app.focused is primary
+        await wait_until(lambda: app.screen is screen and app.focused is primary)
 
 
 @pytest.mark.asyncio
@@ -507,12 +508,17 @@ async def test_search_shortcut_leaves_navigation_but_row_shortcuts_stay_muted() 
     async with app.run_test(size=(100, 30)) as pilot:
         screen = app.screen
         screen.action_ssh_connect = Mock()
-        await pilot.press("shift+f6", "s", "slash")
+        sidebar = await enter_navigation(pilot, screen)
+        await pilot.press("s")
         await pilot.pause()
         screen.action_ssh_connect.assert_not_called()
-        assert app.focused is screen.query_one("#search_input", Input)
-        assert not screen.query_one(Sidebar).navigation_mode
-        assert not screen.query_one(Sidebar).display
+        await pilot.press("slash")
+        search = screen.query_one("#search_input", Input)
+        await wait_until(
+            lambda: not sidebar.navigation_mode
+            and not sidebar.display
+            and app.focused is search
+        )
 
 
 @pytest.mark.asyncio

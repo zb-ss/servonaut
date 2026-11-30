@@ -25,6 +25,7 @@ from servonaut.widgets.progress_indicator import ProgressIndicator
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_until
+from tests._native_actions import press_inert_workspace_keys
 from tests._workspace_reflow_conformance import (
     BoundarySample, ReflowCase, assert_controls, assert_essential_targets, assert_layout,
     assert_qualified_boundaries, assert_visibility_combinations,
@@ -370,8 +371,7 @@ async def test_remaining_modal_barrier_returns_visible_content_or_chat(case: Ref
         await app.push_screen(modal, results.append)
         await wait_until(lambda: app.focused is modal.query_one("#btn_no"))
         app.workspace_state.navigation_visible = False
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is modal.query_one("#btn_no")
+        await press_inert_workspace_keys(pilot, modal, modal.query_one("#btn_no"))
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen)
         assert results == [False] and not screen.query_one(Sidebar).display
