@@ -1404,8 +1404,9 @@ class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
                 await prompt_unlock()
                 if not self.is_attached:
                     return
-                self.refresh_state()
                 now_configured = bool(sync_svc and getattr(sync_svc, "is_configured", False))
+                if now_configured != was_configured:
+                    self.refresh_state()
                 if not was_configured and now_configured:
                     refresh = getattr(self.app, "_refresh_navigation_and_tab_gates", None)
                     if callable(refresh):
