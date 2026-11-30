@@ -1421,3 +1421,228 @@ class TestShareInstanceModuleSelection:
             status = app.screen.query_one("#share-status", Static)
             assert "at least one module" in str(status.render())
         app.team_memory_service.share_instance.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Manual sync / FleetMemoryScreen tab-gates mount & dismantle race guards
+# ---------------------------------------------------------------------------
+
+
+class _ManualSyncRaceApp(App):
+    """Minimal host driving MemorySyncSetupScreen manual sync against FleetMemoryScreen."""
+
+    CSS_PATH = CSS_FILES
+    demo_mode = False
+    redaction_service = None
+    instances: list = []
+    fleet_scan_service = None
+    team_service = None
+    memory_key_custody = None
+
+    def __init__(self) -> None:
+        super().__init__()
+        from servonaut.config.manager import ConfigManager
+        from servonaut.services.memory.service import MemoryService
+        from servonaut.services.memory.sync_service import MemorySyncService
+
+        self.config_manager = MagicMock(spec=ConfigManager)
+        self.config_manager.get.return_value = SimpleNamespace(
+            memory=SimpleNamespace(
+                enabled=True,
+                auto_scan_enabled=False,
+                sync_disabled=False,
+                sync_remember_device=False,
+            ),
+            theme="dark",
+        )
+        self.auth_service = _auth_with_feature(
+            {
+                "memory_sync": True,
+                "memory_drift": True,
+                "memory_compliance_export": True,
+            }
+        )
+        self.auth_service.plan = "teams"
+        self.memory_service = MagicMock(spec=MemoryService)
+        self.memory_service.list_all.return_value = []
+        self.memory_sync_service = MagicMock(spec=MemorySyncService)
+        self.memory_sync_service.is_configured = True
+        self.memory_sync_service.key_source = "passphrase"
+        self.memory_sync_service.status = SimpleNamespace(
+            pending_envelopes=0,
+            last_error=None,
+            halted_reason=None,
+            last_sync_at=None,
+            quota=None,
+        )
+        self.memory_sync_service.backfill_from_local_store.return_value = 0
+        self.notices: list[tuple[str, str]] = []
+
+    def notify(self, message: str, *, severity: str = "information", **_kw) -> None:
+        self.notices.append((severity, str(message)))
+
+
+class TestFleetMemoryTabGatesRace:
+    @pytest.mark.asyncio
+    async def test_manual_sync_finishing_while_fleet_memory_mounts_does_not_crash(self):
+        import asyncio
+        from textual.widgets import TabbedContent
+        from textual.widgets._tabbed_content import ContentTabs
+        from servonaut.screens.fleet_memory import FleetMemoryScreen
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+        from tests._async_bounds import wait_for_screen_ready, wait_until
+
+        drain_entered = asyncio.Event()
+        drain_gate = asyncio.Event()
+
+        async def slow_drain():
+            drain_entered.set()
+            await drain_gate.wait()
+            return SimpleNamespace(accepted=[], rejected=[])
+
+        app = _ManualSyncRaceApp()
+        app.memory_sync_service.drain_now = slow_drain
+
+        async with app.run_test(size=(120, 40)):
+            sync_screen = MemorySyncSetupScreen()
+            await app.push_screen(sync_screen)
+            await wait_for_screen_ready(app, sync_screen)
+
+            sync_screen._start_sync_now()
+            await asyncio.wait_for(drain_entered.wait(), timeout=5.0)
+            assert getattr(app, "_memory_manual_sync_in_progress", False) is True
+
+            fleet = FleetMemoryScreen()
+            app.push_screen(fleet)
+
+            async def _unpopulated_tabs() -> bool:
+                try:
+                    ct = fleet.query_one(ContentTabs)
+                except Exception:
+                    return False
+                return not list(ct.query("Tab"))
+
+            await wait_until(lambda: bool(fleet.query("#memory_tabs")))
+            # Yield until ContentTabs attaches before its Tab children finish mounting.
+            for _ in range(30):
+                if await _unpopulated_tabs():
+                    break
+                await asyncio.sleep(0)
+            assert not fleet.is_mounted
+
+            drain_gate.set()
+            await app.workers.wait_for_complete()
+            await wait_until(
+                lambda: fleet.is_mounted
+                and fleet.query_one("#memory_tabs", TabbedContent)
+                .get_tab("mem_tab_drift")
+                .display
+                is True
+                and fleet.query_one("#memory_tabs", TabbedContent)
+                .get_tab("mem_tab_export")
+                .display
+                is True
+            )
+
+            assert app._exception is None
+            assert app.is_running is True
+            assert getattr(app, "_memory_manual_sync_in_progress", False) is False
+
+    @pytest.mark.asyncio
+    async def test_refresh_visible_sync_screen_skips_dismantling_fleet_memory(self):
+        import asyncio
+        from servonaut.screens.fleet_memory import FleetMemoryScreen
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+        from tests._async_bounds import wait_for_screen_ready
+
+        drain_entered = asyncio.Event()
+        drain_gate = asyncio.Event()
+
+        async def slow_drain():
+            drain_entered.set()
+            await drain_gate.wait()
+            return SimpleNamespace(accepted=[], rejected=[])
+
+        app = _ManualSyncRaceApp()
+        app.memory_sync_service.drain_now = slow_drain
+
+        async with app.run_test(size=(120, 40)):
+            sync_screen = MemorySyncSetupScreen()
+            await app.push_screen(sync_screen)
+            await wait_for_screen_ready(app, sync_screen)
+
+            fleet = FleetMemoryScreen()
+            await app.push_screen(fleet)
+            await wait_for_screen_ready(app, fleet)
+
+            sync_screen._start_sync_now()
+            await asyncio.wait_for(drain_entered.wait(), timeout=5.0)
+
+            with (
+                patch.object(fleet, "is_being_dismantled", return_value=True),
+                patch.object(fleet, "refresh_memory_sync_progress") as refresh_spy,
+            ):
+                drain_gate.set()
+                await app.workers.wait_for_complete()
+
+            refresh_spy.assert_not_called()
+            assert app._exception is None
+            assert app.is_running is True
+
+    @pytest.mark.asyncio
+    async def test_manual_sync_worker_logs_and_surfaces_unexpected_error_without_crashing(self):
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+        from tests._async_bounds import wait_for_screen_ready, wait_until
+
+        app = _ManualSyncRaceApp()
+        app.memory_sync_service.drain_now = AsyncMock(
+            return_value=SimpleNamespace(accepted=[], rejected=[])
+        )
+        app.memory_service.list_all.side_effect = RuntimeError("unexpected boom")
+
+        async with app.run_test(size=(120, 40)):
+            sync_screen = MemorySyncSetupScreen()
+            await app.push_screen(sync_screen)
+            await wait_for_screen_ready(app, sync_screen)
+
+            sync_screen._start_sync_now()
+            await app.workers.wait_for_complete()
+            await wait_until(
+                lambda: not getattr(app, "_memory_manual_sync_in_progress", False)
+            )
+
+            assert app._exception is None
+            assert app.is_running is True
+            assert any(
+                severity == "error" and "unexpected boom" in msg
+                for severity, msg in app.notices
+            )
+
+    @pytest.mark.asyncio
+    async def test_memory_screen_manual_sync_error_does_not_crash(self, monkeypatch):
+        from servonaut.screens.memory import MemoryScreen
+        from tests._async_bounds import wait_until
+
+        screen = object.__new__(MemoryScreen)
+        screen._instance = {"name": "web-1"}
+        app = _ManualSyncRaceApp()
+        monkeypatch.setattr(MemoryScreen, "app", property(lambda _self: app))
+
+        async with app.run_test(size=(120, 40)):
+            with patch.object(
+                screen,
+                "_do_sync_now",
+                AsyncMock(side_effect=RuntimeError("per-server boom")),
+            ):
+                screen.action_sync_now()
+                await app.workers.wait_for_complete()
+                await wait_until(
+                    lambda: not getattr(app, "_memory_manual_sync_in_progress", False)
+                )
+
+            assert app._exception is None
+            assert app.is_running is True
+            assert any(
+                severity == "error" and "per-server boom" in msg
+                for severity, msg in app.notices
+            )

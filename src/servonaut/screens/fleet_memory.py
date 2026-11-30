@@ -420,6 +420,7 @@ class FleetMemoryScreen(WorkspaceScreen):
     _active_tab_key: str = "fleet"
     _programmatic_tab_target: Optional[str] = None
     _tab_strip_key_nav: bool = False
+    _tab_gates_deferred: bool = False
 
     @property
     def app(self) -> "ServonautApp":  # type: ignore[override]
@@ -547,6 +548,8 @@ class FleetMemoryScreen(WorkspaceScreen):
         )
 
     def on_mount(self) -> None:
+        if self.is_being_dismantled():
+            return
         follow_theme(self, "#fleet-memory-table", self._redraw_table)
         table = self.query_one("#fleet-memory-table", DataTable)
         table.cursor_type = "row"
@@ -641,27 +644,51 @@ class FleetMemoryScreen(WorkspaceScreen):
         sync_svc = getattr(self.app, "memory_sync_service", None)
         return bool(sync_svc and getattr(sync_svc, "is_configured", False))
 
+    def _defer_tab_gates(self) -> None:
+        if not getattr(self, "_tab_gates_deferred", False):
+            self._tab_gates_deferred = True
+            self.call_after_refresh(self._run_deferred_tab_gates)
+
+    def _run_deferred_tab_gates(self) -> None:
+        self._tab_gates_deferred = False
+        if not self.is_being_dismantled() and self.is_attached:
+            self.refresh_tab_gates()
+
     def refresh_tab_gates(self) -> None:
-        """Show Drift and Export tabs only when entitled and sync is configured."""
-        if not self.is_attached:
+        """Show Drift and Export tabs only when entitled."""
+        if self.is_being_dismantled() or not self.is_attached:
             return
         try:
             tabs = self.query_one("#memory_tabs", TabbedContent)
         except NoMatches:
+            if not self.is_mounted:
+                self._defer_tab_gates()
+            return
+        if not self.is_mounted and getattr(tabs, "is_mounted", False) is not True:
+            self._defer_tab_gates()
             return
         auth = getattr(self.app, "auth_service", None)
         show_drift = bool(auth and auth.has_feature("memory_drift"))
         show_export = bool(auth and auth.has_feature("memory_compliance_export"))
         for pane_id, visible in (("mem_tab_drift", show_drift), ("mem_tab_export", show_export)):
-            if visible:
-                tabs.show_tab(pane_id)
+            try:
+                tabs.get_tab(pane_id)
+            except (NoMatches, Tabs.TabError, ValueError):
+                if not self.is_mounted:
+                    self._defer_tab_gates()
                 continue
-            if tabs.active == pane_id:
-                self._active_tab_key = "fleet"
-                self._programmatic_tab_target = "fleet"
-                tabs.active = "mem_tab_fleet"
-                self.refresh_bindings()
-            tabs.hide_tab(pane_id)
+            try:
+                if visible:
+                    tabs.show_tab(pane_id)
+                    continue
+                if tabs.active == pane_id:
+                    self._active_tab_key = "fleet"
+                    self._programmatic_tab_target = "fleet"
+                    tabs.active = "mem_tab_fleet"
+                    self.refresh_bindings()
+                tabs.hide_tab(pane_id)
+            except Tabs.TabError:
+                continue
 
     def activate_tab(self, tab_key: str) -> None:
         """Switch to *tab_key* (``fleet`` | ``drift`` | ``export``)."""
@@ -692,7 +719,10 @@ class FleetMemoryScreen(WorkspaceScreen):
             and pane not in (self.focused, *self.focused.ancestors)
         ):
             self.set_focus(None)
-        tabs.show_tab(pane_id)
+        try:
+            tabs.show_tab(pane_id)
+        except Tabs.TabError:
+            return
         if tabs.active == pane_id:
             self._activate_pane(key, focus_content=True)
             self._focus_tab_target(tabs, key)
@@ -823,6 +853,8 @@ class FleetMemoryScreen(WorkspaceScreen):
 
     def refresh_memory_sync_progress(self, _message: Optional[str]) -> None:
         """Keep Fleet/Drift/Export tab gates synced with Memory Sync transitions."""
+        if self.is_being_dismantled() or not self.is_attached:
+            return
         self.refresh_tab_gates()
 
     def on_screen_resume(self) -> None:
