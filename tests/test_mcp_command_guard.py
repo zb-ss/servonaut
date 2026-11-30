@@ -477,3 +477,79 @@ def test_common_date_read_forms_stay_accepted(command):
     from servonaut.mcp.guards import check_standard_command
 
     assert check_standard_command(command, _DEFAULTS)[0] is True
+
+
+_CHAT_READONLY = (
+    "ls", "cat", "grep", "ps", "df", "du", "top", "free", "uptime", "whoami",
+    "hostname", "uname", "date", "w", "netstat", "ss", "ip", "ifconfig",
+    "head", "tail", "wc", "sort", "find", "file", "stat",
+)
+
+
+def _unasked_ok(command: str) -> bool:
+    from servonaut.services.ai_tool_bridge import check_readonly_command
+
+    return check_readonly_command(command, list(_CHAT_READONLY))[0]
+
+
+@pytest.mark.parametrize("command", [
+    "whoami 'x & y'",
+    "cat 'a!b'",
+    "cat 'a^b'",
+    "cat 'a\"b'",
+    "stat -c %s /etc/hosts",
+    "cat '%x%'",
+    "date -d '%s' +%s",
+    "date +%s '&'",
+    "date '+%s&x'",
+    "date '+%s!'",
+])
+def test_unasked_commands_refuse_words_other_shells_treat_specially(command):
+    assert _unasked_ok(command) is False
+
+
+@pytest.mark.parametrize("command", [
+    "date +%s", "date -u +%FT%T", "date -d '1 day ago' +%F", "date -Iseconds",
+    "ls -la /var/log", "grep -E 'a|b' /etc/hosts", "cat /proc/loadavg",
+    "cat /proc/meminfo", "tail -n 50 /var/log/syslog", "df -h | sort -n",
+    "cat /proc/*/status", "ls dev/notes", "cat /var/log/*.log",
+])
+def test_unasked_common_read_commands_stay_accepted(command):
+    assert _unasked_ok(command) is True
+
+
+@pytest.mark.parametrize("command", [
+    "cat /dev/urandom | sort",
+    "cat /dev/watchdog",
+    "ls /dev",
+    "cat /sys/kernel/x",
+    "cat /proc/sys/vm/swappiness",
+    "cat /proc/../dev/null",
+    "cat //dev/zero",
+    "cat /./dev/zero",
+    "cat /etc/../dev/zero",
+    "cat ../../dev/zero",
+    "cat /d*/urandom",
+    "cat /de?/urandom",
+    "cat /proc/s*/vm/x",
+    "cat /proc/1/root/dev/zero",
+    "find / -path /sys",
+    "grep --file=/dev/zero x",
+])
+def test_unasked_commands_may_not_name_device_or_kernel_setting_paths(command):
+    assert _unasked_ok(command) is False
+
+
+@pytest.mark.parametrize("command", [
+    "tail -f /var/log/syslog", "tail -F /var/log/syslog", "tail --follow x",
+    "tail --follow=name x", "tail -n 5 -f x", "tail -fn5 x", "tail --foll x",
+])
+def test_unasked_tail_does_not_follow(command):
+    assert _unasked_ok(command) is False
+
+
+def test_the_standard_tier_keeps_its_wider_word_rules():
+    from servonaut.mcp.guards import check_standard_command
+
+    for command in ("tail -f /var/log/syslog", "cat /dev/null", "stat -c %s x"):
+        assert check_standard_command(command, list(_CHAT_READONLY))[0] is True
