@@ -1,0 +1,226 @@
+"""The question for a team's server matched to the user's own by a private address.
+
+A private address (``10.0.0.5``) exists in many networks, so a team's server
+that is treated as one of the user's own only because both use the same one
+may be another machine. The user answers once per own server and team:
+
+* ``"same"``: it is the same server (the notice goes away).
+* ``"different"``: stop using that team's memory for this server.
+* ``None``: decide later (nothing is saved).
+
+Only memory follows the answer; team SSH keys, agent rules and vault
+bindings are not touched. A brief blocking choice, so a ``ModalScreen`` (the
+project's convention for yes/no style questions).
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping, Optional
+
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.content import Content
+from textual.screen import ModalScreen
+from textual.widgets import Button, Static
+
+from servonaut.services.memory.private_address import PrivateMatch, probed_summary
+from servonaut.utils.markup import literal
+from servonaut.widgets.dialogs import (
+    DIALOG_VERTICAL_BREAKPOINTS,
+    DialogActions,
+    DialogBody,
+    DialogFrame,
+    DialogNotificationSpace,
+)
+
+SAME = "same"
+DIFFERENT = "different"
+
+
+class Shown:
+    """How names, addresses and free text are shown: demo mode's stand-ins when it is on."""
+
+    def __init__(self, app: Any) -> None:
+        redaction = getattr(app, "redaction_service", None)
+        self._redaction = redaction if getattr(app, "demo_mode", False) and redaction else None
+
+    def name(self, value: str) -> str:
+        """A team or server name."""
+        return self._redaction.redact_name(value) if self._redaction else value
+
+    def host(self, value: str) -> str:
+        """An address or host name."""
+        return self._redaction.redact_host(value) if self._redaction else value
+
+    def text(self, value: str) -> str:
+        """Free text (what was probed)."""
+        return self._redaction.scrub_stream(value) if self._redaction else value
+
+
+def address_text(shown: Shown, host: str, port: int) -> str:
+    """``host:port`` as shown (a v6 host keeps its colons readable in brackets)."""
+    text = shown.host(host)
+    return f"[{text}]:{port}" if ":" in text else f"{text}:{port}"
+
+
+def notice_content(shown: Shown, match: PrivateMatch) -> Content:
+    """The line the Memory screen shows for an unanswered match (never read as markup)."""
+    return Content.assemble(
+        literal(shown.name(match.team_name), "bold"),
+        f" shares a server at {address_text(shown, match.shared_host, match.shared_port)}"
+        ", the same private address as ",
+        literal(shown.name(match.own_name), "bold"),
+        ". It is treated as the same server; private addresses can repeat across networks.",
+    )
+
+
+class SameServerModal(ModalScreen[Optional[str]]):
+    """Asks whether a team's server is the same server as the user's own.
+
+    Dismisses with ``"same"``, ``"different"`` or ``None`` (decide later, also
+    Esc). The caller saves the answer.
+    """
+
+    BINDINGS = [Binding("escape", "decide_later", "Decide later", show=True)]
+    DEFAULT_CLASSES = "dialog-screen"
+    VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
+
+    DEFAULT_CSS = """
+    SameServerModal #same_server_cards { height: auto; margin: 1 0; }
+    SameServerModal .same_server_card {
+        width: 1fr; height: auto; border: round $panel; padding: 0 1;
+    }
+    SameServerModal .same_server_card:first-child { margin-right: 1; }
+    SameServerModal.-dialog-tight #same_server_cards,
+    SameServerModal.-dialog-minimal #same_server_cards { margin: 0; }
+    """
+
+    def __init__(
+        self,
+        match: PrivateMatch,
+        own_modules: Optional[Mapping[str, Any]] = None,
+        team_modules: Optional[Mapping[str, Any]] = None,
+    ) -> None:
+        super().__init__()
+        self._match = match
+        self._own_summary = probed_summary(own_modules)
+        self._team_summary = probed_summary(team_modules)
+
+    def compose(self) -> ComposeResult:
+        shown = Shown(self.app)
+        match = self._match
+        team = shown.name(match.team_name)
+        yield DialogNotificationSpace()
+        yield DialogFrame(
+            heading=Static("Is this the same server?", id="same_server_title"),
+            body=DialogBody(
+                Static(
+                    Content.assemble(
+                        literal(team, "bold"),
+                        " shares memory for a server at the same private address as one of "
+                        "yours. Private addresses repeat across networks, so it could be a "
+                        "different machine.",
+                    ),
+                    id="same_server_intro",
+                ),
+                Horizontal(
+                    self._card(
+                        shown, "Your server", match.own_name, match.own_host, match.own_port,
+                        match.own_kind, self._own_summary, "same_server_own",
+                    ),
+                    self._card(
+                        shown, Content.assemble("Shared by ", literal(team)), match.shared_name,
+                        match.shared_host, match.shared_port, match.shared_kind,
+                        self._team_summary, "same_server_team",
+                    ),
+                    id="same_server_cards",
+                ),
+                Static(
+                    "Only memory follows this answer. Team SSH keys, agent rules and vault "
+                    "bindings stay as they are.",
+                    id="same_server_note",
+                ),
+                id="same_server_body",
+            ),
+            actions=DialogActions(
+                Button("Decide later", id="btn_same_later"),
+                Button(
+                    Content.assemble(
+                        "Different server: stop using ", literal(team), "'s memory here",
+                    ),
+                    id="btn_same_different", variant="warning",
+                ),
+                Button("Same server", id="btn_same_yes", variant="primary"),
+                id="same_server_actions",
+            ),
+            id="same_server_frame",
+            severity="warning",
+        )
+
+    @staticmethod
+    def _card(
+        shown: Shown, heading: Any, name: str, host: str, port: int, kind: str,
+        summary: str, card_id: str,
+    ) -> Vertical:
+        lines = [
+            Static(heading if isinstance(heading, Content) else Content(heading)),
+            Static(literal(shown.name(name) or "unnamed server", "bold")),
+            Static(literal(f"{address_text(shown, host, port)} · {kind}", "dim")),
+        ]
+        if summary:
+            lines.append(Static(literal(f"Probed: {shown.text(summary)}", "dim")))
+        return Vertical(*lines, id=card_id, classes="same_server_card")
+
+    def on_mount(self) -> None:
+        self._stack_answers()
+
+    def on_resize(self) -> None:
+        self._stack_answers()
+
+    def _stack_answers(self) -> None:
+        """Stack the three answers, one per row.
+
+        "Different server: stop using <Team>'s memory here" is too long to sit
+        beside the others in a dialog this wide. The app's dialog rules outrank
+        a screen's default CSS, so the row's own styles are set here; on a short
+        terminal each answer takes one line instead of three.
+        """
+        if not self.is_attached:
+            return
+        short = self.size.height < 40
+        actions = self.query_one("#same_server_actions", DialogActions)
+        actions.styles.layout = "vertical"
+        actions.styles.height = "auto"
+        actions.styles.align_horizontal = "center"
+        for button in actions.query(Button):
+            button.styles.width = "100%"
+            button.styles.max_width = "100%"
+            button.styles.margin = 0
+            if short:
+                button.styles.height = 1
+                button.styles.border = ("none", "transparent")
+            else:
+                button.styles.clear_rule("height")
+                button.styles.clear_rule("border")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        answers: Mapping[Optional[str], Optional[str]] = {
+            "btn_same_yes": SAME, "btn_same_different": DIFFERENT, "btn_same_later": None,
+        }
+        if event.button.id in answers:
+            self.dismiss(answers[event.button.id])
+
+    def action_decide_later(self) -> None:
+        self.dismiss(None)
+
+
+def ask_same_server(
+    app: Any,
+    match: PrivateMatch,
+    own_modules: Optional[Mapping[str, Any]],
+    team_modules: Optional[Mapping[str, Any]],
+    answered: Callable[[Optional[str]], None],
+) -> None:
+    """Open the question; *answered* gets ``"same"``, ``"different"`` or ``None``."""
+    app.push_screen(SameServerModal(match, own_modules, team_modules), answered)

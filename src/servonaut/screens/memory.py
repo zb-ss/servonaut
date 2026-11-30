@@ -35,18 +35,25 @@ from textual.widgets import Button, DataTable, Footer, Input, Static, TextArea
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import connection_instance, real_fleet_rows
 from servonaut.services.shared_servers import own_twin
+from servonaut.services.memory.private_address import (
+    ShareMatches,
+    WithheldTeam,
+    resolve_shares,
+    save_answer,
+)
 from servonaut.services.memory.shared_view import (
     apply_display_names,
     combine_shared,
     has_team_authored,
+    labels_of_teams,
     unreadable_notices,
     merge_team,
-    share_candidates,
     shared_source_text,
     shared_with_text,
     team_finding_items,
     team_notes,
 )
+from servonaut.screens.same_server_modal import SAME, Shown, ask_same_server, notice_content
 from servonaut.screens.memory_authored import (
     AUTHORED_MODULES,
     MemoryFindingScreen,
@@ -70,6 +77,7 @@ from servonaut.services.memory.status import (
 )
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.same_server_notices import SameServerNotices
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -442,6 +450,9 @@ class MemoryScreen(WorkspaceScreen):
     # defaults so a screen built without ``__init__`` still renders.
     _shared: Any = None
     _shared_requested = False
+    # The teams matched to this server by a private address only (asked about)
+    # and the ones answered "different server" (see ``_request_shared``).
+    _matches: ShareMatches = ShareMatches()
     # Findings panel: superseded findings are hidden until ``f`` shows them;
     # each table row key maps to (record, the list it came from).
     _show_superseded = False
@@ -567,6 +578,7 @@ class MemoryScreen(WorkspaceScreen):
                     ),
                     id="memory-workbench",
                 ),
+                SameServerNotices(),
                 # Authored text: the operator's notes and agents' findings.
                 Container(
                     Static(Text("Notes", style="bold"), id="memory-notes-heading",
@@ -710,6 +722,7 @@ class MemoryScreen(WorkspaceScreen):
             apply_display_names(self._instance, self.app)
         self._render_title()
         self._render_table()
+        self._show_same_server()
 
     @staticmethod
     def _title_content(name: object) -> Content:
@@ -936,12 +949,14 @@ class MemoryScreen(WorkspaceScreen):
         shared_notes = [
             (copy.labels, copy.text) for copy in team_notes(self._shared, own_notes)
         ]
+        private_labels = labels_of_teams(self._shared, (m.team_slug for m in self._matches.private))
         self.query_one("#memory-notes", Static).update(notes_renderable(
             own_notes,
             preview_lines=int(self._memory_setting("notes_preview_lines", 12)),
             can_edit=not self._read_only,
             redact=redact,
             team_notes=shared_notes,
+            private_labels=private_labels,
             notices=(
                 () if self._shared is None
                 else self._shared.notices if has_team_authored(self._shared)
@@ -956,13 +971,14 @@ class MemoryScreen(WorkspaceScreen):
             )
             if record is not None
         ]
-        self._render_findings(own_findings, team_findings, redact)
+        self._render_findings(own_findings, team_findings, redact, private_labels)
 
     def _render_findings(
         self,
         own: List[Dict[str, Any]],
         shared: List[Dict[str, Any]],
         redact: Redact,
+        private_labels: Any = (),
     ) -> None:
         threshold = float(self._memory_setting("findings_confidence_threshold", 0.6))
         table = self.query_one("#memory-findings-table", DataTable)
@@ -973,6 +989,7 @@ class MemoryScreen(WorkspaceScreen):
         for origin_name, origin in (("own", own), ("shared", shared)):
             rows = finding_rows(
                 origin, threshold=threshold, show_superseded=self._show_superseded, redact=redact,
+                private_labels=private_labels,
             )
             for position, row in enumerate(rows):
                 # Positional keys: a team's copy may repeat an id, and a
@@ -1054,21 +1071,86 @@ class MemoryScreen(WorkspaceScreen):
         if reader is None or self._shared_requested:
             return
         self._shared_requested = True
-        candidates = list(share_candidates(self._target, real_fleet_rows(self.app)))
         # Grants the fleet screen found for this server (an own row, or a
         # memory-only row several teams share).
-        for extra in [*self._grant_candidates, *(self._instance.get("grant_candidates") or [])]:
-            if all((c.team_slug, c.instance_id) != (extra.team_slug, extra.instance_id)
-                   for c in candidates):
-                candidates.append(extra)
-        if not candidates:
+        extra = [*self._grant_candidates, *(self._instance.get("grant_candidates") or [])]
+        # The saved "same server?" answers decide which teams count (one
+        # place, shared with every other reader of team memory).
+        self._matches = resolve_shares(
+            self._target, real_fleet_rows(self.app) or [], self._saved_answers(), extra,
+        )
+        self._show_same_server()
+        if not self._matches.candidates:
             return
         self.run_worker(
-            self._load_shared(reader, candidates),
+            self._load_shared(reader, list(self._matches.candidates)),
             group="memory_shared_read",
             name="memory_shared_read",
             exclusive=True,
         )
+
+    def _saved_answers(self) -> Dict[Tuple[str, str], bool]:
+        try:
+            return self.app.config_manager.get().memory.team_server_answer_map()
+        except Exception:  # noqa: BLE001 — no readable config: nothing answered
+            return {}
+
+    def _show_same_server(self) -> None:
+        """Draw the notice and the "different server" lines of this server's teams."""
+        shown = Shown(self.app)
+        try:
+            notices = self.query_one(SameServerNotices)
+        except NoMatches:
+            return
+        notices.show(
+            self._matches.private, self._matches.withheld,
+            lambda match: notice_content(shown, match), shown.name,
+        )
+
+    def on_same_server_notices_ask(self, message: SameServerNotices.Ask) -> None:
+        """"Same server?": ask, with both servers and what was probed of each."""
+        message.stop()
+        match = message.match
+        memory_service = getattr(self.app, "memory_service", None)
+        own = self._target
+        try:
+            own_modules = memory_service.get_all_modules(
+                own.get("id") or own.get("name", ""), instance_provider(own),
+            ) if memory_service is not None else {}
+        except Exception:  # noqa: BLE001 — the summary is optional
+            own_modules = {}
+        team_modules = self._shared.modules if self._shared is not None else {}
+        ask_same_server(
+            self.app, match, own_modules, team_modules,
+            lambda answer, match=match: self._answered(match.own_id, match.team_slug, answer),
+        )
+
+    def on_same_server_notices_undo(self, message: SameServerNotices.Undo) -> None:
+        """Take back "different server": the team's memory is used again."""
+        message.stop()
+        team: WithheldTeam = message.team
+        self._answered(team.own_id, team.team_slug, None, undo=True)
+
+    def _answered(
+        self, own_id: str, team_slug: str, answer: Optional[str], undo: bool = False,
+    ) -> None:
+        """Save the answer (``None`` and not *undo*: decide later, nothing saved) and redraw."""
+        if answer is None and not undo:
+            return
+        try:
+            save_answer(
+                self.app.config_manager, own_id, team_slug,
+                None if undo else answer == SAME,
+            )
+        except Exception as exc:  # noqa: BLE001 — say it, keep the screen
+            logger.warning("Same-server answer not saved: %s", type(exc).__name__)
+            self.notify("Could not save your answer.", severity="error", markup=False)
+            return
+        # Read again with the new answer: the teams that count may change.
+        self._shared = None
+        self._shared_requested = False
+        self._request_shared()
+        self._render_table()
 
     async def _load_shared(self, reader: Any, candidates: List[Any]) -> None:
         found = []
