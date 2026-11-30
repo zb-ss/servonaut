@@ -7180,10 +7180,18 @@ class ServonautTools:
             return f"Blocked: {reason}"
 
         import re as _re
-        ip_list = [t for t in _re.split(r'[\s,]+', ips or '') if t]
-        if not ip_list:
+        from servonaut.services.ip_enrichment_service import ip_address_values
+        words = [t for t in _re.split(r'[\s,]+', ips if isinstance(ips, str) else '') if t]
+        if not words:
             self._audit.log('enrich_ips', args, '', False, 'no_ips')
             return "Error: provide one or more IP addresses (comma or space separated)."
+        ip_list = ip_address_values(words)
+        if not ip_list:
+            self._audit.log('enrich_ips', args, '', False, 'validation: no_valid_ip_addresses')
+            return (
+                "validation: no valid IP addresses given; only IPv4 and IPv6 "
+                "addresses are looked up (no host names or networks)."
+            )
 
         service = self._ip_enrichment_service
         if service is None:

@@ -21,12 +21,13 @@ blocking IO is pushed to a thread via ``run_in_executor`` to stay async.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from servonaut.utils.endpoints import endpoint_override
 from servonaut.utils.tls import build_opener
@@ -81,6 +82,27 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def ip_address_values(values: Iterable[Any]) -> List[str]:
+    """The values that are IP addresses, in canonical form, without repeats.
+
+    Surrounding whitespace is ignored. Host names, networks, scoped
+    addresses and anything else ``ipaddress.ip_address`` does not parse are
+    left out, so only addresses are ever sent to a lookup service.
+    """
+    found: List[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        if not text or "%" in text:
+            continue
+        try:
+            found.append(str(ipaddress.ip_address(text)))
+        except ValueError:
+            continue
+    return list(dict.fromkeys(found))
+
+
 class IPEnrichmentService:
     """Look up ownership + abuse metadata for a batch of IPs."""
 
@@ -104,7 +126,7 @@ class IPEnrichmentService:
         ``hosting`` (bool), ``proxy`` (bool), ``abuse_score`` (int|None),
         ``total_reports`` (int|None), ``error`` (str, when a lookup failed).
         """
-        unique = list(dict.fromkeys(i.strip() for i in ips if i and i.strip()))
+        unique = ip_address_values(ips)
         if not unique:
             return []
         if len(unique) > _MAX_IPS:
