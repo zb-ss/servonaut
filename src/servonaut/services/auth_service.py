@@ -641,13 +641,16 @@ class AuthService(AuthServiceInterface):
         """
         if not self.is_authenticated or not HAS_HTTPX:
             return []
+        token = self._token
+        if token is None:
+            return []
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 response = await client.get(
                     f"{_api_base()}/api/v1/teams",
                     headers={
                         **client_request_headers(),
-                        "Authorization": f"Bearer {self._token.access_token}",
+                        "Authorization": f"Bearer {token.access_token}",
                     },
                 )
         except Exception as e:
@@ -705,10 +708,13 @@ class AuthService(AuthServiceInterface):
             logger.warning("list_teams: unexpected answer shape (%s)", type(data).__name__)
             return None
         teams = data
+        result = [dict(t) if isinstance(t, dict) else t for t in teams]
+        if self._token is not token:
+            return result
         # Persist to cache + disk so re-loads across a
         # restart still see the cached list within the TTL.
-        self._token.teams_cached = list(teams)
-        self._token.teams_fetched_at = time.time()
+        token.teams_cached = list(teams)
+        token.teams_fetched_at = time.time()
         self._save_token()
         on_teams = getattr(self, "on_teams_updated", None)
         if callable(on_teams):
@@ -716,7 +722,7 @@ class AuthService(AuthServiceInterface):
                 on_teams()
             except Exception as exc:  # noqa: BLE001 — listener failure must not abort list_teams
                 logger.debug("on_teams_updated listener failed: %s", type(exc).__name__)
-        return [dict(t) if isinstance(t, dict) else t for t in teams]
+        return result
 
     # Plan → feature mapping (fallback when /api/entitlements is unavailable)
     _PLAN_FEATURES: dict = {

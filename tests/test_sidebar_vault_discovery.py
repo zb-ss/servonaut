@@ -11,6 +11,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from textual.app import App, ComposeResult
 from textual.reactive import reactive
@@ -60,9 +61,9 @@ class _Host(App):
 
 def _patch_teams_http(rows: list[dict]):
     response = SimpleNamespace(status_code=200, headers={}, json=lambda: rows)
-    client = MagicMock()
+    client = MagicMock(spec=httpx.AsyncClient)
     client.get = AsyncMock(return_value=response)
-    cm = MagicMock()
+    cm = MagicMock(spec=httpx.AsyncClient)
     cm.__aenter__ = AsyncMock(return_value=client)
     cm.__aexit__ = AsyncMock(return_value=False)
     return patch("servonaut.services.auth_service.httpx.AsyncClient", return_value=cm)
@@ -143,6 +144,7 @@ async def test_ca_nav_stays_hidden_when_vault_ready_without_ssh_ca_feature() -> 
 @pytest.mark.asyncio
 async def test_vault_sync_section_entitlement_matrix_and_post_boot_team_arrival() -> None:
     from servonaut.app import ServonautApp
+    from servonaut.config.manager import ConfigManager
     from servonaut.config.schema import AppConfig
     from servonaut.screens.key_management import KeyManagementScreen
     from servonaut.services.auth_service import AuthService, AuthToken
@@ -172,17 +174,16 @@ async def test_vault_sync_section_entitlement_matrix_and_post_boot_team_arrival(
     auth._refresh_grant_revoked = False
     auth._ended_file_signature = None
     auth._sign_in_ended_listeners = []
-    auth._save_token = MagicMock()
+    auth._save_token = MagicMock(spec=AuthService._save_token)
     auth.on_teams_updated = app._refresh_navigation_and_tab_gates
     app.auth_service = auth
     app.ssh_service = MagicMock(spec=SSHService)
-    app.ssh_service.list_available_keys = MagicMock(return_value=[])
-    app.ssh_service.discover_ssh_keys = MagicMock(return_value=[])
+    app.ssh_service.list_available_keys = MagicMock(spec=SSHService.list_available_keys, return_value=[])
     vault_svc = MagicMock(spec=VaultCommandService)
     vault_svc.has_existing_identity = False
     app.vault_command_service = vault_svc
-    app.config_manager = MagicMock()
-    app.config_manager.get = MagicMock(return_value=AppConfig())
+    app.config_manager = MagicMock(spec=ConfigManager)
+    app.config_manager.get = MagicMock(spec=ConfigManager.get, return_value=AppConfig())
 
     async def _on_mount_push(_event) -> None:
         return None
@@ -216,7 +217,7 @@ async def test_vault_sync_section_entitlement_matrix_and_post_boot_team_arrival(
             }
 
             # Real on_user_logout clears auth, resets existing-identity state, and hides the section.
-            with patch.object(auth, "logout", MagicMock()):
+            with patch.object(auth, "logout", MagicMock(spec=AuthService.logout)):
                 token.access_token = ""
                 token.teams_cached = []
                 app.on_user_logout()
@@ -283,7 +284,11 @@ async def test_vault_sync_section_entitlement_matrix_and_post_boot_team_arrival(
 @pytest.mark.asyncio
 async def test_startup_and_mid_session_login_fetch_teams_and_guard_listener() -> None:
     from servonaut.app import ServonautApp
+    from servonaut.config.manager import ConfigManager
+    from servonaut.config.schema import AppConfig
     from servonaut.services.auth_service import AuthService, AuthToken
+    from servonaut.services.relay_manager import RelayManager, RelayState
+    from servonaut.services.ssh_service import SSHService
     from servonaut.widgets.sidebar import is_nav_route_visible
 
     app = ServonautApp()
@@ -299,11 +304,15 @@ async def test_startup_and_mid_session_login_fetch_teams_and_guard_listener() ->
     auth._refresh_grant_revoked = False
     auth._ended_file_signature = None
     auth._sign_in_ended_listeners = []
-    auth._save_token = MagicMock()
+    auth._save_token = MagicMock(spec=AuthService._save_token)
     auth.on_teams_updated = None
 
     refreshes: list[bool] = []
     app.auth_service = auth
+    app.config_manager = MagicMock(spec=ConfigManager)
+    app.config_manager.get = MagicMock(spec=ConfigManager.get, return_value=AppConfig())
+    app.ssh_service = MagicMock(spec=SSHService)
+    app.ssh_service.list_available_keys = MagicMock(spec=SSHService.list_available_keys, return_value=[])
     app._refresh_navigation_and_tab_gates = lambda: refreshes.append(True)  # type: ignore[method-assign]
 
     async def fake_fetch_entitlements():
@@ -325,16 +334,27 @@ async def test_startup_and_mid_session_login_fetch_teams_and_guard_listener() ->
     assert refreshes
     assert is_nav_route_visible(app, "nav_vault") is True
 
-    # Mid-session login via _refresh_teams_after_login() fetches teams for Free team member.
+    # Mid-session login runs teams_login_refresh through the real worker manager alongside
+    # relay_login_start without cancelling it.
     token.teams_cached = []
     refreshes.clear()
     assert is_nav_route_visible(app, "nav_vault") is False
+    relay_mgr = MagicMock(spec=RelayManager)
+    relay_mgr.start = AsyncMock(return_value=SimpleNamespace(state=RelayState.CONNECTING))
+
+    async def _noop_mount(*_args) -> None:
+        return None
+
     with (
-        patch.object(app, "run_worker", side_effect=lambda coro, **_kw: asyncio.ensure_future(coro)),
-        patch.object(app, "_init_relay_manager"),
+        patch.object(ServonautApp, "on_mount", _noop_mount),
+        patch.object(ServonautApp, "on_unmount", _noop_mount),
+        patch.object(app, "_init_relay_manager", side_effect=lambda: setattr(app, "relay_manager", relay_mgr)),
     ):
-        app.on_user_login_success()
-        await wait_until(lambda: is_nav_route_visible(app, "nav_vault") is True)
+        async with app.run_test(size=(100, 30)):
+            app.on_user_login_success()
+            await wait_until(
+                lambda: is_nav_route_visible(app, "nav_vault") is True and relay_mgr.start.await_count == 1
+            )
     assert refreshes
 
     # Failing on_teams_updated callback never escapes _fetch_teams / list_teams.
@@ -345,3 +365,28 @@ async def test_startup_and_mid_session_login_fetch_teams_and_guard_listener() ->
     with _patch_teams_http([{"slug": "team-2", "role": "owner"}]):
         fetched = await auth._fetch_teams(retry_after_refresh=False)
     assert fetched == [{"slug": "team-2", "role": "owner"}]
+
+    # Token swap mid-request must not overwrite the new session's teams_cached.
+    new_token = AuthToken(
+        access_token="tok-new",
+        refresh_token="ref-new",
+        expires_at=9999999999.0,
+        plan="free",
+    )
+    auth._token = token
+    auth._save_token.reset_mock()
+    swapping_client = MagicMock(spec=httpx.AsyncClient)
+
+    async def _swap_on_get(*_args, **_kwargs):
+        auth._token = new_token
+        return SimpleNamespace(status_code=200, headers={}, json=lambda: [{"slug": "stale-team"}])
+
+    swapping_client.get = AsyncMock(side_effect=_swap_on_get)
+    swapping_cm = MagicMock(spec=httpx.AsyncClient)
+    swapping_cm.__aenter__ = AsyncMock(return_value=swapping_client)
+    swapping_cm.__aexit__ = AsyncMock(return_value=False)
+    with patch("servonaut.services.auth_service.httpx.AsyncClient", return_value=swapping_cm):
+        stale_result = await auth._fetch_teams(retry_after_refresh=False)
+    assert stale_result == [{"slug": "stale-team"}]
+    assert new_token.teams_cached == []
+    auth._save_token.assert_not_called()

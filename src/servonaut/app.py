@@ -1178,7 +1178,9 @@ class ServonautApp(App):
         previously enrolled device from silently unlocking.
         """
         self._note_saved_team_options()
-        self._refresh_navigation_and_tab_gates()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
         if (
             getattr(self, "auth_service", None) is not None
             and self.auth_service.is_authenticated
@@ -1186,11 +1188,13 @@ class ServonautApp(App):
                 self.auth_service.has_feature("personal_vault")
                 or self.auth_service.has_feature("team_vault")
             )
+            and callable(getattr(self, "_refresh_teams_after_login", None))
             and hasattr(self, "run_worker")
         ):
             self.run_worker(
                 self._refresh_teams_after_login(),
                 name="teams_login_refresh",
+                group="teams_refresh",
                 exclusive=True,
                 exit_on_error=False,
             )
@@ -1227,7 +1231,9 @@ class ServonautApp(App):
         except Exception as exc:  # noqa: BLE001 — post-login team gate refresh is best-effort
             logger.debug("Post-login team refresh failed: %s", type(exc).__name__)
             return
-        self._refresh_navigation_and_tab_gates()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
 
     async def _start_relay_with_toast(self) -> None:
         """Background worker that starts the relay and surfaces the outcome."""
@@ -1283,7 +1289,9 @@ class ServonautApp(App):
             self.vault_command_service.has_existing_identity = False
         self._personal_vault_bound_ids = set()
         clear_cached_teams(self)
-        self._refresh_navigation_and_tab_gates()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
         try:
             self.notify(
                 "Your Servonaut sign-in has ended. Sign in again from Account / login.",
@@ -1316,7 +1324,9 @@ class ServonautApp(App):
         self._personal_vault_bound_ids = set()
         self._forget_bw_keys()
         clear_cached_teams(self)
-        self._refresh_navigation_and_tab_gates()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
         # Config-sync session
         if getattr(self, "config_sync_service", None) is not None:
             self.config_sync_service.clear_session()
@@ -4367,7 +4377,9 @@ class ServonautApp(App):
                 logger.debug("Startup team refresh failed: %s", type(exc).__name__)
         from servonaut.widgets.chat_panel import ChatPanel
 
-        self._refresh_navigation_and_tab_gates()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
         for screen in list(self.screen_stack):
             for panel in screen.query(ChatPanel):
                 panel._update_quota_footer()

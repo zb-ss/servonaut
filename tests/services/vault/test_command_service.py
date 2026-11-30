@@ -1619,11 +1619,11 @@ async def test_break_glass_import_stores_root_login_and_normalised_source_networ
     key_path = tmp_path / "break_glass"
     key_path.write_bytes(Ed25519PrivateKey.generate().private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()))
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
-    service.vaults = MagicMock()
+    service.vaults = MagicMock(spec=service.vaults)
     service.vaults.get_vault = AsyncMock(
         return_value={"vault_id": "11111111-1111-4111-8111-111111111111", "kind": "team", "my_role": "owner"}
     )
-    service.items = MagicMock()
+    service.items = MagicMock(spec=service.items)
     service.items.write_item = AsyncMock(return_value={"revision": 1})
     service.items.list_items = AsyncMock(return_value={"data": [], "meta": {"next_cursor": None}})
 
@@ -1682,17 +1682,17 @@ async def test_break_glass_usage_and_delete_permissions_and_bulk_refusal() -> No
     from servonaut.services.vault.errors import VaultUserError
 
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
-    service.vaults = MagicMock()
+    service.vaults = MagicMock(spec=service.vaults)
     service.vaults.get_vault = AsyncMock(
         return_value={"vault_id": "v-team", "kind": "team", "my_role": "admin", "capabilities": []}
     )
-    service.items = MagicMock()
+    service.items = MagicMock(spec=service.items)
     service.items.get_item = AsyncMock(
         return_value={"item_id": "bg-1", "type": "break_glass", "revision": 2, "public_fingerprint": "SHA256:bg"}
     )
-    service.items.read_item = MagicMock(return_value={"name": "Emergency"})
+    service.items.read_item.return_value = {"name": "Emergency"}
     service.items.delete_item = AsyncMock(return_value={})
-    service.rotation = MagicMock()
+    service.rotation = MagicMock(spec=service.rotation)
     service.rotation.list_exposures = AsyncMock(return_value={"data": []})
 
     usage = await service.ssh_key_usage(vault_id="v-team", item_id="bg-1", servers=[])
@@ -1721,15 +1721,15 @@ async def test_break_glass_usage_and_delete_permissions_and_bulk_refusal() -> No
 
 def _break_glass_service(item_payload: dict, *, item_type: str = "break_glass") -> VaultCommandService:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
-    service.vaults = MagicMock()
+    service.vaults = MagicMock(spec=service.vaults)
     service.vaults.list_vaults = AsyncMock(return_value=[
         {"vault_id": "v-other", "kind": "team", "team": {"slug": "other-team"}},
         {"vault_id": "v-team", "kind": "team", "team": {"slug": "team-a"}},
     ])
     service.vaults.get_vault = AsyncMock(return_value={"vault_id": "v-team"})
-    service.items = MagicMock()
+    service.items = MagicMock(spec=service.items)
     service.items.get_item = AsyncMock(return_value={"type": item_type})
-    service.items.read_item = MagicMock(return_value=item_payload)
+    service.items.read_item.return_value = item_payload
     return service
 
 

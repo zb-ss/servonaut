@@ -11,6 +11,7 @@ import pytest
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.screens.vault_import_modal import VaultImportModal
 from servonaut.services.bw_key_import import DecryptedKey, KeyImportError, ScannedKey
+from servonaut.services.bw_resolver import BwResolver
 from servonaut.services.bw_session_service import BwAuthState, BwItemSummary, BwSessionService
 from servonaut.widgets.filterable_selection import FilterableSelection
 from tests._async_bounds import wait_until
@@ -1282,8 +1283,8 @@ async def test_team_vault_break_glass_validation_confirm_and_bitwarden_hide(tmp_
             "public_fingerprint": "SHA256:bg1",
         }
     )
-    resolver = MagicMock()
-    resolver.resolve_ssh_key = MagicMock(return_value="bw-priv-pem")
+    resolver = MagicMock(spec=BwResolver)
+    resolver.resolve_ssh_key = MagicMock(spec=BwResolver.resolve_ssh_key, return_value="bw-priv-pem")
 
     class _BwHost(App):
         CSS_PATH = CSS_FILES
