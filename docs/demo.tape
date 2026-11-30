@@ -1,66 +1,94 @@
-# VHS tape for the README demo GIF.
-# Render with: vhs docs/demo.tape   (requires vhs, ttyd, ffmpeg)
+# VHS tape for the README demo GIF (docs/screenshots/demo.gif).
 #
-# The app is launched with --demo so every identifying value (IPs, account
-# IDs, ARNs, hostnames, server names, bucket and log-group names) is
-# replaced with deterministic fake equivalents — see docs/demo-mode.md.
-# Safe to record against a real environment.
+# Recorded in the hermetic QA sandbox, so everything on screen is synthetic:
+# a seeded fleet on fake AWS, OVH and Hetzner services, a local SSH server
+# with canned command output, and a scripted AI service
+# (docs/demo-ai-script.json). Nothing real is contacted.
 #
-# Note: ttyd/xterm.js cannot deliver ctrl+shift chords or F-keys, hence
-# the ctrl+g chat binding (fallback for F2) used below.
+#   python -m e2e.sandbox up --scenario single --signed-in \
+#       --account-email you@example.com --hostname laptop \
+#       --ai-script docs/demo-ai-script.json
+#   vhs docs/demo.tape            # requires vhs, ttyd, ffmpeg
+#   python -m e2e.sandbox down
+#
+# The recording shows a returning user. Prepare that off camera, after `up`:
+#   - give a few servers (app-1, edge-1, web-1, cache-1) a synthetic memory
+#     snapshot with e2e/harness/memory_seed.py. Do not probe them: the
+#     sandbox's SSH server runs on your machine, so a probe reads it.
+#   - allow server memory in the AI chat (Settings -> AI chat).
+# Without both, the first-run memory banner and the memory consent dialog
+# interrupt the tour. Record against a released build so the version in the
+# title bar matches PyPI.
+#
+# ttyd/xterm.js cannot send F-keys, hence Ctrl+G for the chat (F2).
 
 Output "docs/screenshots/demo.gif"
 
-Set FontSize 15
-Set Width 1400
-Set Height 820
-Set Padding 12
-Set TypingSpeed 60ms
+Set FontFamily "JetBrainsMono Nerd Font"
+Set FontSize 16
+Set Width 1440
+Set Height 900
+Set Padding 10
+Set Margin 22
+Set MarginFill "#2DD4BF"
+Set WindowBar Colorful
+Set BorderRadius 10
+Set Framerate 25
+Set TypingSpeed 55ms
 
-# Run from the working tree so the recording always matches current code.
+# Start off camera; the first connection records web-1's host key.
 Hide
-Type "alias servonaut='PYTHONPATH=src python3 -m servonaut.main'"
+Type "export COLORTERM=truecolor && clear"
 Enter
-Type "clear"
+Sleep 500ms
+Type "python -m e2e.sandbox run -- ssh web-1 -- true >/dev/null 2>&1; clear; python -m e2e.sandbox run"
 Enter
+Sleep 10s
 Show
 
-Type "servonaut --demo"
-Sleep 800ms
-Enter
-
-# App start + cached multi-provider fleet render
-Sleep 9s
-
-# Search-as-you-type filter ("/" focuses the search box first)
-Type "/"
-Sleep 400ms
-Type "backup"
-Sleep 2.5s
-
-# Tab out of the search box into the filtered results, open server actions
-Tab
-Sleep 400ms
-Down
-Sleep 800ms
-Enter
-Sleep 5s
-
-# Open the AI assistant and ask it something
-Ctrl+g
+# Every server in one list: AWS, OVH, Hetzner and your own
 Sleep 3s
-Type "What can you help me with?"
-Sleep 600ms
+Type "p"
+Sleep 1.2s
+Type "p"
+Sleep 1.2s
+Type "p"
+Sleep 1.2s
+Type "p"
+Sleep 1.2s
+Type "p"
+Sleep 1.5s
+
+# Find a server and run a command on it
+Type "/"
+Sleep 300ms
+Type "web"
+Sleep 1.2s
+Tab
+Sleep 700ms
+Type "c"
+Sleep 1.5s
+Type "docker ps"
+Sleep 400ms
 Enter
+Sleep 3.5s
+Escape
+Sleep 1s
 
-# Streamed answer from the AI assistant
-Sleep 20s
-Sleep 4s
-
-# Close chat, back to the fleet, quit
+# Ask the AI assistant: it answers with Servonaut's own tools
+Ctrl+g
+Sleep 1.5s
+Type "Which servers are stopped right now?"
+Sleep 400ms
+Enter
+Sleep 6s
 Ctrl+g
 Sleep 1s
-Escape
-Sleep 2s
-Type "q"
-Sleep 1.5s
+
+# Every agent call is recorded in Agent activity
+Ctrl+p
+Sleep 800ms
+Type "agent"
+Sleep 900ms
+Enter
+Sleep 5s

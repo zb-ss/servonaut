@@ -1,0 +1,21 @@
+{
+  "model": "servonaut-ai",
+  "quota": {
+    "tokens_used": 41200,
+    "resets_in_days": 18
+  },
+  "turns": [
+    {
+      "reply": "Let me check every account.",
+      "tool_call": {
+        "tool": "list_instances",
+        "guard_level": "readonly",
+        "args": {
+          "state": "stopped"
+        },
+        "result": "db-1     stopped  AWS      eu-west-1\nproxy-1  stopped  OVH      os-sbg5\nbatch-2  stopped  OVH      SBG5\nbuild-1  stopped  Hetzner  nbg1"
+      },
+      "after": " Four servers are stopped: db-1 on AWS, proxy-1 and batch-2 on OVH, and build-1 on Hetzner. Everything else is running."
+    }
+  ]
+}
