@@ -144,9 +144,6 @@ class ConfirmModal(ModalScreen[bool]):
             severity="danger" if self._danger else "neutral",
         )
 
-    def on_mount(self) -> None:
-        self.query_one("#btn_confirm_no", Button).focus()
-
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "btn_confirm_yes")
 

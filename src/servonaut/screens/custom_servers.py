@@ -280,8 +280,21 @@ class CustomServersScreen(WorkspaceScreen):
                     yield ActionButton("Cancel", id="btn_cancel_form")
         yield Footer()
 
+    def _cannot_populate_table(self) -> bool:
+        """True when the screen is being dismantled or is detached from a live app."""
+        if self.is_being_dismantled():
+            return True
+        # Match WorkspaceScreen.is_being_dismantled: only real apps carry a list
+        # screen_stack, so object.__new__ stub screens without DOM linkage still work.
+        if isinstance(getattr(self.app, "screen_stack", None), list):
+            if not self.is_attached or not self.query("#custom_servers_table"):
+                return True
+        return False
+
     def on_mount(self) -> None:
         """Set up table and hide form on mount."""
+        if self._cannot_populate_table():
+            return
         self._setup_table()
         self._populate_table()
         self.query_one("#custom_post_save_row").display = False
@@ -346,6 +359,8 @@ class CustomServersScreen(WorkspaceScreen):
         scrub is not enough here: server names, bare hostnames, key paths and
         group names have no stream rule and would render verbatim.
         """
+        if self._cannot_populate_table():
+            return
         table = self.query_one("#custom_servers_table", DataTable)
         prev_row = table.cursor_row
         table.clear()
