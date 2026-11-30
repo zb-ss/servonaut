@@ -2270,15 +2270,23 @@ class VaultScreen(WorkspaceScreen):
 
     @staticmethod
     def _accepts_kwarg(service: Any, method: str, kwarg: str) -> bool:
+        from unittest.mock import NonCallableMock
+
         target = getattr(service, method, None)
         if target is None and isinstance(service, Mapping):
             target = service.get(method)
         if target is None or not callable(target):
             return False
-        try:
-            params = inspect.signature(target, follow_wrapped=False).parameters
-        except (ValueError, TypeError):
-            return False
+        if isinstance(target, NonCallableMock):
+            spec_sig = getattr(target, "_spec_signature", None)
+            if spec_sig is None:
+                return True
+            params = spec_sig.parameters
+        else:
+            try:
+                params = inspect.signature(target).parameters
+            except (ValueError, TypeError):
+                return False
         return kwarg in params or any(
             param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
         )

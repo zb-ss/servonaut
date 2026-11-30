@@ -656,7 +656,9 @@ class FleetMemoryScreen(WorkspaceScreen):
         if not self.is_attached:
             return
         self.refresh_tab_gates()
-        self._refresh_child_pane_sync_state(load_drift=True)
+        self._refresh_child_pane_sync_state(
+            load_drift=self._active_tab_key == "drift" and self._sync_is_configured(),
+        )
         if not getattr(self, "_scanning", False):
             self._launch_populate()
 
@@ -884,7 +886,9 @@ class FleetMemoryScreen(WorkspaceScreen):
     def on_screen_resume(self) -> None:
         super().on_screen_resume()
         self.refresh_tab_gates()
-        self._refresh_child_pane_sync_state(load_drift=self._sync_is_configured())
+        self._refresh_child_pane_sync_state(
+            load_drift=self._active_tab_key == "drift" and self._sync_is_configured(),
+        )
         if self._reread_shares and self._rows:
             self._reread_shares = False
             self._start_shared_prefetch()

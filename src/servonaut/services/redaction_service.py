@@ -237,6 +237,8 @@ class RedactionService:
         # a second scrub_stream pass does not re-replace already-fake names
         # (idempotence guarantee for log group and resource name redaction).
         self._fake_names: set[str] = set()
+        # Session IPv6 stand-ins emitted by redact_ipv6_address so stream rules keep them intact.
+        self._fake_ipv6s: set[str] = set()
         # Stand-ins emitted by redact_dns_label (idempotence, as above).
         self._fake_labels: set[str] = set()
         # Provider account labels: real -> stand-in, the stand-ins emitted,
@@ -788,6 +790,7 @@ class RedactionService:
         tail = _hash_int(address + "tail", 0xFFFF) + 1
         fake = f"{_FAKE_IPV6_PREFIX}{head:x}::{tail:x}"
         self._ipv6_cache[address] = fake
+        self._fake_ipv6s.add(fake.lower())
         return fake
 
     def redact_ec2_ids(self, text: str) -> str:
@@ -833,7 +836,8 @@ class RedactionService:
 
         def _replace_compressed(m: re.Match) -> str:
             value = m.group(0)
-            if value.lower().startswith(_FAKE_IPV6_PREFIX):
+            low = value.lower()
+            if low in ("2001:db8::", "2001:db8::1") or low in self._fake_ipv6s:
                 return value
             return "2001:db8::1"
 
@@ -843,7 +847,8 @@ class RedactionService:
                 ipaddress.IPv6Network(m.group(0), strict=False)
             except ValueError:
                 return m.group(0)
-            if addr.lower() in ("2001:db8::", "::"):
+            low_addr = addr.lower()
+            if low_addr in ("2001:db8::", "::") or low_addr in self._fake_ipv6s:
                 return m.group(0)
             return f"2001:db8::/{prefix}"
 

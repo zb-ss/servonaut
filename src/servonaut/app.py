@@ -4367,12 +4367,16 @@ class ServonautApp(App):
         except Exception as exc:  # noqa: BLE001 — a stale footer must never take the TUI down
             logger.debug("Startup entitlements refresh failed: %s", type(exc).__name__)
             return
-        if self.auth_service.is_authenticated and not (
-            self.auth_service.has_feature("personal_vault")
-            or self.auth_service.has_feature("team_vault")
+        has_feature = getattr(self.auth_service, "has_feature", None)
+        list_teams = getattr(self.auth_service, "list_teams", None)
+        if (
+            getattr(self.auth_service, "is_authenticated", False)
+            and callable(has_feature)
+            and callable(list_teams)
+            and not (has_feature("personal_vault") or has_feature("team_vault"))
         ):
             try:
-                await self.auth_service.list_teams()
+                await list_teams()
             except Exception as exc:  # noqa: BLE001 — startup gate refresh is best-effort
                 logger.debug("Startup team refresh failed: %s", type(exc).__name__)
         from servonaut.widgets.chat_panel import ChatPanel

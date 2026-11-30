@@ -2058,6 +2058,27 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
         assert any("authorized_keys" in item for item in confirmed[0]._consequences)
 
 
+def test_vault_screen_accepts_kwarg_across_mocks_and_fakes() -> None:
+    """_accepts_kwarg handles real services, spec'd/autospec'd mocks, and plain fakes safely."""
+    from unittest.mock import AsyncMock, MagicMock, create_autospec
+    from servonaut.screens.vault import VaultScreen
+    from servonaut.services.vault.command_service import VaultCommandService
+
+    class _FakeNoBreakGlass:
+        async def ssh_key_choices(self, *, vault_id: str, name_limit: int = 60):
+            return []
+
+    real_svc = object.__new__(VaultCommandService)
+    assert VaultScreen._accepts_kwarg(real_svc, "ssh_key_choices", "include_break_glass") is True
+    assert VaultScreen._accepts_kwarg(real_svc, "ssh_key_choices", "nonexistent") is False
+    assert VaultScreen._accepts_kwarg(_FakeNoBreakGlass(), "ssh_key_choices", "include_break_glass") is False
+    assert VaultScreen._accepts_kwarg(MagicMock(spec=VaultCommandService), "ssh_key_choices", "include_break_glass") is True
+    assert VaultScreen._accepts_kwarg(create_autospec(VaultCommandService, instance=True), "ssh_key_choices", "include_break_glass") is True
+    assert VaultScreen._accepts_kwarg(create_autospec(VaultCommandService, instance=True), "ssh_key_choices", "nonexistent") is False
+    assert VaultScreen._accepts_kwarg(create_autospec(_FakeNoBreakGlass, instance=True), "ssh_key_choices", "include_break_glass") is False
+    assert VaultScreen._accepts_kwarg({"ssh_key_choices": AsyncMock()}, "ssh_key_choices", "include_break_glass") is True
+
+
 # ---------------------------------------------------------------------------
 # ServerActionsScreen clarity, bridges, and power cards
 # ---------------------------------------------------------------------------
