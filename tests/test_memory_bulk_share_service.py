@@ -14,6 +14,7 @@ from servonaut.config.schema import MemoryConfig
 from servonaut.services.api_client import APIError
 from servonaut.services.memory.bulk_share import (
     ALREADY_SHARED,
+    WITHOUT_AUTHORED,
     BulkMemoryShareService,
     FAILED,
     ID_NOT_ACCEPTED,
@@ -207,7 +208,8 @@ async def test_an_unchanged_share_is_not_checked_unless_asked_to_update():
     backend.coverage["g-1"] = {"os": [lee]}
     service, _ = _service(backend)
     report = await service.share(SLUG, "member", ["os", "logs"], _targets("web-1"))
-    assert (report.outcomes[0].status, report.outcomes[0].reason) == (ALREADY_SHARED, "")
+    # Left as it was; the report says it is shared without notes and findings.
+    assert (report.outcomes[0].status, report.outcomes[0].reason) == (ALREADY_SHARED, WITHOUT_AUTHORED)
     assert not any(c.endswith("/wraps") for c in backend.calls)
 
 

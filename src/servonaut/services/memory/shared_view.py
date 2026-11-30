@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -33,20 +34,34 @@ logger = logging.getLogger(__name__)
 AUTHORED_MODULES = frozenset({"annotations", "findings"})
 
 
+def missing_authored(grant_modules: Any) -> List[str]:
+    """The notes and findings modules a share of *grant_modules* leaves out.
+
+    ``None`` (a share of every module) leaves out none.
+    """
+    if grant_modules is None:
+        return []
+    return [m for m in sorted(AUTHORED_MODULES) if m not in grant_modules]
+
+
 @dataclass(frozen=True)
 class AuthoredCopy:
     """One copy of an authored module (notes or findings), labelled.
 
     Attributes:
         module: ``"annotations"`` or ``"findings"``.
-        label: Who supplied the copy (a team's name), as received; readers
-            make it inert before showing it.
+        label: Who supplied the copy: the person and team that shared it
+            (``"Ana (Ops)"``), or the team's name alone when the service names
+            no person; readers make it inert before showing it.
         data: The module as received (``content`` or ``findings``).
     """
 
     module: str
     label: str
     data: Dict[str, Any]
+    #: Who shared this copy (the service's user id), when the copy is one
+    #: person's (see :meth:`SharedMemoryReader.read`); ``None`` otherwise.
+    sharer: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +84,10 @@ class SharedMemory:
     #: Which team each module came from, when several teams were combined.
     sources: Dict[str, str] = field(default_factory=dict)
     authored: Tuple[AuthoredCopy, ...] = ()
+    #: Short notes for the reader about the copies (plain text, from this
+    #: client, never from a teammate), e.g. that copies of a custom server
+    #: may describe different machines.
+    notices: Tuple[str, ...] = ()
 
     @property
     def probed_at(self) -> str:
@@ -299,19 +318,26 @@ class SharedMemoryReader:
     ) -> Optional[SharedMemory]:
         try:
             shared = await self._team_service.list_shared_instances(team_slug)
-            match = next(
-                (s for s in shared
-                 if instance_id in (s.grant.instance_id, str(s.instance.get("instance_id") or ""))),
-                None,
-            )
-            if match is None:
+            # The list has one row per grant: every person who shared the
+            # server gives a row, so the readable modules are their union.
+            matches = [
+                s for s in shared
+                if instance_id in (s.grant.instance_id, str(s.instance.get("instance_id") or ""))
+            ]
+            if not matches:
                 return None
+            owner_id = matches[0].grant.instance_id
+            readable: List[str] = []
+            for match in matches:
+                readable += [m for m in match.readable_modules if m not in readable]
             modules: Dict[str, Dict[str, Any]] = {}
-            for module in match.readable_modules:
+            authored: List[AuthoredCopy] = []
+            for module in readable:
                 try:
-                    opened = await self._team_service.read_shared_module(
-                        team_slug, match.grant.instance_id, module
-                    )
+                    if module in AUTHORED_MODULES:
+                        authored += await self._read_authored(team_slug, team_name, owner_id, module)
+                        continue
+                    opened = await self._team_service.read_shared_module(team_slug, owner_id, module)
                 except ValueError as exc:  # an unsafe id from the service: skip it
                     logger.warning("Skipped shared module %r: %s", module, exc)
                     continue
@@ -324,7 +350,74 @@ class SharedMemoryReader:
         except MemoryBackendError as exc:
             logger.debug("Nothing readable from team %s: %s", team_slug, exc)
             return None
-        return SharedMemory(team_slug, team_name, modules) if modules else None
+        if not modules and not authored:
+            return None
+        return SharedMemory(
+            team_slug, team_name, modules, authored=tuple(authored),
+            notices=_custom_server_notices(instance_id, authored),
+        )
+
+    async def _read_authored(
+        self, team_slug: str, team_name: str, instance_id: str, module: str,
+    ) -> List[AuthoredCopy]:
+        """Every sharer's copy of the notes or findings *module*, labelled by person and team.
+
+        An older service without the copies route gives its single newest
+        copy, labelled with the team.
+        """
+        reader = getattr(self._team_service, "read_shared_copies", None)
+        copies = await reader(team_slug, instance_id, module) if reader is not None else None
+        if copies is None:
+            opened = await self._team_service.read_shared_module(team_slug, instance_id, module)
+            if opened is None:
+                return []
+            return [AuthoredCopy(module, team_name, _for_display(opened))]
+        found = []
+        for copy in copies:
+            try:
+                data = _for_display(copy["opened"])
+            except Exception as exc:  # noqa: BLE001 — one bad copy must not hide the rest
+                logger.warning("Skipped a shared %r copy (%s)", module, type(exc).__name__)
+                continue
+            sharer = copy.get("granted_by_user_id")
+            label = sharer_label(copy.get("shared_by"), sharer, team_name)
+            found.append(AuthoredCopy(module, label, data, sharer))
+        return found
+
+
+#: Anything shaped like an e-mail address in a sharer's name.
+_EMAIL_SHAPE = re.compile(r"[^\s@<>()]+@[^\s@<>()]+")
+
+
+def sharer_label(shared_by: Any, user_id: Optional[int], team_name: str) -> str:
+    """``"<person> (<team>)"`` for a copy one person shared, as plain text.
+
+    The person is what the service sends (``shared_by``: a teammate's chosen
+    name, so untrusted text), with anything shaped like an e-mail address
+    hidden; ``member <id>`` when it sends none. The team's name alone when
+    neither is known. Readers still make the label inert before showing it.
+    """
+    person = shared_by.strip() if isinstance(shared_by, str) else ""
+    person = _EMAIL_SHAPE.sub("(e-mail hidden)", person)
+    if not person and isinstance(user_id, int) and not isinstance(user_id, bool):
+        person = f"member {user_id}"
+    return f"{person} ({team_name})" if person else team_name
+
+
+#: Said once when people shared copies of a custom server (see below).
+CUSTOM_SERVER_NOTICE = (
+    "Several people shared notes or findings for a custom server with this "
+    "name. A custom server is known by its name only, so their copies may "
+    "describe different machines."
+)
+
+
+def _custom_server_notices(instance_id: str, authored: Iterable[AuthoredCopy]) -> Tuple[str, ...]:
+    """The notice for copies of a ``custom-<name>`` server from more than one person."""
+    if not instance_id.lower().startswith("custom-"):
+        return ()
+    people = {c.sharer if c.sharer is not None else c.label for c in authored}
+    return (CUSTOM_SERVER_NOTICE,) if len(people) > 1 else ()
 
 
 def shared_with_text(listings: Iterable[SharedListing], redact: Callable[[str], str]) -> str:
@@ -670,7 +763,9 @@ def combine_shared(found: Any) -> Optional[SharedMemory]:
     modules: Dict[str, Dict[str, Any]] = {}
     sources: Dict[str, str] = {}
     authored: List[AuthoredCopy] = []
+    notices: List[str] = []
     for part in parts:
+        notices += [n for n in part.notices if n not in notices]
         for name, module in part.modules.items():
             if name in AUTHORED_MODULES:
                 continue
@@ -682,7 +777,7 @@ def combine_shared(found: Any) -> Optional[SharedMemory]:
     if not modules and not authored:
         return None
     return SharedMemory(
-        parts[0].team_slug, parts[0].team_name, modules, sources, tuple(authored),
+        parts[0].team_slug, parts[0].team_name, modules, sources, tuple(authored), tuple(notices),
     )
 
 

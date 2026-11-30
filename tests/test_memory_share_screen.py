@@ -530,3 +530,47 @@ async def test_a_rate_limited_envelope_read_says_so_not_that_a_key_changed():
         assert "key changed" not in _text(screen, "#share-status").lower()
         assert "try again in 2 min" in _text(screen, "#share-status")
         assert not backend.posted
+
+
+# ---------------------------------------------------------------------------
+# Notes and findings: ticked for a new share, offered for an existing one
+# ---------------------------------------------------------------------------
+
+
+async def test_a_new_share_ticks_notes_and_findings_and_says_what_they_hold():
+    from textual.widgets import SelectionList
+
+    backend = _Backend(members=[_member(1, "Kim Member")])
+    app = _Host(backend)
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _open(app, pilot)
+        selected = set(screen.query_one("#share-modules-list", SelectionList).selected)
+        assert {"annotations", "findings"} <= selected
+        assert "free text written by people and agents" in _text(screen, "#share-authored-hint")
+
+
+async def test_an_existing_share_without_notes_is_offered_them_never_widened():
+    backend = _Backend(members=[_member(1, "Kim Admin", "admin")],
+                       live=[_grant("g-1", required_role="admin", modules=["os"])])
+    app = _Host(backend)
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _live_panel(app, pilot)
+        add = screen.query_one("#share-btn-add-authored", Button)
+        assert add.display and "Not shared: annotations, findings" in _text(screen, "#share-existing-text")
+        # Loading the share changed nothing: Share again keeps its modules.
+        assert backend.posted == []
+        add.press()
+        await _settle(pilot, screen, lambda: backend.posted, "grant")
+    assert (backend.posted[-1]["required_role"], backend.posted[-1]["modules"]) == (
+        "admin", ["os", "annotations", "findings"],
+    )
+
+
+async def test_a_share_that_has_notes_and_findings_offers_nothing_more():
+    backend = _Backend(members=[_member(1, "Kim Member")],
+                       live=[_grant("g-1", modules=["os", "annotations", "findings"])])
+    app = _Host(backend)
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _live_panel(app, pilot)
+        assert not screen.query_one("#share-btn-add-authored", Button).display
+        assert "Not shared" not in _text(screen, "#share-existing-text")

@@ -576,14 +576,15 @@ def _clean_shared(shared: Any, redaction_enabled: bool = False) -> Optional[Shar
         modules[name] = cleaned
     authored = tuple(
         AuthoredCopy(copy.module, copy.label if isinstance(copy.label, str) else "",
-                     bounded_value(_redacted(copy.data, redaction_enabled)))
+                     bounded_value(_redacted(copy.data, redaction_enabled)), copy.sharer)
         for name in sorted(AUTHORED_MODULES)
         for copy in authored_copies(shared, name)
     )
     if not modules and not authored:
         return None
     sources = {k: v for k, v in (shared.sources or {}).items() if isinstance(k, str)}
-    return SharedMemory(shared.team_slug, shared.team_name, modules, sources, authored)
+    notices = tuple(n for n in shared.notices if isinstance(n, str))
+    return SharedMemory(shared.team_slug, shared.team_name, modules, sources, authored, notices)
 
 
 def team_memory_selectable(shared: Any, prompt: str) -> bool:
@@ -828,7 +829,7 @@ def _format_team_section(
         payload = default_redactor(payload)
     parts.append(payload)
     return (
-        f'[TEAM-SHARED DATA {boundary} begin: shared by team "{label}"]\n'
+        f'[TEAM-SHARED DATA {boundary} begin: shared by "{label}"]\n'
         + "\n".join(parts)
         + f"\n[TEAM-SHARED DATA {boundary} end]"
     )
@@ -1097,6 +1098,7 @@ def build_memory_context(
             except Exception as exc:  # noqa: BLE001 — see above
                 logger.warning("memory_injector: team notes skipped (%s)", type(exc).__name__)
                 team_note_texts = {}
+            team_note_texts, team_findings = _with_notices(team, team_note_texts, team_findings)
 
         if not selected and not notes and not team_modules and not team_findings \
                 and not team_note_texts:
@@ -1237,6 +1239,24 @@ def _fit_team_findings(
         left -= size
         char_budget -= len(index)
     return found, left
+
+
+def _with_notices(
+    team: SharedMemory, notes: Dict[str, str], findings: Dict[str, str],
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """*notes* and *findings* with the copies' notices (this client's own text)
+    leading the first section that holds notes, else findings."""
+    if not team.notices:
+        return notes, findings
+    lead = "\n".join(f"[{n}]" for n in team.notices)
+    for texts in (notes, findings):
+        if texts:
+            first = next(iter(texts))
+            return (
+                ({**texts, first: f"{lead}\n{texts[first]}"}, findings) if texts is notes
+                else (notes, {**texts, first: f"{lead}\n{texts[first]}"})
+            )
+    return notes, findings
 
 
 def _fit_team_notes(

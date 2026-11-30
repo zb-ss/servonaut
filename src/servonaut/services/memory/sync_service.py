@@ -296,6 +296,8 @@ class MemorySyncService:
 
         # Persistent queue path
         self._queue_path = Path.home() / ".servonaut" / "memory" / "sync_queue.jsonl"
+        # Whether queued envelopes are also written to the queue file.
+        self._persist_queue = True
 
         # Local keypair cache path (overridable in tests via svc._key_cache_path)
         self._key_cache_path = _KEY_CACHE_PATH
@@ -324,6 +326,11 @@ class MemorySyncService:
         # Optional collaborator wired after construction to avoid an import
         # cycle (sync_service ← retrieval_service would be circular).
         self._retrieval_service: Optional["MemoryRetrievalService"] = None
+
+        # Servers whose saved findings this process queued from the shared
+        # outbox (see ``findings_outbox``), by id, with the outbox stamp they
+        # were queued under: taken off the outbox once uploaded.
+        self._outbox_picked: Dict[str, str] = {}
 
         # Optional entitlement predicate injected by the app after construction.
         # When set, enqueue_module is a no-op if it returns False.
@@ -710,7 +717,8 @@ class MemorySyncService:
                 _QUEUE_WATCHDOG_WARN,
             )
 
-        self._append_to_jsonl(env)
+        if self._persist_queue:
+            self._append_to_jsonl(env)
         self._notify_listeners()
 
     def set_retrieval_service(self, svc: Optional["MemoryRetrievalService"]) -> None:
@@ -787,11 +795,20 @@ class MemorySyncService:
                 len(self._pending),
                 _QUEUE_WATCHDOG_WARN,
             )
-        if not self._append_to_jsonl(env):
+        if self._persist_queue and not self._append_to_jsonl(env):
             self._pending.remove(env)
             return False
         self._notify_listeners()
         return True
+
+    def keep_queue_in_memory(self) -> None:
+        """Never write the queue file (a process without an app).
+
+        The queue file is the app's: only its unlock replays it. A process
+        that uploads only findings keeps them in the findings outbox until
+        uploaded instead, so nothing of its queue is left on disk.
+        """
+        self._persist_queue = False
 
     def _parse_iso(self, ts: Optional[str]) -> Optional[datetime]:
         """Parse an ISO-8601 timestamp string into an aware datetime.
@@ -1578,11 +1595,79 @@ class MemorySyncService:
         self._pending.extendleft(reversed(held))
         return [env for env in batch if not self._is_held(env.instance_id)]
 
+    def set_memory_service(self, memory_service: Any) -> None:
+        """Wire the local memory store reader (a headless process builds it later)."""
+        self._memory_service = memory_service
+
+    def _findings_outbox(self) -> Optional[Any]:
+        getter = getattr(self._memory_service, "findings_outbox", None)
+        try:
+            return getter() if callable(getter) else None
+        except Exception:  # noqa: BLE001 — no outbox, nothing to pick up
+            return None
+
+    def pick_up_saved_findings(self, instance_id: Optional[str] = None) -> int:
+        """Queue the findings saved on this computer that are not uploaded yet.
+
+        Any process may have saved them (the app, the MCP server, the CLI)
+        while Memory Sync was locked there; see ``findings_outbox``. Each
+        server's findings are read from the local store and queued once.
+        Returns how many servers were queued. Never raises.
+        """
+        outbox = self._findings_outbox()
+        if outbox is None or not self.is_configured:
+            return 0
+        from servonaut.services.memory.findings_outbox import outbox_instances
+
+        busy = {e.instance_id for e in (*self._pending, *(self._inflight or ())) if e.module == "findings"}
+        queued = 0
+        for entry in outbox_instances(outbox):
+            iid = entry["id"]
+            if instance_id is not None and iid != instance_id:
+                continue
+            if iid in busy or self._outbox_picked.get(iid) == entry["stamp"]:
+                continue
+            try:
+                records = self._memory_service.list_findings(
+                    iid, entry["provider"] or "custom", include_superseded=True,
+                )
+                stored = self.enqueue_findings(
+                    {"id": iid, "name": entry["name"], "provider": entry["provider"]}, records,
+                )
+            except Exception as exc:  # noqa: BLE001 — one server must not stop the rest
+                logger.warning("Saved findings of %s not queued (%s)", iid, type(exc).__name__)
+                continue
+            if stored:
+                self._outbox_picked[iid] = entry["stamp"]
+                queued += 1
+        return queued
+
+    def _settle_saved_findings(self) -> None:
+        """Take uploaded servers off the outbox (still queued or failed: kept)."""
+        if not self._outbox_picked or self._last_error or self._halted_reason:
+            return
+        outbox = self._findings_outbox()
+        if outbox is None:
+            return
+        busy = {e.instance_id for e in (*self._pending, *(self._inflight or ())) if e.module == "findings"}
+        for iid, stamp in list(self._outbox_picked.items()):
+            if iid in busy:
+                continue
+            outbox.remove(iid, stamp)
+            del self._outbox_picked[iid]
+
     async def drain_now(self, *, instance_id: Optional[str] = None) -> SyncBatchResult:
-        """Serialize one manual or background queue drain."""
+        """Serialize one manual or background queue drain.
+
+        Findings saved on this computer and not uploaded yet (by this or
+        another process) are queued first, and taken off the outbox once
+        their upload went through.
+        """
+        self.pick_up_saved_findings(instance_id)
         async with self._drain_lock:
             self._team_top_up = None
             result = await self._drain_now_unlocked(instance_id=instance_id)
+            self._settle_saved_findings()
             top_up, self._team_top_up = self._team_top_up, None
         # Outside the lock and after the batch is final: a cancellation or a
         # slow wait here can no longer requeue an upload the service accepted.
@@ -1774,6 +1859,9 @@ class MemorySyncService:
                 quota_halt_count = 0
                 self._halted_reason = None
 
+            # Findings another process saved while Memory Sync was locked
+            # there are picked up here, without "Sync now".
+            self.pick_up_saved_findings()
             if not self._pending:
                 continue
 

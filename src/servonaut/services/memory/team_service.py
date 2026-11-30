@@ -606,6 +606,61 @@ class TeamMemoryService:
             raise _translate_api_error(exc, team_slug=team_slug) from exc
         return self._open_shared(raw, material, instance_id, module)
 
+    async def read_shared_copies(
+        self, team_slug: str, instance_id: str, module: str
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Open every sharer's copy of an authored *module* (notes or findings).
+
+        Returns ``[{"opened", "shared_by", "granted_by_user_id"}]``, newest
+        first, one per person who shared the server with the team, without the
+        caller's own copy (``is_own``). Copies that cannot be opened are
+        skipped. ``[]`` when nothing is readable or Memory Sync is locked.
+
+        ``None`` when the service has no such route (an older service answers
+        404): the caller then reads the single newest copy
+        (:meth:`read_shared_module`) instead.
+
+        Raises:
+            UpsellRequired: If ``memory_team_share`` is not in the plan.
+            BackendMaintenance: On 503.
+        """
+        self._require_feature()
+        for value, what in ((team_slug, "team"), (instance_id, "server"), (module, "module")):
+            check_segment(value, what)
+        if module not in ("annotations", "findings"):
+            raise ValueError(f"copies are read for notes and findings only, not {module!r}")
+        material = self._key_store_provider()
+        if material is None:
+            return []
+        from servonaut.services.api_client import APIError
+
+        try:
+            data = await self._api.get(
+                f"/api/v1/teams/{team_slug}/memory/{instance_id}/{module}/copies"
+            )
+        except APIError as exc:
+            if exc.status == 404:
+                return None
+            raise _translate_api_error(exc, team_slug=team_slug) from exc
+        except Exception as exc:
+            raise _translate_api_error(exc, team_slug=team_slug) from exc
+        copies = data.get("copies") if isinstance(data, dict) else None
+        found: List[Dict[str, Any]] = []
+        for raw in copies if isinstance(copies, list) else []:
+            if not isinstance(raw, dict) or raw.get("is_own") is True:
+                continue
+            opened = self._open_shared(raw, material, instance_id, module)
+            if opened is None:
+                continue
+            sharer = raw.get("granted_by_user_id")
+            found.append({
+                "opened": opened,
+                "shared_by": raw.get("shared_by") if isinstance(raw.get("shared_by"), str) else "",
+                "granted_by_user_id": sharer if isinstance(sharer, int) and not isinstance(sharer, bool)
+                else None,
+            })
+        return found
+
     def _open_shared(
         self, raw: Dict[str, Any], material: Any, instance_id: str, module: str
     ) -> Optional[Dict[str, Any]]:

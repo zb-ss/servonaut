@@ -142,6 +142,8 @@ class MemoryCloud:
             # member replaced a key; the directory flags them from then on.
             self._rotations: dict[tuple[str, int], dict[str, str]] = {}
             self._grants: list[dict[str, Any]] = []
+            # False: the copies route answers like an older service (router 404).
+            self.copies_route_enabled = True
             self._settings: dict[str, Any] = {
                 "digest_frequency": "off",
                 "mercure_push_enabled": False,
@@ -282,9 +284,11 @@ class MemoryCloud:
             for wrap in stored["dek_wraps"]:
                 wrap["fingerprint"] = self._key_fingerprint(wrap.get("recipient_user_id"))
             self._envelopes.append(stored)
+            # One grant per person who shares the server with the team.
             grant = next(
                 (g for g in self._grants if g["team_slug"] == team_slug
-                 and g["instance_id"] == instance_id and g["status"] == "active"), None)
+                 and g["instance_id"] == instance_id and g["status"] == "active"
+                 and g["granted_by_user_id"] == from_user_id), None)
             if grant is None:
                 grant = {
                     "id": str(uuid.uuid4()), "team_slug": team_slug, "instance_id": instance_id,
@@ -998,37 +1002,92 @@ class MemoryCloud:
                          "readable_modules": modules, "stale_modules": []})
         return rows
 
-    def team_read(self, team_slug: str, instance_id: str, module: str) -> tuple[int, dict[str, Any]]:
-        """The newest envelope of *module* the caller holds a wrap for, else access_revoked."""
-        uid = self._user_id()
-        denied = (404, {"error": {"code": "access_revoked", "message": "no readable copy"}})
+    def _readable_copies(
+        self, team_slug: str, instance_id: str, module: str, uid: int,
+    ) -> list[tuple[dict[str, Any], dict[str, Any], dict[str, Any], bool]]:
+        """``(grant, envelope, wrap, is_latest)`` of every live grant's newest copy
+        the caller holds a wrap for, as the service picks them."""
         role = self._role_of(team_slug, uid)
-        with self._lock:
-            grant = next(
-                (g for g in self._grants
-                 if g["team_slug"] == team_slug and g["instance_id"] == instance_id
-                 and g["status"] == "active" and self._covers(g, module)), None)
-            if grant is None or role is None or TEAM_ROLES.index(role) < TEAM_ROLES.index(grant["required_role"]):
-                return denied
+        if role is None:
+            return []
+        found = []
+        for grant in self._grants:
+            if (grant["team_slug"] != team_slug or grant["instance_id"] != instance_id
+                    or grant["status"] != "active" or not self._covers(grant, module)
+                    or TEAM_ROLES.index(role) < TEAM_ROLES.index(grant["required_role"])):
+                continue
             candidates = [e for e in self._envelopes
-                          if e["instance_id"] == instance_id and e["module"] == module]
+                          if e["instance_id"] == instance_id and e["module"] == module
+                          and e.get("uploader_id", grant["granted_by_user_id"]) == grant["granted_by_user_id"]]
             for envelope in reversed(candidates):
                 wrap = next((w for w in grant["wraps"]
                              if w["envelope_id"] == envelope["id"] and w["recipient_user_id"] == uid), None)
-                if wrap is None:
-                    continue
-                answer = {k: envelope.get(k) for k in _METADATA}
-                answer.update({
-                    "id": envelope["id"], "snapshot_version": envelope["snapshot_version"],
-                    "created_at": envelope["created_at"], "iv": envelope["iv"], "tag": envelope["tag"],
-                    "salt": envelope.get("salt"), "ciphertext": envelope["ciphertext"],
-                    "encryption": envelope["encryption"], "wrapped_dek": wrap["wrapped_dek"],
-                    "grant_id": grant["id"], "required_role": grant["required_role"],
-                    "is_latest": envelope is candidates[-1],
-                    "latest_snapshot_version": candidates[-1]["snapshot_version"],
+                if wrap is not None:
+                    found.append((grant, envelope, wrap, envelope is candidates[-1]))
+                    break
+        return found
+
+    @staticmethod
+    def _copy_answer(grant: dict[str, Any], envelope: dict[str, Any], wrap: dict[str, Any],
+                     latest: bool) -> dict[str, Any]:
+        answer = {k: envelope.get(k) for k in _METADATA}
+        answer.update({
+            "id": envelope["id"], "snapshot_version": envelope["snapshot_version"],
+            "created_at": envelope["created_at"], "iv": envelope["iv"], "tag": envelope["tag"],
+            "salt": envelope.get("salt"), "ciphertext": envelope["ciphertext"],
+            "encryption": envelope["encryption"], "wrapped_dek": wrap["wrapped_dek"],
+            "grant_id": grant["id"], "required_role": grant["required_role"],
+            "is_latest": latest,
+        })
+        return answer
+
+    def team_read(self, team_slug: str, instance_id: str, module: str) -> tuple[int, dict[str, Any]]:
+        """The newest copy of *module* across every live grant the caller can read.
+
+        As the service: newest by the earlier of ``probed_at`` and
+        ``created_at``; access_revoked when there is none.
+        """
+        uid = self._user_id()
+        denied = (404, {"error": {"code": "access_revoked", "message": "no readable copy"}})
+        with self._lock:
+            copies = self._readable_copies(team_slug, instance_id, module, uid)
+            if not copies:
+                return denied
+            grant, envelope, wrap, latest = max(
+                copies, key=lambda c: min(str(c[1].get("probed_at") or ""), str(c[1]["created_at"])),
+            )
+            answer = self._copy_answer(grant, envelope, wrap, latest)
+            answer["latest_snapshot_version"] = envelope["snapshot_version"]
+            return 200, answer
+
+    def team_copies(self, team_slug: str, instance_id: str, module: str) -> tuple[int, dict[str, Any]]:
+        """Every sharer's newest copy of the notes or findings *module*, newest first.
+
+        As the service: one entry per live grant, ``shared_by`` the sharer's
+        name (skipped when it holds "@"), ``is_own`` for the caller's own
+        grant, at most 20, 200 with ``[]`` when nothing is readable.
+        """
+        if not self.copies_route_enabled:
+            return 404, {"error": {"code": "not_found", "message": "No route found"}}
+        if module not in ("annotations", "findings"):
+            return 422, {"error": {"code": "validation_failed", "message": "module"}}
+        uid = self._user_id()
+        with self._lock:
+            copies = self._readable_copies(team_slug, instance_id, module, uid)
+            copies.sort(key=lambda c: str(c[1]["created_at"]), reverse=True)
+            entries = []
+            for grant, envelope, wrap, latest in copies[:20]:
+                entry = self._copy_answer(grant, envelope, wrap, latest)
+                sharer = grant["granted_by_user_id"]
+                name = next((m.get("name") for m in self._members.get(team_slug, [])
+                             if m["user_id"] == sharer and m.get("name")), "")
+                entry.update({
+                    "granted_by_user_id": sharer,
+                    "shared_by": name if name and "@" not in name else f"member {sharer}",
+                    "is_own": sharer == uid,
                 })
-                return 200, answer
-        return denied
+                entries.append(entry)
+            return 200, {"copies": entries, "omitted": max(len(copies) - 20, 0)}
 
     def acknowledge(self, event_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -1234,6 +1293,11 @@ def add_routes(
             request.match_info["team_slug"], request.match_info["instance_id"],
             request.match_info["module"]))
 
+    async def team_copies(request: web.Request) -> web.Response:
+        return answer(memory.team_copies(
+            request.match_info["team_slug"], request.match_info["instance_id"],
+            request.match_info["module"]))
+
     async def shared(request: web.Request) -> web.Response:
         return web.json_response(
             {"instances": memory.shared_instances(request.match_info["team_slug"])}
@@ -1264,6 +1328,9 @@ def add_routes(
     router.add_post(f"{grant}/wraps", guarded(add_wraps))
     router.add_get(f"{grant}/wraps", guarded(wrap_coverage))
     router.add_get("/api/v1/teams/{team_slug}/memory/{instance_id}/{module}", guarded(team_read))
+    router.add_get(
+        "/api/v1/teams/{team_slug}/memory/{instance_id}/{module}/copies", guarded(team_copies),
+    )
 
     async def rotate_member_key(request: web.Request) -> web.Response:
         # The QA sandbox runs in another process: this lets a walk replace a

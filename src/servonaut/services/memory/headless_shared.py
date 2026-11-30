@@ -2,8 +2,10 @@
 
 The standalone MCP server (and the relay's tool executor) can read the memory
 a team shares only with an unlocked Memory Sync key, and nothing here may
-change state the way the app's unlock does: no key is enrolled, nothing is
-uploaded, no setting, config value, keychain entry or cache is written.
+change state the way the app's unlock does: no key is enrolled, no setting,
+config value, keychain entry or cache is written. The one upload is the
+user's own findings, saved through the MCP tool
+(:meth:`HeadlessSharedMemory.upload_saved_findings`); nothing else is.
 
 So the only unlocks offered are the ones the user already granted. A key
 kept in the vault is read through a read-only
@@ -39,6 +41,40 @@ logger = logging.getLogger(__name__)
 _FEATURE = "memory_sync"
 
 _LABEL = "\u201cKeep unlocked for 30 days\u201d"
+
+
+class FindingsUpload(str, Enum):
+    """What became of findings saved in a process without an app."""
+
+    #: Uploaded to Memory Sync.
+    UPLOADED = "uploaded"
+    #: Memory Sync is locked here: kept on this computer, uploaded later.
+    LOCKED = "locked"
+    #: The upload did not go through: kept, retried at the next drain.
+    FAILED = "failed"
+
+
+#: Where findings saved while Memory Sync is locked go (one line per reason).
+_UPLOAD_LOCKED = {
+    "not_set_up": "Memory Sync is not set up on this computer.",
+    "not_kept": (
+        f"Memory Sync is locked here: unlock it in the Servonaut app and choose {_LABEL}, "
+        "or keep the Memory Sync key in your vault."
+    ),
+    "no_keychain": "Memory Sync cannot be unlocked here: no OS keychain is available.",
+    "unlock_failed": "Memory Sync could not be unlocked here; unlock it again in the Servonaut app.",
+    "vault_locked": "The Memory Sync key is in your vault, which is locked on this computer.",
+    "locked_in_app": "Memory Sync is locked.",
+}
+
+
+def upload_locked_text(reason: "LockReason") -> str:
+    """Why findings stayed on this computer, and that they are uploaded later."""
+    why = _UPLOAD_LOCKED.get(getattr(reason, "value", str(reason)), "Memory Sync is locked here.")
+    return (
+        f"Saved on this computer only for now. {why} The finding is uploaded the "
+        "next time Memory Sync is unlocked, here or in the Servonaut app."
+    )
 
 
 class LockReason(str, Enum):
@@ -211,6 +247,40 @@ class HeadlessSharedMemory:
             self._failed_digest = digest
         return None if self._sync.is_configured else LockReason.UNLOCK_FAILED
 
+    async def upload_saved_findings(
+        self, memory_service: Any, instance_id: str, *, timeout: float,
+    ) -> Tuple[FindingsUpload, str]:
+        """Upload the findings saved on this computer, *instance_id*'s included.
+
+        Uses only the unlock the user already granted (see :meth:`check_lock`):
+        never prompts, never enrols. Returns ``(outcome, detail)``: ``detail``
+        is the lock reason's text or the error. Whatever is not uploaded stays
+        in the findings outbox for the next process that drains.
+        """
+        reason = await self.check_lock()
+        if reason is not None:
+            return FindingsUpload.LOCKED, upload_locked_text(reason)
+        self._sync.set_memory_service(memory_service)
+        try:
+            await asyncio.wait_for(self._drain_saved_findings(instance_id), timeout)
+        except asyncio.TimeoutError:
+            return FindingsUpload.FAILED, "the upload did not finish in time; it is retried later"
+        except Exception as exc:  # noqa: BLE001 - a saved finding must never fail the tool
+            logger.warning("Saved findings not uploaded (%s)", type(exc).__name__)
+            return FindingsUpload.FAILED, type(exc).__name__
+        if instance_id in memory_service.findings_outbox().entries():
+            error = self._sync.status.last_error or "the upload did not go through"
+            return FindingsUpload.FAILED, f"{error}; it is retried later"
+        return FindingsUpload.UPLOADED, ""
+
+    async def _drain_saved_findings(self, instance_id: str) -> None:
+        """Drain until *instance_id*'s findings left the queue (bounded)."""
+        for _ in range(_MAX_DRAINS):
+            await self._sync.drain_now()
+            pending = self._sync.pending_count(instance_id)
+            if not pending or self._sync.status.last_error:
+                return
+
     @staticmethod
     def _stored_passphrase() -> Optional[str]:
         if not passphrase_store.keyring_available():
@@ -220,6 +290,9 @@ class HeadlessSharedMemory:
 
 #: Sentinel: the vault gave no answer, so the passphrase path decides.
 _NO_VAULT_ANSWER = object()
+
+#: Batches one upload of saved findings may send (each holds many envelopes).
+_MAX_DRAINS = 5
 
 
 async def _in_daemon_thread(func: Callable[[], Any]) -> Any:
@@ -320,7 +393,8 @@ def build_headless_shared_memory(
     ``None`` when the user is not signed in or the plan has no Memory Sync,
     the same gate the app puts on its own unlock. Does no network call and
     no key derivation; ``memory_service`` is deliberately not given a sync
-    service, so nothing in this process starts uploading.
+    service, so probes are never uploaded from this process: only findings
+    saved through the MCP tool are (:meth:`HeadlessSharedMemory.upload_saved_findings`).
     """
     if api_client is None or not memory_sync_available(auth_service):
         return None
@@ -344,6 +418,9 @@ def build_headless_shared_memory(
         auth_service=auth_service,
         rate_limiter=rate_limiter,
     )
+    # Its only uploads are the user's saved findings, which wait in the
+    # findings outbox: the app's queue file is not written.
+    sync.keep_queue_in_memory()
     sync.set_key_custody(build_read_only_key_custody(
         api_client, auth_service, rate_limiter, config_manager, vault_runtime,
     ))

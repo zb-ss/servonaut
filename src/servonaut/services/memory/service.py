@@ -1117,13 +1117,37 @@ class MemoryService(MemoryServiceInterface):
             "pruned": pruned_ids,
         }
 
+    def has_sync_service(self) -> bool:
+        """Whether this process uploads memory itself (the app with Memory Sync set up)."""
+        return self._sync_service is not None
+
+    def findings_outbox(self) -> Any:
+        """The shared record of servers whose saved findings await upload."""
+        outbox = getattr(self, "_findings_outbox", None)
+        if outbox is None:
+            from servonaut.services.memory.findings_outbox import FindingsOutbox
+
+            outbox = self._findings_outbox = FindingsOutbox()
+        return outbox
+
+    def set_findings_outbox(self, outbox: Any) -> None:
+        """Use *outbox* instead of the default file (tests, a sandbox)."""
+        self._findings_outbox = outbox
+
     def enqueue_findings_for(self, instance: Dict[str, Any]) -> None:
-        """Queue *instance*'s findings for sync (best-effort; never raises)."""
-        if self._sync_service is None:
-            return
+        """Queue *instance*'s findings for sync (best-effort; never raises).
+
+        The server is also noted in the findings outbox first, so the
+        findings are uploaded by the next process that drains Memory Sync
+        when this one cannot (no sync service here, or Memory Sync locked).
+        """
         instance = self._resolve_instance(instance)
         instance_id = instance.get("id") or instance.get("name", "")
         provider = instance_provider(instance)
+        if not self.is_memory_disabled(instance_id, instance.get("name", "")):
+            self.findings_outbox().add(instance_id, instance.get("name", ""), provider)
+        if self._sync_service is None:
+            return
         try:
             all_findings = self._store.list_findings(
                 instance_id, provider, include_superseded=True

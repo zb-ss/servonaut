@@ -68,6 +68,8 @@ NEVER_PROBED = "never_probed"
 MEMORY_OFF = "memory_off"
 UNRESOLVED = "unresolved"
 SAME_SETTINGS = "same_settings"
+#: Already shared, without the notes and findings modules (left as it was).
+WITHOUT_AUTHORED = "without_authored"
 RATE_LIMITED = "rate_limited"
 KEY_RACE = "key_race"
 UNAVAILABLE = "unavailable"
@@ -351,7 +353,11 @@ class BulkMemoryShareService:
         if not memory_sync_accepts(target.instance_id):
             return ShareOutcome(target, SKIPPED, ID_NOT_ACCEPTED)
         if grant is not None and not update_existing:
-            return ShareOutcome(target, ALREADY_SHARED)
+            from servonaut.services.memory.shared_view import missing_authored
+
+            # Never widened here: the report offers it instead.
+            reason = WITHOUT_AUTHORED if missing_authored(grant.modules) else ""
+            return ShareOutcome(target, ALREADY_SHARED, reason)
         return None
 
     async def _complete(self, team_slug: str, target: ShareTarget, grant: Any) -> ShareOutcome:

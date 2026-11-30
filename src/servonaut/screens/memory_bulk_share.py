@@ -28,6 +28,7 @@ from textual.widgets import Button, Checkbox, Footer, Label, Select, SelectionLi
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.screens.memory_share import (
+    AUTHORED_MODULES_TEXT,
     _NO_TEAM_VALUES,
     _ROLE_OPTIONS,
     _module_options,
@@ -51,6 +52,10 @@ _REASON_TEXT: Dict[str, str] = {
     bulk.MEMORY_OFF: "memory is turned off for this server",
     bulk.UNRESOLVED: "the real server is not known in demo mode",
     bulk.SAME_SETTINGS: "it already has these settings, and every member who may read it can",
+    bulk.WITHOUT_AUTHORED: (
+        "shared without notes and findings; to add them, tick \"Update existing shares to "
+        "these settings\" with annotations and findings ticked, or use Share on the server"
+    ),
     bulk.KEY_RACE: "a member's key changed while sharing; nothing was shared for it",
     bulk.REVOKED_ONLY: "the old share was stopped but the new one was not created; share it again",
     bulk.NOT_ADDED: "the service did not add the members who cannot read it yet; try again",
@@ -190,6 +195,7 @@ class BulkShareScreen(WorkspaceScreen):
                                 with Container(id="bulk-modules-panel"):
                                     yield Label("Modules to share", classes="bulk-section-heading")
                                     yield SelectionList(*_module_options(), id="bulk-modules-list")
+                                    yield Static(AUTHORED_MODULES_TEXT, id="bulk-authored-hint")
                             yield Checkbox(
                                 "Update existing shares to these settings",
                                 value=False,

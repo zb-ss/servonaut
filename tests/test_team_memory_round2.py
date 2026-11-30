@@ -128,18 +128,27 @@ class TestAuthoredModules:
         m = _material()
         reader_for = lambda payload, module: run(SharedMemoryReader(
             _svc_returning(m, payload, module), lambda: 0.0).read(SLUG, "T", OWNER))
+        from servonaut.services.memory.shared_view import authored_copies
+
         notes = reader_for({"content": "Restart workers after deploy."}, "annotations")
-        assert notes.modules["annotations"]["content"] == "Restart workers after deploy."
-        assert "Restart workers" in str(notes.modules["annotations"]["observed"])
+        [copy] = authored_copies(notes, "annotations")
+        assert copy.data["content"] == "Restart workers after deploy."
+        assert "Restart workers" in str(copy.data["observed"])
         found = reader_for({"findings": [{"title": "Disk nearly full"}]}, "findings")
-        assert found.modules["findings"]["findings"] == [{"title": "Disk nearly full"}]
-        assert "Disk nearly full" in str(found.modules["findings"]["observed"])
+        [copy] = authored_copies(found, "findings")
+        assert copy.data["findings"] == [{"title": "Disk nearly full"}]
+        assert "Disk nearly full" in str(copy.data["observed"])
 
 
 def _svc_returning(material, payload, module):
     api = MagicMock(spec=APIClient)
 
     async def get(path, **_kw):
+        if path.endswith("/copies"):
+            # An older service: no copies route, the single read is used.
+            from servonaut.services.api_client import APIError
+
+            raise APIError(code="not_found", message="No route found", status=404)
         if path.endswith("/memory"):
             return {"instances": [{
                 "grant": {"id": "g-1", "instance_id": OWNER, "required_role": "member",

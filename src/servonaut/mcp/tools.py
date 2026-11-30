@@ -482,6 +482,38 @@ class ServonautTools:
     def has_memory(self) -> bool:
         return self._memory_service is not None
 
+    def set_findings_uploader(self, uploader) -> None:
+        """Bind the upload of saved findings for a process without an app.
+
+        *uploader* is an async callable ``(memory_service, instance_id, *,
+        timeout)`` returning ``(FindingsUpload, detail)`` (see
+        ``headless_shared.HeadlessSharedMemory.upload_saved_findings``).
+        """
+        self._findings_uploader = uploader
+
+    async def _finding_sync_line(self, instance_id: str) -> str:
+        """One line saying what became of a saved finding's upload. Never raises."""
+        from servonaut.services.memory.headless_shared import FindingsUpload
+
+        uploader = getattr(self, "_findings_uploader", None)
+        if uploader is None:
+            if self._memory_service.has_sync_service():
+                return ("sync: queued; Memory Sync uploads it on its next run while it is "
+                        "unlocked in this app")
+            return ("sync: saved on this computer only; it is uploaded the next time Memory "
+                    "Sync runs unlocked (in the Servonaut app or Servonaut's MCP server)")
+        try:
+            wait = self._config_manager.get().memory.findings_upload_wait()
+            outcome, detail = await uploader(self._memory_service, instance_id, timeout=wait)
+        except Exception as exc:  # noqa: BLE001 - the finding is saved either way
+            logger.warning("Saved finding not uploaded (%s)", type(exc).__name__)
+            outcome, detail = FindingsUpload.FAILED, type(exc).__name__
+        if outcome is FindingsUpload.UPLOADED:
+            return "sync: uploaded to Memory Sync"
+        if outcome is FindingsUpload.LOCKED:
+            return f"sync: {detail}"
+        return f"sync: saved on this computer; the upload did not go through ({detail})"
+
     def set_shared_memory_reader(self, reader, unlock=None) -> None:
         """Bind the reader of team-shared memory.
 
@@ -3413,6 +3445,7 @@ class ServonautTools:
             self._audit.log('remember_server_finding', args, msg, False, 'memory_disabled')
             return msg
         self._memory_service.enqueue_findings_for(instance)
+        sync_line = await self._finding_sync_line(str(instance.get("id") or instance_id))
 
         finding_id = result.get("finding_id", "")
         auto_inject = result.get("auto_inject", False)
@@ -3432,6 +3465,7 @@ class ServonautTools:
                 else str(secret_warning)
             )
             lines.append(f"WARNING possible secret in body: {categories}")
+        lines.append(sync_line)
 
         result_str = "\n".join(lines)
         self._audit.log('remember_server_finding', args, result_str, True)

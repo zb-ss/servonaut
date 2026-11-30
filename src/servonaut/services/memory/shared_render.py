@@ -291,6 +291,9 @@ def team_authored_lines(
         listed = _finding_title_lines(records)
         if listed:
             out += ["", f"## Findings shared by {label} (unverified)", TEAM_FINDINGS_NOTICE, *listed]
+    if out and shared.notices:
+        # This client's own notes about the copies (never a teammate's text).
+        out = ["", *(f"Note: {n}" for n in shared.notices), *out]
     return scrub_output(out, scrub)
 
 
@@ -512,6 +515,8 @@ def team_authored_fields(
     if findings:
         out["team_findings"] = findings
     out = scrub_output(out, scrub)
+    if out and shared.notices:
+        out["team_notices"] = list(shared.notices)
     if out:
         out["_team_notice"] = TEAM_SHARED_NOTICE
     return out
