@@ -786,6 +786,10 @@ class MemorySyncService:
             )
             return False
 
+        if self._redaction_on():
+            # Redacted when the envelope is built, so neither the queue file
+            # nor the upload holds the secret; the local notes are unchanged.
+            content = _redacted_notes(content)
         env = SyncEnvelope(
             instance_id=instance_id,
             module="annotations",
@@ -1028,6 +1032,10 @@ class MemorySyncService:
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
         if content_hash == local_hash:
             return "unchanged"
+        if self._is_redacted_copy_of_local_notes(instance_id, provider, content):
+            # What this device uploaded comes back redacted: it is not a newer
+            # edit, and the user's own text must not be replaced by it.
+            return "unchanged"
 
         local_dt = self._parse_iso(local_modified)
         server_dt = self._parse_iso(server_ts)
@@ -1050,6 +1058,16 @@ class MemorySyncService:
             annotations_modified_at=server_ts,
         )
         return "updated"
+
+    def _is_redacted_copy_of_local_notes(self, instance_id: str, provider: str, content: str) -> bool:
+        """Whether *content* is the redacted form of the notes on disk (record lock held)."""
+        if not self._redaction_on():
+            return False
+        try:
+            local_text = self._memory_service.read_annotations_strict(instance_id, provider)
+        except (OSError, ValueError):
+            return False
+        return content == _redacted_notes(local_text)
 
     @staticmethod
     def _nothing_to_protect(on_disk: Optional[NotesFingerprint], recorded_hash: str) -> bool:
@@ -3306,6 +3324,13 @@ class MemorySyncService:
                 logger.info("Replayed %d envelopes from JSONL queue", replayed)
         except Exception as exc:
             logger.warning("JSONL replay failed: %s", exc)
+
+
+def _redacted_notes(text: str) -> str:
+    """*text* with secrets redacted (a copy; the notes on disk are unchanged)."""
+    from servonaut.services.memory.redaction import default_redactor
+
+    return default_redactor(text) if isinstance(text, str) else text
 
 
 def _redacted_finding(record: Any) -> Any:

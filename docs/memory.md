@@ -526,7 +526,7 @@ The redaction library (T9, `src/servonaut/services/memory/redaction.py`) scrubs 
 
 Structural scaffolding (the `Bearer ` prefix, the `=`/`:` operator, the connection-string scheme) is preserved so downstream parsers don't break.
 
-**Annotation files** (the free-form notes you write with `memory annotate`) are NOT silently scrubbed — the user may have intentionally included a placeholder.  Instead, the UI flags a `scan_for_secrets` warning so you can review before saving.
+**Annotation files** (the free-form notes you write with `memory annotate`) are NOT silently scrubbed — the user may have intentionally included a placeholder.  Instead, the UI flags a `scan_for_secrets` warning so you can review before saving. With `memory.redaction_enabled` on (the default), the copy that Memory Sync uploads is redacted the same way as findings; the notes on this computer are never changed. Your other devices also receive the masked copy, and editing the notes on another device replaces this device's copy; masked parts stay masked. A masked copy coming back from the service never overwrites your own text.
 
 Performance: 100 KB of log output is scrubbed in well under 100 ms on a dev machine; regexes are compiled once at import time.
 
