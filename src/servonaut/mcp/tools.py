@@ -18,7 +18,7 @@ from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
 
 from servonaut.config.accounts import PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig
-from servonaut.mcp.audit import update_call_context
+from servonaut.mcp.audit import note_call_host
 from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.mcp.db_staging import (
     DEFAULT_MAX_TOKENS as DEFAULT_STAGING_MAX_TOKENS,
@@ -6459,7 +6459,7 @@ class ServonautTools:
         """
         conn, cleanup = await self._resolve_connection_with_vault(instance)
         target_info = _target_audit_info(instance, conn)
-        update_call_context(transport_used='ssh', target=target_info)
+        note_call_host(target_info, transport_used='ssh')
         if audit_extras is not None:
             audit_extras.setdefault('transport_used', 'ssh')
             audit_extras.setdefault('target', target_info)
@@ -6474,7 +6474,7 @@ class ServonautTools:
             stdout, stderr = output
             rc = ssh_returncode(output)
             if isinstance(rc, int):
-                update_call_context(exit_code=rc)
+                note_call_host(target_info, transport_used='ssh', exit_code=rc)
                 if audit_extras is not None:
                     audit_extras['exit_code'] = rc
             if used_agent_fallback and audit_extras is not None:

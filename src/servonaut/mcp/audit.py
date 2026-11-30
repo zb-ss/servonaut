@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional
 
 from servonaut.utils.logging_setup import warn_stderr
 
@@ -77,6 +77,7 @@ class AuditCallContext:
     suppress_writes: bool = False
     logged_count: int = 0
     extras: Dict[str, Any] = field(default_factory=dict)
+    hosts: set = field(default_factory=set)
 
 
 _call_context: ContextVar[Optional[AuditCallContext]] = ContextVar(
@@ -118,6 +119,33 @@ def update_call_context(**extras: Any) -> None:
     for key, value in extras.items():
         if value is not None and value != "":
             ctx.extras[key] = value
+
+
+def note_call_host(
+    target: Mapping[str, Any],
+    *,
+    transport_used: str = "",
+    exit_code: Optional[int] = None,
+) -> None:
+    """Record a host the active call acts on.
+
+    A call that touches one host records that host as its ``target`` (and its
+    ``exit_code``). Once a call touches a second host there is no single target
+    or exit status to report, so both are dropped and ``host_count`` is recorded
+    instead. Calls on other tasks have their own context and are unaffected.
+    """
+    ctx = _call_context.get()
+    if ctx is None:
+        return
+    ctx.hosts.add(tuple(sorted((str(k), str(v)) for k, v in target.items())))
+    if len(ctx.hosts) > 1:
+        ctx.extras.pop("target", None)
+        ctx.extras.pop("exit_code", None)
+        ctx.extras["host_count"] = len(ctx.hosts)
+        if transport_used:
+            ctx.extras["transport_used"] = transport_used
+        return
+    update_call_context(transport_used=transport_used, target=dict(target), exit_code=exit_code)
 
 
 @contextmanager

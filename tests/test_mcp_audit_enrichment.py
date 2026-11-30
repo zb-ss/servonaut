@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from servonaut.mcp.audit import AuditTrail, audit_call_context
+from servonaut.mcp.audit import AuditTrail, audit_call_context, note_call_host
 from servonaut.mcp.audit_classifier import enrich_entry_metadata
 from servonaut.mcp.audit_query import AuditFilter, AuditQueryService
 from servonaut.mcp.guards import GuardLevel
@@ -306,3 +306,41 @@ class TestBridgeOriginAndInnerReasonPreservation:
         page = AuditQueryService(audit_file).query(AuditFilter(scope="denied"))
         assert page.total_matches == 1
         assert page.entries[0]["tool_reason"] == "command_timeout"
+
+
+class TestCallHostRecording:
+    def test_single_host_records_target_and_exit_code(self):
+        with audit_call_context(origin="mcp") as ctx:
+            note_call_host({"id": "i-1", "name": "web-1"}, transport_used="ssh")
+            note_call_host({"id": "i-1", "name": "web-1"}, transport_used="ssh", exit_code=0)
+        assert ctx.extras["target"] == {"id": "i-1", "name": "web-1"}
+        assert ctx.extras["exit_code"] == 0
+        assert "host_count" not in ctx.extras
+
+    def test_multi_host_call_records_a_count_instead_of_one_host(self):
+        with audit_call_context(origin="mcp") as ctx:
+            note_call_host({"id": "i-1", "name": "web-1"}, transport_used="ssh", exit_code=0)
+            note_call_host({"id": "i-2", "name": "web-2"}, transport_used="ssh", exit_code=1)
+            note_call_host({"id": "i-3", "name": "web-3"}, transport_used="ssh", exit_code=0)
+        assert "target" not in ctx.extras
+        assert "exit_code" not in ctx.extras
+        assert ctx.extras["host_count"] == 3
+        assert ctx.extras["transport_used"] == "ssh"
+
+    def test_concurrent_probes_do_not_leave_the_last_host_as_target(self, tmp_path):
+        trail = AuditTrail(str(tmp_path / "mcp_audit.jsonl"))
+
+        async def _probe(i):
+            await asyncio.sleep(0)
+            note_call_host({"id": f"i-{i}"}, transport_used="ssh", exit_code=i)
+
+        async def _run_case():
+            with audit_call_context(origin="mcp"):
+                await asyncio.gather(*(_probe(i) for i in range(4)))
+                trail.log("fleet_health_snapshot", {}, "ok", True)
+
+        _run(_run_case())
+        row = trail.read_recent(1)[0]
+        assert "target" not in row
+        assert "exit_code" not in row
+        assert row["host_count"] == 4
