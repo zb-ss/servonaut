@@ -417,6 +417,8 @@ class TestSettingMeaning:
 
         bridge = AIToolBridge.__new__(AIToolBridge)
         bridge._servonaut_tools = SimpleNamespace(recall_server_findings=recall_server_findings)
+        bridge._audit_source = "ai_chat"
+        bridge._audit_origin = "ui"
         bridge._resolve_target_args = lambda args: dict(args)
         call = SimpleNamespace(
             tool="recall_server_findings", args={"instance_id": "x"}, conversation_id="c",

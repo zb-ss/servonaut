@@ -36,6 +36,26 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # duplicate per-ID declarations are needed.
         # settings_updates.tcss: UpdatesPanel .updates-label, including narrow layouts.
         "updates_installed_label",
+        # agent_activity.tcss: "#aa_filters Vertical" and "#aa_filters Select"
+        "aa_filter_time",
+        "aa_filter_origin",
+        "aa_filter_scope",
+        "aa_filter_category",
+        "aa_filter_transport",
+        "aa_select_time",
+        "aa_select_origin",
+        "aa_select_scope",
+        "aa_select_category",
+        "aa_select_transport",
+        # agent_activity: widget defaults apply
+        "aa_context",
+        "aa_search_input",
+        "aa_btn_refresh",
+        "aa_btn_clear",
+        "aa_btn_back",
+        "aa_btn_prev",
+        "aa_btn_next",
+        "aa_title",
         # key_management.tcss: KeyManagementScreen .key-section
         "agent_key_section",
         "available_key_section",
