@@ -605,8 +605,20 @@ class ServonautTools:
                 lambda: self._shared_memory_unlock,
                 is_disabled,
                 timeouts,
+                answers=self._same_server_answers,
             )
         return self._shared_memory_lookup
+
+    def _same_server_answers(self) -> Dict[Tuple[str, str], bool]:
+        """The saved "is it the same server?" answers, read from the file as saved now.
+
+        The app writes them, this process only reads (nothing is migrated or
+        replaced), so an answer given in the app applies at once.
+        """
+        manager = self._config_manager
+        reader = getattr(manager, "read_saved_memory", None)
+        memory = reader() if callable(reader) else manager.get().memory
+        return memory.team_server_answer_map()
 
     def set_secret_provider(self, provider) -> None:
         """Bind/rebind the active secret store used by the DB tools.
@@ -3373,9 +3385,11 @@ class ServonautTools:
             logger.debug("Shared listing not read (%s)", type(exc).__name__)
             return entries, SharedState.UNAVAILABLE
         twins = {id(row): own_server_for(row, own) for row in rows}
+        answers = self._saved_answers_or_none()
         rows = [
             row for row in rows
             if not self._share_opted_out(config, row, twins[id(row)])
+            and not self._answered_different(answers, row, twins[id(row)])
         ]
         lookup = self.shared_memory_lookup
         listings = await lookup.team_listings(rows, timeout=lookup.read_timeout, grants=True)
@@ -3419,12 +3433,29 @@ class ServonautTools:
             }
             added.append(entry)
             by_id[entry['instance_id']] = entry
-        self._mark_granted_entries(result, listings.listings)
+        self._mark_granted_entries(result, listings.listings, answers)
         return result + added, listings.state
+
+    def _saved_answers_or_none(self) -> Dict[Tuple[str, str], bool]:
+        try:
+            return self._same_server_answers()
+        except Exception as exc:  # noqa: BLE001 — an unreadable answer is "not answered"
+            logger.debug("Same-server answers not read (%s)", type(exc).__name__)
+            return {}
+
+    @staticmethod
+    def _answered_different(
+        answers: Dict[Tuple[str, str], bool], row: Dict[str, Any], twin: Optional[Dict[str, Any]],
+    ) -> bool:
+        """Whether the user said the team's *row* is not their server *twin*."""
+        if twin is None:
+            return False
+        return answers.get((str(twin.get('id') or ''), str(row.get('team_slug') or ''))) is False
 
     @staticmethod
     def _mark_granted_entries(
         entries: List[Dict[str, Any]], listings: Dict[Tuple[str, str], Any],
+        answers: Optional[Dict[Tuple[str, str], bool]] = None,
     ) -> None:
         """Mark own entries a team grants memory for, by provider-assigned id.
 
@@ -3444,6 +3475,9 @@ class ServonautTools:
                 continue
             for (slug, listed_id), listing in sorted(listings.items()):
                 if listed_id != instance_id:
+                    continue
+                if (answers or {}).get((instance_id, slug)) is False:
+                    # The user said it is another server: not that team's.
                     continue
                 team = safe_label(listing.team_name or slug) or 'unnamed team'
                 shared_by = entry.setdefault('shared_by', [])

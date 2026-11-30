@@ -157,6 +157,11 @@ def _public_address(row: Mapping[str, Any]) -> Tuple[str, int]:
     return str(row.get("public_ip") or "").strip().lower(), _own_port(row)
 
 
+def server_address(row: Mapping[str, Any]) -> Tuple[str, int]:
+    """The ``(host, port)`` :func:`is_same_server` compares for *row*."""
+    return _public_address(row)
+
+
 def is_same_server(shared: Mapping[str, Any], own: Mapping[str, Any]) -> bool:
     """Whether the *shared* row is the user's own row *own* (see :func:`fold_shared`)."""
     recorded = str(shared.get("instance_id") or "")

@@ -508,6 +508,8 @@ def _headless_lookup(memory_service: Any) -> Any:
             lambda: headless.check_lock,
             memory_service.is_memory_disabled,
             timeouts,
+            # As saved now; this process never writes the answers.
+            answers=lambda: config_manager.read_saved_memory().team_server_answer_map(),
         )
     except Exception as exc:  # noqa: BLE001 - team memory is an extra, never a failure
         logger.debug("Team-shared memory not available (%s)", type(exc).__name__)

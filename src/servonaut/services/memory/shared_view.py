@@ -65,6 +65,8 @@ class AuthoredCopy:
     #: The name the sharer chose (untrusted text); only the reader uses it, to
     #: label the copy.
     shared_by: Any = field(default=None, repr=False, compare=False)
+    #: The team the copy was read from (``""`` when built by hand).
+    team_slug: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True)
@@ -416,7 +418,7 @@ class SharedMemoryReader:
             opened = await self._team_service.read_shared_module(team_slug, instance_id, module)
             if opened is None:
                 return [], 0
-            return [AuthoredCopy(module, team_name, _for_display(opened))], 0
+            return [AuthoredCopy(module, team_name, _for_display(opened), team_slug=team_slug)], 0
         found = []
         for copy in answer.get("copies") or []:
             try:
@@ -426,7 +428,9 @@ class SharedMemoryReader:
                 continue
             sharer = copy.get("granted_by_user_id")
             # Labelled once every module is read (see ``_label_people``).
-            found.append(AuthoredCopy(module, "", data, sharer, copy.get("shared_by")))
+            found.append(AuthoredCopy(
+                module, "", data, sharer, copy.get("shared_by"), team_slug,
+            ))
         omitted = answer.get("omitted")
         return found, omitted if isinstance(omitted, int) and omitted > 0 else 0
 
@@ -873,6 +877,14 @@ def team_finding_items(
             seen.add(identity)
             found.append((copy.label, record))
     return found
+
+
+def labels_of_teams(shared: Optional[SharedMemory], team_slugs: Iterable[str]) -> frozenset:
+    """The labels of the notes and findings copies read from the teams *team_slugs*."""
+    slugs = {slug for slug in team_slugs if slug}
+    if shared is None or not slugs:
+        return frozenset()
+    return frozenset(c.label for c in _all_authored(shared) if c.team_slug in slugs)
 
 
 def has_team_authored(shared: Optional[SharedMemory]) -> bool:

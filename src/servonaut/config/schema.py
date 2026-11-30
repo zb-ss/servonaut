@@ -1271,6 +1271,27 @@ DEFAULT_MEMORY_AI_ENHANCEMENT_PROMPT = (
 
 
 @dataclass
+class TeamServerAnswer:
+    """The user's answer to "is this team's shared server the same server?".
+
+    Asked when a team's server is treated as one of the user's own only
+    because both use the same private address (private addresses repeat
+    across networks). Saved per own server and team.
+
+    Attributes:
+        server_id: The id of the user's own server.
+        team_slug: The team the answer is about.
+        same_server: ``True`` when it is the same server (the notice goes
+            away); ``False`` when it is a different one (the team's memory
+            is no longer shown or sent for this server).
+    """
+
+    server_id: str = ""
+    team_slug: str = ""
+    same_server: bool = True
+
+
+@dataclass
 class MemoryConfig:
     """Configuration for the server memory subsystem.
 
@@ -1512,6 +1533,46 @@ class MemoryConfig:
     custody_check_interval_hours: float = DEFAULT_CUSTODY_CHECK_INTERVAL_HOURS
     vault_key_recheck_seconds: float = DEFAULT_VAULT_KEY_RECHECK_SECONDS
     keys_me_per_hour: int = DEFAULT_KEYS_ME_PER_HOUR
+
+    # Answers to "is this team's shared server the same server?" (see
+    # ``TeamServerAnswer``). Only the app writes them; headless processes read.
+    team_server_answers: List[TeamServerAnswer] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Turn answers read from JSON into dataclasses; drop malformed entries."""
+        answers: List[TeamServerAnswer] = []
+        for entry in self.team_server_answers if isinstance(self.team_server_answers, list) else []:
+            if isinstance(entry, TeamServerAnswer):
+                answers.append(entry)
+            elif isinstance(entry, dict):
+                server_id, slug = entry.get("server_id"), entry.get("team_slug")
+                same = entry.get("same_server")
+                if (
+                    isinstance(server_id, str) and server_id and isinstance(slug, str) and slug
+                    and isinstance(same, bool)
+                ):
+                    answers.append(TeamServerAnswer(server_id, slug, same))
+        self.team_server_answers = answers
+
+    # ------------------------------------------------------------------
+    # Same-server answers
+    # ------------------------------------------------------------------
+
+    def team_server_answer_map(self) -> Dict[Tuple[str, str], bool]:
+        """``{(own server id, team slug): same_server}`` of the saved answers."""
+        return {(a.server_id, a.team_slug): a.same_server for a in self.team_server_answers}
+
+    def set_team_server_answer(self, server_id: str, team_slug: str, same_server: bool) -> None:
+        """Save the answer for the pair, replacing an earlier one."""
+        self.clear_team_server_answer(server_id, team_slug)
+        self.team_server_answers.append(TeamServerAnswer(server_id, team_slug, same_server))
+
+    def clear_team_server_answer(self, server_id: str, team_slug: str) -> None:
+        """Forget the answer for the pair (asked again if still matched by address only)."""
+        self.team_server_answers = [
+            a for a in self.team_server_answers
+            if (a.server_id, a.team_slug) != (server_id, team_slug)
+        ]
 
     # ------------------------------------------------------------------
     # Helpers used by MemoryService / MemoryStore
