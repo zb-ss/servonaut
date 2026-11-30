@@ -111,7 +111,7 @@ def test_web_traffic_summary_prints_the_marker_from_the_quoted_path():
     tools = make_tools(guard_level=GuardLevel.READONLY)
     tools._find_instance = AsyncMock(return_value={"id": "i-1", "name": "web-1"})
     tools._exec_ssh = AsyncMock(return_value=("", ""))
-    path = '/var/log/x".log'
+    path = "/var/log/app-1/x.log"
 
     asyncio.run(tools.web_traffic_summary("web-1", log_path=path))
 
@@ -119,6 +119,17 @@ def test_web_traffic_summary_prints_the_marker_from_the_quoted_path():
     quoted = shlex.quote(path)
     assert remote.startswith(f"printf '===VHOST:%s===\\n' {quoted};")
     assert path not in remote.replace(quoted, "")
+
+
+def test_web_traffic_summary_refuses_a_path_with_quote_characters():
+    tools = make_tools(guard_level=GuardLevel.READONLY)
+    tools._find_instance = AsyncMock(return_value={"id": "i-1", "name": "web-1"})
+    tools._exec_ssh = AsyncMock(return_value=("", ""))
+
+    out = asyncio.run(tools.web_traffic_summary("web-1", log_path='/var/log/x".log'))
+
+    assert out.startswith("validation:")
+    tools._exec_ssh.assert_not_called()
 
 
 @pytest.mark.parametrize(
