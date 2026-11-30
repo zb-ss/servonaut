@@ -26,6 +26,7 @@ from servonaut.services.version_policy import (
 from servonaut.utils.endpoints import API_URL_ENV, EndpointOverrideError, endpoint_or_default
 from servonaut.utils.platform_utils import describe_platform
 
+from .plan_coverage import PlanCoverage
 from .interfaces import AuthServiceInterface
 from .relay_lock import try_lock_exclusive, unlock
 
@@ -767,21 +768,39 @@ class AuthService(AuthServiceInterface):
         would silently strip it from a Solo user's feature set.
         """
         plan = self._token.plan if self._token else "free"
-        merged = dict(self._PLAN_FEATURES.get(plan, {}))
         ents = self._get_cached_entitlements()
+        flags: dict = {}
         if ents:
             nested_features = ents.get("features")
             if isinstance(nested_features, dict):
-                merged.update(
+                flags.update(
                     self._known_bool_features_from_mapping(nested_features)
                 )
-            merged.update(self._features_from_top_level(ents))
+            flags.update(self._features_from_top_level(ents))
+        # A server that reports coverage (``own_plan``) sends flags already
+        # merged over every covering source (own plan, override, teams), so
+        # they are the whole truth and ``plan`` must not add features. The plan
+        # table only fills gaps for payloads that carry no flags at all or come
+        # from a server older than the coverage fields. Flags always win over
+        # the table, so it can never turn a merged flag off.
+        merges_coverage = bool(ents) and "own_plan" in ents
+        use_plan_table = not flags or not merges_coverage
+        merged = dict(self._PLAN_FEATURES.get(plan, {})) if use_plan_table else {}
+        merged.update(flags)
+        if ents:
             custom_limits = ents.get("custom_limits")
             if isinstance(custom_limits, dict):
                 merged.update(
                     self._known_bool_features_from_mapping(custom_limits)
                 )
         return merged
+
+    @property
+    def plan_coverage(self) -> PlanCoverage:
+        """Own plan and team coverage; defaults when the payload has none."""
+        if not self.is_authenticated:
+            return PlanCoverage()
+        return PlanCoverage.from_entitlements(self._get_cached_entitlements())
 
     # Explicit allowlist of keys the backend exposes as boolean feature flags.
     # Anything outside this set — including 0/1-valued quotas like

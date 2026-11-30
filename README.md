@@ -569,6 +569,14 @@ Tokens are stored at `~/.servonaut/auth.json` with mode `0600`, written
 atomically via tmp + `os.replace()`. If an older build left the file
 world-readable, the next run auto-fixes it.
 
+**Plans and team coverage.** Your own plan (Free, Solo or Teams) and the
+teams you belong to are combined: you get everything either one includes.
+When a team covers you, your plan reads for example "Solo, plus Teams
+through Ops" (`servonaut secrets status` prints the same line). If the team
+already covers everything in Solo, Servonaut says so and links to
+`/account/billing` on servonaut.dev, where you can cancel Solo at the end of
+the billing period. Nothing is cancelled from the client.
+
 ## Proactive monitoring — Findings (Solo+)
 
 Server-side detectors scan your fleet for problems and post each one as a

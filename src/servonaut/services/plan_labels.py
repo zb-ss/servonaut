@@ -7,7 +7,8 @@ The backend and the entitlement checks use slugs (``secrets_management``,
 from __future__ import annotations
 
 # Where people compare the plans and upgrade.
-PRICING_URL = "https://servonaut.dev/pricing"
+SITE_URL = "https://servonaut.dev"
+PRICING_URL = f"{SITE_URL}/pricing"
 
 # A feature without a label here shows its raw slug on the Account screen;
 # a test checks every feature the plan map names has one.
