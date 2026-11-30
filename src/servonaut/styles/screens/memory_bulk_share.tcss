@@ -18,21 +18,16 @@ BulkShareScreen #bulk-state {
     overflow-y: auto;
 }
 
-BulkShareScreen #bulk-status {
+BulkShareScreen #bulk-status,
+BulkShareScreen #bulk-progress,
+BulkShareScreen #bulk-summary,
+BulkShareScreen #bulk-btn-stop {
     height: auto;
     display: none;
 }
 
-BulkShareScreen #bulk-status.-shown {
-    display: block;
-}
-
-BulkShareScreen #bulk-progress {
-    height: auto;
-    display: none;
-}
-
-BulkShareScreen #bulk-progress.-shown {
+/* Wins over the id rules above. */
+#bulk-container .-shown {
     display: block;
 }
 
@@ -51,10 +46,8 @@ BulkShareScreen #bulk-form.-done {
     display: none;
 }
 
-/* The server list is one plain line: every row counts at 100x30. */
 BulkShareScreen #bulk-selection-panel {
     height: auto;
-    border: none;
     background: transparent;
 }
 
@@ -62,11 +55,9 @@ BulkShareScreen #bulk-access-panel,
 BulkShareScreen #bulk-modules-panel {
     height: auto;
     border: round $panel;
-    /* The titles on the border are the section headings: keep them readable. */
     border-title-color: $text;
     border-title-style: bold;
     background: transparent;
-    margin-bottom: 0;
 }
 
 BulkShareScreen #bulk-servers {
@@ -81,13 +72,6 @@ BulkShareScreen #bulk-access-panel {
 
 BulkShareScreen #bulk-modules-panel {
     width: 5fr;
-}
-
-BulkShareScreen .bulk-section-heading {
-    height: auto;
-    padding: 0 1;
-    text-style: bold;
-    color: $text;
 }
 
 BulkShareScreen .bulk-field-row {
@@ -111,7 +95,6 @@ BulkShareScreen #bulk-update-existing {
 }
 
 BulkShareScreen #bulk-modules-list {
-    /* Every module in view, notes and findings (last) included. */
     height: auto;
     max-height: 16;
     min-height: 6;
@@ -129,13 +112,7 @@ BulkShareScreen #bulk-modules-panel:focus-within {
 }
 
 BulkShareScreen #bulk-summary {
-    height: auto;
     padding: 0 1;
-    display: none;
-}
-
-BulkShareScreen #bulk-summary.-shown {
-    display: block;
 }
 
 BulkShareScreen #bulk-btn-row {
@@ -155,14 +132,6 @@ BulkShareScreen #bulk-btn-row Button {
 BulkShareScreen #bulk-btn-cancel,
 BulkShareScreen #bulk-btn-stop {
     margin-right: 1;
-}
-
-BulkShareScreen #bulk-btn-stop {
-    display: none;
-}
-
-BulkShareScreen #bulk-btn-stop.-shown {
-    display: block;
 }
 
 BulkShareScreen.-content-narrow #bulk-settings {

@@ -267,7 +267,6 @@ ShareInstanceScreen #share-existing-text {
 }
 
 ShareInstanceScreen #share-modules-list {
-    /* Every module in view, notes and findings (last) included. */
     height: auto;
     max-height: 16;
     margin: 0 1 1 1;
