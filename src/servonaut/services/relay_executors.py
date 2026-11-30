@@ -208,12 +208,16 @@ class RelayExecutors:
         from servonaut.mcp.guards import render_standard_command
 
         is_log_read = call.tool in _LOG_READ_TOOLS
-        command = AIToolBridge._log_read_command(call) if is_log_read else call.args.get("command")
+        log_problem = ""
+        if is_log_read:
+            command, log_problem = AIToolBridge._log_read_command(call)
+        else:
+            command = call.args.get("command")
         audit_reason = "readonly_command_refused"
         if not isinstance(command, str) or not command.strip():
             allowed, reason = False, ""
             message = READONLY_REFUSED_TEXT.format(
-                check_reason="the log path must be an absolute path",
+                check_reason=log_problem,
             ) if is_log_read else READONLY_MISSING_TEXT
             audit_reason = "readonly_command_missing"
         else:

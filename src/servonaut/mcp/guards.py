@@ -254,8 +254,9 @@ def _unquoted_pipe_count(command: str) -> int:
 
 # A command that runs without asking runs only where the server's shell is
 # known to be a POSIX shell (see ``check_readonly_command``): single quotes
-# then keep every character of a word inert. ``!`` stays refused because a few
-# POSIX-family login shells read it as a history reference even in quotes.
+# then keep every character of a word inert. ``!`` and the typographic quote
+# characters stay refused, because some shells give them a meaning of their
+# own inside quotes.
 _SHELL_HISTORY_CHAR = "!"
 # Why a read-only command asks when nothing says what the server's shell is.
 UNKNOWN_SHELL_REASON = (
@@ -285,6 +286,8 @@ def _path_candidates(word: str) -> List[str]:
     candidates = [word]
     if word.startswith("-") and "/" in word:
         candidates.append(word[word.index("/"):])
+        if not word.startswith("--"):
+            candidates.extend(word[start:] for start in range(2, len(word)) if "/" in word[start:])
     if "=" in word:
         candidates.append(word.split("=", 1)[1])
     return candidates
@@ -301,7 +304,7 @@ def _proc_path_is_special(rest: List[str]) -> bool:
     if len(rest) > 1:
         if rest[1] in _PROC_PRIVATE_ENTRIES:
             return True
-        if _has_glob(rest[1]) and rest[1] != "*":
+        if _has_glob(rest[1]):
             return True
     return False
 
@@ -316,6 +319,8 @@ def _is_special_path(path: str) -> bool:
     parts = path.split("/")
     if ".." in parts:
         return True
+    if any(part.startswith(".") and _has_glob(part) for part in parts):
+        return True  # a pattern that starts with a dot can match ".."
     if path.startswith("~") and path != "~" and not path.startswith("~/"):
         return True
     components = [part for part in parts if part not in ("", ".")]
@@ -332,20 +337,51 @@ def _is_special_path(path: str) -> bool:
     return first == "proc" and len(components) > 1 and _proc_path_is_special(components[1:])
 
 
+_LOG_PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+")
+
+
+def log_path_problem(path: object) -> str:
+    """Why *path* may not be read as a log without asking, or ''.
+
+    The rule every tool that reads a log file by a model-given path uses: an
+    absolute path of letters, digits and ``_ . / -``, not one of the paths
+    the read-only list leaves out.
+    """
+    if not isinstance(path, str) or not path.startswith("/"):
+        return "the log path must be an absolute path"
+    if not _LOG_PATH_CHARS.fullmatch(path):
+        return "the log path may only hold letters, digits and _ . / -"
+    if _is_special_path(path):
+        return "this path is not read without asking"
+    return ""
+
+
 def _names_special_path(word: str) -> bool:
     return any(_is_special_path(candidate) for candidate in _path_candidates(word))
 
 
+_GREP_REFUSED = "recursive reads and device reads are not allowed"
+
+
 def _grep_unasked_reason(args: Sequence[str]) -> str:
+    previous = ""
     for arg in args:
         if arg == "--":
             break
         if arg.startswith("--"):
-            if _long_option_matches(arg, "--dereference-recursive") \
-                    or _long_option_matches(arg, "--devices"):
-                return "recursive reads through links and device reads are not allowed"
-        elif {"R", "D"} & set(_short_flags(arg)):
-            return "recursive reads through links and device reads are not allowed"
+            if any(
+                _long_option_matches(arg, name)
+                for name in ("--recursive", "--dereference-recursive", "--devices")
+            ):
+                return _GREP_REFUSED
+            if _long_option_matches(arg, "--directories") and arg.partition("=")[2] == "recurse":
+                return _GREP_REFUSED
+        elif arg.startswith("-") and len(arg) > 1:
+            if {"r", "R", "D"} & set(_short_flags(arg)) or arg.startswith("-drecurse"):
+                return _GREP_REFUSED
+        if previous in ("-d", "--directories") and arg == "recurse":
+            return _GREP_REFUSED
+        previous = arg
     return ""
 
 
@@ -360,9 +396,64 @@ def _tail_unasked_reason(args: Sequence[str]) -> str:
     return ""
 
 
+_UNBOUNDED = "commands that keep running are not allowed"
+
+
+def _top_unasked_reason(args: Sequence[str]) -> str:
+    counted = any(
+        arg == "-n" or _long_option_matches(arg, "--iterations")
+        or (arg.startswith("-") and not arg.startswith("--") and "n" in _short_flags(arg))
+        for arg in args
+    )
+    return "" if counted else "top needs an iteration count (-n) to end by itself"
+
+
+def _free_unasked_reason(args: Sequence[str]) -> str:
+    repeating = any(
+        _long_option_matches(arg, "--seconds") or _long_option_matches(arg, "--count")
+        or {"s", "c"} & set(_short_flags(arg))
+        for arg in args
+    )
+    return _UNBOUNDED if repeating else ""
+
+
+def _netstat_unasked_reason(args: Sequence[str]) -> str:
+    if any(
+        _long_option_matches(arg, "--continuous") or {"c", "z"} & set(_short_flags(arg))
+        for arg in args
+    ):
+        return _UNBOUNDED
+    return ""
+
+
+def _ss_unasked_reason(args: Sequence[str]) -> str:
+    if any(_long_option_matches(arg, "--events") or "E" in _short_flags(arg) for arg in args):
+        return _UNBOUNDED
+    return ""
+
+
+def _uname_unasked_reason(args: Sequence[str]) -> str:
+    if any("S" in _short_flags(arg) for arg in args):
+        return "uname may only print system facts"
+    return ""
+
+
+def _ip_unasked_reason(args: Sequence[str]) -> str:
+    words = [arg for arg in args if not arg.startswith("-")]
+    if any(len(word) >= 2 and "monitor".startswith(word) for word in words):
+        return _UNBOUNDED
+    return ""
+
+
 _UNASKED_ARGUMENT_RULES: Dict[str, Callable[[Sequence[str]], str]] = {
     "grep": _grep_unasked_reason,
     "tail": _tail_unasked_reason,
+    "top": _top_unasked_reason,
+    "free": _free_unasked_reason,
+    "netstat": _netstat_unasked_reason,
+    "ss": _ss_unasked_reason,
+    "uname": _uname_unasked_reason,
+    "ip": _ip_unasked_reason,
 }
 
 
@@ -370,7 +461,7 @@ def _unasked_word_reason(segment: Sequence[str]) -> str:
     """Why a command that would run without asking must ask, or ''."""
     command, args = segment[0], list(segment[1:])
     for word in [command] + args:
-        if _SHELL_HISTORY_CHAR in word:
+        if _SHELL_HISTORY_CHAR in word or any("\u2018" <= char <= "\u201f" for char in word):
             return "words that other shells treat specially are not allowed"
         if _names_special_path(word):
             return "this path is not read without asking"

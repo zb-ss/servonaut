@@ -298,3 +298,10 @@ def test_dialog_arguments_escape_a_quote_inside_a_text_value():
 
     shown = _format_args({"command": 'echo "a"'}).plain
     assert shown == 'command: "echo \\"a\\""'
+
+
+def test_dialog_arguments_escape_a_backslash_inside_a_text_value():
+    from servonaut.screens.tool_confirm_modal import _format_args
+
+    shown = _format_args({"command": 'a\\"b\\'}).plain
+    assert shown == 'command: "a\\\\\\"b\\\\"'

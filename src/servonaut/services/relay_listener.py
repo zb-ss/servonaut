@@ -179,6 +179,13 @@ def build_probe_confirm():
     from servonaut.services.ai_tool_bridge import ToolConfirmDenied
 
     async def _confirm(call) -> bool:
+        # A call that needs a person's approval is not a probe.
+        if getattr(call, "readonly_check", "") == "needs_approval":
+            raise ToolConfirmDenied(
+                f"Tool {call.tool!r} needs approval and no one is present "
+                f"for an unattended monitoring probe.",
+                reason="probe_needs_approval",
+            )
         if probe_tool_allowed(call.tool):
             return True
         raise ToolConfirmDenied(

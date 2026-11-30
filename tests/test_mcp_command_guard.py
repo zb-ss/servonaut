@@ -516,7 +516,7 @@ def test_history_reference_characters_ask_even_on_a_posix_host(command):
     "grep 'a&b' /etc/hosts", "cat 'a\"b'", "date +%s", "date -u +%FT%T",
     "date -d '1 day ago' +%F", "date -Iseconds",
 ])
-def test_posix_quoting_keeps_these_characters_inert_on_a_posix_host(command):
+def test_these_characters_are_accepted_on_a_posix_host(command):
     assert _unasked_ok(command) is True
 
 
@@ -525,7 +525,7 @@ def test_posix_quoting_keeps_these_characters_inert_on_a_posix_host(command):
     "cat /proc/meminfo", "tail -n 50 /var/log/syslog", "df -h | sort -n",
     "cat /proc/*/status", "cat /var/log/*.log", "cat /proc/sys/vm/swappiness",
     "cat /sys/class/net/eth0/address", "ls ~/notes", "cat ./a/b",
-    "ls /*", "tail -n +5 /var/log/syslog", "grep -r x /var/log",
+    "ls /*", "tail -n +5 /var/log/syslog", "grep -n x /var/log/syslog",
 ])
 def test_unasked_common_read_commands_stay_accepted(command):
     assert _unasked_ok(command) is True
@@ -593,34 +593,67 @@ def test_the_standard_tier_keeps_its_own_word_rules():
         assert check_standard_command(command, list(_CHAT_READONLY))[0] is True
 
 
-@pytest.mark.parametrize("posix,expected", [(True, True), (False, False)])
-def test_posix_host_follows_the_os_memory(posix, expected):
+def _memory(modules, stale=()):
     from unittest.mock import MagicMock
-
-    from servonaut.services.posix_host import posix_host
 
     service = MagicMock()
     service.is_memory_disabled.return_value = False
-    kernel = "5.15.0-91-generic" if posix else "'uname' is not recognized"
-    service.get_all_modules.return_value = {"os": {"observed": {"kernel": kernel}}}
-    assert posix_host({"id": "web-1", "name": "web-1"}, service) is expected
+    service.stale_modules.return_value = list(stale)
+    service.get_all_modules.return_value = modules
+    return service
+
+
+def _probed(uname_line, os_release="ID=debian\n"):
+    """The facts the OS prober stores for these command outputs."""
+    from servonaut.services.memory.modules.os import OSProber
+
+    raw = f"cat /etc/os-release \u2192\n{os_release}\nuname -rma \u2192\n{uname_line}\n"
+    return {"os": {"observed": OSProber()._parse(raw)}}
+
+
+@pytest.mark.parametrize("uname_line", [
+    "Linux web-1 6.1.0-18-amd64 #1 SMP x86_64 GNU/Linux",
+    "Darwin mac-1 23.1.0 Darwin Kernel Version 23.1.0 arm64",
+    "FreeBSD bsd-1 13.2-RELEASE FreeBSD 13.2-RELEASE amd64",
+    "OpenBSD bsd-2 7.4 GENERIC#1 amd64",
+    "SunOS sol-1 5.11 11.4 i86pc",
+])
+def test_posix_host_accepts_the_kernel_names_the_prober_records(uname_line):
+    from servonaut.services.posix_host import posix_host
+
+    assert posix_host({"id": "web-1"}, _memory(_probed(uname_line))) is True
+
+
+@pytest.mark.parametrize("uname_line,os_release", [
+    ("uname: not available", "ID=debian\n"),
+    ("CYGWIN_NT-10.0 pc 3.4.9 x86_64 Cygwin", ""),
+    ("MINGW64_NT-10.0 pc 3.4.9 x86_64 Msys", ""),
+    ("", "ID=debian\n"),
+    ("", ""),
+])
+def test_posix_host_needs_a_posix_kernel_name_not_just_an_os_id(uname_line, os_release):
+    from servonaut.services.posix_host import posix_host
+
+    assert posix_host({"id": "web-1"}, _memory(_probed(uname_line, os_release))) is False
+
+
+def test_posix_host_is_false_when_the_os_memory_is_stale():
+    from servonaut.services.posix_host import posix_host
+
+    modules = _probed("Linux web-1 6.1.0 #1 SMP x86_64 GNU/Linux")
+    assert posix_host({"id": "web-1"}, _memory(modules)) is True
+    assert posix_host({"id": "web-1"}, _memory(modules, stale=["os"])) is False
+    assert posix_host({"id": "web-1"}, _memory(modules, stale=["services"])) is True
 
 
 @pytest.mark.parametrize("modules", [
-    {}, {"os": {}}, {"os": {"observed": {}}},
-    {"os": {"observed": {"kernel": "10.0.1", "machine": "MINGW64_NT"}}},
-    {"os": {"observed": {"kernel": "3.4", "machine": "Cygwin"}}},
-    {"os": {"observed": {"id": "debian", "pretty_name": "Windows Server"}}},
+    {}, {"os": {}}, {"os": {"observed": {}}}, {"os": {"observed": {"kernel": 5}}},
+    {"os": {"observed": {"kernel": None, "id": 7}}},
 ])
 def test_posix_host_is_false_without_posix_evidence(modules):
-    from unittest.mock import MagicMock
-
     from servonaut.services.posix_host import posix_host
 
-    service = MagicMock()
-    service.is_memory_disabled.return_value = False
-    service.get_all_modules.return_value = modules
-    assert posix_host({"id": "web-1"}, service) is False
+    assert posix_host({"id": "web-1"}, _memory(modules)) is False
 
 
 def test_posix_host_is_false_without_memory_or_when_memory_is_off():
@@ -630,22 +663,68 @@ def test_posix_host_is_false_without_memory_or_when_memory_is_off():
 
     assert posix_host({"id": "web-1"}, None) is False
     assert posix_host(None, MagicMock()) is False
-    off = MagicMock()
+    off = _memory({})
     off.is_memory_disabled.return_value = True
     assert posix_host({"id": "web-1"}, off) is False
-    broken = MagicMock()
-    broken.is_memory_disabled.return_value = False
+    broken = _memory({})
     broken.get_all_modules.side_effect = OSError("unreadable")
     assert posix_host({"id": "web-1"}, broken) is False
+    unreadable_age = _memory({})
+    unreadable_age.stale_modules.side_effect = ValueError("bad record")
+    assert posix_host({"id": "web-1"}, unreadable_age) is False
 
 
-def test_posix_host_accepts_bsd_darwin_and_linux_kernel_releases():
-    from unittest.mock import MagicMock
+@pytest.mark.parametrize("command", [
+    "cat /proc/self/*/x", "head -c 8 /proc/1/?/x", "cat /proc/self/[a-z]*/x",
+    "cat /etc/.?/x", "cat /etc/.*/x", "cat /etc/.[.]/x", "cat .?/x",
+    "cat /etc/ssh/.*",
+])
+def test_unasked_commands_refuse_globs_that_can_climb_or_leave_the_process_files(command):
+    assert _unasked_ok(command) is False
 
-    from servonaut.services.posix_host import posix_host
 
-    service = MagicMock()
-    service.is_memory_disabled.return_value = False
-    for kernel in ("13.2-RELEASE", "23.1.0", "6.1.0-18-amd64"):
-        service.get_all_modules.return_value = {"os": {"observed": {"kernel": kernel}}}
-        assert posix_host({"id": "h"}, service) is True
+@pytest.mark.parametrize("command", [
+    "cat 'x\u2019 y'", "cat '\u2018x'", "cat x\u201cy", "cat 'a\u201fb'",
+])
+def test_unasked_commands_refuse_typographic_quote_characters(command):
+    assert _unasked_ok(command) is False
+
+
+@pytest.mark.parametrize("command", [
+    "grep -r x /var/log", "grep -R x .", "grep -ri x", "grep --recursive x /etc",
+    "grep --rec x /etc", "grep -d recurse x /etc", "grep -drecurse x /etc",
+    "grep --directories=recurse x /etc", "grep --directories recurse x /etc",
+    "grep -fdev/x a", "grep -T/dev/x a",
+])
+def test_unasked_grep_does_not_recurse(command):
+    assert _unasked_ok(command) is False
+
+
+@pytest.mark.parametrize("command", [
+    "grep -n x /var/log/syslog", "grep -d skip x /etc/hosts", "grep -i error /var/log/a.log",
+    "top -bn1", "top -b -n 1", "free -m", "free -h", "netstat -tulpn", "ss -tlnp",
+    "ip addr show", "ip -s link", "uname -a", "netstat -rn",
+])
+def test_unasked_bounded_reads_stay_accepted(command):
+    assert _unasked_ok(command) is True
+
+
+@pytest.mark.parametrize("command", [
+    "top", "top -b", "free -s 2", "free -c 3", "free --seconds 2", "netstat -c",
+    "netstat -sz", "netstat --continuous", "ss -E", "ss --events", "uname -S",
+    "ip monitor", "ip -s monitor", "ip mon",
+])
+def test_unasked_commands_that_keep_running_ask(command):
+    assert _unasked_ok(command) is False
+
+
+@pytest.mark.parametrize("path,ok", [
+    ("/var/log/nginx/access.log", True), ("/srv/app/log-1.txt", True),
+    ("var/log/x", False), ("/var/log/../x", False), ("/dev/tty0", False),
+    ("/var/log/x y", False), ("/var/log/x;y", False), ("/var/log/*.log", False),
+    ("/proc/kmsg", False), (None, False), (5, False),
+])
+def test_log_path_rule(path, ok):
+    from servonaut.mcp.guards import log_path_problem
+
+    assert (log_path_problem(path) == "") is ok

@@ -19,6 +19,7 @@ from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
 from servonaut.config.accounts import PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig
 from servonaut.mcp.audit import note_call_host
+from servonaut.mcp.guards import log_path_problem
 from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.mcp.db_staging import (
     DEFAULT_MAX_TOKENS as DEFAULT_STAGING_MAX_TOKENS,
@@ -6985,6 +6986,13 @@ class ServonautTools:
 
         n = max(100, min(int(lines or 10000), 200000))
         top = max(1, min(int(top_n or 15), 100))
+
+        log_problem = log_path_problem(log_path) if log_path else ""
+        if log_problem:
+            self._audit.log(
+                'web_traffic_summary', args, '', False, f"validation: {log_problem}",
+            )
+            return f"validation: {log_problem}"
 
         if log_path:
             quoted = shell_quote(log_path)

@@ -1491,3 +1491,32 @@ def test_web_traffic_summary_tool_rejects_a_non_integer_window():
     t = _tools()
     out = asyncio.run(t.web_traffic_summary("web-1", hours_back="soon"))
     assert out.startswith("validation:")
+
+
+@pytest.mark.parametrize("log_path", [
+    "x y", "/var/log/a b", "/var/log/x;y", "/var/log/x'y", "/var/log/$X", "var/log/x",
+    "/dev/tty0", "/var/log/../x", "/proc/kmsg", "-x", "/var/log/*.log",
+])
+def test_web_traffic_summary_reads_only_an_absolute_plain_log_path(log_path):
+    t = _tools()
+    t._find_instance = _async_return({"id": "i-1", "name": "web-1"})  # type: ignore
+    t._exec_ssh = _async_return(("", ""))  # type: ignore
+    t._exec_ssh = MagicMock(side_effect=AssertionError("no command may run"))  # type: ignore
+    out = asyncio.run(t.web_traffic_summary("web-1", log_path=log_path))
+    assert out.startswith("validation:")
+    row = t._audit.log.call_args.args
+    assert row[0] == "web_traffic_summary" and row[3] is False
+    assert row[4].startswith("validation:")
+
+
+def test_web_traffic_summary_still_reads_a_plain_log_path():
+    t = _tools()
+    t._find_instance = _async_return({"id": "i-1", "name": "web-1"})  # type: ignore
+    dump = (
+        "===VHOST:/var/log/nginx/shop.access.log===\n"
+        f'{_PUB_A} - - [{_ts(1)}] "GET /recent HTTP/1.1" 200 12\n'
+    )
+    t._exec_ssh = _async_return((dump, ""))  # type: ignore
+    assert "/recent" in asyncio.run(
+        t.web_traffic_summary("web-1", log_path="/var/log/nginx/shop.access.log"),
+    )

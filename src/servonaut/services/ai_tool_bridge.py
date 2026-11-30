@@ -57,7 +57,8 @@ from servonaut.models.relay_messages import (
 from servonaut.config.schema import DEFAULT_CHAT_READONLY_COMMANDS
 from servonaut.mcp.audit import AuditOutcome, audit_call_context, record_outcomes
 from servonaut.mcp.guards import (
-    UNKNOWN_SHELL_REASON, check_standard_command, render_standard_command,
+    UNKNOWN_SHELL_REASON, check_standard_command, log_path_problem,
+    render_standard_command,
 )
 from servonaut.services.ai_split_turns import prompt_deadline
 from servonaut.services.memory.ai_origin import servonaut_ai_call
@@ -556,7 +557,6 @@ def _compact_for_post(
 
 # Tools whose ``command`` argument is model-written text run on a server.
 _READONLY_COMMAND_TOOLS = frozenset({"ssh_exec_readonly"})
-_SAFE_LOG_PATH = re.compile(r"[a-zA-Z0-9_./-]+")
 # Tools that read a log with a command the CLI builds from their arguments;
 # they run without asking only when that command passes the read-only check.
 _LOG_READ_TOOLS = frozenset({"tail_log"})
@@ -994,16 +994,17 @@ class AIToolBridge(_FloorDangerousMixin):
             return False
 
     @staticmethod
-    def _log_read_command(call: ToolCall) -> Optional[str]:
-        """The ``tail`` command a log-read call runs, or ``None`` when its
-        arguments do not name an absolute path and a line count."""
+    def _log_read_command(call: ToolCall) -> Tuple[str, str]:
+        """``(command, problem)``: the ``tail`` command a log-read call runs,
+        or why its arguments do not name a readable path and line count."""
         path = call.args.get("log_path", "/var/log/syslog")
         lines = call.args.get("lines", 100)
-        if not isinstance(path, str) or not path.startswith("/") or not _SAFE_LOG_PATH.fullmatch(path):
-            return None
+        problem = log_path_problem(path)
+        if problem:
+            return "", problem
         if isinstance(lines, bool) or not isinstance(lines, int) or not 1 <= lines <= 10000:
-            return None
-        return f"tail -n {lines} {path}"
+            return "", "the line count must be a whole number from 1 to 10000"
+        return f"tail -n {lines} {path}", ""
 
     async def _gate_readonly_command(self, call: ToolCall) -> Optional[ToolResult]:
         """Check an ``ssh_exec_readonly`` command (or the command a log read
@@ -1013,10 +1014,9 @@ class AIToolBridge(_FloorDangerousMixin):
         """
         call.checked_command = None
         call.readonly_check = ""
+        log_problem = ""
         if call.tool in _LOG_READ_TOOLS:
-            command = self._log_read_command(call)
-            if command is None:
-                command = ""  # not a checkable read: it asks
+            command, log_problem = self._log_read_command(call)
         else:
             command = call.args.get("command")
         if call.tool not in _LOG_READ_TOOLS and (
@@ -1035,8 +1035,8 @@ class AIToolBridge(_FloorDangerousMixin):
                 call.checked_command = render_standard_command(command)
             call.readonly_check = "allowlisted"
             return None
-        if not command:
-            reason = "the log path must be an absolute path"
+        if log_problem:
+            reason = log_problem
         server_tier = (
             call.server_guard_level
             if call.server_guard_level is not None

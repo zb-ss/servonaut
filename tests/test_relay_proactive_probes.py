@@ -106,6 +106,17 @@ class TestProbePolicy:
         with pytest.raises(ToolConfirmDenied):
             run(confirm(call))
 
+    def test_probe_confirm_denies_a_call_that_needs_approval(self):
+        from servonaut.services.ai_tool_bridge import ToolConfirmDenied
+
+        confirm = build_probe_confirm()
+        call = MagicMock()
+        call.tool = "tail_log"
+        call.readonly_check = "needs_approval"
+        with pytest.raises(ToolConfirmDenied) as denied:
+            run(confirm(call))
+        assert denied.value.reason == "probe_needs_approval"
+
     def test_probe_confirm_approves_allowed(self):
         confirm = build_probe_confirm()
         call = MagicMock()

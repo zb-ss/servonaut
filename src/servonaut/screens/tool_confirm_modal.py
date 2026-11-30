@@ -128,7 +128,7 @@ def _format_args(args: Dict[str, Any]) -> Content:
     lines = []
     for key, value in args.items():
         if isinstance(value, str):
-            display = '"' + value.replace('"', '\\"') + '"'
+            display = '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
         else:
             try:
                 display = json.dumps(value, default=str)

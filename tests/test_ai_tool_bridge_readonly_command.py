@@ -372,3 +372,15 @@ def test_a_log_read_asks_when_tail_is_not_on_the_list():
     bridge, relay, _, confirm = _bridge(confirm=False, allowlist=["ls"])
     run(bridge.handle_tool_call(_log_call("/var/log/syslog")))
     confirm.assert_awaited_once()
+
+
+def test_a_log_read_with_a_bad_line_count_names_the_line_count():
+    from servonaut.services.ai_tool_bridge import AIToolBridge
+
+    command, problem = AIToolBridge._log_read_command(_log_call("/var/log/syslog", "10; id"))
+    assert command == "" and "line count" in problem
+    command, problem = AIToolBridge._log_read_command(_log_call("/dev/tty0", 5))
+    assert command == "" and "path" in problem
+    assert AIToolBridge._log_read_command(_log_call("/var/log/syslog", 5)) == (
+        "tail -n 5 /var/log/syslog", "",
+    )
