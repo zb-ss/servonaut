@@ -4457,22 +4457,15 @@ class ChatPanel(Widget):
         it; Esc decides nothing and this turn goes out with what was agreed
         before (asked again next time).
         """
-        from servonaut.services.memory.memory_consent import (
-            should_ask_current_wording, should_ask_for_destination,
-        )
+        from servonaut.services.memory.memory_consent import consent_question
 
         try:
             config = self.app.config_manager.get()
         except Exception:  # noqa: BLE001 — no config, nothing to ask
             return
         destination = self._destination_key()
-        if getattr(config, "chat_inject_server_memory_decision", "unset") == "unset":
-            kind = "first_run"
-        elif should_ask_current_wording(config):
-            kind = "update"
-        elif should_ask_for_destination(config, destination):
-            kind = "destination"
-        else:
+        kind = consent_question(config, destination)
+        if not kind:
             return
         if not self._consent_scopes(instance, prompt):
             return
@@ -4493,11 +4486,17 @@ class ChatPanel(Widget):
         self._record_consent_answer(answer, kind, destination)
 
     def _destination_key(self) -> str:
-        """This chat's destination as consent records it (``"servonaut"`` or a provider)."""
-        from servonaut.services.memory.memory_consent import SERVONAUT, destination_of
+        """This chat's destination as consent records it (``"servonaut"`` or a provider).
+
+        An own-key turn goes to the configured provider, so it is read the way
+        the chat service reads it (``memory_consent.own_key_destination``).
+        """
+        from servonaut.services.memory.memory_consent import SERVONAUT, own_key_destination
 
         try:
-            return destination_of(self._active_provider_name())
+            if self._active_provider_name() == SERVONAUT:
+                return SERVONAUT
+            return own_key_destination(self.app.config_manager.get())
         except Exception:  # noqa: BLE001 — unknown: the hosted chat
             return SERVONAUT
 
@@ -4543,18 +4542,11 @@ class ChatPanel(Widget):
 
     def _memory_destination(self) -> str:
         """Who this chat sends memory to: Servonaut AI, or the user's own provider."""
-        from servonaut.screens.memory_consent_modal import SERVONAUT_AI
+        from servonaut.services.memory.memory_consent import destination_label
 
-        labels = {"openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google Gemini",
-                  "ollama": "Ollama"}
-        try:
-            provider = str(self._active_provider_name() or "").strip().lower()
-        except Exception:  # noqa: BLE001 — unknown: name the hosted chat
-            provider = "servonaut"
-        if provider in ("", "servonaut"):
-            return SERVONAUT_AI
-        # Any other provider is the user's own: named, never the hosted wording.
-        return labels.get(provider, provider)
+        # The same source as the consent check (_destination_key): any other
+        # provider is the user's own, named, never given the hosted wording.
+        return destination_label(self._destination_key())
 
     def _consent_scopes(self, instance: Optional[Dict[str, Any]], prompt: str) -> List[Any]:
         """The servers whose memory this turn would carry (empty: nothing to ask)."""
@@ -4585,7 +4577,7 @@ class ChatPanel(Widget):
         An Allow records the current wording for *destination* only.
         """
         from servonaut.services.memory.memory_consent import (
-            accepted_fields, declined_destination_fields, kept_earlier_scope_fields,
+            accepted_fields, declined_destination_fields,
         )
 
         if answer not in ("allowed", "denied"):
@@ -4602,18 +4594,14 @@ class ChatPanel(Widget):
                 if kind != "first_run" else f"Memory injection: enabled for chats with {name}."
             )
         elif kind == "update":
-            fields = kept_earlier_scope_fields()
+            fields = declined_destination_fields(config, destination)
             message = (
-                "Chats keep sending probed facts and findings only. To include "
-                "notes and teammates' memory later, use \"Include notes and "
-                "teammates' memory\" in Settings → AI chat and save."
+                f"Chats with {name} keep sending probed facts and findings only. "
+                + _INCLUDE_LATER
             )
         elif kind == "destination":
             fields = declined_destination_fields(config, destination)
-            message = (
-                f"Server memory stays out of chats with {name}. Settings → AI chat "
-                "can include it later."
-            )
+            message = f"Server memory stays out of chats with {name}. " + _INCLUDE_LATER
         else:
             fields = {"chat_inject_server_memory_decision": "denied",
                       "chat_inject_server_memory": False}
@@ -5482,6 +5470,13 @@ class ChatPanel(Widget):
             group="ai_chat",
             exclusive=True,
         )
+
+
+#: Where a declined destination can be included later (the Settings action).
+_INCLUDE_LATER = (
+    "To include notes and teammates' memory later, use \"Include notes and "
+    "teammates' memory\" in Settings → AI chat and save."
+)
 
 
 def _close_if_shown(app: Any, modal: Any) -> None:

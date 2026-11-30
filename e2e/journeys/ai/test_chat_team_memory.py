@@ -43,7 +43,7 @@ pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
 ALLOWED = {
     "chat_inject_server_memory_decision": "allowed", "chat_inject_server_memory": True,
-    "chat_inject_server_memory_version": 2, "chat_inject_server_memory_asked_version": 2,
+    "chat_inject_server_memory_version": 2,
     "chat_inject_server_memory_destinations": ["*"],
 }
 ANSWER = "app-1 runs the web tier."
@@ -189,15 +189,20 @@ async def test_a_team_route_that_does_not_answer_costs_at_most_the_timeout(
         await wait_for_async(
             lambda: 200 in fake_cloud.statuses(path)[answered:], desc="the held team route to be answered",
         )
-        started = time.monotonic()
-        await _ask(t, fake_cloud)  # the chat is healthy afterwards
-        plain_turn = time.monotonic() - started
+        # The chat is healthy afterwards. Several plain turns, so one quick
+        # (or slow) turn does not set the yardstick.
+        plain_turns = []
+        for _ in range(3):
+            started = time.monotonic()
+            await _ask(t, fake_cloud)
+            plain_turns.append(time.monotonic() - started)
+        plain_turn = max(plain_turns)
 
     assert APP_1_MARKER not in body and OWN_MARKER in body
     assert notice and "Using memory shared by" not in notice, notice  # the user was told
-    # Bounded by the short timeout: beyond a plain turn, the held route cost
-    # about SHORT_TIMEOUT, not the default wait (nor the hold itself).
-    assert waited - plain_turn < HELD_ROUTE_BOUND, (waited, plain_turn)
+    # Bounded by the short timeout: beyond the slowest plain turn, the held
+    # route cost about SHORT_TIMEOUT, not the default wait (nor the hold itself).
+    assert waited - plain_turn < HELD_ROUTE_BOUND, (waited, plain_turns)
     assert guarded_writes_since(fake_cloud, mark) == []
 
 

@@ -307,7 +307,7 @@ async def test_server_memory_is_a_data_message_never_the_system_prompt(
     seed_byo(
         seed, fake_cloud, provider, fake_ai.url, signed_in=False, preferred=True,
         chat_inject_server_memory_decision="allowed", chat_inject_server_memory=True,
-        chat_inject_server_memory_version=2, chat_inject_server_memory_asked_version=2,
+        chat_inject_server_memory_version=2,
         chat_inject_server_memory_destinations=["*"],
     )
     seed_memory(seed.home, fleet.APP_1, {"services": {"nginx": MEMORY_MARKER}})
@@ -466,7 +466,7 @@ async def test_the_auto_approve_setting_runs_yes_no_tools_unasked(tui, seed, fak
 
 OLD_WORDING = {
     "chat_inject_server_memory_decision": "allowed", "chat_inject_server_memory": True,
-    "chat_inject_server_memory_version": 0, "chat_inject_server_memory_asked_version": 0,
+    "chat_inject_server_memory_version": 0,
 }
 
 
@@ -513,10 +513,14 @@ async def test_the_consent_question_holds_the_turn_until_it_is_answered(
     assert MEMORY_MARKER in memory
     assert (NOTES_MARKER in memory) is (answer == "allow")
     saved = seed.read_config()
+    # The answer is recorded for this chat's destination (its own provider);
+    # the earlier wording still holds for the others.
+    assert saved["chat_inject_server_memory_version"] == 0
     if answer == "allow":
-        assert saved["chat_inject_server_memory_version"] == 2
+        assert saved["chat_inject_server_memory_destinations"] == ["openai"]
     elif answer == "keep":
-        assert saved["chat_inject_server_memory_asked_version"] == 2
-        assert saved["chat_inject_server_memory_version"] == 0
+        assert saved["chat_inject_server_memory_declined_destinations"] == ["openai"]
+        assert saved.get("chat_inject_server_memory_destinations", []) == []
     else:
-        assert saved["chat_inject_server_memory_asked_version"] == 0
+        assert saved.get("chat_inject_server_memory_destinations", []) == []
+        assert saved.get("chat_inject_server_memory_declined_destinations", []) == []

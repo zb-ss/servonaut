@@ -237,11 +237,22 @@ async def test_the_consent_dialog_for_an_own_key_names_that_provider():
 def test_the_chat_names_its_destination():
     from servonaut.widgets.chat_panel import ChatPanel
 
+    from textual.app import App
+
+    from servonaut.config.manager import ConfigManager
+    from servonaut.config.schema import AppConfig
+
+    config = AppConfig()
     panel = MagicMock(spec=ChatPanel)
+    panel.app = MagicMock(spec=App)
+    panel.app.config_manager = MagicMock(spec=ConfigManager)
+    panel.app.config_manager.get.return_value = config
+    panel._destination_key = ChatPanel._destination_key.__get__(panel)
     for provider, name in [("openai", "OpenAI"), ("anthropic", "Anthropic"),
                            ("gemini", "Google Gemini"), ("ollama", "Ollama"),
                            ("servonaut", "Servonaut AI")]:
         panel._active_provider_name = lambda p=provider: p
+        config.ai_provider.provider = provider
         assert ChatPanel._memory_destination(panel) == name
 
 

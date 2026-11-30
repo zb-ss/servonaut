@@ -225,6 +225,7 @@ def _team_finding_groups(
     own_ids: Iterable[str],
     redact: Callable[[str], str],
     threshold: Optional[float] = None,
+    scrub: bool = False,
 ) -> List[Tuple[str, List[Dict[str, Any]]]]:
     """``[(inert label, normalised findings)]`` of every team copy, de-duplicated.
 
@@ -235,7 +236,7 @@ def _team_finding_groups(
     groups: Dict[str, List[Dict[str, Any]]] = {}
     for label, raw in team_finding_items(shared, own_ids):
         shown = safe_label(redact(label)) or "unnamed team"
-        record = model_finding(raw, shown)
+        record = model_finding(raw, shown, scrub)
         if record is None or record["superseded_by"]:
             continue
         if threshold is not None and (record["confidence"] or 0.0) < threshold:
@@ -286,8 +287,8 @@ def team_authored_lines(
         if quoted:
             label = _inert_labels(notes.labels, redact)
             out += ["", f"## Notes shared by {label} (unverified)", *quoted]
-    for label, records in _team_finding_groups(shared, own.ids, redact, threshold):
-        listed = _finding_title_lines(scrub_output(records, scrub))
+    for label, records in _team_finding_groups(shared, own.ids, redact, threshold, scrub):
+        listed = _finding_title_lines(records)
         if listed:
             out += ["", f"## Findings shared by {label} (unverified)", TEAM_FINDINGS_NOTICE, *listed]
     return scrub_output(out, scrub)
@@ -502,7 +503,7 @@ def team_authored_fields(
     ]
     findings = [
         record
-        for _label, records in _team_finding_groups(shared, own.ids, redact)
+        for _label, records in _team_finding_groups(shared, own.ids, redact, None, scrub)
         for record in scrub_output(records[:FINDINGS_CAP], scrub)
     ]
     out: Dict[str, Any] = {}

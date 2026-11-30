@@ -189,7 +189,7 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
         if self._destination == OLLAMA:
             return (
                 "  • Memory is sent with each chat request straight to the "
-                "Ollama server set in Settings → AI chat (on your network, "
+                "Ollama server set in Settings → AI provider (on your network, "
                 "or Ollama Cloud with your key). Servonaut's service does not "
                 "see it.\n"
             )

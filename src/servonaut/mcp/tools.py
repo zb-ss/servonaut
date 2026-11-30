@@ -3573,10 +3573,15 @@ class ServonautTools:
 
         from servonaut.services.memory.shared_view import team_finding_items
 
+        from servonaut.services.memory.shared_render import redaction_on, scrub_output
+
+        # Teammates' findings are redacted under the reader's setting, whole,
+        # before their bodies are cut (here and by the ranking's budget).
+        scrub = redaction_on(self._config_manager.get().memory)
         seen = {str(f.get("id")) for f in own if f.get("id")} | set(own_ids or ())
         records: List[Dict[str, Any]] = []
         for label, item in team_finding_items(found.shared, seen):
-            record = model_finding(item, label)
+            record = model_finding(item, label, scrub)
             if record is not None:
                 record["tags"] = [t.lower() for t in record["tags"]]
                 for key in ("title", "body", "source", "id"):
@@ -3588,15 +3593,12 @@ class ServonautTools:
             records, query=query, tags=tags, limit=limit,
             include_superseded=include_superseded, body_budget=max(left, 0),
         )
-        from servonaut.services.memory.shared_render import redaction_on, scrub_output
-
         fields = ['id', 'title', 'body', 'tags', 'confidence', 'source', 'created_at', 'shared_by']
         listed = [{k: r.get(k) for k in fields} for r in ranked]
         return {
             "_team_notice": TEAM_FINDINGS_NOTICE,
             "team_count": len(ranked),
-            # Teammates' findings are redacted under the reader's setting.
-            "team_findings": scrub_output(listed, redaction_on(self._config_manager.get().memory)),
+            "team_findings": scrub_output(listed, scrub),
         }
 
     # ------------------------------------------------------------------
@@ -5534,7 +5536,10 @@ class ServonautTools:
             from servonaut.services.shared_servers import load_shared_servers
 
             try:
-                teams = await team_service.list_teams()
+                from servonaut.services.team_service import read_team_list
+
+                # A wrongly shaped answer is a failure, never "no teams".
+                teams = await read_team_list(team_service)
                 found, _statuses = await asyncio.gather(
                     load_shared_servers(team_service, teams),
                     self._refresh_team_rules(teams),

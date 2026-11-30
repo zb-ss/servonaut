@@ -1927,19 +1927,16 @@ class AppConfig:
     # until the user actually says yes.
     chat_inject_server_memory: bool = False
     chat_inject_server_memory_decision: str = "unset"
-    # Which wording of the memory consent the user accepted (see
-    # services/memory/memory_consent.py). 0 = the first wording (probed
-    # facts and findings only, before notes and teammates' memory were
-    # added); an acceptance now records the current version. A user on an
-    # older version keeps that scope until they accept the current wording.
+    # Which wording of the memory consent holds where the current one is not
+    # accepted (see services/memory/memory_consent.py). Below 2: the earlier
+    # wording (probed facts and findings only), which the user accepted;
+    # 2: none (the user never accepted the earlier one, or replaced it).
     chat_inject_server_memory_version: int = 0
-    # The newest wording the chat has already asked about (asked once).
-    chat_inject_server_memory_asked_version: int = 0
     # Where the current wording was accepted for: "servonaut" (Servonaut AI),
     # an own provider by name ("openai", ...), or "*" (every destination,
     # accepted in Settings). A chat sent elsewhere asks once first.
     chat_inject_server_memory_destinations: List[str] = field(default_factory=list)
-    # Destinations the user declined memory for (asked, not asked again).
+    # Destinations the user was asked about and declined (not asked again).
     chat_inject_server_memory_declined_destinations: List[str] = field(default_factory=list)
     sync_encryption_enabled: bool = True
     # Switching install method (pipx <-> desktop package) removes the old

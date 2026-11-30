@@ -33,8 +33,8 @@ from servonaut.services.chat_tools import (
 from servonaut.services.memory.memory_consent import (
     MEMORY_CONSENT_VERSION,
     MemoryScope,
+    consent_question,
     memory_scope,
-    should_ask_current_wording,
 )
 
 
@@ -206,12 +206,12 @@ async def test_the_dialog_hint_names_what_still_asks():
 # ---------------------------------------------------------------------------
 
 
-def _config(decision="allowed", inject=True, version=0, asked=0, destinations=("*",)):
+def _config(decision="allowed", inject=True, version=0, declined=(), destinations=("*",)):
     return AppConfig(
         chat_inject_server_memory_decision=decision,
         chat_inject_server_memory=inject,
         chat_inject_server_memory_version=version,
-        chat_inject_server_memory_asked_version=asked,
+        chat_inject_server_memory_declined_destinations=list(declined),
         chat_inject_server_memory_destinations=(
             list(destinations) if isinstance(version, int) and version >= 2 else []
         ),
@@ -227,11 +227,12 @@ def test_the_scope_follows_the_accepted_wording():
     assert memory_scope(_config(version="2")) is MemoryScope.PROBED_AND_FINDINGS
 
 
-def test_the_current_wording_is_asked_about_once():
-    assert should_ask_current_wording(_config(version=0, asked=0))
-    assert not should_ask_current_wording(_config(version=0, asked=2))
-    assert not should_ask_current_wording(_config(version=2))
-    assert not should_ask_current_wording(_config(decision="denied"))
+def test_the_current_wording_is_asked_about_once_per_destination():
+    assert consent_question(_config(version=0), "servonaut") == "update"
+    assert consent_question(_config(version=0, declined=["servonaut"]), "servonaut") == ""
+    assert consent_question(_config(version=0, declined=["servonaut"]), "openai") == "update"
+    assert consent_question(_config(version=2), "servonaut") == ""
+    assert consent_question(_config(decision="denied"), "servonaut") == ""
 
 
 def test_an_older_acceptance_sends_no_notes_and_nothing_a_team_shares():
@@ -310,8 +311,10 @@ def _settle(panel):
 
 
 @pytest.mark.parametrize("answer,expected", [
-    ("allowed", {"chat_inject_server_memory_version": 2, "chat_inject_server_memory": True}),
-    ("denied", {"chat_inject_server_memory_asked_version": 2}),
+    # Recorded for this chat's destination; the earlier wording holds elsewhere.
+    ("allowed", {"chat_inject_server_memory_version": 0, "chat_inject_server_memory": True,
+                 "chat_inject_server_memory_destinations": ["servonaut"]}),
+    ("denied", {"chat_inject_server_memory_declined_destinations": ["servonaut"]}),
 ])
 def test_the_chat_asks_once_waits_and_records_the_answer(answer, expected):
     panel, shown = _consent_panel(_config(version=0), answer)
@@ -335,7 +338,9 @@ def test_escape_saves_nothing_and_asks_again_next_time():
     panel.app.config_manager.update.assert_not_called()
 
 
-@pytest.mark.parametrize("config", [_config(version=2), _config(version=0, asked=2), _config(decision="denied")])
+@pytest.mark.parametrize("config", [
+    _config(version=2), _config(version=0, declined=["servonaut"]), _config(decision="denied"),
+])
 def test_the_chat_does_not_ask_otherwise(config):
     panel, shown = _consent_panel(config, "allowed")
     _settle(panel)
@@ -370,6 +375,7 @@ def test_the_cli_keeps_the_earlier_scope_and_never_asks(monkeypatch):
 
     config, _svc, _fleet = cli_memory._init_headless_services()
     config.chat_inject_server_memory_version = 0
+    config.chat_inject_server_memory_destinations = []  # the earlier wording only
     memory_service.read_annotations.return_value = "MY-NOTE"
     body = cli_ai._build_cli_memory_block("what os?", ["i-owner-1"])
     assert "Debian 11" in body and "Debian 12" not in body and "MY-NOTE" not in body
@@ -421,7 +427,7 @@ async def _panel_with(tmp_path, config):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("config", [_config(version=2), _config(decision="denied", inject=False),
                                     _config(decision="unset", inject=False)])
-async def test_the_include_button_is_hidden_unless_on_the_earlier_wording(tmp_path, config):
+async def test_the_include_button_is_hidden_while_nothing_is_left_to_include(tmp_path, config):
     app = await _panel_with(tmp_path, config)
     async with app.run_test() as pilot:
         await pilot.pause()

@@ -42,6 +42,7 @@ from servonaut.services.memory.redaction import default_redactor
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.shared_servers import fold_shared_rows, is_shared_row
 from servonaut.services.memory.shared_authored import (
+    COMBINING_MARKS,
     CONTEXT_OPENER_RE,
     inert_note_lines,
     strip_invisible,
@@ -473,7 +474,7 @@ _PROCESS_SECRET = secrets.token_bytes(16)
 #: The words of the section markers, in any spacing or case. Payload text
 #: holding them is rewritten so it can never read as a marker.
 _MARKER_WORDS_RE = re.compile(
-    r"TEAM[\W_\u0300-\u036f]*SHARED[\W_\u0300-\u036f]*DATA", flags=re.IGNORECASE,
+    rf"TEAM[\W_{COMBINING_MARKS}]*SHARED[\W_{COMBINING_MARKS}]*DATA", flags=re.IGNORECASE,
 )
 
 _UNNAMED_TEAM = "unnamed team"

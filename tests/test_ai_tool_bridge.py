@@ -937,7 +937,6 @@ def test_request_body_prepends_memory_context_when_instance_in_scope(
         chat_inject_server_memory_decision="allowed",
         chat_inject_server_memory_version=2,
         chat_inject_server_memory_destinations=["*"],
-        chat_inject_server_memory_asked_version=2,
         memory=SimpleNamespace(
             enabled=True,
             redaction_enabled=False,

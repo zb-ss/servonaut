@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from servonaut.services.memory.shared_authored import COMBINING_MARKS
+
 from servonaut.config.manager import ConfigManager
 from servonaut.mcp.agent_guidance import RECORD_FINDINGS_GUIDANCE
 from servonaut.services.memory.trust_notices import (
@@ -116,7 +118,7 @@ def _with_memory_guidance(system_prompt: str) -> str:
 
 #: The words of the memory message's first and last lines, in any spacing or case.
 _MEMORY_MARKER_RE = re.compile(
-    r"SERVONAUT[\W_\u0300-\u036f]*SERVER[\W_\u0300-\u036f]*MEMORY", flags=re.IGNORECASE,
+    rf"SERVONAUT[\W_{COMBINING_MARKS}]*SERVER[\W_{COMBINING_MARKS}]*MEMORY", flags=re.IGNORECASE,
 )
 
 
@@ -545,11 +547,10 @@ class ChatService:
         # waits for the answer, before the turn reaches this service; here
         # the decision only sets what the block may carry.
         from servonaut.services.memory.memory_consent import (
-            MemoryScope, destination_of, memory_scope,
+            MemoryScope, memory_scope, own_key_destination,
         )
 
-        provider = getattr(getattr(config, "ai_provider", None), "provider", "")
-        scope = memory_scope(config, destination_of(provider))
+        scope = memory_scope(config, own_key_destination(config))
         if scope is MemoryScope.NONE:
             return ""
         full = scope is MemoryScope.FULL

@@ -114,7 +114,9 @@ def test_cli_module_redacts_a_key_block_in_a_team_module(monkeypatch, capsys):
 def _context_with(notes: str = "", shared: Any = None, notes_bytes: int = 4096) -> str:
     from servonaut.services.ai_memory_injector import InstanceScope, build_memory_context
 
-    memory = MagicMock()
+    from servonaut.services.memory.service import MemoryService
+
+    memory = MagicMock(spec=MemoryService)
     memory.get_all_modules.return_value = {"os": {"observed": {"d": 1}, "probed_at": NEW}}
     memory.read_annotations.return_value = notes
     memory.list_findings.return_value = []
@@ -182,8 +184,8 @@ def test_an_acceptance_covers_its_own_destination_only():
     config = _accepted_for("openai")
     assert consent.memory_scope(config, "openai") is MemoryScope.FULL
     assert consent.memory_scope(config, "servonaut") is MemoryScope.NONE
-    assert consent.should_ask_for_destination(config, "servonaut") is True
-    assert consent.should_ask_for_destination(config, "openai") is False
+    assert consent.consent_question(config, "servonaut") == "destination"
+    assert consent.consent_question(config, "openai") == ""
 
 
 def test_a_second_destination_keeps_the_first():
@@ -196,7 +198,7 @@ def test_settings_accept_every_destination():
     config = _accepted_for("*")
     for name in ("servonaut", "openai", "anthropic", "gemini", "ollama"):
         assert consent.memory_scope(config, name) is MemoryScope.FULL
-        assert consent.should_ask_for_destination(config, name) is False
+        assert consent.consent_question(config, name) == ""
 
 
 def test_declining_a_destination_keeps_memory_out_of_it_only():
@@ -204,7 +206,7 @@ def test_declining_a_destination_keeps_memory_out_of_it_only():
     for key, value in consent.declined_destination_fields(config, "servonaut").items():
         setattr(config, key, value)
     assert consent.memory_scope(config, "servonaut") is MemoryScope.NONE
-    assert consent.should_ask_for_destination(config, "servonaut") is False  # not asked again
+    assert consent.consent_question(config, "servonaut") == ""  # not asked again
     assert consent.memory_scope(config, "openai") is MemoryScope.FULL
     # Accepting it later (Settings) still works.
     for key, value in consent.accepted_fields(config, "servonaut").items():
@@ -212,12 +214,49 @@ def test_declining_a_destination_keeps_memory_out_of_it_only():
     assert consent.memory_scope(config, "servonaut") is MemoryScope.FULL
 
 
-def test_the_earlier_wording_rules_do_not_depend_on_the_destination():
-    config = AppConfig(chat_inject_server_memory_decision="allowed", chat_inject_server_memory=True)
+def _earlier_wording() -> AppConfig:
+    return AppConfig(chat_inject_server_memory_decision="allowed", chat_inject_server_memory=True)
+
+
+def test_the_earlier_wording_holds_everywhere_until_asked_per_destination():
+    config = _earlier_wording()
     for name in ("servonaut", "openai"):
         assert consent.memory_scope(config, name) is MemoryScope.PROBED_AND_FINDINGS
-        assert consent.should_ask_for_destination(config, name) is False
-    assert consent.should_ask_current_wording(config) is True
+        assert consent.consent_question(config, name) == "update"
+
+
+def test_accepting_the_current_wording_for_one_destination_keeps_the_earlier_one_elsewhere():
+    config = _earlier_wording()
+    for key, value in consent.accepted_fields(config, "openai").items():
+        setattr(config, key, value)
+    assert consent.memory_scope(config, "openai") is MemoryScope.FULL
+    # Servonaut AI (and the CLI, which talks to it) keeps the earlier scope,
+    # and is asked about the current wording once.
+    assert consent.memory_scope(config, "servonaut") is MemoryScope.PROBED_AND_FINDINGS
+    assert consent.consent_question(config, "servonaut") == "update"
+
+
+def test_declining_the_current_wording_keeps_the_earlier_one_there():
+    config = _earlier_wording()
+    for key, value in consent.declined_destination_fields(config, "servonaut").items():
+        setattr(config, key, value)
+    assert consent.memory_scope(config, "servonaut") is MemoryScope.PROBED_AND_FINDINGS
+    assert consent.consent_question(config, "servonaut") == ""
+    assert consent.consent_question(config, "openai") == "update"
+
+
+def test_the_cli_keeps_the_earlier_scope_after_an_own_key_acceptance(monkeypatch):
+    from servonaut.cli import ai as cli_ai
+    from servonaut.cli import memory as cli_memory
+    from tests.test_cli_ai import _TeamLookup, _team_chat_setup
+
+    memory_service = _team_chat_setup(monkeypatch, lookup=_TeamLookup([]))
+    config, _svc, _fleet = cli_memory._init_headless_services()
+    config.chat_inject_server_memory_version = 0
+    config.chat_inject_server_memory_destinations = ["openai"]
+    memory_service.read_annotations.return_value = "MY-NOTE"
+    block = cli_ai._build_cli_memory_block("what runs here?", ["web-1"])
+    assert "Debian 11" in block and "MY-NOTE" not in block
 
 
 def _panel(config: AppConfig, provider: str, answer: Any = "allowed"):
@@ -236,6 +275,8 @@ def _panel(config: AppConfig, provider: str, answer: Any = "allowed"):
 
     panel.app.config_manager.update.side_effect = update
     panel._active_provider_name = lambda: provider
+    if provider != "servonaut":
+        config.ai_provider.provider = provider  # an own-key turn goes to the configured one
     panel._consent_scopes = lambda instance, prompt: ["web-1"]
     for name in ("_destination_key", "_memory_destination", "_record_consent_answer"):
         setattr(panel, name, getattr(ChatPanel, name).__get__(panel))
@@ -343,12 +384,28 @@ def test_the_own_key_chat_marks_its_tool_reads_with_its_provider():
 # ---------------------------------------------------------------------------
 
 
-def _tools_with_teams(list_teams):
+def _team_service(answer: Any = None, error: Any = None):
+    """The real team service over an API double answering *answer* (or raising *error*)."""
+    from servonaut.services.api_client import APIClient
+    from servonaut.services.team_service import TeamService
+
+    api = MagicMock(spec=APIClient)
+    api.get = AsyncMock(side_effect=error, return_value=answer)
+    return TeamService(api)
+
+
+def _auth(signed_in: bool):
+    from servonaut.services.auth_service import AuthService
+
+    auth = MagicMock(spec=AuthService)
+    auth.is_authenticated = signed_in
+    return auth
+
+
+def _tools_with_teams(team_service):
     from tests.test_memory_mcp_tools import _make_memory_service, _make_tools
 
     tools = _make_tools(memory_service=_make_memory_service(), instance_to_find=None)
-    team_service = MagicMock()
-    team_service.list_teams = list_teams
     tools._team_service = team_service
     return tools
 
@@ -357,10 +414,10 @@ def test_a_refused_request_while_signed_in_is_a_failure():
     from servonaut.mcp.tools import SharedRowsUnavailable
     from servonaut.services.api_client import APIError
 
-    tools = _tools_with_teams(AsyncMock(side_effect=APIError(
+    tools = _tools_with_teams(_team_service(error=APIError(
         code="unauthorized", message="refused", status=401,
     )))
-    tools._auth_service = MagicMock(is_authenticated=True)
+    tools._auth_service = _auth(True)
     with pytest.raises(SharedRowsUnavailable):
         run(tools._shared_server_rows_or_raise())
 
@@ -368,18 +425,18 @@ def test_a_refused_request_while_signed_in_is_a_failure():
 def test_a_signed_out_user_has_nothing_shared():
     from servonaut.services.api_client import APIError
 
-    tools = _tools_with_teams(AsyncMock(side_effect=APIError(
+    tools = _tools_with_teams(_team_service(error=APIError(
         code="unauthorized", message="refused", status=401,
     )))
-    tools._auth_service = MagicMock(is_authenticated=False)
+    tools._auth_service = _auth(False)
     assert run(tools._shared_server_rows_or_raise()) == []
 
 
 def test_the_failure_travels_with_the_rows_of_its_own_read():
     from servonaut.mcp.tools import SharedRowsUnavailable
 
-    tools = _tools_with_teams(AsyncMock(side_effect=httpx.ConnectError("offline")))
-    tools._auth_service = MagicMock(is_authenticated=True)
+    tools = _tools_with_teams(_team_service(error=httpx.ConnectError("offline")))
+    tools._auth_service = _auth(True)
 
     async def scenario():
         # A failed read, then a later good answer replacing the memo while
@@ -402,14 +459,42 @@ def test_the_failure_travels_with_the_rows_of_its_own_read():
 # ---------------------------------------------------------------------------
 
 
+def _runtime(team_service):
+    from servonaut.services.vault.command_service import VaultCommandService
+
+    runtime = MagicMock(spec=VaultCommandService)
+    runtime.teams = team_service
+    return runtime
+
+
+def _fleet():
+    from servonaut.services.accounts.headless import CachedFleet
+
+    fleet = MagicMock(spec=CachedFleet)
+    fleet.instances.return_value = []
+    return fleet
+
+
+@pytest.mark.parametrize("answer", [{"data": []}, "teams", {"teams": "x"}])
+def test_a_wrongly_shaped_team_list_is_a_failed_read_for_mcp_and_cli(answer):
+    from servonaut.cli.memory import _connection_rows_supplier
+    from servonaut.mcp.tools import SharedRowsUnavailable
+
+    tools = _tools_with_teams(_team_service(answer=answer))
+    tools._auth_service = _auth(True)
+    with pytest.raises(SharedRowsUnavailable):
+        run(tools._shared_server_rows_or_raise())
+    supply = _connection_rows_supplier(_runtime(_team_service(answer=answer)), _fleet())
+    run(supply())
+    assert supply.read_failed() is True
+
+
 def test_the_cli_rows_supplier_reports_a_failed_read():
     from servonaut.cli.memory import _connection_rows_supplier
 
-    runtime = MagicMock()
-    runtime.teams.list_teams = AsyncMock(side_effect=httpx.ConnectError("offline"))
-    fleet = MagicMock()
-    fleet.instances.return_value = []
-    supply = _connection_rows_supplier(runtime, fleet)
+    supply = _connection_rows_supplier(
+        _runtime(_team_service(error=httpx.ConnectError("offline"))), _fleet(),
+    )
     assert run(supply()) == ([], [])  # a build goes on without them
     assert supply.read_failed() is True
 
@@ -418,13 +503,9 @@ def test_the_cli_rows_supplier_is_not_failed_when_signed_out():
     from servonaut.cli.memory import _connection_rows_supplier
     from servonaut.services.api_client import SignInEndedError
 
-    runtime = MagicMock()
-    runtime.teams.list_teams = AsyncMock(side_effect=SignInEndedError(
+    supply = _connection_rows_supplier(_runtime(_team_service(error=SignInEndedError(
         code="sign_in_ended", message="sign in again", status=401,
-    ))
-    fleet = MagicMock()
-    fleet.instances.return_value = []
-    supply = _connection_rows_supplier(runtime, fleet)
+    ))), _fleet())
     run(supply())
     assert supply.read_failed() is False
 
@@ -436,7 +517,9 @@ def test_the_cli_lookup_reads_a_failed_server_list_as_unavailable(monkeypatch, f
 
     supplier = AsyncMock(return_value=([], []))
     supplier.read_failed = lambda: failed
-    memory_service = MagicMock()
+    from servonaut.services.memory.service import MemoryService
+
+    memory_service = MagicMock(spec=MemoryService)
     memory_service.connection_rows = AsyncMock(return_value=([], []))
     memory_service.connection_rows_supplier = supplier
     memory_service.is_memory_disabled.return_value = False
@@ -448,7 +531,11 @@ def test_the_cli_lookup_reads_a_failed_server_list_as_unavailable(monkeypatch, f
     reader.can_list.return_value = False
     reader.cached_listings.return_value = {}
     reader.read = AsyncMock(return_value=None)
-    headless = MagicMock(reader=reader, check_lock=None)
+    from servonaut.services.memory.headless_shared import HeadlessSharedMemory
+
+    headless = MagicMock(spec=HeadlessSharedMemory)
+    headless.reader = reader
+    headless.check_lock = None
     monkeypatch.setattr("servonaut.services.memory.headless_shared.memory_sync_available", lambda _a: True)
     monkeypatch.setattr(
         "servonaut.services.memory.headless_shared.build_headless_shared_memory",
@@ -544,10 +631,18 @@ async def test_the_ollama_dialog_does_not_speak_of_an_api_key():
 def test_an_unknown_own_provider_is_named_not_given_the_hosted_wording():
     from servonaut.widgets.chat_panel import ChatPanel
 
+    from textual.app import App
+
+    config = AppConfig()
+    config.ai_provider.provider = "mistral"
     panel = MagicMock(spec=ChatPanel)
+    panel.app = MagicMock(spec=App)
+    panel.app.config_manager = MagicMock(spec=ConfigManager)
+    panel.app.config_manager.get.return_value = config
+    panel._destination_key = ChatPanel._destination_key.__get__(panel)
     panel._active_provider_name = lambda: "mistral"
     assert ChatPanel._memory_destination(panel) == "mistral"
-    panel._active_provider_name = lambda: ""
+    panel._active_provider_name = lambda: "servonaut"
     assert ChatPanel._memory_destination(panel) == "Servonaut AI"
 
 

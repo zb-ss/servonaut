@@ -100,7 +100,6 @@ _FIELD_TO_PANEL = {
     "chat_inject_server_memory": "ai_chat",
     "chat_inject_server_memory_decision": "ai_chat",
     "chat_inject_server_memory_version": "ai_chat",  # set by the switch and the consent dialog
-    "chat_inject_server_memory_asked_version": "ai_chat",  # set by the consent dialog
     "chat_inject_server_memory_destinations": "ai_chat",  # set by the switch and the consent dialog
     "chat_inject_server_memory_declined_destinations": "ai_chat",  # set by the consent dialog
     "sync_encryption_enabled": "memory",

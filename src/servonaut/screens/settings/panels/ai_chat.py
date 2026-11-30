@@ -18,6 +18,7 @@ from textual.widgets import Button, Input, Select, Static, Switch, TextArea
 
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
+from servonaut.utils.markup import literal
 
 logger = logging.getLogger(__name__)
 
@@ -421,12 +422,15 @@ class AiChatPanel(SettingsPanel):
         self._finish_save()
 
     def _refresh_memory_scope_note(self, config: Any) -> None:
-        """For a user who accepted the earlier wording: what chats get, and the button.
+        """Where chats do not get notes and teammates' memory yet: what they get, and the button.
 
-        Hidden for everyone else. Pressing the button marks the change; it
-        applies on Save, like every field of this panel.
+        Shown while memory is on and the current wording is not accepted for
+        every destination (the earlier wording still holds somewhere, or a
+        destination was declined or not asked yet). Hidden otherwise.
+        Pressing the button marks the change; it applies on Save, like every
+        field of this panel, for every destination.
         """
-        from servonaut.services.memory.memory_consent import MemoryScope, memory_scope
+        from servonaut.services.memory.memory_consent import scope_summary
 
         try:
             row = self.query_one("#ai_chat_memory_scope_row")
@@ -434,15 +438,17 @@ class AiChatPanel(SettingsPanel):
             button = self.query_one("#btn_ai_chat_include_team_memory", Button)
         except Exception:
             return
-        earlier = memory_scope(config) is MemoryScope.PROBED_AND_FINDINGS
-        row.display = earlier
-        if not earlier:
+        summary = scope_summary(config)
+        row.display = bool(summary)
+        if not summary:
             return
         if getattr(self, "_accept_current_wording", False):
-            note.update("Your notes and teammates' memory will be included once you save.")
+            note.update(literal(
+                "Your notes and teammates' memory will be included in every chat once you save."
+            ))
             button.disabled = True
         else:
-            note.update("Chats get probed facts and your findings only (the earlier consent wording).")
+            note.update(literal(summary))
             button.disabled = False
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

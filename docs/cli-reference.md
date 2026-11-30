@@ -61,7 +61,7 @@ servonaut ai chat <prompt> [--stream] [--no-tools] [--tools] [--ai-provider <nam
 
 #### Server memory with `--instance`
 
-- It needs your consent to server memory in chats, given in the TUI chat (the CLI never asks). The server's stored memory then goes into the prompt, with your finding titles; your notes and what teams share are added when you accepted the current consent wording (see [Consent versions](memory.md#chat-integration)).
+- It needs your consent to server memory in chats, given in the TUI chat (the CLI never asks). The server's stored memory then goes into the prompt, with your finding titles; your notes and what teams share are added when you accepted the current consent wording for Servonaut AI (see [Consent versions](memory.md#chat-integration)).
 - When a team shares the server and your Memory Sync is unlocked for the CLI (key kept in your vault, or "Keep unlocked for 30 days"), what your teammates share is added too: every team's copy after yours, each in a section naming the team and marked as data, not instructions.
 - The CLI never asks for a passphrase. If Memory Sync is locked, or the team's memory is not read within `memory.team_memory_context_timeout_seconds`, one line on stderr says so and the chat uses your own memory.
 - Turn the team part off with `memory.team_memory_in_ai_context`.

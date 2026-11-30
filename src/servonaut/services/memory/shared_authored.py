@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional
 
 from servonaut.utils.terminal_output import strip_controls
@@ -48,9 +49,31 @@ _INVISIBLE = (
 )
 #: Variation selectors beyond the Basic Multilingual Plane.
 _INVISIBLE_SUPPLEMENT = range(0xE0100, 0xE01F0)
-#: Combining marks: between ``<``, ``/`` and a word they hide nothing a
-#: reader would miss, so the tag checks skip them.
-_COMBINING = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
+
+
+def _mark_ranges() -> str:
+    """Every combining mark (categories Mn and Me) as regex class ranges.
+
+    Read from the Unicode tables once, at import: marks live in the planes
+    scanned here (the variation selectors above them are invisible already).
+    """
+    ranges: List[List[int]] = []
+    for code in (*range(0x1F000), *range(0xE0000, 0xE1000)):
+        if unicodedata.category(chr(code)) in ("Mn", "Me"):
+            if ranges and ranges[-1][1] == code - 1:
+                ranges[-1][1] = code
+            else:
+                ranges.append([code, code])
+    return "".join(
+        re.escape(chr(a)) if a == b else f"{re.escape(chr(a))}-{re.escape(chr(b))}"
+        for a, b in ranges
+    )
+
+
+#: Combining marks: between ``<``, ``/`` and a word, or inside a marker, they
+#: hide nothing a reader would miss, so the tag and marker checks skip them.
+COMBINING_MARKS = _mark_ranges()
+_COMBINING = COMBINING_MARKS
 _GAP = f"[\\s{_INVISIBLE}{_COMBINING}\U000E0000-\U000E0FFF]*"
 
 #: ``<CONTEXT`` or ``</CONTEXT`` (case-insensitive, also with spaces or
@@ -211,17 +234,24 @@ def shared_findings(module: Optional[Dict[str, Any]], team: str) -> List[Dict[st
     return [record for record in found if record is not None]
 
 
-def model_finding(record: Any, team: str) -> Optional[Dict[str, Any]]:
+def model_finding(record: Any, team: str, scrub: bool = False) -> Optional[Dict[str, Any]]:
     """A teammate's finding as a record that is safe to hand to a model.
 
     Returns ``None`` when *record* is not a finding. The title is one line of
     at most :data:`TITLE_CAP` characters; tags are short strings (at most
-    :data:`TAG_COUNT_CAP` of them); the body stays a string (the caller caps
-    it); ``shared_by`` is the team's label.
+    :data:`TAG_COUNT_CAP` of them); the body is at most :data:`BODY_CAP`
+    characters; ``shared_by`` is the team's label. With *scrub* the title and
+    body are redacted first, whole, so a secret spread over lines (a key
+    block) is matched before anything is cut.
     """
     shown = display_record(record, team=safe_label(team))
     if shown is None:
         return None
+    if scrub:
+        from servonaut.services.memory.redaction import default_redactor
+
+        shown["title"] = default_redactor(shown["title"])
+        shown["body"] = default_redactor(shown["body"])
     shown["title"] = one_line(shown["title"], TITLE_CAP) or "(untitled)"
     shown["id"] = one_line(shown["id"], TAG_CAP * 2)
     shown["source"] = one_line(shown["source"], TAG_CAP) or "unknown"

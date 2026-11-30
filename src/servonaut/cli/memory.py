@@ -76,7 +76,10 @@ def _connection_rows_supplier(vault_runtime: Any, fleet: Any) -> Any:
                 from servonaut.services.shared_servers import load_shared_servers  # noqa: PLC0415
 
                 try:
-                    teams = [t for t in await teams_service.list_teams() if isinstance(t, dict)]
+                    from servonaut.services.team_service import read_team_list  # noqa: PLC0415
+
+                    # A wrongly shaped answer is a failure, never "no teams".
+                    teams = [t for t in await read_team_list(teams_service) if isinstance(t, dict)]
                     state["rows"] = (await load_shared_servers(teams_service, teams)).rows
                 except Exception as exc:  # noqa: BLE001 - signed out, offline, no team plan
                     logger.debug("Team shared servers not listed (%s)", type(exc).__name__)
