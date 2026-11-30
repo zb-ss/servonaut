@@ -103,6 +103,10 @@ def headline(report: bulk.BulkShareReport) -> str:
     return ", ".join(parts) or "nothing to share"
 
 
+#: Lines that take no row while they say nothing.
+_QUIET_WHEN_EMPTY = ("bulk-status", "bulk-summary")
+
+
 class BulkShareScreen(WorkspaceScreen):
     """Share the memory of several marked servers with one team.
 
@@ -178,8 +182,10 @@ class BulkShareScreen(WorkspaceScreen):
                             with Container(id="bulk-selection-panel"):
                                 yield Static("", id="bulk-servers")
                             with Horizontal(id="bulk-settings"):
-                                with Container(id="bulk-access-panel"):
-                                    yield Static("Team access", classes="bulk-section-heading")
+                                with Container(id="bulk-access-panel") as access:
+                                    # The title sits on the border: a heading row
+                                    # would be one row less for the form.
+                                    access.border_title = "Team access"
                                     with Container(classes="bulk-field-row"):
                                         yield Label("Team")
                                         yield Select(
@@ -192,8 +198,8 @@ class BulkShareScreen(WorkspaceScreen):
                                         yield Select(options=_ROLE_OPTIONS, value="viewer",
                                                      id="bulk-role-select")
                                     yield Static("", id="bulk-readers")
-                                with Container(id="bulk-modules-panel"):
-                                    yield Label("Modules to share", classes="bulk-section-heading")
+                                with Container(id="bulk-modules-panel") as modules:
+                                    modules.border_title = "Modules to share"
                                     yield SelectionList(*_module_options(), id="bulk-modules-list")
                                     yield Static(AUTHORED_MODULES_TEXT, id="bulk-authored-hint")
                             yield Checkbox(
@@ -260,6 +266,10 @@ class BulkShareScreen(WorkspaceScreen):
         if self._demo():
             value = scrub(value, self.app.redaction_service.scrub_stream)
         widget.update(value)
+        if widget.id in _QUIET_WHEN_EMPTY:
+            # An empty line would take a row from a small terminal.
+            text = getattr(value, "plain", value)
+            widget.set_class(bool(str(text or "").strip()), "-shown")
 
     def _say_to(self, selector: str, value: Any) -> None:
         self._say(self.query_one(selector, Static), value)
