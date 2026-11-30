@@ -84,26 +84,65 @@ def _sort_reason(args: Sequence[str]) -> str:
     return ""
 
 
-_DATE_READ_VALUE_OPTIONS: FrozenSet[str] = frozenset({
-    "-d", "--date", "-r", "--reference", "-D",
+# What ``date`` may be given when it runs unasked: options that only change
+# how the time is shown, and at most one operand, the ``+FORMAT``. Every other
+# word is refused (BusyBox and BSD read other operands, and options such as
+# ``-D`` and ``-f``, as input for setting the clock).
+_DATE_FLAG_LETTERS = frozenset("uRj")
+_DATE_VALUE_LETTERS = frozenset("dr")
+_DATE_PLAIN_LONG_OPTIONS: FrozenSet[str] = frozenset({
+    "utc", "universal", "rfc-email", "rfc-2822", "debug", "resolution",
+    "help", "version",
 })
+_DATE_VALUE_LONG_OPTIONS: FrozenSet[str] = frozenset({"date", "reference"})
+_DATE_OPTIONAL_VALUE_LONG_OPTIONS: FrozenSet[str] = frozenset({"iso-8601", "rfc-3339"})
+_DATE_REFUSED = "date may only print the time: display options and one +FORMAT are allowed"
+
+
+def _date_scan(args: Sequence[str]) -> Tuple[str, int]:
+    """``(reason, index of the +FORMAT operand)``; the index is -1 for none."""
+    format_index = -1
+    skip_value = False
+    for index, arg in enumerate(args):
+        if skip_value:
+            skip_value = False
+            if _DATE_SET_OPERAND.match(arg):
+                return _DATE_REFUSED, -1
+            continue
+        if _DATE_SET_OPERAND.match(arg):
+            return _DATE_REFUSED, -1
+        if arg.startswith("--"):
+            name, has_value, _ = arg[2:].partition("=")
+            if name in _DATE_VALUE_LONG_OPTIONS:
+                skip_value = not has_value
+            elif not (
+                name in _DATE_PLAIN_LONG_OPTIONS
+                or name in _DATE_OPTIONAL_VALUE_LONG_OPTIONS
+            ):
+                return _DATE_REFUSED, -1
+        elif arg.startswith("-") and len(arg) > 1:
+            letters = arg[1:]
+            for position, letter in enumerate(letters):
+                if letter in _DATE_FLAG_LETTERS:
+                    continue
+                if letter == "I":
+                    break  # the rest of the word names the precision
+                if letter in _DATE_VALUE_LETTERS:
+                    skip_value = position == len(letters) - 1
+                    break
+                return _DATE_REFUSED, -1
+        elif arg.startswith("+") and format_index < 0:
+            format_index = index
+        else:
+            return _DATE_REFUSED, -1
+    if skip_value:
+        return _DATE_REFUSED, -1
+    return "", format_index
 
 
 def _date_reason(args: Sequence[str]) -> str:
-    previous = ""
-    for arg in args:
-        sets_clock = (
-            _long_option_matches(arg, "--set")
-            or (not arg.startswith("-I") and "s" in _short_flags(arg))
-            or _DATE_SET_OPERAND.match(arg)
-        )
-        # busybox and BSD read a bare operand as the time to set; only
-        # ``+FORMAT`` and the value of a read option are safe operands.
-        is_operand = not arg.startswith(("-", "+")) or arg == "-"
-        if sets_clock or (is_operand and previous not in _DATE_READ_VALUE_OPTIONS):
-            return "setting the date is not allowed"
-        previous = arg
-    return ""
+    reason, _ = _date_scan(args)
+    return reason
 
 
 def _ss_reason(args: Sequence[str]) -> str:
