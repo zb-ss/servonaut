@@ -157,6 +157,32 @@ _CATEGORY_SHORT: Dict[str, str] = {
 }
 
 
+class _ActivityTable(DataTable):
+    """The activity table, redrawing rows that were drawn before their columns were measured.
+
+    DataTable measures new rows for its auto-width columns on its idle pass,
+    not when they are added, and it keeps the lines it rendered before that
+    pass. A frame drawn in between would leave cells cut to the old column
+    width, so the cached lines are dropped once a width changes.
+
+    Both hooks are DataTable internals; a missing cache-clearing method only
+    costs the redraw, never the screen.
+    """
+
+    def _update_dimensions(self, *args: Any, **kwargs: Any) -> None:
+        widths_before = self._render_widths()
+        super()._update_dimensions(*args, **kwargs)
+        if self._render_widths() == widths_before:
+            return
+        clear_caches = getattr(self, "_clear_caches", None)
+        if callable(clear_caches):
+            clear_caches()
+            self.refresh()
+
+    def _render_widths(self) -> List[int]:
+        return [column.get_render_width(self) for column in self.columns.values()]
+
+
 class AgentActivityScreen(WorkspaceScreen):
     """Read-only browser for MCP, UI chat, relay, proactive, and CLI agent activity."""
 
@@ -276,7 +302,7 @@ class AgentActivityScreen(WorkspaceScreen):
                 )
                 with Horizontal(id="aa_workspace"):
                     yield Vertical(
-                        DataTable(id="aa_table"),
+                        _ActivityTable(id="aa_table"),
                         Horizontal(
                             ActionButton("Previous", "p", short="Prev", compact=True, id="aa_btn_prev"),
                             Static("", id="aa_page_info"),

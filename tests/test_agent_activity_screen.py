@@ -359,3 +359,41 @@ class TestAgentActivityScreen:
                 assert app.screen.query_one("#aa_table", DataTable).row_count == 1
 
         asyncio.run(_run_case())
+
+
+def test_rows_drawn_before_the_width_pass_are_redrawn_at_full_width():
+    """The table redraws lines cached before its columns were measured."""
+    from textual.app import ComposeResult
+
+    from servonaut.screens.agent_activity import _ActivityTable
+
+    long_text = "a-long-command-that-is-wider-than-its-header"
+
+    class _Host(App):
+        # A fixed height: a table that grows with its rows is resized, and a
+        # resize drops the stale lines, which would hide the problem.
+        CSS = "_ActivityTable { height: 8; }"
+
+        def compose(self) -> ComposeResult:
+            yield _ActivityTable()
+
+    def drawn(table) -> str:
+        return "\n".join(table.render_line(y).text for y in range(table.size.height))
+
+    async def _run_case():
+        app = _Host()
+        async with app.run_test(size=(120, 12)) as pilot:
+            table = app.query_one(_ActivityTable)
+            table.add_columns("Time", "Command / tool")
+            table.add_row("now", "short")
+            await pilot.pause()
+            table.clear()
+            table.add_row("now", long_text)
+            # A frame drawn before the idle pass has measured the new row.
+            assert long_text not in drawn(table), (
+                "DataTable now sizes rows as they are added; "
+                "_ActivityTable._update_dimensions is no longer needed"
+            )
+            await wait_until(lambda: long_text in drawn(table))
+
+    asyncio.run(_run_case())
