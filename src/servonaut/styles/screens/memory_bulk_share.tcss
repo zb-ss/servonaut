@@ -62,6 +62,9 @@ BulkShareScreen #bulk-access-panel,
 BulkShareScreen #bulk-modules-panel {
     height: auto;
     border: round $panel;
+    /* The titles on the border are the section headings: keep them readable. */
+    border-title-color: $text;
+    border-title-style: bold;
     background: transparent;
     margin-bottom: 0;
 }
