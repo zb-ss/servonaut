@@ -622,10 +622,18 @@ class ChatToolExecutor:
         memory_service = getattr(self._tools, "_memory_service", None)
         if memory_service is None or not isinstance(instance_id, str) or not instance_id.strip():
             return False
-        try:
-            instance = await self._tools._find_instance(instance_id.strip())
-        except Exception:  # noqa: BLE001 — unsure means "ask"
-            return False
+        reference = instance_id.strip()
+        instance = None
+        for lookup in ("_find_instance", "_find_shared"):
+            finder = getattr(self._tools, lookup, None)
+            if finder is None:
+                continue
+            try:
+                instance = await finder(reference)
+            except Exception:  # noqa: BLE001 — unsure means "ask"
+                instance = None
+            if instance:
+                break
         return posix_host(instance if isinstance(instance, dict) else None, memory_service)
 
     def _checked_readonly_command(self, command: Any, posix_host: bool = False) -> Optional[str]:

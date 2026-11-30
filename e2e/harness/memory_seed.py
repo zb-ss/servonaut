@@ -103,3 +103,26 @@ def read_module(home: Path, host: AwsHost, module: str) -> dict[str, Any] | None
     return MemoryStore(root=memory_root(home)).get_module(
         host.instance_id, module, provider_of(host)
     )
+
+
+def seed_posix_os(home: Path, instance_id: str, provider: str = "custom") -> None:
+    """Store the OS memory that shows *instance_id* runs a POSIX system."""
+    from servonaut.services.memory.store import MemoryStore
+
+    MemoryStore(root=memory_root(home)).save_module(
+        instance_id,
+        "os",
+        {
+            "module": "os",
+            "instance_id": instance_id,
+            "probed_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "ttl_seconds": 86400,
+            "sudo_used": False,
+            "truncated": False,
+            "partial": False,
+            "observed": {"kernel": "6.1.0", "id": "debian"},
+            "declared": {},
+            "raw_output": "",
+        },
+        provider,
+    )
