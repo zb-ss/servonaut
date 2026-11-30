@@ -103,7 +103,7 @@ async def test_standard_tool_waits_for_yes_or_no(tui, seed, fake_cloud, journey)
         await send(t, "Remember that the disk is nearly full")
         prompt = await t.wait_for_screen("ToolConfirmModal")
         assert plain(prompt.query_one("#tool_confirm_title")) == "remember_server_finding"
-        assert "title: Disk nearly full" in plain(prompt.query_one("#tool_confirm_args"))
+        assert 'title: "Disk nearly full"' in plain(prompt.query_one("#tool_confirm_args"))
         # The service is still waiting on the answer.
         assert fake_cloud.ai.tool_results() == []
         await t.press("y")
