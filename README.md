@@ -571,11 +571,14 @@ world-readable, the next run auto-fixes it.
 
 **Plans and team coverage.** Your own plan (Free, Solo or Teams) and the
 teams you belong to are combined: you get everything either one includes.
-When a team covers you, your plan reads for example "Solo, plus Teams
-through Ops" (`servonaut secrets status` prints the same line). If the team
-already covers everything in Solo, Servonaut says so and links to
-`/account/billing` on servonaut.dev, where you can cancel Solo at the end of
-the billing period. Nothing is cancelled from the client.
+When a team covers you, the Account screen shows your plan as for example
+"Solo, plus Teams through Ops" (`servonaut secrets status` prints the same
+line). If the team already covers everything in Solo, the screen says so and
+offers an **Open billing** button that opens `/account/billing` on the
+Servonaut website, where you can cancel Solo at the end of the billing
+period. Nothing is cancelled from the client. Set `SERVONAUT_SITE_URL` to
+point the billing and pricing links at another site (see
+[Configuration](docs/configuration.md)).
 
 ## Proactive monitoring — Findings (Solo+)
 
