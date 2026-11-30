@@ -47,7 +47,7 @@
 .terminal-r13 { fill: #00f2fe }
 .terminal-r14 { fill: #fab024 }
 .terminal-r15 { fill: #fab024;font-weight: bold }
-.terminal-r16 { fill: #fbb024 }
+.terminal-r16 { fill: #fbb024;text-decoration: underline; }
 .terminal-r17 { fill: #111827 }
 .terminal-r18 { fill: #e0e0e2 }
 .terminal-r19 { fill: #999ca2 }

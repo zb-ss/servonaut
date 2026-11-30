@@ -66,10 +66,10 @@ def address_text(shown: Shown, host: str, port: int) -> str:
 def notice_content(shown: Shown, match: PrivateMatch) -> Content:
     """The line the Memory screen shows for an unanswered match (never read as markup)."""
     return Content.assemble(
-        literal(shown.name(match.team_name), "bold"),
+        literal(shown.name(match.team_name), "bold $text-warning"),
         f" shares a server at {address_text(shown, match.shared_host, match.shared_port)}"
         ", the same private address as ",
-        literal(shown.name(match.own_name), "bold"),
+        literal(shown.name(match.own_name), "bold $text-warning"),
         ". It is treated as the same server; private addresses can repeat across networks.",
     )
 
@@ -144,12 +144,7 @@ class SameServerModal(ModalScreen[Optional[str]]):
             ),
             actions=DialogActions(
                 Button("Decide later", id="btn_same_later"),
-                Button(
-                    Content.assemble(
-                        "Different server: stop using ", literal(team), "'s memory here",
-                    ),
-                    id="btn_same_different", variant="warning",
-                ),
+                Button("Different server", id="btn_same_different", variant="warning"),
                 Button("Same server", id="btn_same_yes", variant="primary"),
                 id="same_server_actions",
             ),
@@ -172,36 +167,31 @@ class SameServerModal(ModalScreen[Optional[str]]):
         return Vertical(*lines, id=card_id, classes="same_server_card")
 
     def on_mount(self) -> None:
-        self._stack_answers()
+        self._fit_answers()
 
     def on_resize(self) -> None:
-        self._stack_answers()
+        self._fit_answers()
 
-    def _stack_answers(self) -> None:
-        """Stack the three answers, one per row.
+    def _fit_answers(self) -> None:
+        """Keep the three answers in one row: the long wording only where it fits.
 
-        "Different server: stop using <Team>'s memory here" is too long to sit
-        beside the others in a dialog this wide. The app's dialog rules outrank
-        a screen's default CSS, so the row's own styles are set here; on a short
-        terminal each answer takes one line instead of three.
+        On a narrow terminal the answer is just "Different server" (the line
+        above already says what follows). The app's dialog rules outrank a
+        screen's default CSS, so the widths are set on the widgets.
         """
         if not self.is_attached:
             return
-        short = self.size.height < 40
-        actions = self.query_one("#same_server_actions", DialogActions)
-        actions.styles.layout = "vertical"
-        actions.styles.height = "auto"
-        actions.styles.align_horizontal = "center"
-        for button in actions.query(Button):
-            button.styles.width = "100%"
-            button.styles.max_width = "100%"
-            button.styles.margin = 0
-            if short:
-                button.styles.height = 1
-                button.styles.border = ("none", "transparent")
-            else:
-                button.styles.clear_rule("height")
-                button.styles.clear_rule("border")
+        wide = self.size.width >= 120
+        frame = self.query_one("#same_server_frame", DialogFrame)
+        frame.styles.width = 100 if wide else 76
+        button = self.query_one("#btn_same_different", Button)
+        button.styles.max_width = "100%"
+        button.label = (
+            Content.assemble(
+                "Different server: stop using ",
+                literal(Shown(self.app).name(self._match.team_name)), "'s memory here",
+            ) if wide else "Different server"
+        )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()

@@ -1043,8 +1043,8 @@ class ChatPanel(Widget):
                 # One question at a time: the first team's, then the next.
                 self._same_server_match = lookup.private_matches[0]
                 lines.append(
-                    "[$text-warning][@click=action_same_server]"
-                    "Matched by private address only · same server?[/][/$text-warning]"
+                    "[$text-warning][@click=action_same_server][u]"
+                    "Matched by private address only · same server?[/u][/][/$text-warning]"
                 )
         else:
             text = SharedMemoryLookup.notice(lookup, "app")

@@ -23,8 +23,8 @@ from servonaut.utils.markup import literal
 class _AnswerButton(Button):
     """A button that remembers which team's line it belongs to."""
 
-    def __init__(self, label: str, subject: Any, *, classes: str = "") -> None:
-        super().__init__(label, classes=classes)
+    def __init__(self, label: str, subject: Any, *, variant: str = "default") -> None:
+        super().__init__(label, variant=variant)  # type: ignore[arg-type]
         self.subject = subject
 
 
@@ -34,7 +34,10 @@ class SameServerNotices(Vertical):
     DEFAULT_CSS = """
     SameServerNotices { height: auto; }
     SameServerNotices.-empty { display: none; }
-    SameServerNotices .same_server_row { height: auto; margin-bottom: 1; }
+    SameServerNotices .same_server_row {
+        height: auto; padding: 0 1; border: round $warning;
+    }
+    SameServerNotices .same_server_row.-answered { border: round $panel; }
     SameServerNotices .same_server_text { width: 1fr; height: auto; color: $text-warning; }
     SameServerNotices .same_server_text.-answered { color: $text-muted; }
     SameServerNotices .same_server_row Button { width: auto; min-width: 14; margin-left: 1; }
@@ -78,7 +81,7 @@ class SameServerNotices(Vertical):
         for match in self._private:
             yield Horizontal(
                 Static(self._notice(match), classes="same_server_text"),
-                _AnswerButton("Same server?", match),
+                _AnswerButton("Same server?", match, variant="warning"),
                 classes="same_server_row",
             )
         for team in self._withheld:
@@ -91,7 +94,7 @@ class SameServerNotices(Vertical):
                     classes="same_server_text -answered",
                 ),
                 _AnswerButton("Undo", team),
-                classes="same_server_row",
+                classes="same_server_row -answered",
             )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
