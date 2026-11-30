@@ -719,6 +719,7 @@ These environment variables configure service endpoints and local runtime behavi
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SERVONAUT_API_URL` | `https://api.servonaut.dev` | Base URL for the Servonaut API (auth, config sync, teams, entitlements) |
+| `SERVONAUT_SITE_URL` | `https://servonaut.dev` | Website base used for the billing and pricing links (opened in your browser; an unacceptable value is ignored) |
 | `SERVONAUT_MCP_URL` | `https://mcp.servonaut.dev` | Base URL for the hosted MCP server (premium tools) |
 | `SERVONAUT_VAULT_DEVICE_KEY` | — | Device-key material for opening the vault on a computer without an OS keychain (servers, containers, unattended runners). Also lets the standalone MCP server and the relay read a vault-held Memory Sync key. Keep it secret; see [Vault](#vault) |
 | `SERVONAUT_RELAY_TOKEN` | — | Legacy/CI override: auth token for `servonaut connect` (the stored `servonaut login` session is used when unset) |

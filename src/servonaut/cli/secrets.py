@@ -463,10 +463,11 @@ def _handle_status(args: argparse.Namespace) -> int:
 def _coverage_lines(auth) -> List[str]:
     """Team coverage and the cancel offer; nothing when the plan stands alone."""
     from servonaut.services.plan_coverage import (
-        BILLING_URL,
         REDUNDANT_OFFER_TEXT,
         PlanCoverage,
     )
+
+    from servonaut.services.plan_labels import billing_url
 
     coverage = getattr(auth, "plan_coverage", None)
     lines: List[str] = []
@@ -476,7 +477,7 @@ def _coverage_lines(auth) -> List[str]:
         lines.append(f"Plan: {coverage.plan_line(auth.plan)}.")
     if coverage.own_subscription_redundant:
         lines.append(REDUNDANT_OFFER_TEXT)
-        lines.append(f"Billing: {BILLING_URL}")
+        lines.append(f"Billing: {billing_url()}")
     return lines
 
 

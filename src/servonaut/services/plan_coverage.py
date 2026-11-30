@@ -11,9 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Tuple
 
-from servonaut.services.plan_labels import SITE_URL, plan_label
-
-BILLING_URL = f"{SITE_URL}/account/billing"
+from servonaut.services.plan_labels import billing_url, plan_label
 
 REDUNDANT_OFFER_TEXT = (
     "Your team covers everything in Solo. "

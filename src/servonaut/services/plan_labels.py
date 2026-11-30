@@ -6,9 +6,32 @@ The backend and the entitlement checks use slugs (``secrets_management``,
 """
 from __future__ import annotations
 
+from servonaut.utils.endpoints import EndpointOverrideError, endpoint_or_default
+
 # Where people compare the plans and upgrade.
-SITE_URL = "https://servonaut.dev"
-PRICING_URL = f"{SITE_URL}/pricing"
+SITE_URL_ENV = "SERVONAUT_SITE_URL"
+_DEFAULT_SITE_URL = "https://servonaut.dev"
+
+
+def site_url() -> str:
+    """The website base, honouring a valid ``SERVONAUT_SITE_URL``.
+
+    Only links the person opens in a browser use it; no credential is sent
+    there, so a refused override (not https, credentials, ...) falls back to
+    the production site instead of failing the screen that shows the link.
+    """
+    try:
+        return endpoint_or_default(SITE_URL_ENV, _DEFAULT_SITE_URL)
+    except EndpointOverrideError:
+        return _DEFAULT_SITE_URL
+
+
+def billing_url() -> str:
+    """The site's billing page, read at call time."""
+    return f"{site_url()}/account/billing"
+
+
+PRICING_URL = f"{site_url()}/pricing"
 
 # A feature without a label here shows its raw slug on the Account screen;
 # a test checks every feature the plan map names has one.
