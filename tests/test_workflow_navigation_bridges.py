@@ -1693,6 +1693,7 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
         assert editor._existing_ref is None
         assert editor.query_one("#item_id", Input).value == "item-zero"
         assert "fresh-bw-key" in _static_text(editor.query_one("#ssh_ref_selected", Static))
+        await wait_until(lambda: editor.query_one("#vault_url", Input).value == "https://vault.example.com")
         editor.action_cancel()
         await wait_until(lambda: app.screen is mgr)
 
@@ -1717,7 +1718,9 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
             assert ed_replace._edit_mode is True
             assert ed_replace.query_one("#item_id", Input).value == "item-zero"
             assert ed_replace.query_one("#collection_id", Input).value == ""
-            assert ed_replace.query_one("#vault_url", Input).value == "https://vault.example.com"
+            await wait_until(
+                lambda: ed_replace.query_one("#vault_url", Input).value == "https://vault.example.com"
+            )
             assert ed_replace.query_one("#delete_btn", Button).display is True
             assert any("already has a Bitwarden key" in str(call.args[0]) for call in notify_mock.call_args_list)
             ed_replace.action_cancel()
@@ -1761,6 +1764,7 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
         )
         assert app.screen._edit_mode is True
         assert app.screen._instance["id"] == "i-example-3"
+        await wait_until(lambda: app.screen.query_one("#vault_url", Input).value == "https://vault.example.com")
         app.screen.action_cancel()
         await wait_until(lambda: app.screen is mgr)
 
@@ -2334,7 +2338,7 @@ async def test_server_actions_card_placement_and_state_buttons() -> None:
 
 
 async def _focus_and_click_action(pilot, selector: str) -> None:
-    """Jump immediately to *selector*, then verify and click it via click_action."""
+    """Scroll *selector* into view, focus it, then click it through click_action."""
     btn = pilot.app.screen.query_one(selector, Button)
     btn.scroll_visible(animate=False, immediate=True)
     btn.focus(scroll_visible=False)
@@ -2389,7 +2393,7 @@ async def test_server_actions_aws_power_lifecycle() -> None:
             await wait_until(lambda: not sa.query_one("#btn_power_stop", ActionButton).has_class("-active"))
             await _focus_and_click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
-            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
+            await click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(lambda: app_aws.aws_service.stop_instance.await_count == 1 and sa._instance["state"] == "stopped")
             assert app_aws.screen is sa
             assert sa.query_one("#btn_power_start", ActionButton).disabled is False
@@ -2419,7 +2423,7 @@ async def test_server_actions_aws_power_lifecycle() -> None:
             # Reboot confirms and completes via poll
             await _focus_and_click_action(pilot, "#btn_power_reboot")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
-            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
+            await click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(lambda: app_aws.aws_service.reboot_instance.await_count == 1 and not sa._busy.holds("#btn_power_reboot"))
 
             # replace_instances updates app.instances and triggers on_fleet_refreshed -> hides #sa-provider when terminated
@@ -2535,7 +2539,7 @@ async def test_server_actions_power_account_audit_and_shared_refusal() -> None:
             await wait_until(lambda: not sa.query_one("#btn_power_stop", ActionButton).has_class("-active"))
             await _focus_and_click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_err.screen, PowerActionConfirmModal) and app_err.screen.is_mounted)
-            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
+            await click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(
                 lambda: app_err.aws_service.stop_instance.await_count == 1 and sa._instance["state"] == "stopped"
             )
