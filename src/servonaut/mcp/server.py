@@ -425,7 +425,7 @@ async def _dispatch_tool(
             if audit is not None and call_ctx.logged_count == 0:
                 audit.log(
                     name, _fallback_audit_args(safe_args), "", False,
-                    f"exception:{type(exc).__name__}: {str(exc)[:160]}",
+                    f"exception:{type(exc).__name__}",
                 )
             return [TextContent(
                 type="text", text=f"tool '{name}' failed: {str(exc)[:500]}",

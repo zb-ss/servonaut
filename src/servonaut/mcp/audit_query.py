@@ -194,6 +194,16 @@ def _iter_lines_reverse(path: Path, chunk_size: int = _REVERSE_CHUNK_BYTES) -> I
                 yield stripped.decode("utf-8", errors="replace")
 
 
+def format_duration_ms(value: Any) -> str:
+    """``"<n>ms"`` for a finite number, ``"-"`` for anything else (NaN, Infinity, text)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "-"
+    try:
+        return f"{int(value)}ms"
+    except (ValueError, OverflowError):
+        return "-"
+
+
 def entry_target_label(entry: Mapping[str, Any]) -> str:
     """Human-friendly target label (e.g. ``prod-web-1 (i-0abc)`` or ``-``)."""
     target = entry.get("target")
@@ -418,7 +428,11 @@ class AuditQueryService:
                     if until_dt is not None and entry_ts is not None and entry_ts > until_dt:
                         continue
 
-                    entry = enrich_entry_metadata(raw_entry)
+                    try:
+                        entry = enrich_entry_metadata(raw_entry)
+                    except Exception:  # noqa: BLE001 - one odd line must not abort the scan
+                        summary.corrupt_lines += 1
+                        continue
                     if not _matches_filter(
                         entry,
                         origin=origin_flt,
@@ -608,7 +622,7 @@ def format_access_line(entry: Mapping[str, Any]) -> str:
     category = single_line_text(str(entry.get("command_category") or entry.get("op_class") or "-"))
 
     dur = entry.get("duration_ms")
-    dur_str = f"{int(dur)}ms" if isinstance(dur, (int, float)) else "-"
+    dur_str = format_duration_ms(dur)
     rc_str = f"rc={exit_code}" if isinstance(exit_code, int) else ""
 
     summary = entry_command_summary(entry, max_len=120)

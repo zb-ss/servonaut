@@ -75,8 +75,8 @@ class TestShellCommandClassifier:
         ("pip install requests", CMD_PACKAGE_DEPLOY, False),
         ("git pull origin main", CMD_PACKAGE_DEPLOY, False),
         # Network & firewall (including attached curl -XPOST and -T)
-        ("sudo ufw deny from 1.2.3.4", CMD_NETWORK_FIREWALL, True),
-        ("iptables -A INPUT -s 5.6.7.8 -j DROP", CMD_NETWORK_FIREWALL, False),
+        ("sudo ufw deny from 9.9.9.9", CMD_NETWORK_FIREWALL, True),
+        ("iptables -A INPUT -s 10.0.0.8 -j DROP", CMD_NETWORK_FIREWALL, False),
         ("ip route add 10.0.0.0/8 via 10.0.0.1", CMD_NETWORK_FIREWALL, False),
         ("curl -X POST https://example.com/hook -d '{}'", CMD_NETWORK_FIREWALL, False),
         ("curl -XPOST https://example.com/hook", CMD_NETWORK_FIREWALL, False),
