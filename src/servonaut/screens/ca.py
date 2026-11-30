@@ -445,7 +445,24 @@ class CaScreen(WorkspaceScreen):
         super().sync_workspace_controls()
         sync_compact_buttons(self)
 
+    def _screen_live(self) -> bool:
+        """True while the screen is attached with its composed pickers, status and action rows."""
+        if self.is_being_dismantled() or not self.is_attached:
+            return False
+        return bool(
+            self.query("#ca_team")
+            and self.query("#ca_server")
+            and self.query("#ca_break_glass")
+            and self.query("#ca_hint")
+            and self.query("#ca_status")
+            and self.query("#ca_enable")
+            and self.query("#ca_inspect_actions")
+            and self.query("#ca_server_actions")
+        )
+
     def on_mount(self) -> None:
+        if not self._screen_live():
+            return
         sync_compact_buttons(self)
         self._sync_actions()
         self._sync_setup_bridges()
@@ -454,6 +471,8 @@ class CaScreen(WorkspaceScreen):
     def on_screen_resume(self) -> None:
         mode = self._resume_reload
         self._resume_reload = None
+        if not self._screen_live():
+            return
         if mode == "teams":
             self._start_teams_load()
         elif mode == "team":
@@ -491,6 +510,8 @@ class CaScreen(WorkspaceScreen):
         self._shown_ca_status = None
         self._shown_ca_hosts = None
         self._status_raw = str(value)
+        if not self._screen_live():
+            return
         self.query_one("#ca_status", Static).update(escape(self.scrub_for_display(value)))
 
     def _show_ca_status(
@@ -522,6 +543,8 @@ class CaScreen(WorkspaceScreen):
 
     def _picked(self, picker_id: str) -> str | None:
         """The chosen id; None for a blank picker and for the every-enrolled-server choice."""
+        if not self._screen_live():
+            return None
         value = self.query_one(f"#{picker_id}", Select).value
         return value if isinstance(value, str) and value else None
 
@@ -533,6 +556,8 @@ class CaScreen(WorkspaceScreen):
 
     def _chosen_servers(self) -> list[str] | None:
         """What KRL delivery and the scan target: ``[]`` for every enrolled server, None when nothing is chosen."""
+        if not self._screen_live():
+            return None
         if self.query_one("#ca_server", Select).value is _EVERY_ENROLLED_SERVER:
             return []
         server = self._picked("ca_server")
@@ -543,6 +568,8 @@ class CaScreen(WorkspaceScreen):
     ) -> None:
         """Offer *options* as ``(value, label)``, keeping *keep* selected while it is still offered."""
         self._picker_options[picker_id] = list(options)
+        if not self._screen_live():
+            return
         select = self.query_one(f"#{picker_id}", Select)
         select.prompt = prompt
         # Text, not markup: labels carry names other people chose.
@@ -568,6 +595,8 @@ class CaScreen(WorkspaceScreen):
         self._sync_setup_bridges()
 
     def _sync_setup_bridges(self) -> None:
+        if not self._screen_live():
+            return
         show_teams = self._teams_load_done and not self._teams_listed
         show_share = bool(self._team()) and self._picker_state.get("ca_server") == "empty"
         show_vault = self._needs_vault_setup
@@ -592,6 +621,8 @@ class CaScreen(WorkspaceScreen):
         self._render_hints()
 
     def _render_hints(self) -> None:
+        if not self._screen_live():
+            return
         lines = [self._hints[picker_id] for picker_id in self._PICKER_IDS if picker_id in self._hints]
         hint = self.query_one("#ca_hint", Static)
         hint.update(escape(self.scrub_for_display("\n".join(lines))))
@@ -633,10 +664,14 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running("Loading your teams…"):
                 options = self._choice_options(await self._call(method), "slug")
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._teams_load_done = True
             self._fill_picker("ca_team", [], prompt="Teams unavailable")
             self._set_hint("ca_team", f"Could not load your teams ({vault_failure_reason(exc)}). Refresh to try again.")
             self._sync_setup_bridges()
+            return
+        if not self._screen_live():
             return
         self._teams_listed = bool(options)
         self._teams_load_done = True
@@ -712,11 +747,15 @@ class CaScreen(WorkspaceScreen):
         try:
             servers = self._choice_options(await self._call(method, team=team), "server_id")
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._fill_picker("ca_server", [], prompt="Servers unavailable")
             self._set_hint(
                 "ca_server", f"Could not load this team's servers ({vault_failure_reason(exc)}). Refresh to try again.",
             )
             self._set_picker_state("ca_server", "failed")
+            return
+        if not self._screen_live():
             return
         if not servers:
             self._fill_picker("ca_server", [], prompt="No shared servers")
@@ -739,9 +778,13 @@ class CaScreen(WorkspaceScreen):
         try:
             options = await self._break_glass_options(list_vaults, list_items, team)
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._fill_picker("ca_break_glass", [], prompt=_NO_BREAK_GLASS)
             self._set_hint("ca_break_glass", f"Could not load break-glass keys ({vault_failure_reason(exc)}).")
             self._set_picker_state("ca_break_glass", "failed")
+            return
+        if not self._screen_live():
             return
         self._fill_picker(
             "ca_break_glass", options, prompt=_NO_BREAK_GLASS if options else "No break-glass keys in this team",
@@ -788,6 +831,8 @@ class CaScreen(WorkspaceScreen):
         and enrollment waits for the break-glass keys so a choice made before
         a refresh is not dropped while they reload.
         """
+        if not self._screen_live():
+            return
         servers_ready = self._picker_state.get("ca_server") == "ready"
         server_val = self.query_one("#ca_server", Select).value
         single_host = servers_ready and server_val is not _EVERY_ENROLLED_SERVER
@@ -817,6 +862,8 @@ class CaScreen(WorkspaceScreen):
 
     def _show_switched_off(self, team: str) -> None:
         """Present certificates the service has switched off as information, not a failure."""
+        if not self._screen_live():
+            return
         selected = self._team()
         if selected and selected != team:
             return  # a late answer about a team no longer selected must not hold back this one
@@ -829,6 +876,8 @@ class CaScreen(WorkspaceScreen):
         self._sync_actions()
 
     def _notify_failure(self, team: str, action: str, exc: Exception) -> None:
+        if not self._screen_live():
+            return
         if is_feature_disabled(exc, "ssh_ca"):
             self._show_switched_off(team)
             self.app.notify(SSH_CA_SWITCHED_OFF, severity="information", markup=False)
@@ -957,7 +1006,11 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running("Checking servers to share…"):
                 shared = await team_svc.list_shared_servers(team)
         except Exception as exc:
+            if not self._screen_live():
+                return
             self.app.notify(f"Could not read shared servers ({vault_failure_reason(exc)}).", severity="error", markup=False)
+            return
+        if not self._screen_live():
             return
 
         conn = getattr(self.app, "connection_service", None)
@@ -978,17 +1031,21 @@ class CaScreen(WorkspaceScreen):
                 skipped_no_address=skipped_no_ip,
             )
         )
-        if not chosen:
+        if not chosen or not self._screen_live():
             return
 
         try:
             with self._busy.running(f"Sharing servers with {self._team_label(team)}…"):
                 results = await team_svc.push_servers(team, [share_payload(row) for row in chosen])
         except Exception as exc:
+            if not self._screen_live():
+                return
             self.app.notify(f"Could not share servers: {vault_failure_reason(exc)}", severity="error", markup=False)
             return
 
         if not any(r.status == SHARED for r in results):
+            if not self._screen_live():
+                return
             err = next((r.error for r in results if getattr(r, "error", None)), "unknown error")
             self.app.notify(f"Could not share servers: {err}", severity="error", markup=False)
             return
@@ -1002,8 +1059,10 @@ class CaScreen(WorkspaceScreen):
         except Exception:  # noqa: BLE001
             pass
 
+        if not self._screen_live():
+            return
         self.app.notify(f"Shared servers with {self._team_label(team)}.", markup=False)
-        if self._team() == team and self.is_attached:
+        if self._team() == team:
             self._load_team(team, keep_break_glass=self._break_glass_item())
 
     def _start_action(self, work: Coroutine[Any, Any, None]) -> None:
@@ -1021,7 +1080,7 @@ class CaScreen(WorkspaceScreen):
             await work
         finally:
             self._action_running = False
-            if self.is_attached:
+            if self._screen_live():
                 self._sync_actions()
 
     def action_refresh(self) -> None:
@@ -1048,6 +1107,8 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running("Loading SSH certificate status…"):
                 result = await self._call(method, team=team)
         except Exception as exc:
+            if not self._screen_live():
+                return
             if is_feature_disabled(exc, "ssh_ca"):
                 self._needs_vault_setup = False
                 self._sync_setup_bridges()
@@ -1061,6 +1122,8 @@ class CaScreen(WorkspaceScreen):
             )
             self._sync_setup_bridges()
             self._set_status(f"Could not load CA status ({reason}).")
+            return
+        if not self._screen_live():
             return
         self._needs_vault_setup = False
         self._sync_setup_bridges()
@@ -1076,6 +1139,8 @@ class CaScreen(WorkspaceScreen):
                         hosts = [h for h in raw_hosts if isinstance(h, Mapping)]
                 except Exception:  # noqa: BLE001
                     hosts = None
+        if not self._screen_live():
+            return
         if isinstance(result, Mapping):
             self._set_not_enabled(None if result.get("enabled") else team)
             self._show_ca_status(team, result, hosts=hosts)
@@ -1091,13 +1156,17 @@ class CaScreen(WorkspaceScreen):
         if method is None:
             self.app.notify("SSH certificates cannot be switched on in this session.", severity="warning", markup=False)
             return
-        if not await self.app.push_screen_wait(CaEnableConfirmModal(self._team_label(team))):
+        if not await self.app.push_screen_wait(CaEnableConfirmModal(self._team_label(team))) or not self._screen_live():
             return
         try:
             with self._busy.running("Switching on SSH certificates…"):
                 result = await self._call(method, team=team)
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._notify_failure(team, "Switching on SSH certificates", exc)
+            return
+        if not self._screen_live():
             return
         self.app.notify(f"SSH certificates are on for {self._team_label(team)}.", markup=False)
         if self._team() != team:
@@ -1115,12 +1184,18 @@ class CaScreen(WorkspaceScreen):
             with self._busy.running("Auditing the certificate issuance chain…"):
                 result = await self._call(method, team=team)
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._notify_failure(team, "CA audit", exc)
+            return
+        if not self._screen_live():
             return
         self._set_status(audit_text(result) if isinstance(result, Mapping) else report_text("CA audit", result))
 
     async def _post_action_status(self, team: str, headline: str) -> None:
         """Show *headline* immediately, then refresh CA and host status below it."""
+        if not self._screen_live():
+            return
         self._set_status(headline)
         status_method = self._service_method("ca_status")
         if status_method is None:
@@ -1129,7 +1204,7 @@ class CaScreen(WorkspaceScreen):
             status = await self._call(status_method, team=team)
         except Exception:  # noqa: BLE001
             return
-        if not isinstance(status, Mapping) or self._team() != team or not self.is_attached:
+        if not self._screen_live() or not isinstance(status, Mapping) or self._team() != team:
             return
         hosts: list[Mapping[str, Any]] | None = None
         if status.get("enabled"):
@@ -1142,7 +1217,7 @@ class CaScreen(WorkspaceScreen):
                         hosts = [h for h in raw_hosts if isinstance(h, Mapping)]
                 except Exception:  # noqa: BLE001
                     hosts = None
-        if self._team() != team or not self.is_attached:
+        if not self._screen_live() or self._team() != team:
             return
         self._set_not_enabled(None if status.get("enabled") else team)
         labels = {str(value): label for value, label in self._picker_options.get("ca_server", [])}
@@ -1174,6 +1249,8 @@ class CaScreen(WorkspaceScreen):
 
                 async def confirmation(summary: Mapping[str, Any]) -> str:
                     typed = str(await self.app.push_screen_wait(CaEnrollmentConfirmModal(summary)) or "")
+                    if not self._screen_live():
+                        return ""
                     if typed:
                         self._busy.say(job, f"{ssh_verb} {name}… this connects over SSH and can take a minute")
                     return typed
@@ -1183,7 +1260,11 @@ class CaScreen(WorkspaceScreen):
                     kwargs["break_glass_item_id"] = break_glass_item
                 result = await self._call(method, **kwargs)
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._notify_failure(team, label, exc)
+            return
+        if not self._screen_live():
             return
         headline = enroll_text(result, server=name, kind=kind) if isinstance(result, Mapping) else report_text(label, result)
         await self._post_action_status(team, headline)
@@ -1200,7 +1281,7 @@ class CaScreen(WorkspaceScreen):
             self.app.notify("Certificate revocation service is unavailable.", severity="warning", markup=False)
             return
         choice = await self.app.push_screen_wait(CaRevokeModal())
-        if not choice:
+        if not choice or not self._screen_live():
             return
         serial, note = choice
         details: Mapping[str, Any] | None = None
@@ -1223,6 +1304,8 @@ class CaScreen(WorkspaceScreen):
                     lookup_status = "not_found"
         else:
             lookup_status = "failed"
+        if not self._screen_live():
+            return
         confirmed = await self.app.push_screen_wait(
             CaRevokeConfirmModal(
                 team=team,
@@ -1232,13 +1315,17 @@ class CaScreen(WorkspaceScreen):
                 lookup_status=lookup_status,
             )
         )
-        if not confirmed:
+        if not confirmed or not self._screen_live():
             return
         try:
             with self._busy.running(f"Revoking certificate #{serial}…"):
                 result = await self._call(method, team=team, serial=serial, note=note)
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._notify_failure(team, "Certificate revocation", exc)
+            return
+        if not self._screen_live():
             return
         self.app.notify(f"Revoked certificate serial {serial}.", markup=False)
         await self._post_action_status(team, report_text("Certificate revoked", result))
@@ -1255,7 +1342,11 @@ class CaScreen(WorkspaceScreen):
             ):
                 result = await self._call(method, team=team, servers=servers)
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._notify_failure(team, "KRL delivery", exc)
+            return
+        if not self._screen_live():
             return
         await self._post_action_status(team, report_text("Revocation list delivery", result))
 
@@ -1271,7 +1362,11 @@ class CaScreen(WorkspaceScreen):
             ):
                 result = await self._call(method, team=team, servers=servers or None)
         except Exception as exc:
+            if not self._screen_live():
+                return
             self._notify_failure(team, "Break-glass scan", exc)
+            return
+        if not self._screen_live():
             return
         reported = result.get("reported", 0) if isinstance(result, Mapping) else 0
         self._set_status(report_text("Break-glass scan", result))

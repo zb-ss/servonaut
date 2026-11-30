@@ -848,3 +848,65 @@ async def test_the_switch_on_names_the_team_as_demo_mode_shows_it() -> None:
         await wait_until(lambda: service.calls_to("ca_enable") == [{"team": "ops"}])
         await wait_until(lambda: any(note.startswith("SSH certificates are on for") for note, _ in app.notes))
         assert ("SSH certificates are on for [bold]Team-A[/bold] (ops).", {"markup": False}) in app.notes
+
+
+@pytest.mark.asyncio
+async def test_ca_workers_exit_cleanly_when_screen_dismantles_mid_flight() -> None:
+    """Workers resuming after child widgets are pruned must return cleanly without NoMatches."""
+
+    # Sub-case 1: ca_hosts completes after screen children are pruned during shutdown/dismantle.
+    class _HostsDismantleService(_PickerService):
+        async def ca_hosts(self, *, team: str) -> dict[str, Any]:
+            await self.app.screen.remove_children()
+            return {"hosts": []}
+
+    hosts_svc = _HostsDismantleService(teams=[_TEAMS[0]])
+    app = _StyledHost(hosts_svc)
+    hosts_svc.app = app
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        for _ in range(10):
+            await pilot.pause()
+
+    # Sub-case 2a: team_choices completes after screen children are pruned.
+    class _TeamsDismantleService(_PickerService):
+        async def team_choices(self) -> list[dict[str, str]]:
+            await self.app.screen.remove_children()
+            return list(self.teams)
+
+    teams_svc = _TeamsDismantleService()
+    app_teams = _StyledHost(teams_svc)
+    teams_svc.app = app_teams
+    async with app_teams.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        for _ in range(5):
+            await pilot.pause()
+
+    # Sub-case 2b: shared_server_choices completes after screen children are pruned.
+    class _ServersDismantleService(_PickerService):
+        async def shared_server_choices(self, *, team: str) -> list[dict[str, str]]:
+            await self.app.screen.remove_children()
+            return self.servers.get(team, [])
+
+    servers_svc = _ServersDismantleService(teams=[_TEAMS[0]])
+    app_servers = _StyledHost(servers_svc)
+    servers_svc.app = app_servers
+    async with app_servers.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        for _ in range(10):
+            await pilot.pause()
+
+    # Sub-case 3: _post_action_status resumes after screen children are pruned inside ca_status.
+    post_svc = _PickerService(teams=[_TEAMS[0]])
+    app_post = _StyledHost(post_svc)
+    async with app_post.run_test(size=(160, 50)) as pilot:
+        screen = app_post.screen
+        await _team_settled(pilot, screen)
+
+        async def _dismantling_status(*, team: str) -> dict[str, Any]:
+            await screen.remove_children()
+            return {"enabled": True, "user_ca_fingerprint": f"SHA256:{team}-user-ca"}
+
+        post_svc.ca_status = _dismantling_status  # type: ignore[method-assign]
+        await screen._post_action_status("ops", "Done")
+
