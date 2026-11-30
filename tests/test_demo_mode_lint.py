@@ -686,6 +686,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/memory_export.py", "action_start_export", "update",
                    "Writes '[red]Export service not available.[/red]' — "
                    "hard-coded error string, no user data."),
+    AllowlistEntry("screens/memory_export.py", "_sync_open_sync_button", "update",
+                   "Writes hard-coded export prompt constants — "
+                   "static UI guidance, no user or host data."),
 
     # memory_keys.py — _update_validation shows local rules and validation results.
     AllowlistEntry("screens/memory_keys.py", "_update_validation", "update",
