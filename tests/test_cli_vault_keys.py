@@ -168,6 +168,22 @@ def test_delete_break_glass_flag_refuses_regular_ssh_key(service, capsys) -> Non
     service.delete_ssh_key.assert_not_awaited()
 
 
+def test_delete_break_glass_without_flag_refuses_and_explains_flag(service, capsys) -> None:
+    from servonaut.services.vault.command_service import VaultCommandService
+
+    core = VaultCommandService.__new__(VaultCommandService)
+    core.items = SimpleNamespace(
+        get_item=AsyncMock(return_value={"item_id": "bg-1", "type": "break_glass", "revision": 1}),
+    )
+    service.ssh_key_usage = core.ssh_key_usage
+    service.delete_ssh_key = AsyncMock(side_effect=AssertionError("must not delete without --break-glass"))
+
+    assert _run("delete", "bg-1", "--vault", VAULT_ID, "--yes") == 1
+    err = capsys.readouterr().err
+    assert "--break-glass" in err
+    service.delete_ssh_key.assert_not_awaited()
+
+
 def test_rename_human_output_is_a_terminal_safe_sentence(service, capsys) -> None:
     service.rename_ssh_key.return_value["name"] = "app-1\u202e\n"
     assert _run("rename", "key", "--vault", VAULT_ID, "--name", "app-1") == 0
