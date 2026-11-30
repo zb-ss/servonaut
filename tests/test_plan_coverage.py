@@ -10,8 +10,8 @@ import pytest
 
 from servonaut.cli.secrets import _EXIT_SUCCESS, handle_secrets_command
 from servonaut.services.auth_service import AuthService
+from servonaut.services.plan_labels import billing_url
 from servonaut.services.plan_coverage import (
-    BILLING_URL,
     REDUNDANT_OFFER_TEXT,
     PlanCoverage,
 )
@@ -124,8 +124,27 @@ class TestPlanLine:
 
 
 class TestBillingOffer:
-    def test_billing_url_is_the_site_billing_page(self):
-        assert BILLING_URL == "https://servonaut.dev/account/billing"
+    def test_billing_url_is_the_site_billing_page(self, monkeypatch):
+        monkeypatch.delenv("SERVONAUT_SITE_URL", raising=False)
+        assert billing_url() == "https://servonaut.dev/account/billing"
+
+    def test_site_url_default_override_and_invalid(self, monkeypatch):
+        from servonaut.services.plan_labels import site_url
+
+        monkeypatch.delenv("SERVONAUT_SITE_URL", raising=False)
+        assert site_url() == "https://servonaut.dev"
+        monkeypatch.setenv("SERVONAUT_SITE_URL", "https://staging.example.com/")
+        assert site_url() == "https://staging.example.com"
+        assert billing_url() == "https://staging.example.com/account/billing"
+        monkeypatch.setenv("SERVONAUT_SITE_URL", "http://127.0.0.1:8000")
+        assert site_url() == "http://127.0.0.1:8000"
+        # Refused values (plain http to a remote host, credentials) never
+        # redirect the link; the production site is used.
+        for bad in ("http://example.com", "https://user@example.com", "ftp://x"):
+            monkeypatch.setenv("SERVONAUT_SITE_URL", bad)
+            assert site_url() == "https://servonaut.dev"
+        monkeypatch.setenv("SERVONAUT_SITE_URL", "  ")
+        assert site_url() == "https://servonaut.dev"
 
     def test_offer_text(self):
         assert REDUNDANT_OFFER_TEXT == (
@@ -203,7 +222,7 @@ class TestStatusCommand:
         assert lines[1:4] == [
             "Plan: Solo, plus Teams through Ops and Infra.",
             REDUNDANT_OFFER_TEXT,
-            f"Billing: {BILLING_URL}",
+            f"Billing: {billing_url()}",
         ]
 
     def test_covered_but_not_redundant_has_no_offer(self, capsys):
