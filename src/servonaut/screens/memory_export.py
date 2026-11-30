@@ -225,6 +225,7 @@ class _MemoryExportContentMixin:
             self._do_export(),
             group="memory_export",
             name="export_run",
+            exclusive=True,
         )
 
     async def _do_export(self) -> None:

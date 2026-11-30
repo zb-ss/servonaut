@@ -105,6 +105,7 @@ def resolve_drift_target_detail(
             return id_matches[0], id_matches[0], "ok"
 
     memory_service = getattr(app, "memory_service", None)
+    exact_mem: Optional[dict] = None
     mem_entries: list[dict] = []
     if memory_service is not None:
         list_all = getattr(memory_service, "list_all", None)
@@ -120,6 +121,47 @@ def resolve_drift_target_detail(
                 logger.debug("Drift target lookup via list_all failed", exc_info=True)
         if len(mem_entries) > 1:
             return None, None, "ambiguous"
+        if len(mem_entries) == 1:
+            entry = mem_entries[0]
+            exact_mem = _build_memory_only_drift_row(
+                app,
+                instance_id,
+                real_name=str(entry.get("name") or instance_id),
+                real_provider=index_entry_provider(entry),
+            )
+        else:
+            get_all = getattr(memory_service, "get_all_modules", None)
+            if callable(get_all):
+                provider_hits: list[tuple[str, dict]] = []
+                for provider in ("aws", "ovh", "hetzner", "custom"):
+                    try:
+                        modules = get_all(instance_id, provider)
+                    except Exception:
+                        continue
+                    if isinstance(modules, dict) and modules:
+                        provider_hits.append((provider, modules))
+                if len(provider_hits) > 1:
+                    import json
+
+                    canonical_payloads = {
+                        json.dumps(mods, sort_keys=True, default=str)
+                        for _, mods in provider_hits
+                    }
+                    if len(canonical_payloads) > 1:
+                        return None, None, "ambiguous"
+                    real_provider = index_entry_provider(
+                        {"instance_id": instance_id, "provider": "custom"}
+                    )
+                    exact_mem = _build_memory_only_drift_row(
+                        app, instance_id, real_name=instance_id, real_provider=real_provider,
+                    )
+                elif len(provider_hits) == 1:
+                    real_provider = index_entry_provider(
+                        {"instance_id": instance_id, "provider": provider_hits[0][0]}
+                    )
+                    exact_mem = _build_memory_only_drift_row(
+                        app, instance_id, real_name=instance_id, real_provider=real_provider,
+                    )
 
     if not is_custom_id:
         candidate_name = (
@@ -131,52 +173,16 @@ def resolve_drift_target_detail(
             and str(_instance_real_row(app, inst).get("name") or "").strip() == candidate_name
         ]
         if len(name_matches) > 1:
-            return None, None, "ambiguous"
+            return None, exact_mem, "ambiguous"
         if len(name_matches) == 1:
-            return name_matches[0], name_matches[0], "ok"
+            return (
+                name_matches[0],
+                exact_mem,
+                ("ok" if exact_mem is not None else "not_found"),
+            )
 
-    if len(mem_entries) == 1:
-        entry = mem_entries[0]
-        row = _build_memory_only_drift_row(
-            app,
-            instance_id,
-            real_name=str(entry.get("name") or instance_id),
-            real_provider=index_entry_provider(entry),
-        )
-        return None, row, ("custom_id" if is_custom_id else "memory_only")
-
-    if memory_service is not None:
-        get_all = getattr(memory_service, "get_all_modules", None)
-        if callable(get_all):
-            provider_hits: list[tuple[str, dict]] = []
-            for provider in ("aws", "ovh", "hetzner", "custom"):
-                try:
-                    modules = get_all(instance_id, provider)
-                except Exception:
-                    continue
-                if isinstance(modules, dict) and modules:
-                    provider_hits.append((provider, modules))
-            if len(provider_hits) > 1:
-                import json
-
-                canonical_payloads = {
-                    json.dumps(mods, sort_keys=True, default=str) for _, mods in provider_hits
-                }
-                if len(canonical_payloads) > 1:
-                    return None, None, "ambiguous"
-                real_provider = index_entry_provider({"instance_id": instance_id, "provider": "custom"})
-                row = _build_memory_only_drift_row(
-                    app, instance_id, real_name=instance_id, real_provider=real_provider,
-                )
-                return None, row, ("custom_id" if is_custom_id else "memory_only")
-            if len(provider_hits) == 1:
-                real_provider = index_entry_provider(
-                    {"instance_id": instance_id, "provider": provider_hits[0][0]}
-                )
-                row = _build_memory_only_drift_row(
-                    app, instance_id, real_name=instance_id, real_provider=real_provider,
-                )
-                return None, row, ("custom_id" if is_custom_id else "memory_only")
+    if exact_mem is not None:
+        return None, exact_mem, ("custom_id" if is_custom_id else "memory_only")
 
     return None, None, ("custom_id" if is_custom_id else "not_found")
 
@@ -197,10 +203,10 @@ def _drift_unresolved_message(target_kind: str, reason: str) -> str:
     if reason == "custom_id":
         if target_kind == "server":
             return (
-                "Custom server IDs are device-specific; open this custom server "
-                "from Fleet Inventory on the device where it is configured."
+                "Synced custom server IDs are name-based and cannot be matched safely "
+                "across devices; open the custom server directly from Fleet Inventory."
             )
-        return "No local memory or inventory entry found for this custom server ID on this device."
+        return "No local memory entry found for this custom server ID on this device."
     if target_kind == "server":
         return "Server is not in local inventory on this device."
     return "No local memory or inventory entry found for this server on this device."
@@ -396,7 +402,7 @@ class DriftDiffScreen(ModalScreen[None]):
                 markup=False,
             )
             return
-        if refuse_unresolved(self.app, memory_inst):
+        if not memory_inst.get("memory_only") and refuse_unresolved(self.app, memory_inst):
             return
         from servonaut.screens.memory import MemoryScreen
 
@@ -466,6 +472,31 @@ class _MemoryDriftContentMixin:
 
     _drift_load_gen: int = 0
     _loading_drift: bool = False
+    _drift_target_cache: Optional[
+        Dict[tuple[str, bool], tuple[Optional[dict], Optional[dict], str]]
+    ] = None
+
+    def invalidate_target_cache(self) -> None:
+        """Drop cached drift target resolutions (called on fleet/drift/mode updates)."""
+        cache = getattr(self, "_drift_target_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+
+    def _resolve_cached_target_detail(
+        self, instance_id: str,
+    ) -> tuple[Optional[dict], Optional[dict], str]:
+        if not instance_id:
+            return None, None, "no_selection"
+        cache = getattr(self, "_drift_target_cache", None)
+        if cache is None:
+            cache = {}
+            self._drift_target_cache = cache
+        key = (instance_id, bool(getattr(self.app, "demo_mode", False)))
+        cached = cache.get(key)
+        if cached is None:
+            cached = resolve_drift_target_detail(self.app, instance_id)
+            cache[key] = cached
+        return cached
 
     def _is_loading_drift(self) -> bool:
         return bool(
@@ -514,6 +545,7 @@ class _MemoryDriftContentMixin:
                     logger.error("Failed to load drift events: %s", exc)
                     self.app.notify(f"Drift load failed: {exc}", severity="error", markup=False)
                     return
+                self.invalidate_target_cache()
                 self._events = events
                 self._loaded_once = True
                 self._render_table()
@@ -653,7 +685,7 @@ class _MemoryDriftContentMixin:
         if evt is None:
             return None, None, "no_selection"
         instance_id = str(getattr(evt, "instance_id", "") or "")
-        return resolve_drift_target_detail(self.app, instance_id)
+        return self._resolve_cached_target_detail(instance_id)
 
     def _cursor_drift_targets(self) -> tuple[Optional[dict], Optional[dict]]:
         inv, mem, _reason = self._cursor_drift_target_detail()
@@ -739,7 +771,7 @@ class _MemoryDriftContentMixin:
                 markup=False,
             )
             return
-        if refuse_unresolved(self.app, memory_inst):
+        if not memory_inst.get("memory_only") and refuse_unresolved(self.app, memory_inst):
             return
         from servonaut.screens.memory import MemoryScreen
 
@@ -820,6 +852,7 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
         self._show_unack_only: bool = False
         self._events: List[Any] = []
         self._loaded_once: bool = False
+        self._drift_target_cache = {}
 
     # ------------------------------------------------------------------
     # Compose
@@ -873,6 +906,7 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
 
     def on_screen_resume(self) -> None:
         super().on_screen_resume()
+        self.invalidate_target_cache()
         self._sync_open_sync_button()
         self._sync_target_buttons()
         sync_compact_buttons(self)
@@ -884,6 +918,18 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
             and not self._is_loading_drift()
         ):
             self._load_drift_events()
+
+    def refresh_after_demo_toggle(self) -> None:
+        """Invalidate cached target lookups and rebuild rows under the current mode."""
+        self.invalidate_target_cache()
+        if self._events and self.is_attached:
+            try:
+                table = self.query_one("#drift-table", DataTable)
+            except NoMatches:
+                return
+            rebuild_keeping_cursor(table, self._render_table)
+        else:
+            self._sync_target_buttons()
 
     # ------------------------------------------------------------------
     # Navigation & buttons

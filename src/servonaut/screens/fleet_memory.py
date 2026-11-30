@@ -606,14 +606,34 @@ class FleetMemoryScreen(WorkspaceScreen):
         else:
             self.call_after_refresh(self.activate_tab, self._initial_tab)
 
-    def _refresh_child_pane_sync_state(self, *, load_drift: bool = False) -> None:
+    def _invalidate_drift_target_cache(self) -> None:
         try:
             from servonaut.widgets.memory_panes import MemoryDriftPane
 
+            self.query_one("#memory_drift_pane", MemoryDriftPane).invalidate_target_cache()
+        except NoMatches:
+            pass
+        except Exception:
+            logger.debug("Could not invalidate Drift target cache", exc_info=True)
+
+    def _refresh_child_pane_sync_state(self, *, load_drift: bool = False) -> None:
+        try:
+            from servonaut.utils.theme_text import rebuild_keeping_cursor
+            from servonaut.widgets.memory_panes import MemoryDriftPane
+
             drift_pane = self.query_one("#memory_drift_pane", MemoryDriftPane)
+            drift_pane.invalidate_target_cache()
             drift_pane._sync_open_sync_button()
+            configured = self._sync_is_configured()
+            if getattr(drift_pane, "_last_rendered_sync_configured", None) != configured:
+                if drift_pane._events:
+                    rebuild_keeping_cursor(
+                        drift_pane.query_one("#drift-table", DataTable),
+                        drift_pane._render_table,
+                    )
+                else:
+                    drift_pane._render_table()
             drift_pane._sync_target_buttons()
-            drift_pane._render_table()
             if load_drift and not drift_pane._loaded_once and not drift_pane._is_loading_drift():
                 drift_pane._load_drift_events()
         except NoMatches:
@@ -692,6 +712,10 @@ class FleetMemoryScreen(WorkspaceScreen):
 
     def activate_tab(self, tab_key: str) -> None:
         """Switch to *tab_key* (``fleet`` | ``drift`` | ``export``)."""
+        if self.is_being_dismantled() or (
+            isinstance(getattr(self.app, "screen_stack", None), list) and not self.is_attached
+        ):
+            return
         key = tab_key if tab_key in self._TAB_IDS else "fleet"
         self.refresh_tab_gates()
         auth = getattr(self.app, "auth_service", None)
@@ -1140,6 +1164,7 @@ class FleetMemoryScreen(WorkspaceScreen):
         """Populate the table from get_merged_fleet() rows."""
         if self._cannot_populate_table():
             return
+        self._invalidate_drift_target_cache()
         memory_service = getattr(self.app, "memory_service", None)
         instances = self.app.instances or []
 
@@ -1379,6 +1404,7 @@ class FleetMemoryScreen(WorkspaceScreen):
         """Rebuild table rows + status footer from local app state (no remote)."""
         if self._cannot_populate_table():
             return
+        self._invalidate_drift_target_cache()
         memory_service = getattr(self.app, "memory_service", None)
         instances = memory_fleet_rows(self.app)
 

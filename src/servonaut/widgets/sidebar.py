@@ -164,11 +164,9 @@ def is_nav_route_visible(app, target_id: str) -> bool:
     if target_id == "nav_bw_vault":
         return bool(is_auth and auth.has_feature("secrets_management"))
     if target_id == "nav_drift":
-        return bool(auth and auth.has_feature("memory_drift") and sync_configured)
+        return bool(auth and auth.has_feature("memory_drift"))
     if target_id == "nav_memory_export":
-        return bool(
-            auth and auth.has_feature("memory_compliance_export") and sync_configured
-        )
+        return bool(auth and auth.has_feature("memory_compliance_export"))
     return True
 
 

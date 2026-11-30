@@ -30,6 +30,8 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
         self._drift_load_gen: int = 0
         self._loading_drift: bool = False
         self._focus_table_after_load: bool = True
+        self._drift_target_cache: dict[tuple[str, bool], tuple[Optional[dict], Optional[dict], str]] = {}
+        self._last_rendered_sync_configured: Optional[bool] = None
 
     def compose(self) -> ComposeResult:
         yield from compose_drift_container(include_busy=False)
@@ -54,6 +56,10 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
         )
 
     def _render_table(self) -> None:
+        sync_svc = getattr(self.app, "memory_sync_service", None)
+        self._last_rendered_sync_configured = bool(
+            sync_svc and getattr(sync_svc, "is_configured", False)
+        )
         super()._render_table()
         if self._focus_table_after_load:
             self._focus_table_if_active()
@@ -72,7 +78,10 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
         if table.row_count > 0 and table.cursor_row < 0:
             table.move_cursor(row=0)
             self._sync_target_buttons()
-        table.focus()
+        if table.focusable:
+            self.screen.set_focus(table, scroll_visible=False)
+        else:
+            table.focus(scroll_visible=False)
 
     def activate(self, *, force_refresh: bool = False, focus_table: bool = True) -> None:
         """Gate check, load events when Drift opens, and focus the table."""
@@ -94,15 +103,29 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
         if sync_unconfigured:
             return
         if self._is_loading_drift() and not force_refresh:
+            if focus_table:
+                self._focus_table_if_active()
+                self.call_after_refresh(self._focus_table_if_active)
             return
         if force_refresh or not self._loaded_once:
+            if focus_table:
+                self._focus_table_if_active()
+                self.call_after_refresh(self._focus_table_if_active)
             self._load_drift_events()
         elif focus_table:
+            self._focus_table_if_active()
             self.call_after_refresh(self._focus_table_if_active)
 
     def refresh_after_demo_toggle(self) -> None:
-        if self._events:
-            self._render_table()
+        self.invalidate_target_cache()
+        if self._events and self.is_attached:
+            try:
+                table = self.query_one("#drift-table", DataTable)
+            except NoMatches:
+                return
+            rebuild_keeping_cursor(table, self._render_table)
+        else:
+            self._sync_target_buttons()
 
     def action_refresh(self) -> None:
         self._load_drift_events()
