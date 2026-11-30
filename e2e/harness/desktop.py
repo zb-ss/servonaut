@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from e2e.harness import markup_guard
 from e2e.harness.bootstrap import DEAD_HTTP_URL, Sandbox, load_guard
-from e2e.harness.processes import require_armed
+from e2e.harness.processes import belongs_to_sandbox, process_state, require_armed
 
 T = TypeVar("T")
 
@@ -701,7 +701,9 @@ async def nav(page: DesktopPage, desktop_app: InProcessDesktop, nav_id: str) -> 
         await tui.wait_until(lambda: not section.collapsed, desc=f"section of {nav_id} open")
         await tui.settle()
     button = tui.nav_button(nav_id)
-    await scroll_into_view(page, desktop_app, button, tui.on_screen("#sidebar-scroll"))
+    sidebar_scroll = tui.on_screen("#sidebar-scroll")
+    if sidebar_scroll in button.ancestors:
+        await scroll_into_view(page, desktop_app, button, sidebar_scroll)
     await click_widget(page, desktop_app, button)
 
 
@@ -874,6 +876,9 @@ def port_accepts_connections(port: int) -> bool:
 
 def process_is_running(pid: int) -> bool:
     """True while *pid* exists and is not a zombie."""
+    if not os.path.isdir("/proc/self"):
+        state = process_state(pid)
+        return bool(state) and not state.startswith("Z")
     try:
         status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
     except OSError:
@@ -883,10 +888,6 @@ def process_is_running(pid: int) -> bool:
 
 def kill_sandbox_process(pid: int, sandbox_root: Path) -> None:
     """SIGKILL *pid* if it still runs with an environment inside *sandbox_root*."""
-    try:
-        environ = Path(f"/proc/{pid}/environ").read_bytes()
-    except OSError:
-        return
-    if os.fsencode(str(sandbox_root)) in environ:
+    if belongs_to_sandbox(pid, sandbox_root):
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)

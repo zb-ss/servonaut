@@ -125,8 +125,8 @@ class TestAgentActivityScreen:
                 assert screen._query_generation == 1
 
                 sidebar = screen.query_one(Sidebar)
-                account_section = sidebar.query_one("#section_account")
-                nav_btn = account_section.query_one("#nav_agent_activity")
+                monitor_section = sidebar.query_one("#section_monitor")
+                nav_btn = monitor_section.query_one("#nav_agent_activity")
                 assert "Agent activity" in str(nav_btn.label)
                 assert nav_btn.has_class("--active")
 

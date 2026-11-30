@@ -11,6 +11,7 @@ The context header stays above the scrollable setup or status workspace.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Optional
 
@@ -18,7 +19,7 @@ from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Footer, Static
+from textual.widgets import Button, Footer, LoadingIndicator, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.utils.markup import literal
@@ -49,101 +50,134 @@ _BENEFITS_FREE = [
     ("·", "$text-muted", "AI-queryable fact cache shared across devices"),
 ]
 
+# Where the key lives decides which card the screen shows.
+STATE_ACTIVE_VAULT = "active_vault"
+STATE_ACTIVE_MOVABLE = "active_movable"  # passphrase key, vault ready: Move button
+STATE_ACTIVE_NO_VAULT = "active_no_vault"
+STATE_ACTIVE_PLAIN = "active_plain"  # custody not wired (passphrase only)
+STATE_LOCKED_VAULT = "locked_vault"
+STATE_LOCKED_PASSPHRASE = "locked_passphrase"
+STATE_SETUP_VAULT = "setup_vault"
+STATE_SETUP_NEEDS_DEVICE = "setup_needs_device"
+STATE_SETUP_PASSPHRASE = "setup_passphrase"
+STATE_DISABLED = "disabled"  # "Disable sync" holds until the user enables it again
+STATE_VAULT_RETRY = "vault_retry"  # key kept in an unlocked vault, unlock did not finish
 
-class MemorySyncSetupScreen(WorkspaceScreen):
-    """Setup + status hub for the Memory Sync feature."""
+_MOVE_CONFIRM_TITLE = "Move key to vault"
+_MOVE_CONFIRM_MESSAGE = (
+    "This moves your Memory Sync key into your vault and cannot be undone.\n\n"
+    "- Your Memory Sync passphrase stops working.\n"
+    "- Your vault recovery key becomes the only way to recover your synced "
+    "memory.\n"
+    "- The config sync key moves separately, from Config snapshots.\n\n"
+    "Next you enter your recovery key (and your passphrase if Memory Sync "
+    "is locked)."
+)
+_ROTATE_CONFIRM_MESSAGE = (
+    "Servonaut creates a new Memory Sync key in your vault and uploads your "
+    "local memory again under it. No passphrase is needed. Memory that "
+    "teammates shared with you is wrapped to the new key by their devices "
+    "the next time they open Memory Sync."
+)
+_MOVE_STEP_LABELS = {
+    "preflight": "Checking your vault and account",
+    "already_vault": "Your key is already in the vault",
+    "recovery_check": "Checking your recovery key",
+    "unlock_key": "Opening your Memory Sync key",
+    "vault_item": "Saving the key in your vault",
+    "switch_custody": "Switching the service to your vault key",
+    "cleanup": "Cleaning up this device",
+}
 
-    CHAT_REFLOW = True
-    CHAT_MIN_CONTENT_WIDTH = 56
-    CONTENT_NARROW_WIDTH = 96
 
-    BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-    ]
+def compose_sync_container(*, extra_classes: str = "") -> ComposeResult:
+    """Yield the shared Memory Sync heading + scrollable body container."""
+    kwargs = {"classes": extra_classes} if extra_classes else {}
+    yield Container(
+        Container(
+            Horizontal(
+                Static("[bold $text-accent]Memory Sync[/bold $text-accent]", id="msync_title"),
+                Static("", id="msync_status"),
+                id="msync_heading_row",
+            ),
+            Static(
+                "[dim]Encrypted, AI-queryable backup of every server's "
+                "memory across your devices.[/dim]",
+                id="msync_subtitle",
+            ),
+            id="msync_context",
+        ),
+        # The body card swaps between explain / setup / locked / ready
+        VerticalScroll(id="msync_body"),
+        id="msync_container",
+        **kwargs,
+    )
 
-    def check_action(self, action: str, parameters: tuple) -> bool | None:
-        if self.navigation_focused:
-            return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
 
-    def compose(self) -> ComposeResult:
-        yield SafeHeader()
-        yield WorkspaceControls("Memory sync")
-        with Horizontal(id="main-layout", classes="workspace-chat-layout"):
-            yield self.workspace_sidebar()
-            yield Container(
-                Container(
-                    Horizontal(
-                        Static("[bold $text-accent]Memory Sync[/bold $text-accent]", id="msync_title"),
-                        Static("", id="msync_status"),
-                        id="msync_heading_row",
-                    ),
-                    Static(
-                        "[dim]Encrypted, AI-queryable backup of every server's "
-                        "memory across your devices.[/dim]",
-                        id="msync_subtitle",
-                    ),
-                    id="msync_context",
-                ),
-                # The body card swaps between explain / setup / locked / ready
-                VerticalScroll(id="msync_body"),
-                id="msync_container",
-                classes="workspace-content",
-            )
-        yield Footer()
+class _MemorySyncContentMixin:
+    """Shared Memory Sync setup/status card logic for screen and tabbed pane."""
 
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
+    # Cap drain iterations so a runaway producer can't loop us forever.
+    # 200 batches × 50 envelopes = 10k envelopes per click — well over a
+    # full-fleet sweep (47 instances × ~12 modules = ~564 envelopes).
+    _MAX_DRAIN_BATCHES = 200
 
-    def on_mount(self) -> None:
-        # The screen can be left or the app closed before it has finished composing;
-        # Textual then dismantles it under this handler and its fields are gone.
-        if self.is_being_dismantled():
-            return
-        self._render_state()
+    # Set while a move or rotation runs so a refresh cannot replace its card.
+    _custody_busy: bool = False
+    _sync_busy: bool = False
+    _render_generation: int = 0
 
-    def action_back(self) -> None:
-        self.app.pop_screen()
-
-    def action_refresh(self) -> None:
-        self._render_state()
-
-    # ------------------------------------------------------------------
-    # State machine
-    # ------------------------------------------------------------------
-
-    def refresh_after_demo_toggle(self) -> None:
-        """Rebuild the status card for the new demo-mode state."""
-        self._render_state()
+    def _refresh_parent_tab_gates(self) -> None:
+        if getattr(self, "is_attached", False):
+            refresh_tabs = getattr(self.screen, "refresh_tab_gates", None)
+            if callable(refresh_tabs):
+                refresh_tabs()
 
     def _render_state(self) -> None:
-        body = self.query_one("#msync_body", VerticalScroll)
-        body.remove_children()
-
-        auth = getattr(self.app, "auth_service", None)
-        sync = getattr(self.app, "memory_sync_service", None)
-
-        # 1. Not authenticated
-        if auth is None or not auth.is_authenticated:
-            self._set_status("⚪ Sign in required", "$text-muted")
-            body.mount(self._build_logged_out_card())
+        if self._custody_busy:
             return
-
-        # 2. Free tier (no memory_sync entitlement)
-        if not auth.has_feature("memory_sync"):
-            self._set_status("⚪ Available with Solo plan", "$text-muted")
-            body.mount(self._build_upsell_card(auth))
-            return
-
-        # 3. Solo+ — figure out configured state
-        configured = sync is not None and getattr(sync, "is_configured", False)
+        self._render_generation += 1
         try:
-            enrolled = bool(sync is not None and sync.is_enrolled_locally())
-        except Exception:
-            enrolled = False
-        if configured:
+            body = self.query_one("#msync_body", VerticalScroll)
+            body.remove_children()
+
+            auth = getattr(self.app, "auth_service", None)
+            sync = getattr(self.app, "memory_sync_service", None)
+
+            # 1. Not authenticated
+            if auth is None or not auth.is_authenticated:
+                self._set_status("⚪ Sign in required", "$text-muted")
+                body.mount(self._build_logged_out_card())
+                return
+
+            # 2. Free tier (no memory_sync entitlement)
+            if not auth.has_feature("memory_sync"):
+                self._set_status("⚪ Available with Solo plan", "$text-muted")
+                body.mount(self._build_upsell_card(auth))
+                return
+
+            # 3. Solo+ — figure out configured state
+            state = self._custody_state(auth, sync)
+            if state is None:
+                # Only the "no key, vault not on this device" case needs the service.
+                self._set_status("⏳ Checking your key…", "$accent")
+                self.run_worker(
+                    self._resolve_enrolment(
+                        self._render_generation, body.mount(self._build_loading_card()),
+                    ),
+                    group="memory_custody",
+                    name="msync_resolve",
+                    exclusive=False,
+                )
+                return
+            self._mount_state(body, auth, sync, state)
+        finally:
+            self._refresh_parent_tab_gates()
+
+    def _mount_state(self, body: VerticalScroll, auth: Any, sync: Any, state: str) -> None:
+        if state in (
+            STATE_ACTIVE_VAULT, STATE_ACTIVE_MOVABLE, STATE_ACTIVE_NO_VAULT, STATE_ACTIVE_PLAIN,
+        ):
             if getattr(self.app, "_memory_manual_sync_in_progress", False):
                 message = getattr(
                     self.app,
@@ -153,19 +187,150 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 self._set_status(f"⏳ {message}", "$accent")
             else:
                 self._set_status("● Active", "$success")
-            body.mount(self._build_status_card(auth, sync))
+            body.mount(self._build_status_card(auth, sync, state))
+            return
+        if state == STATE_SETUP_VAULT:
+            self._set_status("⚪ Not set up yet", "$warning")
+            body.mount(self._build_vault_setup_card(auth))
+        elif state == STATE_SETUP_NEEDS_DEVICE:
+            self._set_status("⚪ Not set up yet", "$warning")
+            body.mount(self._build_needs_device_card())
+        elif state == STATE_LOCKED_VAULT:
+            self._set_status("⚪ Locked", "$warning")
+            body.mount(self._build_locked_vault_card())
+        elif state == STATE_VAULT_RETRY:
+            self._set_status("⚪ Locked", "$warning")
+            body.mount(self._build_vault_retry_card())
+        elif state == STATE_DISABLED:
+            self._set_status("⚪ Disabled", "$text-muted")
+            body.mount(self._build_disabled_card())
+        elif state == STATE_LOCKED_PASSPHRASE:
+            self._set_status("⚪ Locked", "$warning")
+            ready = self._vault_ready()
+            body.mount(self._build_setup_card(auth, vault_hint=not ready, movable=ready))
         else:
-            status_label = "⚪ Locked" if enrolled else "⚪ Not set up yet"
-            self._set_status(status_label, "$warning")
+            self._set_status("⚪ Not set up yet", "$warning")
             body.mount(self._build_setup_card(auth))
+
+    # ------------------------------------------------------------------
+    # Custody state
+    # ------------------------------------------------------------------
+
+    def _vault_ready(self) -> bool:
+        vault = getattr(self.app, "vault_command_service", None)
+        return vault is not None and bool(vault.is_unlocked)
+
+    def _sync_disabled(self) -> bool:
+        try:
+            return self.app.config_manager.get().memory.sync_disabled is True
+        except AttributeError:
+            return False
+
+    def _custody_state(self, auth: Any, sync: Any) -> Optional[str]:
+        """Pick the card from local facts; ``None`` means the service must be asked.
+
+        Nothing here touches the network: the sync service's key source, the
+        "Disable sync" flag, the local marker and the key file answer every
+        case except a device that holds no key. That one needs the service,
+        even with an unlocked vault: the account may keep its key under a
+        passphrase.
+        """
+        custody = getattr(self.app, "memory_key_custody", None)
+        configured = sync is not None and getattr(sync, "is_configured", False)
+        if configured:
+            source = getattr(sync, "key_source", None)
+            if source == "vault":
+                return STATE_ACTIVE_VAULT
+            if custody is None:
+                return STATE_ACTIVE_PLAIN
+            # A key loaded from an item the service still keeps under a
+            # passphrase is an unfinished move: offer to finish it.
+            if source == "vault_pending":
+                return STATE_ACTIVE_MOVABLE
+            return STATE_ACTIVE_MOVABLE if self._vault_ready() else STATE_ACTIVE_NO_VAULT
+        if self._sync_disabled():
+            return STATE_DISABLED
+        if custody is None:
+            return STATE_SETUP_PASSPHRASE
+        try:
+            if custody.marker_says_vault(getattr(auth, "user_id", None)):
+                # An unlocked vault with no key loaded is a failed or pending
+                # unlock, not a locked vault: offer a retry, not "unlock it".
+                return STATE_VAULT_RETRY if self._vault_ready() else STATE_LOCKED_VAULT
+        except Exception:
+            logger.debug("custody marker unreadable", exc_info=True)
+        try:
+            enrolled = bool(sync is not None and sync.is_enrolled_locally())
+        except Exception:
+            enrolled = False
+        if enrolled:
+            return STATE_LOCKED_PASSPHRASE
+        return None
+
+    async def _resolve_enrolment(self, generation: int, loading_mounted: Any) -> None:
+        """Ask the custody where the key is kept, then draw the card.
+
+        The service's record comes first: an account that keeps its key under
+        a passphrase gets the passphrase card even with an unlocked vault. Only
+        an account without a key is asked how a new one would be kept.
+
+        Waits for the loading card to be mounted first, or a fast answer would
+        be drawn and then covered by the late loading card.
+        """
+        await loading_mounted
+        custody = getattr(self.app, "memory_key_custody", None)
+        try:
+            state = await self._state_from_service(custody)
+        except Exception as exc:
+            logger.info("Memory Sync custody check failed: %s", type(exc).__name__)
+            state = None
+        self._draw_resolved(generation, state)
+
+    async def _state_from_service(self, custody: Any) -> Optional[str]:
+        from servonaut.services.memory.key_custody import (
+            MODE_NEEDS_VAULT_DEVICE, MODE_VAULT, ResolutionKind,
+        )
+
+        resolution = await custody.resolve()
+        kind = resolution.kind
+        if kind is ResolutionKind.PASSPHRASE:
+            return STATE_LOCKED_PASSPHRASE
+        if kind is ResolutionKind.VAULT_KEY:
+            return STATE_VAULT_RETRY
+        if kind is ResolutionKind.VAULT_LOCKED:
+            return STATE_VAULT_RETRY if self._vault_ready() else STATE_LOCKED_VAULT
+        if kind is ResolutionKind.UNAVAILABLE:
+            return None
+        mode = await custody.enrolment_mode()
+        if mode == MODE_VAULT:
+            return STATE_SETUP_VAULT
+        if mode == MODE_NEEDS_VAULT_DEVICE:
+            return STATE_SETUP_NEEDS_DEVICE
+        return STATE_SETUP_PASSPHRASE
+
+    def _draw_resolved(self, generation: int, state: Optional[str]) -> None:
+        if generation != self._render_generation or self._custody_busy or not self.is_mounted:
+            return
+        try:
+            auth = getattr(self.app, "auth_service", None)
+            sync = getattr(self.app, "memory_sync_service", None)
+            if auth is not None and auth.is_authenticated and auth.has_feature("memory_sync"):
+                local_state = self._custody_state(auth, sync)
+                if local_state is not None:
+                    state = local_state
+            body = self.query_one("#msync_body", VerticalScroll)
+            body.remove_children()
+            if state is None:
+                self._set_status("⚪ Could not check", "$warning")
+                body.mount(self._build_check_failed_card())
+                return
+            self._mount_state(body, auth, sync, state)
+        finally:
+            self._refresh_parent_tab_gates()
 
     def _set_status(self, text: str, color: str) -> None:
         widget = self.query_one("#msync_status", Static)
         widget.update(f"[{color}]{escape(text)}[/{color}]")
-
-    # ------------------------------------------------------------------
-    # Card builders
-    # ------------------------------------------------------------------
 
     def _build_logged_out_card(self) -> Container:
         return Container(
@@ -186,7 +351,8 @@ class MemorySyncSetupScreen(WorkspaceScreen):
         )
 
     def _build_upsell_card(self, auth: Any) -> Container:
-        plan = (auth._token.plan if getattr(auth, "_token", None) else "free") or "free"
+        raw_plan = getattr(getattr(auth, "_token", None), "plan", None)
+        plan = raw_plan if isinstance(raw_plan, str) and raw_plan else "free"
         return Container(
             Container(
                 Static(
@@ -227,8 +393,11 @@ class MemorySyncSetupScreen(WorkspaceScreen):
             classes="msync_card_stack",
         )
 
-    def _build_setup_card(self, auth: Any) -> Container:
-        plan = (auth._token.plan if getattr(auth, "_token", None) else "solo") or "solo"
+    def _build_setup_card(
+        self, auth: Any, *, vault_hint: bool = False, movable: bool = False,
+    ) -> Container:
+        raw_plan = getattr(getattr(auth, "_token", None), "plan", None)
+        plan = raw_plan if isinstance(raw_plan, str) and raw_plan else "solo"
         benefits = (
             _BENEFITS_TEAM if auth.has_feature("memory_team_share") else _BENEFITS_SOLO
         )
@@ -247,6 +416,7 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                     classes="msync_card_body",
                 ),
                 self._build_benefits_list(benefits),
+                *self._vault_hint_widgets(vault_hint),
                 Horizontal(
                     Button(
                         "Unlock Memory Sync",
@@ -254,6 +424,11 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                         id="msync_btn_setup",
                     ),
                     Button("Learn more", id="msync_btn_learn"),
+                    *self._open_vault_buttons(vault_hint),
+                    *(
+                        [Button("Move key to vault", id="msync_btn_move_to_vault")]
+                        if movable else []
+                    ),
                     classes="msync_card_actions",
                 ),
                 classes="msync_card msync_card_primary",
@@ -271,128 +446,112 @@ class MemorySyncSetupScreen(WorkspaceScreen):
             classes="msync_card_stack",
         )
 
-    def _build_status_card(self, auth: Any, sync: Any) -> Container:
-        status = getattr(sync, "status", None)
-        last_sync = "—"
-        used = "—"
-        soft_cap = "—"
-        pending = 0
-        if status is not None:
-            last_sync = getattr(status, "last_sync_at", None) or "never"
-            quota = getattr(status, "quota", None)
-            if quota is not None:
-                used = f"{getattr(quota, 'envelopes_used', '?'):,}"
-                soft_cap = f"{getattr(quota, 'envelopes_soft_cap', '?'):,}"
-            pending = getattr(status, "pending_envelopes", 0)
+    _NO_VAULT_HINT = (
+        "Open your vault to keep this key there instead: no passphrase to "
+        "remember, and your vault recovery key can restore it."
+    )
 
-        fingerprint = "—"
-        material = sync.get_key_material() if sync is not None else None
-        if material is not None and getattr(material, "public_key", None):
-            try:
-                from servonaut.services.memory.crypto import fingerprint as fp_func
-                from servonaut.services.memory.crypto import short_fingerprint
+    @classmethod
+    def _vault_hint_widgets(cls, show: bool) -> list:
+        if not show:
+            return []
+        return [Static(cls._NO_VAULT_HINT, classes="msync_card_body", id="msync_vault_hint")]
 
-                fingerprint = short_fingerprint(fp_func(material.public_key))
-            except Exception:
-                fingerprint = "loaded"
+    @staticmethod
+    def _open_vault_buttons(show: bool) -> list:
+        return [Button("Open vault", id="msync_btn_open_vault")] if show else []
 
-        # Auto-unlock status — read from config (no network needed).
-        auto_unlock_label = "off"
-        is_remembered = False
-        try:
-            from servonaut.services.memory import passphrase_store
-
-            remember_available = passphrase_store.keyring_available()
-        except Exception:
-            remember_available = False
-        try:
-            cfg = self.app.config_manager.get()
-            is_remembered = bool(getattr(cfg.memory, "sync_remember_device", False))
-            if is_remembered:
-                auto_unlock_label = "on"
-                # Surface the remember TTL so the user knows when they'll be
-                # asked to re-enter the passphrase.
-                raw_exp = getattr(cfg.memory, "sync_remember_expires_at", "") or ""
-                if raw_exp:
-                    try:
-                        from datetime import datetime, timezone
-
-                        exp = datetime.fromisoformat(raw_exp)
-                        if exp.tzinfo is None:
-                            exp = exp.replace(tzinfo=timezone.utc)
-                        days_left = (exp - datetime.now(timezone.utc)).days
-                        if days_left < 0:
-                            auto_unlock_label = "on (expired — will re-prompt)"
-                        else:
-                            auto_unlock_label = f"on (re-prompt in {days_left}d)"
-                    except Exception:
-                        pass
-            else:
-                auto_unlock_label = "off"
-        except Exception:
-            pass
-        if not remember_available:
-            auto_unlock_label = "unavailable (no supported OS keychain)"
-
-        actions_children: list = [
-            Button("Sync all local memory", variant="primary", id="msync_btn_sync_now"),
-            Button("Rotate keypair", id="msync_btn_rotate"),
-            Button("Disable sync", variant="warning", id="msync_btn_disable"),
-        ]
-        if is_remembered:
-            actions_children.append(
-                Button("Forget on this device", id="msync_btn_forget")
-            )
-        elif remember_available:
-            actions_children.append(
-                Button("Enable auto-unlock", id="msync_btn_remember")
-            )
-        if getattr(self.app, "_memory_manual_sync_in_progress", False):
-            for action in actions_children:
-                action.disabled = True
-
+    def _build_loading_card(self) -> Container:
         return Container(
-            Container(
-                Static("[bold]Device and encrypted store[/bold]", classes="msync_card_title"),
-                Vertical(
-                    self._kv_row(
-                        "Last sync",
-                        str(last_sync),
-                        value_id="msync_last_sync_value",
-                    ),
-                    self._kv_row(
-                        "Quota used",
-                        f"{used} / {soft_cap} envelopes",
-                        value_id="msync_quota_value",
-                    ),
-                    self._kv_row(
-                        "Pending",
-                        f"{pending} envelope(s)",
-                        value_id="msync_pending_value",
-                    ),
-                    self._kv_row("Key fingerprint", fingerprint),
-                    self._kv_row("Auto-unlock", auto_unlock_label),
-                    classes="msync_kv_grid",
-                ),
-                classes="msync_card msync_card_primary",
+            LoadingIndicator(id="msync_loading"),
+            Static("Checking where your key is kept…", id="msync_loading_text"),
+            classes="msync_card msync_card_primary",
+        )
+
+    def _build_check_failed_card(self) -> Container:
+        return Container(
+            Static("[bold]Could not check your key[/bold]", classes="msync_card_title"),
+            Static(
+                "Servonaut could not check where your Memory Sync key is kept. "
+                "Try again in a moment.",
+                classes="msync_card_body",
+            ),
+            Horizontal(
+                Button("Try again", variant="primary", id="msync_btn_retry"),
+                classes="msync_card_actions",
+            ),
+            classes="msync_card msync_card_primary",
+        )
+
+    def _build_vault_card(
+        self, title: str, body: str, buttons: list, benefits: Optional[list] = None,
+    ) -> Container:
+        children: list = [
+            Static(f"[bold]{escape(title)}[/bold]", classes="msync_card_title"),
+            Static(escape(body), classes="msync_card_body", id="msync_vault_body"),
+        ]
+        if benefits:
+            children.append(self._build_benefits_list(benefits))
+        children.append(Horizontal(*buttons, classes="msync_card_actions"))
+        return Container(*children, classes="msync_card msync_card_primary")
+
+    def _build_vault_setup_card(self, auth: Any) -> Container:
+        benefits = (
+            _BENEFITS_TEAM if auth.has_feature("memory_team_share") else _BENEFITS_SOLO
+        )
+        return Container(
+            self._build_vault_card(
+                "Set up Memory Sync",
+                "Your key will be kept in your vault. No passphrase needed.",
+                [
+                    Button("Set up Memory Sync", variant="primary", id="msync_btn_setup"),
+                    Button("Learn more", id="msync_btn_learn"),
+                ],
+                benefits,
             ),
             Container(
-                Static("[bold]Sync and key controls[/bold]", classes="msync_card_title"),
-                Horizontal(
-                    *actions_children,
-                    classes="msync_card_actions msync_configured_actions",
-                ),
+                Static("[bold]Heads-up[/bold]", classes="msync_card_title"),
                 Static(
-                    "[dim]Disabling stops the background sync loop on this "
-                    "device but leaves your encrypted data intact on the "
-                    "server. Re-enrol any time to resume.[/dim]",
-                    classes="msync_card_body",
+                    "Your vault recovery key is the only way back to your synced "
+                    "memory if you lose access to your vault. Keep it safe.",
+                    classes="msync_card_body msync_card_warning",
                 ),
                 classes="msync_card",
             ),
             classes="msync_card_stack",
         )
 
+    def _build_needs_device_card(self) -> Container:
+        return self._build_vault_card(
+            "Add this device to your vault first",
+            "Your account has a vault, and Memory Sync keeps its key there. "
+            "Add this device to your vault, then come back to set up Memory Sync.",
+            [Button("Open vault", variant="primary", id="msync_btn_open_vault")],
+        )
+
+    def _build_locked_vault_card(self) -> Container:
+        return self._build_vault_card(
+            "Locked",
+            "Your Memory Sync key is kept in your vault. Unlock or add this "
+            "device to your vault to use Memory Sync here.",
+            [Button("Open vault", variant="primary", id="msync_btn_open_vault")],
+        )
+
+    def _build_vault_retry_card(self) -> Container:
+        return self._build_vault_card(
+            "Locked",
+            "Your Memory Sync key is kept in your vault, which is unlocked, but "
+            "Memory Sync did not unlock. Try again.",
+            [Button("Try again", variant="primary", id="msync_btn_unlock_vault")],
+        )
+
+    def _build_disabled_card(self) -> Container:
+        return self._build_vault_card(
+            "Disabled on this device",
+            "Memory Sync is off on this device. Your encrypted memory on the "
+            "service is untouched. Enable it to unlock again.",
+            [Button("Enable Memory Sync", variant="primary", id="msync_btn_enable")],
+        )
     def _build_benefits_list(self, items: list) -> Container:
         rows = []
         for marker, color, text in items:
@@ -404,16 +563,6 @@ class MemorySyncSetupScreen(WorkspaceScreen):
             )
         return Container(*rows, classes="msync_benefits")
 
-    def _kv_row(
-        self, label: str, value: str, *, value_id: Optional[str] = None
-    ) -> Horizontal:
-        return Horizontal(
-            Static(f"[dim]{escape(label)}[/dim]", classes="msync_kv_label"),
-            Static(escape(value), id=value_id, classes="msync_kv_value"),
-            classes="msync_kv_row",
-        )
-
-    # ------------------------------------------------------------------
     def _refresh_status_card(self) -> None:
         """Repaint sync metrics without rebuilding the actions card."""
         sync = getattr(self.app, "memory_sync_service", None)
@@ -444,16 +593,15 @@ class MemorySyncSetupScreen(WorkspaceScreen):
             except Exception:
                 pass
 
-    # ------------------------------------------------------------------
-
     def refresh_memory_sync_progress(self, message: Optional[str]) -> None:
         """Reflect an app-owned manual sync while this screen is visible."""
         if not self.is_mounted:
             return
         if message is None:
+            self._sync_busy = False
             self._render_state()
             return
-        self._set_busy(message)
+        self._set_busy(message, track_busy=False)
         self._refresh_status_card()
 
     def _publish_manual_sync_progress(self, message: str) -> None:
@@ -494,6 +642,7 @@ class MemorySyncSetupScreen(WorkspaceScreen):
         try:
             await self._do_sync_now()
         finally:
+            self._sync_busy = False
             self._finish_manual_sync()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -515,6 +664,13 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 name="msync_setup",
                 exclusive=True,
             )
+        elif bid in ("msync_btn_enable", "msync_btn_unlock_vault"):
+            self.run_worker(
+                self._do_enable(),
+                group="memory_sync",
+                name="msync_enable",
+                exclusive=True,
+            )
         elif bid == "msync_btn_remember":
             self.run_worker(
                 self._do_remember(),
@@ -525,16 +681,51 @@ class MemorySyncSetupScreen(WorkspaceScreen):
         elif bid == "msync_btn_sync_now":
             self._start_sync_now()
         elif bid == "msync_btn_rotate":
-            self.run_worker(
-                self._do_rotate(),
-                group="memory_sync",
-                name="msync_rotate",
-                exclusive=True,
-            )
+            self._start_rotate()
+        elif bid == "msync_btn_move_to_vault":
+            self._start_custody_worker(self._do_move_to_vault(), "msync_move_to_vault")
+        elif bid == "msync_btn_open_vault":
+            self._open_vault()
+        elif bid == "msync_btn_retry":
+            self._render_state()
         elif bid == "msync_btn_disable":
             self._do_disable()
         elif bid == "msync_btn_forget":
             self._do_forget()
+
+    def _open_vault(self) -> None:
+        from servonaut.screens.vault import VaultScreen
+
+        self.app.switch_screen(VaultScreen())
+
+    def _start_rotate(self) -> None:
+        sync = getattr(self.app, "memory_sync_service", None)
+        if getattr(sync, "key_source", None) == "vault":
+            self._start_custody_worker(self._do_rotate_in_vault(), "msync_rotate_vault")
+            return
+        self.run_worker(
+            self._do_rotate(),
+            group="memory_sync",
+            name="msync_rotate",
+            exclusive=True,
+        )
+
+    def _start_custody_worker(self, coro: Any, name: str) -> None:
+        # Not exclusive: replacing a running move would cancel it mid-step.
+        if self._custody_busy:
+            coro.close()
+            return
+        self.run_worker(
+            self._guarded(coro), group="memory_custody", name=name, exclusive=False,
+        )
+
+    async def _guarded(self, coro: Any) -> None:
+        """Hold the busy flag from the first question to the end, whatever happens."""
+        self._custody_busy = True
+        try:
+            await coro
+        finally:
+            self._custody_busy = False
 
     @staticmethod
     def _open_url(url: str) -> None:
@@ -545,19 +736,46 @@ class MemorySyncSetupScreen(WorkspaceScreen):
         except Exception as exc:
             logger.warning("Could not open browser: %s", exc)
 
+    def _set_sync_disabled(self, disabled: bool) -> None:
+        """Persist the "Disable sync" flag; start-up and every unlock trigger honour it."""
+        try:
+            import dataclasses as _dc
+
+            memory = self.app.config_manager.get().memory
+            if memory.sync_disabled is disabled:
+                return
+            self.app.config_manager.update(memory=_dc.replace(memory, sync_disabled=disabled))
+        except Exception as exc:
+            logger.warning("could not save the Memory Sync disabled flag: %s", exc)
+
+    async def _do_enable(self) -> None:
+        """Clear the disabled flag, then unlock like Set up does."""
+        self._set_sync_disabled(False)
+        await self._do_setup()
+
+    def _notify_screen_sync_unlocked(self) -> None:
+        if not getattr(self, "is_attached", False):
+            return
+        callback = getattr(self.screen, "on_memory_sync_unlocked", None)
+        if callable(callback):
+            callback()
+
     async def _do_setup(self) -> None:
         sync = getattr(self.app, "memory_sync_service", None)
         if sync is None:
             self.app.notify("Memory sync service not available.", severity="error")
             return
         self._set_busy("Setting up Memory Sync — fetching settings, enrolling key…")
+        succeeded = False
         try:
             await self.app.bootstrap_memory_cloud()
+            succeeded = True
         except Exception as exc:
-            self._clear_busy()
             self._show_setup_error(exc)
+        finally:
+            self._clear_busy()
+        if not succeeded:
             return
-        self._clear_busy()
         if sync.is_configured:
             self.app.notify("Memory Sync is now active.", severity="information")
         else:
@@ -566,6 +784,8 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 severity="warning",
             )
         self._render_state()
+        if sync.is_configured:
+            self._notify_screen_sync_unlocked()
 
     def _show_setup_error(self, exc: Exception) -> None:
         """Translate the raised exception into a clear, user-facing notify.
@@ -587,8 +807,10 @@ class MemorySyncSetupScreen(WorkspaceScreen):
         except Exception:
             pass
 
-    def _set_busy(self, message: str) -> None:
+    def _set_busy(self, message: str, *, track_busy: bool = True) -> None:
         """Disable primary actions and show a busy indicator."""
+        if track_busy:
+            self._sync_busy = True
         try:
             self.query_one("#msync_status", Static).update(
                 f"[$accent]⏳ {escape(message)}[/$accent]"
@@ -602,6 +824,10 @@ class MemorySyncSetupScreen(WorkspaceScreen):
             "msync_btn_disable",
             "msync_btn_remember",
             "msync_btn_forget",
+            "msync_btn_move_to_vault",
+            "msync_btn_open_vault",
+            "msync_btn_enable",
+            "msync_btn_unlock_vault",
         ):
             try:
                 self.query_one(f"#{btn_id}", Button).disabled = True
@@ -609,6 +835,7 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 pass
 
     def _clear_busy(self) -> None:
+        self._sync_busy = False
         for btn_id in (
             "msync_btn_setup",
             "msync_btn_sync_now",
@@ -616,23 +843,20 @@ class MemorySyncSetupScreen(WorkspaceScreen):
             "msync_btn_disable",
             "msync_btn_remember",
             "msync_btn_forget",
+            "msync_btn_move_to_vault",
+            "msync_btn_open_vault",
+            "msync_btn_enable",
+            "msync_btn_unlock_vault",
         ):
             try:
                 self.query_one(f"#{btn_id}", Button).disabled = False
             except Exception:
                 pass
 
-    # Cap drain iterations so a runaway producer can't loop us forever.
-    # 200 batches × 50 envelopes = 10k envelopes per click — well over a
-    # full-fleet sweep (47 instances × ~12 modules = ~564 envelopes).
-    _MAX_DRAIN_BATCHES = 200
-
     async def _do_sync_now(self) -> None:
         sync = getattr(self.app, "memory_sync_service", None)
         if sync is None or not sync.is_configured:
             return
-        # Bridge: enqueue every locally-cached module that was probed
-        # before keypair enrollment (queue would otherwise be empty).
         pending_before = getattr(sync.status, "pending_envelopes", 0)
         self._publish_manual_sync_progress("Scanning local memory cache…")
         try:
@@ -661,10 +885,6 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 self._publish_manual_sync_progress(
                     f"{total_accepted} uploaded · {pending_now} pending"
                 )
-                # Empty result == queue drained or service halted/errored.
-                # drain_now re-queues on APIError/RateLimit/etc and returns
-                # empty, so we can't distinguish "done" from "stuck" without
-                # also checking the status afterwards.
                 if batch_accepted == 0 and batch_rejected == 0:
                     break
         except Exception as exc:
@@ -674,10 +894,6 @@ class MemorySyncSetupScreen(WorkspaceScreen):
         self._publish_manual_sync_progress(
             "Upload finished · checking remote annotations and findings…"
         )
-        # Re-read status after the loop so the message reflects ground truth,
-        # not just what drain_now returned. APIError re-queues silently and
-        # returns 0/0, so the queue can stay non-empty even when our totals
-        # look like "nothing happened".
         status_after = sync.status
         pending_after = getattr(status_after, "pending_envelopes", 0)
         last_error = getattr(status_after, "last_error", None)
@@ -695,7 +911,6 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 severity="warning",
             )
         elif pending_after > 0:
-            # Had work, drained nothing — surface the real cause.
             reason = halted_reason or last_error or "unknown error (see logs)"
             self.app.notify(
                 f"{pending_after} envelope(s) queued but none uploaded — "
@@ -711,11 +926,6 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 severity="information",
             )
 
-        # Best-effort annotations pull: fetch the latest annotations envelope
-        # from the server for every locally-known instance and write it back
-        # to disk when the server copy is newer. Never raises; per-instance
-        # errors are swallowed so a single unreachable instance can't stall
-        # the overall sync UX.
         updated = 0
         findings_updated = 0
         mem = self.app.memory_service
@@ -731,7 +941,7 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                     if await sync.pull_annotations(iid, name, provider) == "updated":
                         updated += 1
                 except Exception:
-                    pass  # pull is best-effort; never break the sync UX
+                    pass
                 try:
                     if await sync.pull_findings(iid, name, provider) == "updated":
                         findings_updated += 1
@@ -765,15 +975,16 @@ class MemorySyncSetupScreen(WorkspaceScreen):
         if new_result is None:
             return
         self._set_busy("Rotating keypair — this re-derives the wrap (~1s)…")
+        succeeded = False
         try:
             await sync.rotate_keypair(old_result.passphrase, new_result.passphrase)
+            succeeded = True
         except Exception as exc:
-            self._clear_busy()
             self._show_setup_error(exc)
+        finally:
+            self._clear_busy()
+        if not succeeded:
             return
-        self._clear_busy()
-        # The old passphrase in the OS keychain (if any) is now invalid —
-        # clear it.  If the user opted to remember the new one, store it.
         try:
             import dataclasses as _dc
             from servonaut.services.memory import passphrase_store
@@ -781,9 +992,6 @@ class MemorySyncSetupScreen(WorkspaceScreen):
             passphrase_store.clear_passphrase()
             if new_result.remember and passphrase_store.keyring_available():
                 passphrase_store.store_passphrase(new_result.passphrase)
-                # MAJOR-3: mirror what _prompt_memory_passphrase does — set the
-                # remember flag AND refresh the TTL so the status card, startup
-                # path, and expiry check all agree.
                 from datetime import datetime, timedelta, timezone
                 from servonaut.config.schema import DEFAULT_REMEMBER_TTL_DAYS
 
@@ -799,8 +1007,6 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 )
                 self.app.config_manager.update(memory=updated_mem)
             else:
-                # Make sure the remember flag is cleared in config so the
-                # stale keychain entry is not attempted on the next startup.
                 cfg = self.app.config_manager.get()
                 updated_mem = _dc.replace(
                     cfg.memory,
@@ -907,25 +1113,22 @@ class MemorySyncSetupScreen(WorkspaceScreen):
             sync.stop()
         except Exception as exc:
             logger.warning("sync.stop failed: %s", exc)
-        # Drop the in-memory keypair so the service flips back to "not configured".
-        # The encrypted data on the server is untouched — re-enrol any time.
-        # M12: use the public lock() method instead of poking private attrs
-        # directly (per the project's memory-encapsulation convention).
         try:
             if hasattr(sync, "lock"):
                 sync.lock()
             else:
-                # Fallback for any stub/mock that hasn't been updated yet.
                 sync._self_pubkey = None  # type: ignore[attr-defined]
                 sync._self_privkey = None  # type: ignore[attr-defined]
         except Exception:
             pass
-        # Clear the local keypair cache so the startup reactivation path
-        # does not silently re-unlock sync on the next launch.
         try:
             sync.clear_local_keypair_cache()
         except Exception as exc:
             logger.warning("_do_disable: clear_local_keypair_cache failed: %s", exc)
+        # Durable: a vault-held key has no key file to remove, so without
+        # the flag the next start, vault unlock or Fleet memory visit would
+        # unlock Memory Sync again.
+        self._set_sync_disabled(True)
         # Clear keychain passphrase and remember flag so there is no stale
         # credential left behind.
         self._do_forget(notify=False)
@@ -933,10 +1136,7 @@ class MemorySyncSetupScreen(WorkspaceScreen):
         self._render_state()
 
     def _do_forget(self, *, notify: bool = True) -> None:
-        """Clear the stored keychain passphrase and the sync_remember_device flag.
-
-        Called by "Forget on this device" button and as part of ``_do_disable``.
-        """
+        """Clear the stored keychain passphrase and the sync_remember_device flag."""
         try:
             from servonaut.services.memory import passphrase_store
 
@@ -961,3 +1161,404 @@ class MemorySyncSetupScreen(WorkspaceScreen):
                 severity="information",
             )
         self._render_state()
+
+    # ------------------------------------------------------------------
+    # Vault custody actions
+    # ------------------------------------------------------------------
+
+    async def _ask_modal(self, modal: Any) -> Any:
+        """Push *modal* and wait for its result.
+
+        Uses a callback and a future rather than ``push_screen_wait`` because
+        the move asks from a helper thread's request, which has no worker.
+        """
+        future = asyncio.get_running_loop().create_future()
+        self.app.push_screen(modal, lambda result: future.done() or future.set_result(result))
+        return await future
+
+    async def _do_rotate_in_vault(self) -> None:
+        from servonaut.screens.snapshot_manager import ConfirmModal
+
+        sync = getattr(self.app, "memory_sync_service", None)
+        if sync is None:
+            return
+        if not await self._ask_modal(
+            ConfirmModal(title="Rotate keypair", message=_ROTATE_CONFIRM_MESSAGE)
+        ):
+            return
+        self._custody_busy = True
+        self._set_busy("Rotating your key in the vault…")
+        try:
+            result = await sync.rotate_keypair_in_vault()
+        except Exception as exc:
+            self._custody_busy = False
+            self._clear_busy()
+            self._notify_custody_failure(exc, "rotation", "Rotation failed")
+            self._render_state()
+            return
+        self._custody_busy = False
+        self._clear_busy()
+        self._notify_rotation_result(result)
+        self._render_state()
+
+    def _notify_rotation_result(self, result: Any) -> None:
+        text = "Keypair rotated. Your new key is kept in your vault."
+        if getattr(result, "old_item_kept", False):
+            text += " Your previous key stays in your vault until older memory ages out."
+        self.app.notify(text, severity="information", markup=False)
+        upload_error = getattr(result, "upload_error", None)
+        if upload_error:
+            self.app.notify(
+                f"Some memory could not be uploaded again yet: {upload_error}",
+                severity="warning", timeout=10, markup=False,
+            )
+
+    def _notify_custody_failure(self, exc: BaseException, context: str, prefix: str) -> None:
+        from servonaut.services.memory.custody_errors import custody_error_message
+        from servonaut.services.memory.sync_errors import describe_sync_error
+
+        text = custody_error_message(exc, context) or describe_sync_error(
+            exc, failure_prefix=prefix
+        )
+        self.app.notify(text, severity="error", timeout=8, markup=False)
+
+    def _build_mover(self) -> Any:
+        from servonaut.services.memory.custody_move import MemoryCustodyMover
+
+        app = self.app
+        parts = (
+            getattr(app, "api_client", None),
+            getattr(app, "auth_service", None),
+            getattr(app, "memory_rate_limiter", None),
+            getattr(app, "vault_command_service", None),
+            getattr(app, "memory_sync_service", None),
+            getattr(app, "memory_key_custody", None),
+            getattr(app, "config_manager", None),
+        )
+        if any(part is None for part in parts):
+            return None
+        return MemoryCustodyMover(*parts)
+
+    def _threaded_prompt(self, ask: Any, loop: asyncio.AbstractEventLoop) -> Any:
+        """A blocking provider for the mover that shows a modal on the app loop.
+
+        The mover runs its providers in a helper thread; this hands the
+        question to the loop and waits. A cancelled prompt aborts the move.
+        """
+        from servonaut.services.memory.custody_move import MoveAborted
+
+        def provider() -> str:
+            answer = asyncio.run_coroutine_threadsafe(ask(), loop).result()
+            if answer is None:
+                raise MoveAborted()
+            return answer
+
+        return provider
+
+    async def _ask_recovery_key(self) -> Optional[str]:
+        from servonaut.screens.vault import VaultSecretPromptModal
+
+        return await self._ask_modal(VaultSecretPromptModal(
+            "Confirm your recovery key",
+            "Type your vault recovery key to show you still have it. It is "
+            "checked against your vault and is not stored.",
+        ))
+
+    async def _ask_passphrase(self) -> Optional[str]:
+        from servonaut.screens.memory_keys import PassphraseEnrolModal
+
+        result = await self._ask_modal(PassphraseEnrolModal(mode="unlock", show_remember=False))
+        return None if result is None else result.passphrase
+
+    async def _do_move_to_vault(self) -> None:
+        from servonaut.screens.snapshot_manager import ConfirmModal
+        from servonaut.services.memory.custody_move import MoveAborted, MoveStopped
+
+        if not await self._ask_modal(ConfirmModal(
+            title=_MOVE_CONFIRM_TITLE, message=_MOVE_CONFIRM_MESSAGE, danger=True,
+        )):
+            return
+        mover = self._build_mover()
+        if mover is None:
+            self.app.notify(
+                "Memory Sync is not ready to move yet. Try again in a moment.",
+                severity="warning", markup=False,
+            )
+            return
+        loop = asyncio.get_running_loop()
+        sync = getattr(self.app, "memory_sync_service", None)
+        was_configured = bool(sync is not None and getattr(sync, "is_configured", False))
+        self._custody_busy = True
+        self._move_lines: list[str] = []
+        self._show_move_card()
+        try:
+            report = await mover.run(
+                self._threaded_prompt(self._ask_passphrase, loop),
+                self._threaded_prompt(self._ask_recovery_key, loop),
+                self._on_move_step,
+            )
+        except MoveAborted:
+            self._finish_move()
+            self.app.notify("Move cancelled. Nothing was changed.", markup=False)
+            return
+        except MoveStopped as exc:
+            self._finish_move()
+            self.app.notify(exc.message, severity="error", timeout=10, markup=False)
+            return
+        except Exception as exc:
+            logger.warning("Move to vault failed: %s", type(exc).__name__)
+            self._finish_move()
+            self._notify_custody_failure(exc, "default", "Move failed")
+            return
+        self._finish_move()
+        self._notify_move_report(report)
+        if not was_configured and sync is not None and getattr(sync, "is_configured", False):
+            self._notify_screen_sync_unlocked()
+
+    def _finish_move(self) -> None:
+        self._custody_busy = False
+        self._render_state()
+
+    def _notify_move_report(self, report: Any) -> None:
+        from servonaut.services.memory.custody_move import (
+            OUTCOME_ALREADY_VAULT,
+            OUTCOME_NOTHING_TO_MOVE,
+        )
+
+        outcome = getattr(report, "outcome", "")
+        if outcome == OUTCOME_NOTHING_TO_MOVE:
+            text = "There was no Memory Sync key to move."
+        elif outcome == OUTCOME_ALREADY_VAULT:
+            text = "Your Memory Sync key was already in your vault. This device is up to date."
+        else:
+            text = "Your Memory Sync key is now kept in your vault."
+            if getattr(report, "vault_created", False):
+                text += " A personal vault was created for it."
+        self.app.notify(text, severity="information", timeout=8, markup=False)
+        for warning in getattr(report, "warnings", []) or []:
+            self.app.notify(warning, severity="warning", timeout=10, markup=False)
+
+    def _show_move_card(self) -> None:
+        self._set_status("⏳ Moving your key to the vault…", "$accent")
+        body = self.query_one("#msync_body", VerticalScroll)
+        body.remove_children()
+        body.mount(Container(
+            Static("[bold]Moving your key to the vault[/bold]", classes="msync_card_title"),
+            LoadingIndicator(id="msync_move_loading"),
+            Static("", id="msync_move_steps", classes="msync_card_body"),
+            classes="msync_card msync_card_primary",
+        ))
+
+    def _on_move_step(self, step: str) -> None:
+        label = _MOVE_STEP_LABELS.get(step, "Working")
+        lines = self._move_lines
+        if lines:
+            lines[-1] = lines[-1].replace("· ", "✓ ", 1)
+        lines.append(f"· {label}…")
+        try:
+            self.query_one("#msync_move_steps", Static).update(escape("\n".join(lines)))
+        except Exception:
+            pass
+
+
+class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
+    """Setup + status hub for the Memory Sync feature."""
+
+    CHAT_REFLOW = True
+    CHAT_MIN_CONTENT_WIDTH = 56
+    CONTENT_NARROW_WIDTH = 96
+
+    BINDINGS = [
+        Binding("escape", "back", "Back", show=True),
+        Binding("r", "refresh", "Refresh", show=True),
+    ]
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if self.navigation_focused:
+            return super().check_action(action, parameters)
+        return check_action_passthrough(self, action)
+
+    def compose(self) -> ComposeResult:
+        yield SafeHeader()
+        yield WorkspaceControls("Memory sync")
+        with Horizontal(id="main-layout", classes="workspace-chat-layout"):
+            yield self.workspace_sidebar()
+            yield from compose_sync_container(extra_classes="workspace-content")
+        yield Footer()
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def on_mount(self) -> None:
+        # The screen can be left or the app closed before it has finished composing;
+        # Textual then dismantles it under this handler and its fields are gone.
+        if self.is_being_dismantled():
+            return
+        self._render_state()
+
+    def action_back(self) -> None:
+        self.app.pop_screen()
+
+    def action_refresh(self) -> None:
+        self._render_state()
+
+    def refresh_after_demo_toggle(self) -> None:
+        """Rebuild the status card for the new demo-mode state."""
+        self._render_state()
+
+    # ------------------------------------------------------------------
+    # Status card builders kept on MemorySyncSetupScreen for CSS coverage proof
+    # ------------------------------------------------------------------
+
+    def _build_status_card(self, auth: Any, sync: Any, state: str = STATE_ACTIVE_PLAIN) -> Container:
+        status = getattr(sync, "status", None)
+        last_sync = "—"
+        used = "—"
+        soft_cap = "—"
+        pending = 0
+        if status is not None:
+            last_sync = getattr(status, "last_sync_at", None) or "never"
+            quota = getattr(status, "quota", None)
+            if quota is not None:
+                used = f"{getattr(quota, 'envelopes_used', '?'):,}"
+                soft_cap = f"{getattr(quota, 'envelopes_soft_cap', '?'):,}"
+            pending = getattr(status, "pending_envelopes", 0)
+
+        fingerprint = "—"
+        material = sync.get_key_material() if sync is not None else None
+        if material is not None and getattr(material, "public_key", None):
+            try:
+                from servonaut.services.memory.crypto import fingerprint as fp_func
+                from servonaut.services.memory.crypto import short_fingerprint
+
+                fingerprint = short_fingerprint(fp_func(material.public_key))
+            except Exception:
+                fingerprint = "loaded"
+
+        # Auto-unlock status — read from config (no network needed).
+        auto_unlock_label = "off"
+        is_remembered = False
+        try:
+            from servonaut.services.memory import passphrase_store
+
+            remember_available = passphrase_store.keyring_available()
+        except Exception:
+            remember_available = False
+        try:
+            cfg = self.app.config_manager.get()
+            is_remembered = bool(getattr(cfg.memory, "sync_remember_device", False))
+            if is_remembered:
+                auto_unlock_label = "on"
+                # Surface the remember TTL so the user knows when they'll be
+                # asked to re-enter the passphrase.
+                raw_exp = getattr(cfg.memory, "sync_remember_expires_at", "") or ""
+                if raw_exp:
+                    try:
+                        from datetime import datetime, timezone
+
+                        exp = datetime.fromisoformat(raw_exp)
+                        if exp.tzinfo is None:
+                            exp = exp.replace(tzinfo=timezone.utc)
+                        days_left = (exp - datetime.now(timezone.utc)).days
+                        if days_left < 0:
+                            auto_unlock_label = "on (expired — will re-prompt)"
+                        else:
+                            auto_unlock_label = f"on (re-prompt in {days_left}d)"
+                    except Exception:
+                        pass
+            else:
+                auto_unlock_label = "off"
+        except Exception:
+            pass
+        if not remember_available:
+            auto_unlock_label = "unavailable (no supported OS keychain)"
+
+        in_vault = state == STATE_ACTIVE_VAULT
+        actions_children: list = [
+            Button("Sync all local memory", variant="primary", id="msync_btn_sync_now"),
+            Button("Rotate keypair", id="msync_btn_rotate"),
+            Button("Disable sync", variant="warning", id="msync_btn_disable"),
+        ]
+        extra_notes: list = []
+        if state == STATE_ACTIVE_MOVABLE:
+            actions_children.append(Button("Move key to vault", id="msync_btn_move_to_vault"))
+            extra_notes.append(Static(
+                "Your vault can keep this key, so you would not need a passphrase "
+                "any more. Moving it cannot be undone.",
+                classes="msync_card_body", id="msync_move_hint",
+            ))
+        elif state == STATE_ACTIVE_NO_VAULT:
+            actions_children.append(Button("Open vault", id="msync_btn_open_vault"))
+            extra_notes.append(Static(
+                self._NO_VAULT_HINT, classes="msync_card_body", id="msync_vault_hint",
+            ))
+        if in_vault:
+            pass  # no passphrase, so no forget or auto-unlock control
+        elif is_remembered:
+            actions_children.append(
+                Button("Forget on this device", id="msync_btn_forget")
+            )
+        elif remember_available:
+            actions_children.append(
+                Button("Enable auto-unlock", id="msync_btn_remember")
+            )
+        if getattr(self.app, "_memory_manual_sync_in_progress", False):
+            for action in actions_children:
+                action.disabled = True
+
+        return Container(
+            Container(
+                Static("[bold]Device and encrypted store[/bold]", classes="msync_card_title"),
+                Vertical(
+                    self._kv_row(
+                        "Last sync",
+                        str(last_sync),
+                        value_id="msync_last_sync_value",
+                    ),
+                    self._kv_row(
+                        "Quota used",
+                        f"{used} / {soft_cap} envelopes",
+                        value_id="msync_quota_value",
+                    ),
+                    self._kv_row(
+                        "Pending",
+                        f"{pending} envelope(s)",
+                        value_id="msync_pending_value",
+                    ),
+                    *(
+                        [self._kv_row("Key", "kept in your vault", value_id="msync_key_value")]
+                        if in_vault else []
+                    ),
+                    self._kv_row("Key fingerprint", fingerprint),
+                    *([] if in_vault else [self._kv_row("Auto-unlock", auto_unlock_label)]),
+                    classes="msync_kv_grid",
+                ),
+                classes="msync_card msync_card_primary",
+            ),
+            Container(
+                Static("[bold]Sync and key controls[/bold]", classes="msync_card_title"),
+                Horizontal(
+                    *actions_children,
+                    classes="msync_card_actions msync_configured_actions",
+                ),
+                *extra_notes,
+                Static(
+                    "[dim]Disabling stops the background sync loop on this "
+                    "device but leaves your encrypted data intact on the "
+                    "server. Turn it back on from this screen at any time.[/dim]",
+                    classes="msync_card_body",
+                ),
+                classes="msync_card",
+            ),
+            classes="msync_card_stack",
+        )
+
+    def _kv_row(
+        self, label: str, value: str, *, value_id: Optional[str] = None
+    ) -> Horizontal:
+        return Horizontal(
+            Static(f"[dim]{escape(label)}[/dim]", classes="msync_kv_label"),
+            Static(escape(value), id=value_id, classes="msync_kv_value"),
+            classes="msync_kv_row",
+        )

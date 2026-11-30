@@ -649,6 +649,31 @@ class RelayConfig:
     ai_tool_auto_approve: str = "standard"
 
 
+# Defaults of the ``ssh.bw_*`` config keys (Bitwarden SSH key and ref timings).
+DEFAULT_BW_REF_MEMO_TTL_SECONDS = 60.0
+DEFAULT_BW_FAILED_REF_LOOKUP_MEMO_SECONDS = 15.0
+DEFAULT_BW_REF_LOOKUP_TIMEOUT_SECONDS = 5.0
+DEFAULT_BW_KEY_FILE_TTL_SECONDS = 600.0
+
+# Accepted (minimum, maximum) of each ``ssh.bw_*`` timing, in seconds.
+BW_SSH_TIMING_RANGES_SECONDS = {
+    'bw_ref_memo_ttl_seconds': (1.0, 3600.0),
+    'bw_failed_ref_lookup_memo_seconds': (1.0, 600.0),
+    'bw_ref_lookup_timeout_seconds': (0.5, 60.0),
+    'bw_key_file_ttl_seconds': (10.0, 86400.0),
+    'bw_superseded_key_grace_seconds': (10.0, 86400.0),
+}
+
+
+def _seconds_in_range(value: Any, minimum: float, maximum: float) -> bool:
+    """True for a finite, non-bool number within ``minimum``..``maximum``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    # No math.isfinite(): it overflows on a huge int, and NaN and infinity
+    # already fail the range comparison.
+    return minimum <= value <= maximum
+
+
 @dataclass
 class SSHConfig:
     """SSH keepalive and connection timeout settings.
@@ -675,6 +700,22 @@ class SSHConfig:
             block for minutes on an unreachable host.
         listing_allowance_seconds: Extra time for a file-browser listing after
             the initial connection deadline. May be zero; must be finite.
+        bw_ref_memo_ttl_seconds: How long a server's SSH-ref lookup, hit or
+            miss, is reused by the in-app Bitwarden key provider and the MCP
+            tools. Only the opaque ref pointer is remembered, never key
+            material. Range 1 to 3600.
+        bw_failed_ref_lookup_memo_seconds: How long a ref lookup that the
+            Servonaut API failed is not retried, so a degraded API does not
+            cost a timeout per connection. Range 1 to 600.
+        bw_ref_lookup_timeout_seconds: The longest one Servonaut API ref
+            lookup or roll-up read may take before the key provider treats
+            it as failed. Range 0.5 to 60.
+        bw_key_file_ttl_seconds: How often the key provider reads a key
+            through ``bw`` again. It is a re-read interval, not a bound on
+            time on disk. Range 10 to 86400.
+        bw_superseded_key_grace_seconds: How long a key file replaced by a
+            rotated key is kept. None (the default) means the same as
+            ``bw_key_file_ttl_seconds``. Range 10 to 86400.
         host_key_checking: How host keys are verified (one of
             ``HOST_KEY_CHECKING_MODES``). ``accept-new`` records a host's
             key on first connect and refuses a changed one; ``yes`` accepts
@@ -698,6 +739,11 @@ class SSHConfig:
     # Live monitoring needs time for both the handshake and the remote sample.
     live_stats_timeout_seconds: float = 20.0
     live_stats_interval_seconds: float = 3.0
+    bw_ref_memo_ttl_seconds: float = DEFAULT_BW_REF_MEMO_TTL_SECONDS
+    bw_failed_ref_lookup_memo_seconds: float = DEFAULT_BW_FAILED_REF_LOOKUP_MEMO_SECONDS
+    bw_ref_lookup_timeout_seconds: float = DEFAULT_BW_REF_LOOKUP_TIMEOUT_SECONDS
+    bw_key_file_ttl_seconds: float = DEFAULT_BW_KEY_FILE_TTL_SECONDS
+    bw_superseded_key_grace_seconds: Optional[float] = None
     host_key_checking: str = DEFAULT_HOST_KEY_CHECKING
     team_options: List[dict] = field(default_factory=list)
     team_options_checked: bool = False
@@ -709,6 +755,18 @@ class SSHConfig:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
             logger.warning('SSHConfig: invalid listing allowance; using the default')
             self.listing_allowance_seconds = self.__dataclass_fields__['listing_allowance_seconds'].default
+        for name, (minimum, maximum) in BW_SSH_TIMING_RANGES_SECONDS.items():
+            timing = getattr(self, name)
+            if timing is None and name == 'bw_superseded_key_grace_seconds':
+                continue
+            if not _seconds_in_range(timing, minimum, maximum):
+                logger.warning('SSHConfig: invalid %s; using the default', name)
+                setattr(self, name, self.__dataclass_fields__[name].default)
+
+    def bw_superseded_key_grace(self) -> float:
+        """Seconds a superseded Bitwarden key file is kept: the explicit value, else the key re-read interval."""
+        grace = self.bw_superseded_key_grace_seconds
+        return self.bw_key_file_ttl_seconds if grace is None else grace
 
 
 @dataclass
@@ -1178,6 +1236,11 @@ DEFAULT_TEAM_WRAP_RETRY_SECONDS = 5.0
 DEFAULT_TEAM_WRAP_MAX_WAIT_SECONDS = 30.0
 
 
+DEFAULT_CUSTODY_CHECK_INTERVAL_HOURS = 24.0
+DEFAULT_VAULT_KEY_RECHECK_SECONDS = 60.0
+DEFAULT_KEYS_ME_PER_HOUR = 20
+
+
 def _usable_seconds(value: Any, default: float) -> float:
     """*value* as seconds when it is a finite, non-negative number, else *default*."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -1296,6 +1359,16 @@ class MemoryConfig:
             CLI, an MCP server) that is writing the same record, before it
             fails as a failed write and the change is kept for a retry.
         record_lock_poll_seconds: How often that wait looks again.
+        custody_check_interval_hours: Longest a device that unlocks Memory
+            Sync from a local key file goes without asking the service where
+            the key is kept (it may have moved to the vault). ``0`` asks on
+            every start.
+        vault_key_recheck_seconds: How long a headless process (MCP server,
+            relay) waits before it looks for the key in the vault again after
+            a failed attempt.
+        keys_me_per_hour: How many key lookups (``GET /keys/me``) this client
+            makes per hour; the service allows 20. Not a positive whole
+            number falls back to the default.
     """
 
     enabled: bool = True
@@ -1338,6 +1411,10 @@ class MemoryConfig:
     # silent keychain-based bootstrap on startup.  The actual passphrase
     # is NEVER stored in this config file — only this boolean flag.
     sync_remember_device: bool = False
+    # Set by "Disable sync" on the Memory Sync screen: no start-up, login,
+    # vault-unlock or section-open unlock runs until the user enables it
+    # again there. Without it a vault-held key would unlock again at once.
+    sync_disabled: bool = False
     # Optional client-side AI enhancement. The exact provider is selected and
     # consented per request; this prompt is operator-configurable.
     ai_enhancement_prompt: str = DEFAULT_MEMORY_AI_ENHANCEMENT_PROMPT
@@ -1389,6 +1466,11 @@ class MemoryConfig:
     record_lock_timeout_seconds: float = DEFAULT_RECORD_LOCK_TIMEOUT_SECONDS
     record_lock_poll_seconds: float = DEFAULT_RECORD_LOCK_POLL_SECONDS
 
+    # Where the Memory Sync key is kept (see the docstring).
+    custody_check_interval_hours: float = DEFAULT_CUSTODY_CHECK_INTERVAL_HOURS
+    vault_key_recheck_seconds: float = DEFAULT_VAULT_KEY_RECHECK_SECONDS
+    keys_me_per_hour: int = DEFAULT_KEYS_ME_PER_HOUR
+
     # ------------------------------------------------------------------
     # Helpers used by MemoryService / MemoryStore
     # ------------------------------------------------------------------
@@ -1404,6 +1486,30 @@ class MemoryConfig:
         )
         poll = _usable_seconds(self.record_lock_poll_seconds, DEFAULT_RECORD_LOCK_POLL_SECONDS)
         return timeout, poll or DEFAULT_RECORD_LOCK_POLL_SECONDS
+
+    def custody_check_interval_seconds(self) -> float:
+        """The validated custody check interval in seconds.
+
+        A value that is not a finite, non-negative number (a hand-edited
+        config) falls back to the default.
+        """
+        hours = _usable_seconds(
+            self.custody_check_interval_hours, DEFAULT_CUSTODY_CHECK_INTERVAL_HOURS
+        )
+        return hours * 3600.0
+
+    def vault_key_recheck_wait(self) -> float:
+        """The validated pause in seconds before a headless vault key retry."""
+        return _usable_seconds(
+            self.vault_key_recheck_seconds, DEFAULT_VAULT_KEY_RECHECK_SECONDS
+        )
+
+    def keys_me_wait(self) -> int:
+        """The validated key lookups per hour (a positive whole number)."""
+        value = self.keys_me_per_hour
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            return DEFAULT_KEYS_ME_PER_HOUR
+        return value
 
     def team_wrap_wait(self) -> tuple[float, float]:
         """The validated ``(retry, max_wait)`` seconds for a rate-limited team write.

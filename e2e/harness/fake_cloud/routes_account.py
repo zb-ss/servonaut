@@ -25,7 +25,7 @@ import copy
 import datetime as dt
 import threading
 import uuid
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from aiohttp import web
 
@@ -47,6 +47,8 @@ from e2e.harness.fake_cloud.teams import (
 from e2e.harness.fake_cloud.users import current_account
 
 VERIFY_STATUSES = frozenset({"verified", "not_found", "auth_failed"})
+# Providers the verify-status and verify-report routes accept.
+VERIFY_ROUTE_PROVIDERS = frozenset({"aws", "ovh", "hetzner", "custom"})
 
 _DEFAULT_TEAMS: tuple[dict[str, Any], ...] = (
     {"id": "team-ops", "slug": "ops", "name": "Ops", "role": "owner", "member_count": 2},
@@ -428,6 +430,7 @@ def add_routes(
     ssh_ca: Optional[Callable[[str, str], Optional[dict[str, Any]]]] = None,
     base_url: Callable[[], str] = lambda: "",
     credential_binding: Optional[Callable[[str, str], Optional[dict[str, Any]]]] = None,
+    ssh_ref_keys: Callable[[], Iterable[tuple[str, str]]] = lambda: (),
 ) -> None:
     """Register the account data routes on *app*.
 
@@ -435,6 +438,10 @@ def add_routes(
     CA state; without it every row says ``null`` (no CA). *credential_binding*
     answers a bound server's ``credential_binding`` field (``None`` leaves the
     field out). *base_url* is where invitation accept URLs point.
+    *ssh_ref_keys* lists the instances with a stored SSH ref: the
+    ``/me/instances`` roll-up has a row for each of them (as the client's
+    ``BwSshConfigService.list_personal_instances`` documents it), not yet
+    verified until a verify result is reported.
     """
 
     def guarded(handler: Any) -> Any:
@@ -573,9 +580,26 @@ def add_routes(
         return web.json_response({"data": servers})
 
     async def verify_list(request: web.Request) -> web.Response:
-        return web.json_response({"instances": data.verify_rows()})
+        rows = data.verify_rows()
+        listed = {(row["provider"], row["instance_id"]) for row in rows}
+        rows.extend(
+            {
+                "provider": provider,
+                "instance_id": instance_id,
+                "ssh_credential_provider": "bitwarden_pm",
+                "ssh_verify_status": None,
+                "ssh_verified_at": None,
+                "checked_by_client": None,
+                "updated_at": None,
+            }
+            for provider, instance_id in ssh_ref_keys()
+            if (provider, instance_id) not in listed
+        )
+        return web.json_response({"instances": rows})
 
     async def verify_status(request: web.Request) -> web.Response:
+        if request.match_info["provider"] not in VERIFY_ROUTE_PROVIDERS:
+            return web.json_response({"error": {"code": 404, "message": "Not found"}}, status=404)
         row = data.verify_row(request.match_info["provider"], request.match_info["instance_id"])
         if row is None:
             return web.json_response({"error": {"code": "not_found"}}, status=404)
@@ -583,6 +607,8 @@ def add_routes(
 
     async def verify_report(request: web.Request) -> web.Response:
         provider = request.match_info["provider"]
+        if provider not in VERIFY_ROUTE_PROVIDERS:
+            return web.json_response({"error": {"code": 404, "message": "Not found"}}, status=404)
         instance_id = request.match_info["instance_id"]
         body = await json_body(request)
         try:

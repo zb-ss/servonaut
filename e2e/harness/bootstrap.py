@@ -59,7 +59,14 @@ DEAD_HTTPS_URL = "https://127.0.0.1:9"
 DEAD_HTTP_URL = "http://127.0.0.1:9"
 # A neutral account name for every process (some code reads the login name).
 SANDBOX_USER = "e2e-user"
+# An unset SHELL makes programs fall back to the real user's passwd shell,
+# which the guard refuses and which leaks the real machine into the sandbox.
+SANDBOX_SHELL = "/bin/sh"
 ARTIFACTS_MARKER = ".servonaut-e2e-artifacts"
+# macOS resolves /tmp to /private/tmp and its unix socket paths hold 103 bytes;
+# the Vault agent socket lives deep inside the sandbox home, so a shorter root
+# name keeps it within the limit there.
+ROOT_PREFIX = "e2e-" if sys.platform == "darwin" else "servonaut-e2e-"
 
 # Variables carried from the invoking environment into the test process so
 # pytest-xdist workers (which inherit it) see the same settings.
@@ -69,6 +76,8 @@ _CARRIED_VARIABLES = (
     ENV_ARTIFACTS,
     ENV_RELEASE_CACHE,
     ENV_PREBUILT_WHEELS,
+    # Opt-in old-client journey (e2e/journeys/packaged/test_old_clients_vault_custody.py).
+    "SERVONAUT_E2E_OLD_CLIENT_VERSIONS",
     "PYTEST_XDIST_WORKER",
     "PYTEST_XDIST_WORKER_COUNT",
     "PYTEST_XDIST_TESTRUNUID",
@@ -230,6 +239,7 @@ def _home_env(sandbox: Sandbox) -> dict[str, str]:
         "USER": SANDBOX_USER,
         "LOGNAME": SANDBOX_USER,
         "USERNAME": SANDBOX_USER,
+        "SHELL": SANDBOX_SHELL,
         "XDG_CONFIG_HOME": str(sandbox.xdg("config")),
         "XDG_CACHE_HOME": str(sandbox.xdg("cache")),
         "XDG_DATA_HOME": str(sandbox.xdg("data")),
@@ -265,7 +275,7 @@ def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
     There are deliberately no proxy variables: a proxy would turn a request
     to a real host into a loopback connection the socket guard cannot see.
     """
-    return {
+    env = {
         "AWS_ACCESS_KEY_ID": "testing",
         "AWS_SECRET_ACCESS_KEY": "testing",
         "AWS_SESSION_TOKEN": "testing",
@@ -285,6 +295,13 @@ def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
         # Only the suite's own CA is trusted.
         "SSL_CERT_FILE": str(ca_cert),
     }
+    if sys.platform == "darwin":
+        # macOS trust evaluation ignores SSL_CERT_FILE, so pip (truststore)
+        # would reject the fake package index. pip adds the CAs named by this
+        # variable to its context. Darwin only: requests and botocore read it
+        # too, and Linux behaviour must not change.
+        env["REQUESTS_CA_BUNDLE"] = str(ca_cert)
+    return env
 
 
 def _guard_env(
@@ -459,7 +476,7 @@ def bootstrap(root: Optional[Path] = None) -> E2EContext:
             or tempfile.gettempdir()
         )
         Path(base).mkdir(parents=True, exist_ok=True)
-        root = Path(tempfile.mkdtemp(prefix=f"servonaut-e2e-{worker}-", dir=base)).resolve()
+        root = Path(tempfile.mkdtemp(prefix=f"{ROOT_PREFIX}{worker}-", dir=base)).resolve()
     else:
         Path(root).mkdir(mode=0o700, parents=True, exist_ok=True)
         root = Path(root).resolve()

@@ -66,7 +66,7 @@ Every tool call passes through a `CommandGuard` configured in `config.mcp.guard_
   - A `|` written as a quoted or escaped word of its own (`grep '|' file`) is refused; use `dangerous` for it. A `|` inside a longer quoted word (`grep 'a|b' file`) is fine.
 - `dangerous` — everything except a hard-coded blocklist (`rm -rf`, `shutdown`, `dd`, ...).
 
-Every call is logged to `~/.servonaut/mcp_audit.jsonl` (configured via `mcp.audit_path`; must be a regular file, as symlinks are skipped with `O_NOFOLLOW`) with a timestamp, origin (`mcp`, `ui`, `relay`, `proactive`, `cli`), arguments, transport, success flag, and short reason code on early returns. Browse the log in the TUI under **Account → Agent activity** or from the CLI with `servonaut mcp audit --since 24h`.
+Every call is logged to `~/.servonaut/mcp_audit.jsonl` (configured via `mcp.audit_path`; must be a regular file, as symlinks are skipped with `O_NOFOLLOW`) with a timestamp, origin (`mcp`, `ui`, `relay`, `proactive`, `cli`), arguments, transport, success flag, and short reason code on early returns. Browse the log in the TUI under **Monitor → Agent activity** or from the CLI with `servonaut mcp audit --since 24h`.
 
 ### Team shared servers
 
@@ -183,6 +183,8 @@ Return cached memory for an instance.
 - `full`: raw JSON per module — `observed`, `declared`, `probed_at`, `ttl_seconds`, `sudo_used`, `truncated`, `partial`, `raw_output`.  `raw_output` is scrubbed by the redaction library when `config.memory.redaction_enabled=true` (default).
 
 *chat_exposed: yes*
+
+**Shared and synced memory.** For a server shared with one of your teams, `get_server_memory` also reads the team's copy. That needs your Memory Sync key. When the key is kept in your vault, the standalone MCP server (`servonaut --mcp`) and the relay open it the same way they open the vault: once the vault is unlocked on the computer, or the computer has a device key (`SERVONAUT_VAULT_DEVICE_KEY` or `vault.allow_file_key_store`, for computers without a keychain). No passphrase is involved, and nothing is uploaded or changed. If they cannot open the vault, the tool says to unlock your vault or add the computer to it, and tries again after `memory.vault_key_recheck_seconds` (default 60). See [Memory Sync](memory.md#memory-sync).
 
 ### `refresh_server_memory(instance_id, modules?)`
 

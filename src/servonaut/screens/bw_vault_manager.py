@@ -31,9 +31,11 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Static, TextArea
 
 from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_session_service import BwAuthState, BwSessionService
+from servonaut.services.ssh_ref_keying import RefKey, read_ref, ref_target
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -227,6 +229,17 @@ class BwVaultManagerScreen(WorkspaceScreen):
             return self.app.redaction_service.scrub_stream(text)
         return text
 
+    def _instances_by_ref_key(self) -> Dict[RefKey, dict]:
+        """Map every route key an inventory row can hold a ref under to the row."""
+        by_key: Dict[RefKey, dict] = {}
+        for row in getattr(self.app, "instances", []):
+            target = ref_target(connection_instance(self.app, row))
+            if target is None:
+                continue
+            for key in target.keys:
+                by_key.setdefault(key, row)
+        return by_key
+
     async def _join_referencing_instances(self) -> Dict[str, List[dict]]:
         """N-lookup: map each vault item_id to the personal instances referencing it.
 
@@ -256,9 +269,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
         if not instances:
             return {}
 
-        name_by_id = {
-            str(i.get("id", "")): display_name(i) for i in getattr(self.app, "instances", [])
-        }
+        by_key = self._instances_by_ref_key()
 
         async def _ref_for(inst: dict) -> Optional[dict]:
             provider = str(inst.get("provider", "")).lower()
@@ -268,7 +279,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
             try:
                 row = await bw_cfg.get_personal_instance_ref(provider, instance_id)
             except Exception as exc:  # noqa: BLE001
-                logger.debug("ref lookup failed for %s/%s: %s", provider, instance_id, exc)
+                logger.debug("ref lookup failed: %s", type(exc).__name__)
                 return None
             if not row:
                 return None
@@ -276,11 +287,12 @@ class BwVaultManagerScreen(WorkspaceScreen):
             item_id = ref.get("item_id") if isinstance(ref, dict) else None
             if not item_id:
                 return None
+            key = RefKey(provider, instance_id)
             return {
                 "item_id": str(item_id),
                 "provider": provider,
                 "instance_id": instance_id,
-                "name": name_by_id.get(instance_id, instance_id),
+                "name": display_name(by_key[key]) if key in by_key else instance_id,
                 "verify_status": inst.get("ssh_verify_status"),
             }
 
@@ -466,10 +478,8 @@ class BwVaultManagerScreen(WorkspaceScreen):
             )
             return
         # Manage the ref for the first referencing server.
-        instance_id = refs[0]["instance_id"]
-        instance = next(
-            (i for i in getattr(self.app, "instances", []) if str(i.get("id", "")) == instance_id),
-            None,
+        instance = self._instances_by_ref_key().get(
+            RefKey(str(refs[0]["provider"]), str(refs[0]["instance_id"]))
         )
         if instance is None:
             self.app.notify(
@@ -575,15 +585,15 @@ class BwVaultManagerScreen(WorkspaceScreen):
     async def _do_edit_ref(self, instance: dict) -> None:
         from servonaut.screens.ssh_ref_editor import SshRefEditorModal
 
-        provider = str(instance.get("provider", "aws")).lower()
-        instance_id = str(instance.get("id", ""))
+        target = ref_target(connection_instance(self.app, instance))
         bw_cfg = getattr(self.app, "bw_ssh_config_service", None)
         existing_ref = None
         if bw_cfg is not None:
             try:
-                existing_ref = await bw_cfg.get_personal_instance_ref(provider, instance_id)
+                stored = await read_ref(bw_cfg, target) if target is not None else None
+                existing_ref = stored.row if stored is not None else None
             except Exception as exc:  # noqa: BLE001
-                logger.debug("existing ref lookup failed: %s", exc)
+                logger.debug("existing ref lookup failed: %s", type(exc).__name__)
         changed = await self.app.push_screen_wait(
             SshRefEditorModal(instance, existing_ref=existing_ref)
         )

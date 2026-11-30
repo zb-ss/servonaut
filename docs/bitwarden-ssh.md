@@ -58,6 +58,12 @@ collection ID, and vault URL directly — useful for items outside the Servonaut
 folder or power-user workflows. The collection ID and vault URL default to the
 values from your saved vault wiring, so you rarely need to re-enter them.
 
+### Custom servers
+
+Custom servers (hosts you added yourself, whatever provider label you gave them) can hold a Bitwarden reference like any cloud instance: pick the key the same way. The reference follows the server's name, so after renaming a custom server pick its key again.
+
+If Servonaut tells you that the Servonaut service does not accept Bitwarden SSH refs for custom servers yet, nothing was saved and the server keeps using its local key; save the reference again once the Servonaut service supports it. A reference saved earlier for a custom server labelled aws, ovh or hetzner, or with no provider label, keeps working and is moved to the new place the next time you save it.
+
 ## How resolution works on connect
 
 When you SSH to a server that has a Bitwarden ref, Servonaut:
@@ -70,6 +76,42 @@ When you SSH to a server that has a Bitwarden ref, Servonaut:
 The private key body is only ever read at connect time and is never rendered in
 the UI, written to a log, or sent anywhere.
 
+The same Bitwarden key is used everywhere the app connects to a server over
+SSH, not only the terminal: the file browser, file transfer (SCP), the command
+overlay, quick connect from the server list, log viewing, scans and server
+memory.
+
+- **Precedence.** A Servonaut Vault key or SSH certificate always wins over a
+  Bitwarden reference, and a Bitwarden reference wins over a local key file.
+- **Key file lifecycle.** Each Bitwarden key is written to a `0600` file under
+  `~/.servonaut/tmp/`; a key file is never changed once written. About every
+  ten minutes (`ssh.bw_key_file_ttl_seconds`), on its next use, the key is read from Bitwarden again, and a
+  refused login with it has it read again too. An unchanged key keeps its
+  file; a rotated key gets a new file, and the old one is removed about ten
+  minutes later (`ssh.bw_superseded_key_grace_seconds`). If a later read fails (the vault is locked, or the `bw` CLI
+  cannot answer or returns something unreadable), the file already in place
+  keeps being used; if the item is gone, its file is removed. The decrypted key files
+  stay on disk until Bitwarden is locked in the app, you sign in or out, you
+  change or remove the server's SSH key reference, or you quit, the same as
+  for Connect. Key files are overwritten before they are removed.
+- **When Servonaut cannot be reached.** If the list of your servers' SSH key
+  references cannot be read (Servonaut offline or not answering), servers
+  connect as before, without their Bitwarden key, for a short while before the
+  list is tried again: about 15 seconds in the app
+  (`ssh.bw_failed_ref_lookup_memo_seconds`), about a minute for the MCP server
+  (`ssh.bw_ref_memo_ttl_seconds`). In the app, a slow answer never holds a
+  connection for more than a few seconds (`ssh.bw_ref_lookup_timeout_seconds`).
+  These durations are defaults; see the
+  [configuration guide](configuration.md#bitwarden-ssh-key-timings).
+- **When the key cannot be read** (CLI not found, vault locked, item not found,
+  or the item is not an SSH key), these screens connect as before, using your
+  local key or SSH agent. Only if the server then refuses the login do they say
+  why and how to fix it, for example by unlocking under **Settings > Bitwarden
+  SSH**; retry after fixing it to use the key. Quick connect from the server
+  list is the exception: it opens an external terminal, so there the reason is
+  only written to the Servonaut log.
+  A connection that succeeds shows nothing extra.
+
 ### MCP / headless resolution
 
 The SSH-backed MCP tools (`run_command`, `get_logs`, `get_server_info`,
@@ -81,7 +123,15 @@ vault and preferred over local `~/.ssh` discovery. Requirements and behavior:
   prompt — run `bw unlock` and export `BW_SESSION` in the environment the MCP
   server (or `servonaut connect`) runs in. If the vault is locked or the `bw`
   CLI is missing, the tool silently falls back to the local key, so a working
-  local setup never breaks.
+  local setup never breaks. If that local key is then refused, the error from
+  `run_command`, `get_server_info`, `transfer_file`, `web_traffic_summary`,
+  `db_processlist` and `db_top_queries` names the Bitwarden cause and asks the
+  agent to have you unlock Bitwarden and restart the MCP server with
+  `BW_SESSION` set in its environment. The agent is told not to ask for or
+  handle the session value itself. The other probes report a failed login
+  without the Bitwarden cause.
+- **Tools inside the desktop app** use the app's own unlock session, so no
+  exported `BW_SESSION` is needed there.
 - **Personal refs only.** Team-shared refs are not resolved on the headless
   surface yet.
 - **Per-call temp key lifecycle.** The resolved key is written to a `0600`
@@ -94,10 +144,7 @@ vault and preferred over local `~/.ssh` discovery. Requirements and behavior:
 
 ## Vault manager (fleet view)
 
-The sidebar entry **🗝 BW SSH Vault** opens a manager screen — the same
-"manager panel" shape the cloud providers have. It lists the SSH-key items in
-your Servonaut folder, joined with **which servers reference each key** and that
-server's last verify status (green = verified, red = failed, — = none).
+Open the manager from **Secrets** (`b` — *Bitwarden SSH vault*), **Settings → Bitwarden SSH → Open SSH vault**, or the command palette (*Go to BW SSH vault*). It uses the same "manager panel" shape as the cloud providers and lists the SSH-key items in your Servonaut folder, joined with **which servers reference each key** and that server's last verify status (green = verified, red = failed, — = none).
 
 From the manager you can:
 
@@ -157,6 +204,9 @@ What to expect:
 - the local **Vault folder** name,
 - a live **Bitwarden CLI** status line (installed / logged in / locked /
   unlocked) with an **Unlock now** action.
+
+The timings described above are set in the config file, not in Settings; see
+the [configuration guide](configuration.md#bitwarden-ssh-key-timings).
 
 ## Notes & limitations (v1)
 

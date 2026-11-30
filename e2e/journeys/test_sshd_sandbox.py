@@ -127,6 +127,13 @@ def test_bubblewrap_hides_the_host_when_available(journey, sshd):
     assert result.stdout.split() == ["0", "tests", "read-only", "no-network"], result.stderr
 
 
+def test_the_client_config_pins_the_internal_security_key_provider(sshd):
+    lines = sshd.config_path.read_text(encoding="utf-8").splitlines()
+
+    assert "Host *" in lines
+    assert "    SecurityKeyProvider internal" in lines[lines.index("Host *") :]
+
+
 def test_non_loopback_destinations_are_refused(journey, sshd):
     result = _ssh(journey, sshd, "deploy@9.9.9.9", "true")
 

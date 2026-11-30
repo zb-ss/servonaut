@@ -1,6 +1,13 @@
 """Tests for configuration schema."""
 
+import json
+import logging
+
+import pytest
+
+from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import (
+    BW_SSH_TIMING_RANGES_SECONDS,
     AppConfig,
     MCPConfig,
     ScanRule,
@@ -115,6 +122,59 @@ class TestSSHConfig:
         assert cfg.server_alive_count_max == 3
         assert cfg.tcp_keepalive is False
         assert cfg.connect_timeout == 30
+
+
+class TestSSHBitwardenTimings:
+
+    def test_defaults(self):
+        cfg = SSHConfig()
+        assert cfg.bw_ref_memo_ttl_seconds == 60.0
+        assert cfg.bw_failed_ref_lookup_memo_seconds == 15.0
+        assert cfg.bw_ref_lookup_timeout_seconds == 5.0
+        assert cfg.bw_key_file_ttl_seconds == 600.0
+        assert cfg.bw_superseded_key_grace_seconds is None
+        assert cfg.bw_superseded_key_grace() == 600.0
+
+    def test_grace_follows_key_ttl_or_explicit_value(self):
+        assert SSHConfig(bw_key_file_ttl_seconds=120.0).bw_superseded_key_grace() == 120.0
+        assert SSHConfig(bw_superseded_key_grace_seconds=30.0).bw_superseded_key_grace() == 30.0
+
+    @pytest.mark.parametrize('name', sorted(BW_SSH_TIMING_RANGES_SECONDS))
+    @pytest.mark.parametrize('kind', ['bool', 'str', 'nan', 'inf', 'zero', 'negative', 'above', 'huge_int'])
+    def test_invalid_value_falls_back_with_warning(self, name, kind, caplog):
+        maximum = BW_SSH_TIMING_RANGES_SECONDS[name][1]
+        bad = {
+            'bool': True, 'str': '60', 'nan': float('nan'), 'inf': float('inf'),
+            'zero': 0, 'negative': -1, 'above': maximum + 1,
+            'huge_int': 10 ** 400,
+        }[kind]
+        default = SSHConfig.__dataclass_fields__[name].default
+        with caplog.at_level(logging.WARNING, logger='servonaut.config.schema'):
+            cfg = SSHConfig(**{name: bad})
+        assert getattr(cfg, name) == default
+        assert [r for r in caplog.records if name in r.getMessage()]
+
+    @pytest.mark.parametrize('name', sorted(BW_SSH_TIMING_RANGES_SECONDS))
+    def test_boundaries_are_kept(self, name, caplog):
+        minimum, maximum = BW_SSH_TIMING_RANGES_SECONDS[name]
+        with caplog.at_level(logging.WARNING, logger='servonaut.config.schema'):
+            assert getattr(SSHConfig(**{name: minimum}), name) == minimum
+            assert getattr(SSHConfig(**{name: maximum}), name) == maximum
+        assert not caplog.records
+
+    def test_load_without_new_keys_uses_defaults(self, tmp_path):
+        path = tmp_path / 'config.json'
+        path.write_text(json.dumps({'version': CONFIG_VERSION, 'ssh': {'connect_timeout': 20}}))
+        cfg = ConfigManager(config_path=path).load()
+        assert cfg.ssh.connect_timeout == 20
+        assert cfg.ssh.bw_ref_memo_ttl_seconds == 60.0
+        assert cfg.ssh.bw_superseded_key_grace_seconds is None
+
+    def test_load_reads_configured_value(self, tmp_path):
+        path = tmp_path / 'config.json'
+        path.write_text(json.dumps({'version': CONFIG_VERSION, 'ssh': {'bw_ref_memo_ttl_seconds': 120}}))
+        cfg = ConfigManager(config_path=path).load()
+        assert cfg.ssh.bw_ref_memo_ttl_seconds == 120
 
 
 class TestMCPConfigTimeouts:

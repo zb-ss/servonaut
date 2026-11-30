@@ -127,6 +127,11 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "memory-summary-reader-heading",
         # memory.tcss: MemorySyncSetupScreen .msync_card_actions Button
         "msync_btn_remember",
+        "msync_btn_move_to_vault",
+        "msync_btn_open_vault",
+        "msync_btn_enable",
+        "msync_btn_unlock_vault",
+        "msync_btn_retry",
         # provider_key_registry.tcss: .provider-key-workspace .provider-key-selection
         "provider_key_selection",
         # scp_transfer.tcss: SCPTransferScreen .transfer-path-group
@@ -1318,6 +1323,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'bw_picker_search',       # Reason: Input; inherits global Input styling
         'bw_ssh_vault_folder',    # Reason: Input; inherits global Input styling (.setting_row)
         'bw_remember',            # Reason: Checkbox; inherits global Checkbox styling
+        'bw_unlock_scope',        # Reason: Static note; dimmed by markup, inherits body copy styling
         'bw_picker_folder_toggle',  # Reason: Checkbox; inherits global Checkbox styling
         'bw_session_status',      # Reason: Dynamic status Static; content-colored at runtime
         'ssh_ref_selected',       # Reason: Dynamic Static; content-colored at runtime

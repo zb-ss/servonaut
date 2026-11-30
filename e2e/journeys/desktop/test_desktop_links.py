@@ -14,6 +14,7 @@ links whose text is their address.
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any, TypeVar
@@ -43,7 +44,7 @@ CLICKED = "https://servonaut.dev/docs/clicked"
 CTRL_CLICKED = "https://servonaut.dev/docs/ctrl-clicked"
 PLAIN_PREFIX = "Plain address: "
 MARKDOWN_PREFIX = "See "
-LINK_HINT = "Ctrl+click to open the link"
+LINK_HINT = "{} to open the link"
 # How long a person holds a click. The app redraws the row on the press, and
 # the terminal must still count press and release as one click on the link.
 # Part of the input, not a wait for the app.
@@ -212,7 +213,10 @@ async def test_an_address_in_the_text_opens_on_ctrl_click(desktop, seed, browser
 
         # The pointer over the address tells the user how to open it.
         await _hover_link(page, column, row)
-        assert await _eventually(_hint(page), "the link hint") == LINK_HINT
+        # The page names the key by the platform its browser reports.
+        is_mac = await page.page.evaluate("() => /Mac/.test(navigator.userAgent)")
+        expected_hint = LINK_HINT.format("Cmd+click" if is_mac else "Ctrl+click")
+        assert await _eventually(_hint(page), "the link hint") == expected_hint
 
         # A plain click is the app's: it opens nothing.
         await page.click_cell(column, row)
@@ -325,6 +329,10 @@ async def test_the_sign_in_address_opens_in_the_browser(desktop, seed, fake_clou
         assert page.errors() == []
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="the window writes the clipboard only on Linux; macOS and Windows use the OS tools",
+)
 async def test_copying_a_fleet_row_puts_it_on_the_clipboard(desktop, seed, browser):
     from servonaut.widgets.instance_table import InstanceTable
 

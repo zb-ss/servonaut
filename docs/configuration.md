@@ -438,6 +438,30 @@ File browsers allow `ssh.connect_timeout` plus `ssh.listing_allowance_seconds`
 for each remote listing. The listing allowance defaults to `15.0` seconds;
 increase it for large or slow directories. It may be zero and must be finite.
 
+## Bitwarden SSH key timings
+
+These fields of the `ssh` object tune how Bitwarden SSH key references are
+looked up and how long key files are kept (see the Bitwarden SSH guide):
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `bw_ref_memo_ttl_seconds` | `60.0` | How long a server's SSH key reference lookup (found or not) is reused by the app and the MCP server; 1 to 3600 |
+| `bw_failed_ref_lookup_memo_seconds` | `15.0` | How long a failed reference lookup is not retried; 1 to 600 |
+| `bw_ref_lookup_timeout_seconds` | `5.0` | Longest wait for one reference lookup before connecting without the Bitwarden key; 0.5 to 60 |
+| `bw_key_file_ttl_seconds` | `600.0` | How often a key is read from Bitwarden again; 10 to 86400 |
+| `bw_superseded_key_grace_seconds` | `null` | How long the file of a rotated key is kept; `null` means the same as `bw_key_file_ttl_seconds`; 10 to 86400 |
+
+The interactive app (its screens and its memory, log and scan services) reads
+all five fields. The MCP server reads only
+`bw_ref_memo_ttl_seconds`, which also sets how long a failed lookup is
+remembered there; its key files are written per call, so the other fields do
+not apply to it. The `servonaut` command-line commands read none of them.
+
+Existing configurations receive the defaults automatically. A value outside
+its range, or not a number, is replaced by the default with a warning in the
+log. The app reads the values when it starts, so restart it after changing
+them.
+
 ## Custom Servers
 
 Non-AWS servers (DigitalOcean, Hetzner, bare-metal, shared hosting, etc.) live under `custom_servers`. They show up in the instance list alongside AWS instances and use the same SSH/SCP/log-viewer UI.
@@ -553,7 +577,7 @@ key. Those values are stored separately with operating-system key protection.
 |-------|------|-------------|
 | `vault.auto_grant` | bool | Lets an eligible administrator process pending automatic grants. The team vault policy still decides whether approval is required. |
 | `vault.strict_verification` | bool | Requires a local safety-number confirmation before a new or changed member identity receives a vault grant. |
-| `vault.allow_file_key_store` | bool | Allows the explicitly weaker, mode-restricted local device-key fallback when no trusted OS keyring is available. Keep this disabled unless headless operation requires it. |
+| `vault.allow_file_key_store` | bool | Allows the explicitly weaker, mode-restricted local device-key fallback when no trusted OS keyring is available. Keep this disabled unless headless operation requires it. Also what lets a computer without a keychain open the vault-held Memory Sync and config sync keys. |
 | `vault.poll_after_seconds` | int | Poll interval used when a live vault-event connection is unavailable. |
 | `vault.approval_poll_initial_seconds` / `vault.approval_poll_max_seconds` | number | Initial and capped delay while a new device waits for approval. |
 | `vault.agent_key_ttl_seconds` | int | Maximum lifetime of a key loaded into the private SSH agent. |
@@ -561,9 +585,45 @@ key. Those values are stored separately with operating-system key protection.
 | `vault.binding_read_backoff_seconds` | number | How long Servonaut stops checking server bindings after the service refuses a check (default `60`). It applies when the service limits requests without saying how long to wait, or does not accept the sign-in. A sign-in pause ends as soon as you sign in again. |
 
 Native vault SSH keys are loaded into a private session agent and are never
-written as a key file. For unattended test environments only,
-`SERVONAUT_VAULT_DEVICE_KEY` may provide the device-key material; do not use it
-for an ordinary interactive installation.
+written as a key file. On a computer without an operating-system keychain (a
+server, a container, an unattended runner), `SERVONAUT_VAULT_DEVICE_KEY` may
+provide the device-key material, or `vault.allow_file_key_store` may keep it in
+a restricted file. Do not use either on an ordinary interactive installation
+that has a keychain. The same device key lets the standalone MCP server and
+the relay open a vault-held Memory Sync key, so those processes need no
+passphrase (see [Memory Sync](memory.md#memory-sync)).
+
+### Config sync
+
+Config sync stores encrypted snapshots of your `config.json` on your Servonaut
+account (**Account → Manage config snapshots**, **Settings → Backups**, or the
+command palette; sign in with `servonaut login` first). Tokens, keys and
+client secrets are removed before a snapshot is uploaded, and the service only
+holds ciphertext. The key that encrypts snapshots is kept one of two ways:
+
+- **In your vault** (when you have one). Config sync keeps a key in your
+  personal vault, as the item "Servonaut config sync key". Pushing, pulling and
+  restoring need no passphrase; unlocking the vault is the only unlock. A
+  restore on another computer needs that computer to be part of your vault.
+  New config sync use starts this way when your vault is ready and your account
+  has no passphrase snapshots yet.
+- **Under a passphrase you choose**, for accounts without a vault, or
+  snapshots made before.
+
+**Move key to vault.** When your vault is unlocked and some snapshots still use
+a passphrase, the **Config snapshots** screen shows **Move key to vault**. It
+asks for your vault recovery key first and checks it. It then uploads your
+current config under the vault key and, only after that snapshot exists,
+deletes your old passphrase snapshots from the service. If the upload cannot
+be confirmed, nothing is deleted. Afterwards the sync passphrase no longer
+opens anything, and your vault recovery key is the only recovery path. The
+same move is part of `servonaut memory move-key-to-vault` (use `--skip-memory`
+to move only this key); see [Moving an existing account to the
+vault](memory.md#moving-an-existing-account-to-the-vault).
+
+Servonaut versions older than the one that introduced this cannot restore a
+snapshot made under the vault key; update every computer that uses config sync
+first.
 
 Runtime state lives under `~/.servonaut/vault/` with owner-only permissions.
 It contains wrapped device material, trust pins and rollback state. Removing it
@@ -635,6 +695,7 @@ These environment variables configure service endpoints and local runtime behavi
 |----------|---------|-------------|
 | `SERVONAUT_API_URL` | `https://api.servonaut.dev` | Base URL for the Servonaut API (auth, config sync, teams, entitlements) |
 | `SERVONAUT_MCP_URL` | `https://mcp.servonaut.dev` | Base URL for the hosted MCP server (premium tools) |
+| `SERVONAUT_VAULT_DEVICE_KEY` | — | Device-key material for opening the vault on a computer without an OS keychain (servers, containers, unattended runners). Also lets the standalone MCP server and the relay read a vault-held Memory Sync key. Keep it secret; see [Vault](#vault) |
 | `SERVONAUT_RELAY_TOKEN` | — | Legacy/CI override: auth token for `servonaut connect` (the stored `servonaut login` session is used when unset) |
 | `SERVONAUT_USER_ID` | — | Legacy/CI override: user ID for `servonaut connect` |
 | `SERVONAUT_PYPI_URL` | `https://pypi.org/pypi/servonaut/json` | PyPI JSON document read by the update check (pip and pipx installs) |

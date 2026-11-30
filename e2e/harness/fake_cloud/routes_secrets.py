@@ -42,6 +42,9 @@ CONFIG_KEYS = frozenset({"project_id", "token_env_var"})
 _TOKEN_VARIABLE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 # The credential-provider value for a Bitwarden Password Manager item.
 SSH_REF_PROVIDER = "bitwarden_pm"
+# Providers the ssh-ref routes accept; ``custom`` only on a service new enough.
+SSH_REF_ROUTE_PROVIDERS = frozenset({"aws", "ovh", "hetzner"})
+CUSTOM_ROUTE_PROVIDER = "custom"
 
 
 def _now() -> str:
@@ -51,6 +54,18 @@ def _now() -> str:
 def _not_found() -> web.Response:
     return web.json_response(
         {"error": {"code": "not_found", "message": "No configuration on file"}}, status=404
+    )
+
+
+def route_not_found() -> web.Response:
+    """The router's own 404 for a provider the route pattern does not accept."""
+    return web.json_response({"error": {"code": 404, "message": "Not found"}}, status=404)
+
+
+def _ref_not_found() -> web.Response:
+    """An accepted provider with no ref stored."""
+    return web.json_response(
+        {"error": "not_found", "message": "No SSH credential reference on file"}, status=404
     )
 
 
@@ -83,6 +98,7 @@ class SecretsData:
             self._personal: Optional[dict[str, Any]] = None
             self._teams: dict[str, dict[str, Any]] = {}
             self._refs: dict[tuple[str, str], dict[str, Any]] = {}
+            self._custom_refs_refused = False
 
     def set_personal(self, provider: str, config: dict[str, Any]) -> dict[str, Any]:
         """Save the personal config (as a ``PUT`` from a client would)."""
@@ -118,6 +134,18 @@ class SecretsData:
         with self._lock:
             return copy.deepcopy(self._teams.get(slug))
 
+    def refuse_custom_refs(self, refuse: bool = True) -> None:
+        """Act like a service that does not accept ``custom`` on the ssh-ref routes yet."""
+        with self._lock:
+            self._custom_refs_refused = refuse
+
+    def ssh_ref_provider_accepted(self, provider: str) -> bool:
+        with self._lock:
+            refused = self._custom_refs_refused
+        if provider == CUSTOM_ROUTE_PROVIDER:
+            return not refused
+        return provider in SSH_REF_ROUTE_PROVIDERS
+
     def set_ssh_ref(self, provider: str, instance_id: str, item_id: str) -> None:
         """Point an instance's SSH key at a Bitwarden item."""
         with self._lock:
@@ -133,6 +161,11 @@ class SecretsData:
     def ssh_ref(self, provider: str, instance_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
             return copy.deepcopy(self._refs.get((provider, instance_id)))
+
+    def ssh_ref_keys(self) -> list[tuple[str, str]]:
+        """``(provider, instance_id)`` of every stored ref (for the ``/me/instances`` roll-up)."""
+        with self._lock:
+            return list(self._refs)
 
     def delete_ssh_ref(self, provider: str, instance_id: str) -> bool:
         with self._lock:
@@ -170,10 +203,14 @@ def add_routes(app: web.Application, store: ScenarioStore, data: SecretsData) ->
         return request.match_info["provider"], request.match_info["instance_id"]
 
     async def get_ref(request: web.Request) -> web.Response:
+        if not data.ssh_ref_provider_accepted(request.match_info["provider"]):
+            return route_not_found()
         ref = data.ssh_ref(*_key(request))
-        return web.json_response(ref) if ref else _not_found()
+        return web.json_response(ref) if ref else _ref_not_found()
 
     async def put_ref(request: web.Request) -> web.Response:
+        if not data.ssh_ref_provider_accepted(request.match_info["provider"]):
+            return route_not_found()
         body = await json_body(request)
         ref = body.get("ssh_credential_ref")
         if body.get("ssh_credential_provider") != SSH_REF_PROVIDER or not isinstance(ref, dict):
@@ -184,8 +221,10 @@ def add_routes(app: web.Application, store: ScenarioStore, data: SecretsData) ->
         return web.json_response(data.ssh_ref(*_key(request)))
 
     async def delete_ref(request: web.Request) -> web.Response:
+        if not data.ssh_ref_provider_accepted(request.match_info["provider"]):
+            return route_not_found()
         if not data.delete_ssh_ref(*_key(request)):
-            return _not_found()
+            return _ref_not_found()
         return web.Response(status=204)
 
     ref_path = "/api/v1/me/instances/{provider}/{instance_id}/ssh-ref"

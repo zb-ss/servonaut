@@ -36,6 +36,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
 
@@ -242,7 +243,19 @@ class RemoteRoot:
             # would run its own helpers (command-not-found) in a session.
             words = [str(source.resolve()), *(SHELL_ARGS if tool == "bash" else ())]
             wrapper = self.bin / tool
-            wrapper.write_text(f'#!/bin/sh\nexec {shlex.join(words)} "$@"\n', encoding="utf-8")
+            script = f'#!/bin/sh\nexec {shlex.join(words)} "$@"\n'
+            if tool == "find" and sys.platform == "darwin":
+                # BSD find has no -readable (GNU only); every fixture file is
+                # readable by the session's user, so the test is dropped.
+                script = (
+                    "#!/bin/sh\n"
+                    'for argument in "$@"; do\n'
+                    "  shift\n"
+                    '  [ "$argument" = -readable ] || set -- "$@" "$argument"\n'
+                    "done\n"
+                    f'exec {shlex.join(words)} "$@"\n'
+                )
+            wrapper.write_text(script, encoding="utf-8")
             wrapper.chmod(0o755)
 
     def home_of(self, user: str) -> Path:
