@@ -1136,7 +1136,7 @@ class TestTeamRulesOnRelay:
         refused = run(executor.execute_for_ai(call("ls; id")))
         assert refused.status == "error"
         assert refused.result.startswith(
-            "Not run: this command is not on the read-only command list ("
+            "Not run: this command needs approval ("
         )
         executor._ssh_service.build_ssh_command.assert_not_called()
 

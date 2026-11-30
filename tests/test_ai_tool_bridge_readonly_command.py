@@ -112,7 +112,7 @@ def test_without_the_dangerous_entitlement_it_is_refused_with_the_reason():
     bridge, relay, audit, confirm = _bridge(dangerous=False)
     result = run(bridge.handle_tool_call(_call("ls; id")))
     assert result.status == "denied"
-    assert "read-only command list" in result.result
+    assert "this command needs approval" in result.result
     assert "dangerous tools are not enabled" in result.result
     confirm.assert_not_called()
     relay.execute.assert_not_called()

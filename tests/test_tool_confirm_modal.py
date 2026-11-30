@@ -283,3 +283,11 @@ def test_dialog_arguments_show_strings_quoted_so_text_differs_from_booleans():
     assert 'delete_secret: "false"' in shown
     assert "remove: false" in shown
     assert "limit: 5" in shown
+
+
+def test_the_approval_note_also_covers_a_listed_command_that_needs_asking():
+    from servonaut.services.ai_tool_bridge import READONLY_NOTE_TEXT
+
+    # tail is on the list; following a file is what needs approval.
+    assert "not on the read-only command list" in READONLY_NOTE_TEXT
+    assert "an option or a path that needs your approval" in READONLY_NOTE_TEXT
