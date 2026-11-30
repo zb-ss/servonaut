@@ -116,3 +116,12 @@ your computer last saw it, is shown with their name, role and safety number.
 Approve only after they confirm the same safety number over a channel you
 trust. Without a terminal, or with `--yes`, nobody is approved: such members
 stay pending until you run it again interactively.
+
+## Emergency break-glass keys (team SSH CA)
+
+When SSH CA is enabled for a team, vault owners and admins can import one local
+OpenSSH private key as an emergency **break-glass** root key restricted by
+strict IPv4/IPv6 source CIDRs (on **Vault → Import SSH key**, or `servonaut vault
+import ssh ... --break-glass --from-cidr ...`). You confirm the key name and
+normalised CIDRs before storing it, and owners or admins can delete it from the
+Vault screen once no open exposures remain.

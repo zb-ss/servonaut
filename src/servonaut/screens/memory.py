@@ -480,6 +480,22 @@ class MemoryScreen(WorkspaceScreen):
         row: its notes, findings and probes are the own row's, so nothing
         new lands on the copy.
         """
+        if (
+            isinstance(self._instance, dict)
+            and self._instance.get("memory_only") is True
+            and self._instance.get("real_id")
+            and self._instance.get("is_shared") is not True
+        ):
+            return {
+                **self._instance,
+                "id": str(self._instance["real_id"]),
+                "name": str(self._instance.get("real_name") or self._instance["real_id"]),
+                "provider": str(
+                    self._instance.get("real_provider")
+                    or self._instance.get("provider")
+                    or "custom"
+                ),
+            }
         try:
             app = self.app
         except RuntimeError:  # no running app: nothing was redacted either
@@ -2163,9 +2179,13 @@ class MemoryScreen(WorkspaceScreen):
             pass
 
     def action_open_memory_sync_setup(self) -> None:
-        from servonaut.screens.fleet_memory import FleetMemoryScreen
+        open_sync = getattr(self.app, "open_memory_sync", None)
+        if callable(open_sync):
+            open_sync(push=True)
+            return
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
-        self.app.switch_screen(FleetMemoryScreen(initial_tab="sync"))
+        self.app.push_screen(MemorySyncSetupScreen())
 
     def action_sync_now(self) -> None:
         """Queue this server's local memory and sync it in the background."""

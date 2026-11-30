@@ -303,7 +303,7 @@ def test_fleet_memory_tabbed_workspace(screen_snapshot: Any, size: str) -> None:
 
     def check(pilot: Any) -> None:
         tabs = pilot.app.screen.query_one("#memory_tabs", TabbedContent)
-        for tab_id in ("mem_tab_fleet", "mem_tab_sync", "mem_tab_drift", "mem_tab_export"):
+        for tab_id in ("mem_tab_fleet", "mem_tab_drift", "mem_tab_export"):
             assert tabs.get_tab(tab_id).display is True
 
     screen_snapshot(_harness.SnapshotApp(), _harness.SIZES[size], scenario, check=check)

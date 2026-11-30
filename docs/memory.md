@@ -206,6 +206,8 @@ Press `m` while hovering over an instance in the main list to open the memory sc
 | `a` | Open annotations in `$EDITOR`        |
 | `v` | View the local deterministic summary |
 | `e` | Export summary to Markdown           |
+
+In **Monitor → Fleet memory**, the **Drift** tab (`Open server` `o`, `Open memory` `m`, and the diff dialog's matching actions) jumps straight to an event's server or cached memory view, while **Export** offers `7d`, `30d`, `90d`, and `All time` UTC date-range presets and pre-flight ISO-8601 validation. Both tabs show an **Open Memory Sync** shortcut whenever sync is not configured or needs unlocking.
 | `A` | Enhance the local summary with a chosen AI provider |
 | `H` | Generate a hosted summary from encrypted Memory Sync data |
 | `f` | Show or hide superseded agent findings |
@@ -313,7 +315,7 @@ When a team shares the server with you, the chat also includes what your teammat
 
 ## Memory Sync
 
-Memory Sync (the **Sync** tab in **Fleet memory**) backs up your server memory to Servonaut, encrypted on your computer before it leaves, so the service only ever holds ciphertext. A Memory Sync key does the encrypting. Where that key is kept decides how you unlock it.
+Memory Sync (**Vault & sync → Memory Sync**) backs up your server memory to Servonaut, encrypted on your computer before it leaves, so the service only ever holds ciphertext. A Memory Sync key does the encrypting. Where that key is kept decides how you unlock it.
 
 ### One unlock: the key is kept in your vault
 

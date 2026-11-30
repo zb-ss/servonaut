@@ -411,6 +411,9 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_detach",
         "btn_details",
         "btn-drift-ack",        # Reason: Button; inherits global Button styling
+        "btn-drift-open-memory",  # Reason: ActionButton; styled by ActionRow
+        "btn-drift-open-server",  # Reason: ActionButton; styled by ActionRow
+        "btn-drift-open-sync",    # Reason: ActionButton; styled by ActionRow
         "btn-drift-refresh",    # Reason: Button; inherits global Button styling
         "btn-drift-unack",      # Reason: Button; inherits global Button styling
         "btn_edit",
@@ -420,6 +423,12 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_empty_subscribe",
         "btn_export",
         "btn-export-back",      # Reason: Button; inherits global Button styling
+        "btn-export-open-sync",  # Reason: ActionButton; styled by ActionRow
+        "btn-export-preset-30d",  # Reason: ActionButton; styled by ActionRow
+        "btn-export-preset-7d",  # Reason: ActionButton; styled by ActionRow
+        "btn-export-preset-90d",  # Reason: ActionButton; styled by ActionRow
+        "btn-export-preset-all",  # Reason: ActionButton; styled by ActionRow
+        "export-presets",       # Reason: ActionRow; styled by components/action_button.tcss and DEFAULT_CSS
         "btn_export_cancel",
         "btn_export_save",
         "btn-export-start",     # Reason: Button; inherits global Button styling
@@ -722,6 +731,8 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_bind_scope",        # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_bind_trusted",      # Reason: styled in VaultBindingModal.DEFAULT_CSS
         "vault_bind_use_trusted",  # Reason: styled in VaultBindingModal.DEFAULT_CSS
+        "vault_import_break_glass",  # Reason: Checkbox; styled in VaultImportModal.DEFAULT_CSS
+        "vault_import_cidrs",  # Reason: Input; styled in VaultImportModal.DEFAULT_CSS
         # ---- Dangerous-confirm modal ----
         "dangerous_confirm_args",
         "dangerous_confirm_body",
@@ -737,9 +748,11 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "dns_title",            # Reason: Static title; styled by ancestor container
         "domains_section_header", # Reason: Static section header; inherits .section_header
         # ---- Drift screen ----
-        "drift-diff-close",     # Reason: Button; inherits global Button styling
-        "drift-diff-content",   # Reason: Static/RichLog inside styled container
-        "drift-table",          # Reason: DataTable; styled via ancestor container rule
+        "drift-diff-close",       # Reason: Button; inherits global Button styling
+        "drift-diff-content",     # Reason: Static/RichLog inside styled container
+        "drift-diff-open-memory", # Reason: DialogActions Button; inherits global dialog action styling
+        "drift-diff-open-server", # Reason: DialogActions Button; inherits global dialog action styling
+        "drift-table",            # Reason: DataTable; styled via ancestor container rule
         # ---- Edit consent ----
         "edit-consent",         # Reason: Button; inherits global Button styling
         "enrol-btn-confirm",    # Reason: Button; inherits global Button styling
@@ -1203,7 +1216,6 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'azure_subscription_ids',
         'backups',
         'backups_open_restore',
-        'backups_open_snapshots',
         'btn_team_option_allow',
         'btn_team_option_refuse',
         'conn_team_option_text',

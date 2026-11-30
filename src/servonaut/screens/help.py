@@ -164,15 +164,16 @@ row. Highlighting part of a value with the mouse copies just that part.
 End-to-end encrypted SSH keys and secrets stored locally and shared with teams:
 
 - **Personal & team vaults:** Manage vaults, devices, recovery, and exposure
-  rotation under **Access & secrets → Vault**.
+  rotation under **Vault & sync → Vault** (team owners/admins with SSH CA can
+  import one emergency root **break-glass** key with source CIDR restrictions).
 - **Server key binding:** Use `Use vault key` (`u`) on a server or
   `Auto-bind keys` across your fleet; host keys are pinned automatically on
   first verified session.
 - **SSH certificates:** Sign short-lived host/user certificates under
-  **Access & secrets → SSH certificates**, enroll servers, and deliver KRL
+  **Access → SSH certificates**, enroll servers, and deliver KRL
   updates.
 - **Bitwarden Secrets:** Inspect and organize external SSH keys under
-  **Access & secrets → Secrets** (`b` for **Bitwarden SSH vault**, or
+  **Access → Secrets** (`b` for **Bitwarden SSH vault**, or
   `Ctrl+P`) and **Secrets setup**.
 
 ## Teams & shared servers
@@ -212,7 +213,8 @@ round-trip.
 
 | Surface | How to use it |
 |---------|---------------|
-| **Monitor → Fleet memory** | Fleet sync, drift checks, and export (`s` scan all, `f` refresh stale, `enter` open server). |
+| **Monitor → Fleet memory** | Fleet-wide probes, drift checks (`o` server, `m` memory), and export presets (`7d`/`30d`/`90d`/`All time`). |
+| **Vault & sync → Memory Sync** | Encrypted server-memory backup, vault key custody, and device sync status. |
 | **Team sharing on Fleet memory** | Press `space` to mark a server (`m` marks all of yours) and `S` to share the marked servers. |
 | **Instance list → `m`** | Opens the per-server Memory screen for the selected row. |
 | **Server actions → `m`** | Same per-server view from the action stack; press `o` there to opt out or toggle inclusions. |
@@ -301,7 +303,7 @@ Configure bastion jump hosts and automatic instance match rules under **Settings
 
 Local private keys are auto-discovered in `~/.ssh/` by AWS key pair name
 (e.g., `mykey`, `mykey.pem`, `id_rsa_mykey`). Bind per-instance keys or set
-a default key in **Access & secrets → Local SSH keys** (or `Local key…` from **Server actions**).
+a default key in **Access → Local SSH keys** (or `Local key…` from **Server actions**).
 
 To inject keys into new Hetzner or OVH projects when creating servers, add a
 project key inline via **Pick from `~/.ssh/*.pub`** or
@@ -313,7 +315,7 @@ project key inline via **Pick from `~/.ssh/*.pub`** or
   `~/.servonaut/cache.json`), terminal emulator, theme (`Ctrl+P → Theme`), and
   scan defaults in **Settings**.
 - **Sync:** `~/.servonaut/config.json` stays updated when settings change.
-- **Encrypted backups:** Sync or restore settings snapshots in **Settings → Backups** (or via **Account / login** and `Ctrl+P`).
+- **Encrypted backups:** Push or pull encrypted snapshots in **Vault & sync → Config sync** (or via **Account / login** and `Ctrl+P → Go to Config sync`); restore local backups in **Settings → Backups**.
 
 ## Command overlay & copying
 
@@ -376,7 +378,7 @@ _SCREEN_TOPICS: dict[str, Optional[str]] = {
     "OVHDNSScreen": "cloud-providers",
     "OVHIPManagementScreen": "cloud-providers",
     "OVHBillingScreen": "cloud-providers",
-    "SnapshotManagerScreen": "cloud-providers",
+    "SnapshotManagerScreen": "settings--config-snapshots",
     "MemoryScreen": "server-memory--fleet-sync",
     "FleetMemoryScreen": "server-memory--fleet-sync",
     "MemorySummaryScreen": "server-memory--fleet-sync",
