@@ -47,7 +47,7 @@ All configuration is stored in `~/.servonaut/config.json`. The file is created a
 
 ### Team-shared memory (`memory`)
 
-Four `memory` settings bound how memory that teammates share is read (see [Memory](memory.md)):
+Six `memory` settings bound how memory that teammates share is read, and how a saved finding is uploaded (see [Memory](memory.md)):
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -55,7 +55,7 @@ Four `memory` settings bound how memory that teammates share is read (see [Memor
 | `team_memory_read_timeout_seconds` | float | `10.0` | Longest an explicit read (MCP tools, `servonaut memory show`) waits for team-shared memory |
 | `findings_upload_timeout_seconds` | float | `15.0` | Longest the standalone MCP server (and `servonaut connect`) waits to upload a finding it just saved; what is not uploaded in time stays on this computer and is uploaded by a later run (`0` leaves every upload for later) |
 | `team_memory_in_ai_context` | bool | `true` | `false` keeps team-shared memory out of the prompts Servonaut's own AI sends (TUI chat, `servonaut ai chat --instance`) and out of what its AI tool calls read (`get_server_memory`, `recall_server_findings`, `list_server_memories`). Those also need the current memory consent wording accepted (see [Consent versions](memory.md#chat-integration)). MCP clients you connect yourself still get it when they ask |
-| `notes_context_max_bytes` | int | `4000` | Most bytes of one server's notes one AI request carries: your own notes (comment primer removed), and each team's copy, which also counts against `team_memory_context_max_bytes`. Longer notes are cut, and a request that is too large drops your notes only after team-shared memory and every probed module. A value that is not a positive whole number uses the default |
+| `notes_context_max_bytes` | int | `4000` | Most bytes of one server's notes one AI request carries: your own notes (comment primer removed), and each sharer's copy, which also counts against `team_memory_context_max_bytes`. Longer notes are cut, and a request that is too large drops your notes only after team-shared memory and every probed module. A value that is not a positive whole number uses the default |
 | `team_memory_context_max_bytes` | int | `24000` | Most bytes of team-shared memory (modules, notes and finding titles, all servers together) one AI request carries; a module that does not fit is left out, and a request that is too large drops team-shared memory before any of your own. A value that is not a positive whole number uses the default |
 
 ## Match Conditions
