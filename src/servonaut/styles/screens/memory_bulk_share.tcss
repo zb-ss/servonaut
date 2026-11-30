@@ -98,7 +98,9 @@ BulkShareScreen #bulk-update-existing {
 }
 
 BulkShareScreen #bulk-modules-list {
-    height: 12;
+    /* Every module in view, notes and findings (last) included. */
+    height: auto;
+    max-height: 16;
     min-height: 6;
     margin: 0 1 1 1;
 }
