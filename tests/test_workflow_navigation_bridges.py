@@ -1842,7 +1842,7 @@ async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -
 
     # Single writable vault -> opens VaultImportModal with initial_source="bitwarden" & preselected key
     vault_svc_one = MagicMock(spec=VaultCommandService)
-    vault_svc_one.vault_choices = AsyncMock(return_value=[{"vault_id": "v-personal", "label": "Personal"}])
+    vault_svc_one.vault_choices = AsyncMock(return_value=[{"vault_id": "v-personal", "label": "Personal", "kind": "personal"}])
     vault_svc_one.stored_keys = AsyncMock(return_value={"SHA256:dup": {"item_id": "v-old", "name": "dup"}})
     app_one = _make_cloud_host(BwVaultManagerScreen)
     app_one.entitlement_guard = _guard(True)
@@ -1864,6 +1864,7 @@ async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -
         await wait_until(lambda: len(modal._bw_items) == 3 and not modal._loading)
         assert modal._vault_id == "v-personal"
         assert modal._initial_source == "bitwarden"
+        assert modal._allow_break_glass is False
         assert modal._picker().selected == [0]
         modal.action_cancel()
         await wait_until(lambda: app_one.screen is mgr)
@@ -1872,8 +1873,8 @@ async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -
     vault_svc_many = MagicMock(spec=VaultCommandService)
     vault_svc_many.vault_choices = AsyncMock(
         return_value=[
-            {"vault_id": "v-personal", "label": "Personal"},
-            {"vault_id": "v-team", "label": "Ops team"},
+            {"vault_id": "v-personal", "label": "Personal", "kind": "personal"},
+            {"vault_id": "v-team", "label": "Ops team", "kind": "team"},
         ]
     )
     vault_svc_many.stored_keys = AsyncMock(return_value={})
@@ -1904,8 +1905,146 @@ async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -
         modal = app_many.screen
         await wait_until(lambda: not modal._loading)
         assert modal._vault_id == "v-team"
+        assert modal._allow_break_glass is False
         modal.action_cancel()
         await wait_until(lambda: app_many.screen is mgr)
+
+
+@pytest.mark.asyncio
+async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> None:
+    from textual.widgets import DataTable
+    from servonaut.screens.vault import VaultScreen
+    from servonaut.screens.vault_import_modal import VaultImportModal
+    from servonaut.services.vault.command_service import VaultCommandService
+
+    vault_svc = MagicMock(spec=VaultCommandService)
+    vault_svc.status = AsyncMock(return_value={
+        "remote": {"identity": {"identity_id": "id-1", "trust_status": "confirmed"}},
+        "local_identity": "local-id",
+        "fingerprint": "SHA256:me",
+    })
+    vault_svc.unlock_existing_identity = MagicMock(return_value=False)
+    vault_svc.can_create_personal_vault = MagicMock(return_value=False)
+    vault_svc.drain_device_pending_events = MagicMock(return_value=[])
+    vault_svc.records_new_host_keys = MagicMock(return_value=True)
+    vault_svc.list_vaults = AsyncMock(return_value=[
+        {
+            "vault_id": "v-team", "kind": "team", "name": "Ops team",
+            "team": {"slug": "ops", "name": "Ops"},
+            "my_role": "owner", "my_grant": {"version": 1},
+            "permissions": {"grant": True}, "counts": {"items": 1},
+        },
+        {
+            "vault_id": "v-member", "kind": "team", "name": "Member team",
+            "team": {"slug": "members", "name": "Members"},
+            "my_role": "member", "my_grant": {"version": 1},
+            "permissions": {"grant": False}, "counts": {"items": 1},
+        },
+        {
+            "vault_id": "v-personal", "kind": "personal", "name": "Personal",
+            "team": None, "my_role": "owner", "my_grant": {"version": 1},
+            "permissions": {"grant": True}, "counts": {"items": 0},
+        },
+    ])
+    vault_svc.list_items = AsyncMock(return_value={
+        "data": [{
+            "item_id": "bg-1", "type": "break_glass", "revision": 1,
+            "public_fingerprint": "SHA256:bgkey", "bound_server_ids": [], "deleted_at": None,
+        }]
+    })
+    vault_svc.ssh_key_choices = AsyncMock(return_value=[
+        {"item_id": "bg-1", "name": "Emergency CA Root", "label": "Emergency CA Root", "fingerprint": "SHA256:bgkey"}
+    ])
+
+    app = _make_cloud_host(VaultScreen)
+    app.vault_available = True
+    app.vault_command_service = vault_svc
+    app.bw_session_service = None
+    app.auth_service = SimpleNamespace(
+        is_authenticated=True,
+        has_feature=lambda feature: feature in {"personal_vault", "team_vault", "ssh_ca"},
+    )
+
+    async with app.run_test(size=(160, 50)):
+        await wait_until(lambda: isinstance(app.screen, VaultScreen) and app.screen.is_mounted)
+        vs = app.screen
+        await wait_until(lambda: len(vs._vaults) == 3 and not vs._busy_work)
+
+        pushed: list[tuple[object, object]] = []
+        orig_push = app.push_screen
+
+        def _capture_import(screen, callback=None):
+            if isinstance(screen, VaultImportModal):
+                pushed.append((screen, callback))
+                return None
+            return orig_push(screen, callback)
+
+        app.push_screen = _capture_import  # type: ignore[method-assign]
+
+        # Row 0 (team owner + ssh_ca) passes allow_break_glass=True;
+        # Row 1 (team member) and Row 2 (personal) pass allow_break_glass=False;
+        # missing ssh_ca also forces allow_break_glass=False for team owner.
+        table = vs.query_one("#vault_table", DataTable)
+        table.move_cursor(row=0)
+        vs.action_import()
+        table.move_cursor(row=1)
+        vs.action_import()
+        table.move_cursor(row=2)
+        vs.action_import()
+        app.auth_service = SimpleNamespace(is_authenticated=True, has_feature=lambda _f: False)
+        table.move_cursor(row=0)
+        vs.action_import()
+        assert len(pushed) == 4
+        assert [call[0]._allow_break_glass for call in pushed] == [True, False, False, False]
+
+        # _refresh_imported_vault_metadata skips server-binding offers for break_glass imports
+        vs._offer_imported_bitwarden_binding = AsyncMock()
+        await vs._refresh_imported_vault_metadata(
+            "v-team",
+            1,
+            0,
+            [
+                {"vault_item_id": "bg-1", "source": "ssh", "source_ref": "id_bg", "type": "break_glass"},
+                {"vault_item_id": "bg-2", "source": "bitwarden", "source_ref": "bw-1", "type": "break_glass"},
+            ],
+        )
+        vs._offer_imported_bitwarden_binding.assert_not_awaited()
+        assert vs._next_action != "vault_bind_key"
+
+        # _load_items requests include_break_glass=True and displays decrypted name
+        await vs._load_items("v-team")
+        vault_svc.ssh_key_choices.assert_awaited_with(
+            vault_id="v-team", name_limit=None, include_break_glass=True,
+        )
+        assert "Emergency CA Root" in str(vs._item_name_cell(vs._items[0]))
+
+        # Team owner can open break-glass deletion review with CA consequence warning; member cannot.
+        vault_svc.ssh_key_usage = AsyncMock(return_value={
+            "team_servers": [], "own_servers": [], "unchecked": [], "unchecked_targets": [],
+            "other_members": {"members": 0, "servers": 0}, "can_unbind": False,
+            "name": "Emergency CA Root", "fingerprint": "SHA256:bgkey",
+        })
+        vault_svc.delete_ssh_key = AsyncMock(return_value={"item_id": "bg-1", "deleted": True})
+        confirmed: list[object] = []
+
+        async def _confirm_delete(screen):
+            confirmed.append(screen)
+            return True
+
+        with patch.object(app, "push_screen_wait", side_effect=_confirm_delete):
+            await vs._load_items("v-member")
+            vs.query_one("#vault_table", DataTable).move_cursor(row=0)
+            vs.action_delete_key()
+            await wait_until(lambda: any("owner or admin" in m for m, _kw in app.captured_notes))
+            assert not confirmed
+
+            await vs._load_items("v-team")
+            vs.query_one("#vault_table", DataTable).move_cursor(row=0)
+            vs.action_delete_key()
+            await wait_until(lambda: len(confirmed) == 1)
+            vault_svc.delete_ssh_key.assert_awaited_once()
+        assert confirmed[0]._title == "Delete break-glass key"
+        assert any("authorized_keys" in item for item in confirmed[0]._consequences)
 
 
 # ---------------------------------------------------------------------------

@@ -1619,25 +1619,104 @@ async def test_break_glass_import_stores_root_login_and_normalised_source_networ
     key_path = tmp_path / "break_glass"
     key_path.write_bytes(Ed25519PrivateKey.generate().private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()))
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.vaults = MagicMock()
+    service.vaults.get_vault = AsyncMock(
+        return_value={"vault_id": "11111111-1111-4111-8111-111111111111", "kind": "team", "my_role": "owner"}
+    )
     service.items = MagicMock()
     service.items.write_item = AsyncMock(return_value={"revision": 1})
     service.items.list_items = AsyncMock(return_value={"data": [], "meta": {"next_cursor": None}})
 
     result = await service.import_keys(
         source="ssh", vault_id="11111111-1111-4111-8111-111111111111", path=str(key_path),
-        break_glass_from_cidrs=["10.0.0.7/8", "10.0.0.0/8", "2001:db8::/32"],
+        break_glass_from_cidrs=["10.0.0.0/8", "10.0.0.0/8", "2001:db8::/32"],
     )
 
     _vault, _item, item_type, payload = service.items.write_item.await_args.args
     assert item_type == "break_glass" and result["type"] == "break_glass"
     assert payload["logins"] == ["root"]
     assert payload["from_cidrs"] == ["10.0.0.0/8", "2001:db8::/32"]
-    with pytest.raises(VaultUserError, match="not a valid CIDR"):
-        await service.import_keys(source="ssh", vault_id="11111111-1111-4111-8111-111111111111",
-                                  path=str(key_path), break_glass_from_cidrs=["not-a-network"])
-    with pytest.raises(VaultUserError, match="at least one"):
-        await service.import_keys(source="ssh", vault_id="11111111-1111-4111-8111-111111111111",
-                                  path=str(key_path), break_glass_from_cidrs=[])
+    for bad, pattern in (
+        (["10.0.0.7/8"], "host bits set"),
+        (["fe80::1%eth0/64"], "zone identifier"),
+        (["0.0.0.0/0"], "too broad"),
+        (["::/0"], "too broad"),
+        (["10.0.0.0/7"], "too broad"),
+        (["2000::/3"], "too broad"),
+        (["not-a-network"], "not a valid CIDR"),
+        ([], "at least one"),
+    ):
+        with pytest.raises(VaultUserError, match=pattern):
+            await service.import_keys(
+                source="ssh", vault_id="11111111-1111-4111-8111-111111111111",
+                path=str(key_path), break_glass_from_cidrs=bad,
+            )
+
+    with pytest.raises(VaultUserError, match="local OpenSSH files"):
+        await service.import_keys(
+            source="bitwarden", vault_id="11111111-1111-4111-8111-111111111111",
+            private_key=key_path.read_bytes(), break_glass_from_cidrs=["10.0.0.0/8"],
+        )
+
+    service.vaults.get_vault = AsyncMock(
+        return_value={"vault_id": "11111111-1111-4111-8111-111111111111", "kind": "personal", "my_role": "owner"}
+    )
+    with pytest.raises(VaultUserError, match="team vault"):
+        await service.import_keys(
+            source="ssh", vault_id="11111111-1111-4111-8111-111111111111",
+            path=str(key_path), break_glass_from_cidrs=["10.0.0.0/8"],
+        )
+
+    service.vaults.get_vault = AsyncMock(
+        return_value={"vault_id": "11111111-1111-4111-8111-111111111111", "kind": "team", "my_role": "member"}
+    )
+    with pytest.raises(VaultUserError, match="owner or admin"):
+        await service.import_keys(
+            source="ssh", vault_id="11111111-1111-4111-8111-111111111111",
+            path=str(key_path), break_glass_from_cidrs=["10.0.0.0/8"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_break_glass_usage_and_delete_permissions_and_bulk_refusal() -> None:
+    from servonaut.services.vault.errors import VaultUserError
+
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    service.vaults = MagicMock()
+    service.vaults.get_vault = AsyncMock(
+        return_value={"vault_id": "v-team", "kind": "team", "my_role": "admin", "capabilities": []}
+    )
+    service.items = MagicMock()
+    service.items.get_item = AsyncMock(
+        return_value={"item_id": "bg-1", "type": "break_glass", "revision": 2, "public_fingerprint": "SHA256:bg"}
+    )
+    service.items.read_item = MagicMock(return_value={"name": "Emergency"})
+    service.items.delete_item = AsyncMock(return_value={})
+    service.rotation = MagicMock()
+    service.rotation.list_exposures = AsyncMock(return_value={"data": []})
+
+    usage = await service.ssh_key_usage(vault_id="v-team", item_id="bg-1", servers=[])
+    assert usage["name"] == "Emergency"
+
+    deleted = await service.delete_ssh_key(vault_id="v-team", item_id="bg-1", servers=[])
+    assert deleted == {"item_id": "bg-1", "deleted": True}
+    service.items.delete_item.assert_awaited_once_with("v-team", "bg-1", 2, unbind=False)
+
+    # Team members and personal vaults cannot delete break_glass items.
+    service.vaults.get_vault = AsyncMock(
+        return_value={"vault_id": "v-team", "kind": "team", "my_role": "member", "capabilities": []}
+    )
+    with pytest.raises(VaultUserError, match="owner or admin"):
+        await service.delete_ssh_key(vault_id="v-team", item_id="bg-1", servers=[])
+
+    # Rename and bulk delete still reject non-ssh_key break_glass items.
+    service.vaults.get_vault = AsyncMock(
+        return_value={"vault_id": "v-team", "kind": "team", "my_role": "owner", "capabilities": []}
+    )
+    with pytest.raises(VaultUserError, match="only SSH key items"):
+        await service.rename_ssh_key(vault_id="v-team", item_id="bg-1", name="Renamed")
+    bulk = await service.delete_ssh_keys(vault_id="v-team", item_ids=["bg-1"], servers=[])
+    assert len(bulk) == 1 and bulk[0].deleted is False
 
 
 def _break_glass_service(item_payload: dict, *, item_type: str = "break_glass") -> VaultCommandService:

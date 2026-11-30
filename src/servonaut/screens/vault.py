@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import math
 import secrets
@@ -1445,7 +1446,7 @@ class VaultScreen(WorkspaceScreen):
     def _item_name_cell(self, row: Mapping[str, Any]) -> Text | str:
         if row.get("type") in APP_KEY_LABELS:
             return cell(APP_KEY_LABELS[row["type"]])
-        if row.get("type") != "ssh_key":
+        if row.get("type") not in {"ssh_key", "break_glass"}:
             return ""
         text = self._key_display_name(str(row.get("item_id") or ""))
         if len(text) > _ITEM_NAME_DISPLAY_MAX:
@@ -1767,7 +1768,7 @@ class VaultScreen(WorkspaceScreen):
     def _item_facts(self, row: Mapping[str, Any]) -> list[Content]:
         if row.get("type") in APP_KEY_LABELS:
             title = APP_KEY_LABELS[row["type"]]
-        elif row.get("type") == "ssh_key":
+        elif row.get("type") in {"ssh_key", "break_glass"}:
             title = self._key_display_name(str(row.get("item_id") or ""))
         else:
             title = row.get("type") or "unsupported"
@@ -2244,14 +2245,20 @@ class VaultScreen(WorkspaceScreen):
         try:
             async with self._busy("Loading the vault's items…"):
                 response = await _invoke(service, "list_items", vault_id=vault_id)
-                names, name_failure = await self._read_key_names(service, vault_id)
+                raw_rows = response.get("data", []) if isinstance(response, Mapping) else response
+                has_break_glass = any(
+                    isinstance(row, Mapping) and row.get("type") == "break_glass"
+                    for row in (raw_rows or [])
+                )
+                names, name_failure = await self._read_key_names(
+                    service, vault_id, include_break_glass=has_break_glass,
+                )
         except Exception as exc:
             self.app.notify(f"Could not load item metadata ({vault_failure_reason(exc)}).", severity="error", markup=False)
             return
         if not self._load_is_current(vault_id):
             return
-        rows = response.get("data", []) if isinstance(response, Mapping) else response
-        self._items = [dict(row) for row in rows or []]
+        self._items = [dict(row) for row in raw_rows or []]
         self._key_names = names
         self._selected_vault_id = vault_id
         self._table_mode = "items"
@@ -2261,9 +2268,33 @@ class VaultScreen(WorkspaceScreen):
         else:
             self._status("Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press V to reveal.")
 
-    async def _read_key_names(self, service: Any, vault_id: str) -> tuple[dict[str, Optional[str]], Optional[str]]:
+    @staticmethod
+    def _accepts_kwarg(service: Any, method: str, kwarg: str) -> bool:
+        target = getattr(service, method, None)
+        if target is None and isinstance(service, Mapping):
+            target = service.get(method)
+        if target is None or not callable(target):
+            return False
         try:
-            choices = await _invoke(service, "ssh_key_choices", vault_id=vault_id, name_limit=None)
+            params = inspect.signature(target).parameters
+        except (ValueError, TypeError):
+            return False
+        return kwarg in params or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+        )
+
+    async def _read_key_names(
+        self,
+        service: Any,
+        vault_id: str,
+        *,
+        include_break_glass: bool = False,
+    ) -> tuple[dict[str, Optional[str]], Optional[str]]:
+        try:
+            kwargs: dict[str, Any] = {"vault_id": vault_id, "name_limit": None}
+            if include_break_glass and self._accepts_kwarg(service, "ssh_key_choices", "include_break_glass"):
+                kwargs["include_break_glass"] = True
+            choices = await _invoke(service, "ssh_key_choices", **kwargs)
         except Exception as exc:
             return {}, vault_failure_reason(exc)
         names: dict[str, Optional[str]] = {}
@@ -2326,7 +2357,7 @@ class VaultScreen(WorkspaceScreen):
             callback,
         )
 
-    def _selected_ssh_key(self) -> Optional[dict[str, Any]]:
+    def _selected_ssh_key(self, *, allow_break_glass: bool = False) -> Optional[dict[str, Any]]:
         if not self._allows_identity_action("ready"):
             return None
         if self._table_mode != "items":
@@ -2336,7 +2367,8 @@ class VaultScreen(WorkspaceScreen):
         if item is None or not self._selected_vault_id:
             self.app.notify("Load a vault's items and select an SSH key first.", severity="warning", markup=False)
             return None
-        if item.get("type") != "ssh_key" or not item.get("item_id"):
+        allowed = {"ssh_key", "break_glass"} if allow_break_glass else {"ssh_key"}
+        if item.get("type") not in allowed or not item.get("item_id"):
             self.app.notify("Select an SSH key item first.", severity="warning", markup=False)
             return None
         return item
@@ -2366,9 +2398,23 @@ class VaultScreen(WorkspaceScreen):
         await self._load_items()
 
     def action_delete_key(self) -> None:
-        item = self._selected_ssh_key()
-        if item is not None:
-            self.run_worker(self._delete_vault_key(item, str(item["item_id"])), group="vault", exclusive=True)
+        item = self._selected_ssh_key(allow_break_glass=True)
+        if item is None:
+            return
+        if item.get("type") == "break_glass":
+            selected_vault = self._selected_vault()
+            if (
+                not isinstance(selected_vault, Mapping)
+                or selected_vault.get("kind") != "team"
+                or selected_vault.get("my_role") not in {"owner", "admin"}
+            ):
+                self.app.notify(
+                    "Only a team owner or admin can delete a break-glass key.",
+                    severity="warning",
+                    markup=False,
+                )
+                return
+        self.run_worker(self._delete_vault_key(item, str(item["item_id"])), group="vault", exclusive=True)
 
     def _notify_key_in_use(self, refusal: VaultKeyInUse) -> None:
         reason = vault_failure_reason(refusal)
@@ -2429,10 +2475,17 @@ class VaultScreen(WorkspaceScreen):
         fingerprint = usage.get("fingerprint") or item.get("public_fingerprint") or ""
         name = markup_literal(self._display_record_name(name))
         fingerprint = markup_literal(self.scrub_for_display(terminal_safe(fingerprint)))
-        consequences = [
-            f"remove the key {name} ({fingerprint}) from this vault",
-            "not remove it from servers: those that accept it keep accepting it until it is removed from their authorized_keys",
-        ]
+        is_break_glass = item.get("type") == "break_glass"
+        if is_break_glass:
+            consequences = [
+                f"remove the break-glass key {name} ({fingerprint}) from this vault so it can no longer be chosen during CA enrollment",
+                "keep any emergency key already written to enrolled hosts in root's authorized_keys until CA enrollment is re-run or it is removed manually",
+            ]
+        else:
+            consequences = [
+                f"remove the key {name} ({fingerprint}) from this vault",
+                "not remove it from servers: those that accept it keep accepting it until it is removed from their authorized_keys",
+            ]
         unchecked = usage.get("unchecked") or []
         if unchecked:
             consequences.append(
@@ -2441,8 +2494,12 @@ class VaultScreen(WorkspaceScreen):
                 + "; this may leave servers pointing to a missing vault key"
             )
         confirmation = ConfirmActionScreen(
-            "Delete vault key", f"Delete the vault key {name}?", consequences,
-            "DELETE UNCHECKED" if unchecked else "DELETE", "Delete", severity="danger",
+            "Delete break-glass key" if is_break_glass else "Delete vault key",
+            f"Delete the break-glass key {name}?" if is_break_glass else f"Delete the vault key {name}?",
+            consequences,
+            "DELETE UNCHECKED" if unchecked else "DELETE",
+            "Delete",
+            severity="danger",
         )
         confirmation.add_class("vault_key_delete")
         return confirmation
@@ -3317,12 +3374,25 @@ class VaultScreen(WorkspaceScreen):
                 return
             self._handle_import_result(vault_id, summary)
 
+        auth = getattr(self.app, "auth_service", None)
+        can_break_glass = (
+            selected.get("kind") == "team"
+            and selected.get("my_role") in {"owner", "admin"}
+            and (
+                auth is None
+                or (
+                    bool(getattr(auth, "is_authenticated", False))
+                    and bool(auth.has_feature("ssh_ca"))
+                )
+            )
+        )
         self.app.push_screen(
             VaultImportModal(
                 service,
                 vault_id,
                 session_service=getattr(self.app, "bw_session_service", None),
                 vault_name=self._vault_label(selected),
+                allow_break_glass=can_break_glass,
             ),
             imported,
         )
@@ -3380,7 +3450,9 @@ class VaultScreen(WorkspaceScreen):
                     self.query_one("#vault_table", DataTable).move_cursor(row=row)
                     break
             if imported_count > 0 and any(
-                isinstance(reference, Mapping) and reference.get("source") == "ssh"
+                isinstance(reference, Mapping)
+                and reference.get("source") == "ssh"
+                and reference.get("type") != "break_glass"
                 for reference in references
             ):
                 self._status(f"{message} Next: use Bind to server or Auto-bind keys to attach this key to a server.")
@@ -3388,7 +3460,9 @@ class VaultScreen(WorkspaceScreen):
             else:
                 self._status(message)
         if any(
-            isinstance(reference, Mapping) and reference.get("source") == "bitwarden"
+            isinstance(reference, Mapping)
+            and reference.get("source") == "bitwarden"
+            and reference.get("type") != "break_glass"
             for reference in references
         ):
             await self._offer_imported_bitwarden_binding(vault_id, references)
@@ -3407,7 +3481,11 @@ class VaultScreen(WorkspaceScreen):
             return
         normalized: list[dict[str, str]] = []
         for reference in references:
-            if not isinstance(reference, Mapping) or reference.get("source") != "bitwarden":
+            if (
+                not isinstance(reference, Mapping)
+                or reference.get("source") != "bitwarden"
+                or reference.get("type") == "break_glass"
+            ):
                 continue
             item_id = reference.get("vault_item_id")
             source_ref = reference.get("source_ref")

@@ -11,7 +11,7 @@ import pytest
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.screens.vault_import_modal import VaultImportModal
 from servonaut.services.bw_key_import import DecryptedKey, KeyImportError, ScannedKey
-from servonaut.services.bw_session_service import BwAuthState, BwItemSummary
+from servonaut.services.bw_session_service import BwAuthState, BwItemSummary, BwSessionService
 from servonaut.widgets.filterable_selection import FilterableSelection
 from tests._async_bounds import wait_until
 
@@ -1075,3 +1075,307 @@ async def test_the_key_type_is_not_searchable_when_the_row_does_not_show_it(tmp_
             modal, picker = await _open_many(app, pilot, "local", 3)
             modal.query_one("#vault_import_search").value = "ed25519"
             await wait_until(lambda: picker.shown == 0)
+
+
+# --- Team break-glass CIDR support ------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_personal_vault_hides_break_glass_controls_and_omits_cidr_kwarg(tmp_path: Path) -> None:
+    app, patches = _many_host(tmp_path, 1)
+    with patches[0], patches[1]:
+        async with app.run_test(size=(160, 50)) as pilot:
+            modal, _picker = await _open_many(app, pilot, "local", 1)
+            assert not modal.query("#vault_import_break_glass")
+            assert not modal.query("#vault_import_cidrs")
+
+
+@pytest.mark.asyncio
+async def test_team_vault_break_glass_validation_confirm_and_bitwarden_hide(tmp_path: Path) -> None:
+    from textual.app import App
+    from textual.widgets import Checkbox, Input, Static
+    from servonaut.screens.confirm_action import ConfirmActionScreen
+    from servonaut.services.vault.command_service import VaultCommandService
+    from servonaut.services.vault.errors import VaultDuplicateKey
+    from servonaut.styles import CSS_FILES
+
+    local = [
+        ScannedKey(path=tmp_path / "id_bg", filename="id_bg", encrypted=False),
+        ScannedKey(path=tmp_path / "id_extra", filename="id_extra", encrypted=False),
+    ]
+    bw_items = [BwItemSummary(id="bw-bg-1", name="Emergency Root", type=5, has_ssh_key=True, fingerprint="SHA256:bg1")]
+    session = MagicMock(spec=BwSessionService)
+    session.list_items = AsyncMock(return_value=bw_items)
+    session.session = MagicMock(return_value="bw-sess")
+
+    def _build_host(*, service: MagicMock, initial_source: str):
+        class _Host(App):
+            CSS_PATH = CSS_FILES
+            demo_mode = False
+            redaction_service = None
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.confirm_screens: list[ConfirmActionScreen] = []
+                self.confirm_answer: bool = True
+
+            async def push_screen_wait(self, screen):
+                if isinstance(screen, ConfirmActionScreen):
+                    self.confirm_screens.append(screen)
+                    return self.confirm_answer
+                return await super().push_screen_wait(screen)
+
+            def on_mount(self) -> None:
+                self.push_screen(
+                    VaultImportModal(
+                        service,
+                        "team-vault-1",
+                        tmp_path,
+                        session_service=session,
+                        vault_name="Team Vault",
+                        initial_source=initial_source,
+                        allow_break_glass=True,
+                    )
+                )
+
+        return _Host()
+
+    # Local SSH import: strict CIDR checks, '/' key inside Input, single-key guard,
+    # explicit BREAK-GLASS confirmation, untick fallback, and duplicate handling.
+    local_svc = MagicMock(spec=VaultCommandService)
+    local_svc.stored_keys = AsyncMock(return_value={})
+    local_svc.import_keys = AsyncMock(
+        return_value={
+            "item_id": "bg-local-1",
+            "name": "Emergency Local",
+            "type": "break_glass",
+            "public_fingerprint": "SHA256:localbg",
+        }
+    )
+    app_local = _build_host(service=local_svc, initial_source="ssh")
+    with patch("servonaut.screens.vault_import_modal.scan_directory", return_value=local), patch(
+        "servonaut.screens.vault_import_modal.read_key_bytes", return_value=b"raw"
+    ), patch(
+        "servonaut.screens.vault_import_modal.load_unencrypted_key",
+        return_value=DecryptedKey(private_key="priv", public_key="pub", fingerprint="SHA256:localbg", key_type="ed25519"),
+    ):
+        async with app_local.run_test(size=(120, 36)) as pilot:
+            await wait_until(lambda: isinstance(app_local.screen, VaultImportModal) and not app_local.screen._loading)
+            modal = app_local.screen
+            dismissed: list[object] = []
+            modal.dismiss = lambda val=None: dismissed.append(val)  # type: ignore[method-assign]
+            cb = modal.query_one("#vault_import_break_glass", Checkbox)
+            cidrs_input = modal.query_one("#vault_import_cidrs", Input)
+            search_input = modal.query_one("#vault_import_search", Input)
+            status = modal.query_one("#vault_import_status", Static)
+            assert cb.compact is True
+            assert cidrs_input.display is False
+
+            # Select key 0 cleanly.
+            modal._picker()._selected.add(0)
+            cb.toggle()
+            await wait_until(lambda: cb.value is True and cidrs_input.display is True)
+
+            # Typing '/' inside #vault_import_cidrs inserts '/' and does NOT jump to search.
+            cidrs_input.focus()
+            await pilot.press("1", "0", ".", "0", ".", "0", ".", "0", "slash", "8")
+            await wait_until(lambda: cidrs_input.value == "10.0.0.0/8")
+            assert app_local.focused is cidrs_input
+            assert search_input.value == ""
+
+            # Empty CIDR blocks import before touching import_keys.
+            cidrs_input.value = ""
+            await modal._import_selected()
+            local_svc.import_keys.assert_not_awaited()
+            assert "at least one" in str(status.content)
+
+            # Host bits, IPv6 zones, and /0 are refused with specific guidance.
+            for bad, snippet in (
+                ("10.0.0.7/8", "host bits set"),
+                ("fe80::1%eth0/64", "zone identifier"),
+                ("0.0.0.0/0", "too broad"),
+                ("::/0", "too broad"),
+                ("10.0.0.0/8, not-a-cidr", "not a valid CIDR"),
+            ):
+                cidrs_input.value = bad
+                await modal._import_selected()
+                local_svc.import_keys.assert_not_awaited()
+                assert snippet in str(status.content)
+
+            # Multi-key selection is refused when break-glass is ticked.
+            cidrs_input.value = "10.0.0.0/8"
+            modal._picker()._selected.update({0, 1})
+            await modal._import_selected()
+            local_svc.import_keys.assert_not_awaited()
+            assert "exactly one SSH key" in str(status.content)
+            modal._picker()._selected.clear()
+            modal._picker()._selected.add(0)
+
+            # Valid CIDRs require ConfirmActionScreen("BREAK-GLASS"); cancelling aborts import.
+            cidrs_input.value = "10.0.0.0/8, 192.0.2.0/24"
+            app_local.confirm_answer = False
+            await modal._import_selected()
+            assert len(app_local.confirm_screens) == 1
+            assert app_local.confirm_screens[0]._confirm_text == "BREAK-GLASS"
+            local_svc.import_keys.assert_not_awaited()
+
+            # Confirming proceeds with normalized CIDRs and preserves type="break_glass".
+            app_local.confirm_answer = True
+            await modal._import_selected()
+            local_svc.import_keys.assert_awaited_once()
+            assert local_svc.import_keys.await_args.kwargs["break_glass_from_cidrs"] == [
+                "10.0.0.0/8",
+                "192.0.2.0/24",
+            ]
+            assert dismissed == [
+                {
+                    "imported": 1,
+                    "skipped": 0,
+                    "failed": 0,
+                    "duplicates": 0,
+                    "imported_ids": ["bg-local-1"],
+                    "references": [
+                        {
+                            "vault_item_id": "bg-local-1",
+                            "source": "ssh",
+                            "source_ref": "id_bg",
+                            "type": "break_glass",
+                            "name": "Emergency Local",
+                            "fingerprint": "SHA256:localbg",
+                        }
+                    ],
+                }
+            ]
+
+            # Typing bad CIDRs then unticking break-glass imports as regular ssh_key.
+            dismissed.clear()
+            local_svc.import_keys.reset_mock()
+            modal._existing.clear()
+            cidrs_input.value = "not-a-cidr"
+            cb.toggle()
+            await wait_until(lambda: cb.value is False and cidrs_input.display is False)
+            await modal._import_selected()
+            local_svc.import_keys.assert_awaited_once()
+            assert "break_glass_from_cidrs" not in local_svc.import_keys.await_args.kwargs
+
+            # Duplicate key raises VaultDuplicateKey and is counted cleanly in summary["duplicates"].
+            dismissed.clear()
+            local_svc.import_keys = AsyncMock(
+                side_effect=VaultDuplicateKey(
+                    existing_item_id="bg-local-1", existing_name="Emergency Local", fingerprint="SHA256:localbg",
+                )
+            )
+            cb.toggle()
+            await wait_until(lambda: cb.value is True)
+            cidrs_input.value = "10.0.0.0/8"
+            await modal._import_selected()
+            assert dismissed[0]["imported"] == 0 and dismissed[0]["duplicates"] == 1
+
+    # Bitwarden source hides & unchecks break-glass controls and never passes break_glass_from_cidrs.
+    bw_svc = MagicMock(spec=VaultCommandService)
+    bw_svc.stored_keys = AsyncMock(return_value={})
+    bw_svc.import_keys = AsyncMock(
+        return_value={
+            "item_id": "reg-bw-1",
+            "name": "Emergency Root",
+            "type": "ssh_key",
+            "public_fingerprint": "SHA256:bg1",
+        }
+    )
+    resolver = MagicMock()
+    resolver.resolve_ssh_key = MagicMock(return_value="bw-priv-pem")
+
+    class _BwHost(App):
+        CSS_PATH = CSS_FILES
+        demo_mode = False
+        redaction_service = None
+
+        async def push_screen_wait(self, screen):
+            from servonaut.screens.bw_unlock_modal import BwUnlockModal
+
+            if isinstance(screen, BwUnlockModal):
+                return True
+            return await super().push_screen_wait(screen)
+
+        def on_mount(self) -> None:
+            self.push_screen(
+                VaultImportModal(
+                    bw_svc,
+                    "team-vault-1",
+                    tmp_path,
+                    session_service=session,
+                    resolver=resolver,
+                    vault_name="Team Vault",
+                    initial_source="bitwarden",
+                    preselect_bw_item_id="bw-bg-1",
+                    allow_break_glass=True,
+                )
+            )
+
+    app_bw = _BwHost()
+    async with app_bw.run_test(size=(120, 36)):
+        await wait_until(lambda: isinstance(app_bw.screen, VaultImportModal) and not app_bw.screen._loading)
+        modal = app_bw.screen
+        dismissed_bw: list[object] = []
+        modal.dismiss = lambda val=None: dismissed_bw.append(val)  # type: ignore[method-assign]
+        assert modal.query_one("#vault_import_break_glass", Checkbox).display is False
+        assert modal.query_one("#vault_import_break_glass", Checkbox).value is False
+        assert modal.query_one("#vault_import_cidrs", Input).display is False
+        await modal._import_selected()
+        bw_svc.import_keys.assert_awaited_once()
+        assert "break_glass_from_cidrs" not in bw_svc.import_keys.await_args.kwargs
+        assert dismissed_bw[0]["references"][0]["type"] == "ssh_key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(100, 30), (160, 50)])
+async def test_team_break_glass_layout_and_demo_masking(tmp_path: Path, size: tuple[int, int]) -> None:
+    from textual.app import App
+    from textual.widgets import Button, Checkbox, Input
+    from servonaut.styles import CSS_FILES
+
+    local = [ScannedKey(path=tmp_path / f"id_k{i}", filename=f"id_k{i}", encrypted=False) for i in range(6)]
+    service = _service()
+
+    class _StyledTeamHost(App):
+        CSS_PATH = CSS_FILES
+        demo_mode = False
+        redaction_service = None
+
+        def on_mount(self) -> None:
+            self.push_screen(
+                VaultImportModal(
+                    service,
+                    "team-vault-1",
+                    tmp_path,
+                    vault_name="Team Vault",
+                    initial_source="ssh",
+                    allow_break_glass=True,
+                )
+            )
+
+    app = _StyledTeamHost()
+    with patch("servonaut.screens.vault_import_modal.scan_directory", return_value=local):
+        async with app.run_test(size=size):
+            await wait_until(lambda: isinstance(app.screen, VaultImportModal) and not app.screen._loading)
+            modal = app.screen
+            cb = modal.query_one("#vault_import_break_glass", Checkbox)
+            cidr_input = modal.query_one("#vault_import_cidrs", Input)
+            cb.toggle()
+            await wait_until(lambda: cidr_input.display is True and cidr_input.region.area > 0)
+            cidr_input.value = "10.0.0.0/8"
+
+            picker = modal.query_one(FilterableSelection)
+            cancel_btn = modal.query_one("#vault_import_cancel", Button)
+            confirm_btn = modal.query_one("#vault_import_confirm", Button)
+            for widget in (cidr_input, picker, cancel_btn, confirm_btn):
+                assert widget.region.area > 0
+                assert modal.region.contains_region(widget.region)
+            assert cidr_input.region.bottom <= picker.region.y
+            assert picker.region.bottom <= cancel_btn.region.y
+            assert cidr_input.password is False
+
+            app.demo_mode = True
+            modal.refresh_after_demo_toggle()
+            await wait_until(lambda: cidr_input.password is True)
+            assert cidr_input.value == "10.0.0.0/8"

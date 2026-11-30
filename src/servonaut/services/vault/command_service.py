@@ -162,15 +162,34 @@ def _closed_job_error(exc: APIError | None = None, *, job_status: Any = None) ->
 
 
 def _normalized_cidrs(values: Sequence[str]) -> list[str]:
-    """Validate break-glass source networks; at least one is required."""
+    """Validate break-glass source networks strictly; at least one is required."""
     import ipaddress
 
     networks: list[str] = []
     for value in values:
+        text = str(value).strip()
+        if "%" in text:
+            raise VaultUserError(
+                f"break-glass source network must not contain an IPv6 zone identifier: {text[:64]!r}"
+            )
         try:
-            network = str(ipaddress.ip_network(str(value).strip(), strict=False))
+            parsed = ipaddress.ip_network(text, strict=True)
         except ValueError as exc:
-            raise VaultUserError(f"break-glass source network is not a valid CIDR: {str(value)[:64]!r}") from exc
+            try:
+                canonical = ipaddress.ip_network(text, strict=False)
+            except ValueError:
+                raise VaultUserError(
+                    f"break-glass source network is not a valid CIDR: {str(value)[:64]!r}"
+                ) from exc
+            raise VaultUserError(
+                f"break-glass source network has host bits set; use {canonical} instead of {text[:64]!r}"
+            ) from exc
+        min_prefix = 8 if parsed.version == 4 else 16
+        if parsed.prefixlen < min_prefix:
+            raise VaultUserError(
+                f"break-glass source network {parsed} is too broad (minimum /8 for IPv4, /16 for IPv6)"
+            )
+        network = str(parsed)
         if network not in networks:
             networks.append(network)
     if not networks:
@@ -323,6 +342,7 @@ class VaultCommandService:
         # The identity object last announced to the listeners: a new object means a new unlock.
         self._announced_identity: Any = None
         self._device_pending_events: list[dict[str, Any]] = []
+        self.has_existing_identity: bool = False
         self._device_pending_callback: Callable[[Mapping[str, Any]], Any] | None = None
         self._enrollment_requested_callback: Callable[[Mapping[str, Any]], Any] | None = None
         # SSH CA jobs already announced, per team: a rollover sends one event per
@@ -587,8 +607,12 @@ class VaultCommandService:
             response = await self.identity.status()
         except APIError as exc:
             if exc.status == 404 or (exc.status == 503 and exc.code == "feature_disabled"):
+                self.has_existing_identity = False
                 return False
             raise
+        self.has_existing_identity = bool(
+            isinstance(response, Mapping) and isinstance(response.get("identity"), Mapping)
+        )
         settings = response.get("settings") if isinstance(response, Mapping) else None
         if isinstance(settings, Mapping):
             for field in ("poll_after_seconds", "agent_key_ttl_seconds"):
@@ -1088,6 +1112,7 @@ class VaultCommandService:
     async def ssh_key_choices(
         self, *, vault_id: str, name_limit: int | None = _NAMED_KEY_CHOICES,
         listing: Mapping[str, Any] | None = None,
+        include_break_glass: bool = False,
     ) -> list[dict[str, Any]]:
         """SSH keys in *vault_id*, as ``{"item_id", "label", "name", "fingerprint"}``.
 
@@ -1100,9 +1125,10 @@ class VaultCommandService:
         """
         if listing is None:
             listing = await self.list_items(vault_id=vault_id)
+        allowed_types = {"ssh_key", "break_glass"} if include_break_glass else {"ssh_key"}
         rows = [
             row for row in listing["data"]
-            if row.get("type") == "ssh_key" and not row.get("deleted") and isinstance(row.get("item_id"), str)
+            if row.get("type") in allowed_types and not row.get("deleted") and isinstance(row.get("item_id"), str)
         ]
         limit = len(rows) if name_limit is None else name_limit
         named = rows[:limit]
@@ -1204,9 +1230,16 @@ class VaultCommandService:
             self._cache_verified_secret_item(vault_id, item_id, plaintext)
         return {"metadata": item, "plaintext": plaintext}
 
-    async def _ssh_key_record(self, vault_id: str, item_id: str) -> dict[str, Any]:
+    async def _ssh_key_record(
+        self, vault_id: str, item_id: str, *, allow_break_glass: bool = False,
+    ) -> dict[str, Any]:
         item = await self.items.get_item(vault_id, item_id)
-        if item.get("type") != "ssh_key":
+        item_type = item.get("type")
+        if item_type == "break_glass" and allow_break_glass:
+            vault = await self.vaults.get_vault(vault_id)
+            if vault.get("kind") != "team" or vault.get("my_role") not in {"owner", "admin"}:
+                raise VaultUserError("only a team owner or admin can delete a break-glass key")
+        elif item_type != "ssh_key":
             raise VaultUserError("only SSH key items can be renamed or deleted")
         if item.get("deleted") or item.get("deleted_at"):
             raise VaultUserError("this vault key has already been deleted")
@@ -1343,7 +1376,7 @@ class VaultCommandService:
         self, *, vault_id: str, item_id: str, servers: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
         """Team bindings and this computer's own servers using a vault SSH key."""
-        item = await self._ssh_key_record(vault_id, item_id)
+        item = await self._ssh_key_record(vault_id, item_id, allow_break_glass=True)
         checks = await self._key_checks(vault_id)
         if checks.usage_endpoint:
             usage = _lookup(await self._service_usages(vault_id, [item_id], servers), item_id)
@@ -1608,7 +1641,7 @@ class VaultCommandService:
         """
         if unbind and confirmed_usage is None:
             raise ValueError("unbind needs the usage the user confirmed")
-        item = await self._ssh_key_record(vault_id, item_id)
+        item = await self._ssh_key_record(vault_id, item_id, allow_break_glass=True)
         checks = await self._key_checks(vault_id, fail_closed=True)
         if unbind and not checks.can_unbind:
             raise VaultUserError(UNBIND_NOT_AVAILABLE)
@@ -2199,10 +2232,16 @@ class VaultCommandService:
             name if name is not None and terminal_safe(name).strip() else default_name,
             truncate=True,
         )
-        break_glass = (
-            None if break_glass_from_cidrs is None
-            else {"logins": ["root"], "from_cidrs": _normalized_cidrs(break_glass_from_cidrs)}
-        )
+        break_glass: dict[str, Any] | None = None
+        if break_glass_from_cidrs is not None:
+            if source != "ssh":
+                raise VaultUserError("break-glass keys can only be imported from local OpenSSH files")
+            vault = await self.vaults.get_vault(vault_id)
+            if vault.get("kind") != "team":
+                raise VaultUserError("break-glass keys can only be imported into a team vault")
+            if vault.get("my_role") not in {"owner", "admin"}:
+                raise VaultUserError("only a team owner or admin can import a break-glass key")
+            break_glass = {"logins": ["root"], "from_cidrs": _normalized_cidrs(break_glass_from_cidrs)}
         if private_key is None:
             if source != "ssh" or not path:
                 raise ValueError("the selected SSH key material must be supplied by the caller")

@@ -598,3 +598,33 @@ def test_app_key_fingerprints_list_only_live_items_of_the_type(fake_cloud, perso
     assert fake_cloud.vault.app_key_fingerprints(personal["user_id"], "memory_key") == ["a" * 64]
     assert fake_cloud.vault.app_key_fingerprints(personal["user_id"], "config_sync_key") == ["c" * 64]
     assert fake_cloud.vault.app_key_fingerprints(9999, "memory_key") == []
+
+
+@pytest.mark.asyncio
+async def test_team_break_glass_import_enrolls_with_decrypted_cidrs(fake_cloud, account_home, monkeypatch) -> None:
+    home = account_home("vault-team-break-glass")
+    service = _native_service(fake_cloud, home.home, monkeypatch)
+    fake_cloud.vault.seed_identity(4243)
+    team = fake_cloud.vault.seed_team(fake_cloud.entitlements()["user_id"], 4243)
+    fake_cloud.vault.ca_enable(team["team_slug"], {})
+    server_id = str(fake_cloud.vault._shared_servers(team["team_slug"])[0]["id"])
+
+    private_key = Ed25519PrivateKey.generate().private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption())
+    item = await service.import_keys(
+        source="ssh",
+        vault_id=team["vault_id"],
+        path="id_ed25519",
+        private_key=private_key,
+        break_glass_from_cidrs=["10.0.0.0/8", "192.0.2.0/24"],
+    )
+    assert item["type"] == "break_glass"
+    assert await service.ssh_key_choices(vault_id=team["vault_id"]) == []
+    choices_bg = await service.ssh_key_choices(vault_id=team["vault_id"], include_break_glass=True)
+    assert [c["item_id"] for c in choices_bg] == [item["item_id"]]
+
+    ca = service._ca(team["team_slug"])
+    created = await ca.create_enrollment(server_id, "enroll", break_glass_item_id=item["item_id"])
+    fetched = await ca.get_enrollment(str(created["enrollment_id"]))
+    filled = await service._fill_break_glass(team["team_slug"], fetched)
+    assert filled["break_glass"]["item_id"] == item["item_id"]
+    assert filled["break_glass"]["from_cidrs"] == ["10.0.0.0/8", "192.0.2.0/24"]
