@@ -390,6 +390,21 @@ class MemoryCloud:
         with self._lock:
             return copy.deepcopy(self._drift)
 
+    def revoke_grants_of(self, team_slug: str, instance_id: str) -> int:
+        """Revoke every live grant of *team_slug* for *instance_id*, as its sharer would.
+
+        Test setup only (no caller check). Returns how many were revoked.
+        """
+        with self._lock:
+            revoked = 0
+            for grant in self._grants:
+                if (grant["team_slug"] == team_slug and grant.get("instance_id") == instance_id
+                        and grant["status"] != "revoked"):
+                    grant["status"] = "revoked"
+                    grant["revoked_at"] = _now()
+                    revoked += 1
+            return revoked
+
     def grants(self, team_slug: Optional[str] = None) -> list[dict[str, Any]]:
         """Grants created so far, with the DEK wraps the client sent."""
         with self._lock:

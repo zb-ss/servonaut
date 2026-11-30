@@ -19,6 +19,7 @@ import json
 import logging
 import math
 from typing import Any, Awaitable, Callable, Dict, List, Optional
+from rich.markup import escape
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -153,11 +154,15 @@ def _note_widgets(note: str, widget_id: str) -> List[Static]:
 # ---------------------------------------------------------------------------
 
 
-class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
+class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[Any]):
     """Single-line y/n confirm for ``standard`` guard-level tools.
 
     Returns ``True`` when the user clicks "Confirm" or presses ``y``;
-    ``False`` for "Cancel" / Escape / ``n``.
+    ``False`` for "Cancel" / Escape / ``n``. With *offer_allow_all* (the
+    chat with the user's own provider keys) it also offers an "Allow all for
+    this chat" button, which returns ``ALLOW_ALL_FOR_CHAT``. It has no key on
+    purpose: a key typed into the chat while the dialog opens must never
+    grant approval for the rest of the chat.
     """
 
     BINDINGS = [
@@ -175,13 +180,28 @@ class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
         tool: str,
         args: Optional[Dict[str, Any]] = None,
         note: str = "",
+        *,
+        offer_allow_all: bool = False,
+        requester: str = "Servonaut AI",
     ) -> None:
         super().__init__(classes="dialog-screen dialog-approval")
         self._tool = tool or "<unknown tool>"
         self._args = args or {}
         self._note = note
+        self._offer_allow_all = offer_allow_all
+        self._requester = requester
 
     def compose(self) -> ComposeResult:
+        buttons = [Button("Confirm", id="btn_tool_confirm", variant="primary")]
+        if self._offer_allow_all:
+            buttons.append(Button("Allow all for this chat", id="btn_tool_allow_all"))
+        buttons.append(Button("Cancel", id="btn_tool_cancel", variant="default"))
+        hint = (
+            " [bold]Allow all for this chat[/bold] runs every such tool without "
+            "asking until this chat ends. Commands, dangerous tools and starting, "
+            "stopping, rebooting or powering servers on or off still ask."
+            if self._offer_allow_all else ""
+        )
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -194,14 +214,13 @@ class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
                 *_note_widgets(self._note, "tool_confirm_note"),
                 _overflow_cue("tool"),
                 Static(
-                    "Servonaut AI wants to run this tool. "
-                    "Press [bold]y[/bold] to confirm or [bold]n[/bold] to cancel.",
+                    f"{escape(self._requester)} wants to run this tool. "
+                    f"Press [bold]y[/bold] to confirm or [bold]n[/bold] to cancel.{hint}",
                     id="tool_confirm_body",
                 ),
             ),
             actions=DialogActions(
-                Button("Confirm", id="btn_tool_confirm", variant="primary"),
-                Button("Cancel", id="btn_tool_cancel", variant="default"),
+                *buttons,
                 id="tool_confirm_buttons",
             ),
             id="tool_confirm_container",
@@ -218,11 +237,16 @@ class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_tool_confirm":
             self.dismiss(True)
+        elif event.button.id == "btn_tool_allow_all" and self._offer_allow_all:
+            from servonaut.services.chat_tools import ALLOW_ALL_FOR_CHAT
+
+            self.dismiss(ALLOW_ALL_FOR_CHAT)
         elif event.button.id == "btn_tool_cancel":
             self.dismiss(False)
 
     def action_approve(self) -> None:
         self.dismiss(True)
+
 
     def action_deny(self) -> None:
         self.dismiss(False)
@@ -269,11 +293,14 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
         tool: str,
         args: Optional[Dict[str, Any]] = None,
         note: str = "",
+        *,
+        requester: str = "Servonaut AI",
     ) -> None:
         super().__init__(classes="dialog-screen dialog-approval")
         self._tool = tool or "<unknown tool>"
         self._args = args or {}
         self._note = note
+        self._requester = requester
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -292,7 +319,7 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
                 *_note_widgets(self._note, "dangerous_confirm_note"),
                 _overflow_cue("dangerous"),
                 Static(
-                    "Servonaut AI wants to run a [bold]potentially destructive[/bold] tool. "
+                    f"{escape(self._requester)} wants to run a [bold]potentially destructive[/bold] tool. "
                     f"Type [bold]{_DANGEROUS_CONFIRM_WORD}[/bold] below to confirm, or press Escape to cancel.",
                     id="dangerous_confirm_body",
                 ),
@@ -371,8 +398,14 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
         self.dismiss(False)
 
 
-def build_modal_confirm(app: Any) -> Callable[[Any], Awaitable[bool]]:
+def build_modal_confirm(
+    app: Any, *, offer_allow_all: bool = False, requester: str = "Servonaut AI",
+) -> Callable[[Any], Awaitable[Any]]:
     """Confirm callback that pushes the right modal and awaits the answer.
+
+    With *offer_allow_all* the yes/no dialog also offers "Allow all for this
+    chat", whose answer (``ALLOW_ALL_FOR_CHAT``) is returned as it is; every
+    other answer is a bool. *requester* names who asks in the dialog.
 
     Must be awaited from a worker (``push_screen_wait``). When the awaiting
     task is cancelled — the tool bridge's confirmation deadline passed, or
@@ -389,12 +422,13 @@ def build_modal_confirm(app: Any) -> Callable[[Any], Awaitable[bool]]:
             # Show the text that will run, not the text the model wrote.
             shown_args["command"] = checked
         if call.guard_level == "dangerous":
-            modal: ModalScreen[bool] = DangerousToolConfirmModal(
-                call.tool, shown_args, note=_note_of(call),
+            modal: ModalScreen[Any] = DangerousToolConfirmModal(
+                call.tool, shown_args, note=_note_of(call), requester=requester,
             )
         else:
             modal = ToolConfirmModal(
                 call.tool, shown_args, note=_note_of(call),
+                offer_allow_all=offer_allow_all, requester=requester,
             )
         try:
             result = await app.push_screen_wait(modal)
@@ -404,7 +438,11 @@ def build_modal_confirm(app: Any) -> Callable[[Any], Awaitable[bool]]:
         except Exception:  # pragma: no cover — defensive
             logger.exception("push_screen_wait failed for tool confirm")
             return False
-        return bool(result)
+        from servonaut.services.chat_tools import ALLOW_ALL_FOR_CHAT
+
+        if offer_allow_all and result == ALLOW_ALL_FOR_CHAT:
+            return ALLOW_ALL_FOR_CHAT
+        return result is True
 
     return _confirm
 

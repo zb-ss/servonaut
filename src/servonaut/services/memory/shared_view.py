@@ -13,13 +13,40 @@ shared copy is only ever a fallback.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from servonaut.services.memory.interfaces import MemoryBackendError
+from servonaut.services.memory.interfaces import (
+    BetaWaitlist,
+    MemoryBackendError,
+    UpsellRequired,
+)
 
 logger = logging.getLogger(__name__)
+
+
+#: Memory modules that hold authored text (notes and findings) rather than
+#: probe results. A copy of one is never replaced by a newer copy: every
+#: copy is kept, labelled with who supplied it.
+AUTHORED_MODULES = frozenset({"annotations", "findings"})
+
+
+@dataclass(frozen=True)
+class AuthoredCopy:
+    """One copy of an authored module (notes or findings), labelled.
+
+    Attributes:
+        module: ``"annotations"`` or ``"findings"``.
+        label: Who supplied the copy (a team's name), as received; readers
+            make it inert before showing it.
+        data: The module as received (``content`` or ``findings``).
+    """
+
+    module: str
+    label: str
+    data: Dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -30,6 +57,10 @@ class SharedMemory:
         team_slug: Slug of the team sharing it.
         team_name: Name of that team, for display.
         modules: ``{module: {"observed", "declared", "probed_at"}}``.
+        authored: Every copy of the authored modules, when several copies
+            were combined (see :func:`combine_shared`); empty for a single
+            team's answer, whose authored modules are in ``modules``. Read it
+            through :func:`authored_copies`.
     """
 
     team_slug: str
@@ -37,6 +68,7 @@ class SharedMemory:
     modules: Dict[str, Dict[str, Any]]
     #: Which team each module came from, when several teams were combined.
     sources: Dict[str, str] = field(default_factory=dict)
+    authored: Tuple[AuthoredCopy, ...] = ()
 
     @property
     def probed_at(self) -> str:
@@ -79,8 +111,9 @@ class SharedMemoryReader:
         ttl_provider: Returns how long, in seconds, an answer is reused.
         clock: Monotonic clock, replaceable in tests.
         teams_provider: Async callable returning the user's teams
-            (``[{"slug", "name"}]``); lets :meth:`prefetch_all` find grants
-            the user's server list says nothing about.
+            (``[{"slug", "name"}]``), or ``None`` when they could not be read
+            (never taken as "no teams"); lets :meth:`prefetch_all` find
+            grants the user's server list says nothing about.
     """
 
     def __init__(
@@ -98,7 +131,38 @@ class SharedMemoryReader:
         self._listings: Dict[Tuple[str, str], SharedListing] = {}
 
     def _fresh(self, stamped_at: float) -> bool:
-        return self._clock() - stamped_at < float(self._ttl_provider() or 0.0)
+        return self._clock() - stamped_at < self.cache_seconds()
+
+    def is_unlocked(self) -> bool:
+        """Whether the memory key is at hand to open what teams share."""
+        try:
+            return bool(self._team_service.is_unlocked())
+        except Exception as exc:  # noqa: BLE001 — a probe must never fail a read
+            logger.debug("Shared memory lock not probed (%s)", type(exc).__name__)
+            return False
+
+    def can_list(self) -> bool:
+        """Whether the signed-in plan has team memory (``False`` signed out).
+
+        Answered from what is held, without asking the service, so a caller
+        can skip listing at no cost.
+        """
+        probe = getattr(self._team_service, "is_entitled", None)
+        if probe is None:
+            return True
+        try:
+            return bool(probe())
+        except Exception as exc:  # noqa: BLE001 — a probe must never fail a read
+            logger.debug("Team memory entitlement not probed (%s)", type(exc).__name__)
+            return False
+
+    def cache_seconds(self) -> float:
+        """How long, in seconds, an answer of this reader is reused."""
+        try:
+            seconds = float(self._ttl_provider() or 0.0)
+        except Exception:  # noqa: BLE001 — an unusable setting means "ask again"
+            return 0.0
+        return seconds if math.isfinite(seconds) and seconds > 0 else 0.0
 
     def cached_listings(self) -> Dict[Tuple[str, str], SharedListing]:
         """Every listing held, keyed by ``(team_slug, owner's instance id)``."""
@@ -124,31 +188,77 @@ class SharedMemoryReader:
                 found.setdefault(slug, listing)
         return sorted(found.values(), key=lambda item: (item.team_name.lower(), item.team_slug))
 
-    async def prefetch_all(self, extra_slugs: Any = ()) -> None:
-        """List what every team of the user shares (plus *extra_slugs*)."""
+    async def prefetch_all(self, extra_slugs: Any = ()) -> bool:
+        """List what every team of the user shares (plus *extra_slugs*).
+
+        Returns whether every list was read. When the user's team list was
+        read, the listings of a team the user is no longer in are dropped.
+        A failure never raises: one team must not hide the rest.
+        """
+        ok = True
         teams: Dict[str, str] = {}
+        listed = False
         if self._teams_provider is not None:
             try:
-                for team in await self._teams_provider() or []:
-                    if isinstance(team, dict) and isinstance(team.get("slug"), str):
-                        teams[team["slug"]] = str(team.get("name") or team["slug"])
+                answer = await self._teams_provider()
             except Exception as exc:  # noqa: BLE001 — the team list is optional
                 logger.debug("Teams not listed for shared memory: %s", exc)
+                answer = None
+            if answer is None:
+                # Could not be read: never taken as "the user left every team".
+                ok = False
+            else:
+                for team in answer:
+                    if isinstance(team, dict) and isinstance(team.get("slug"), str):
+                        teams[team["slug"]] = str(team.get("name") or team["slug"])
+                listed = True
         for slug in extra_slugs:
             teams.setdefault(slug, slug)
+        if listed:
+            self._forget_teams(set(self._listings_slugs()) - set(teams))
         for slug in sorted(teams):
             try:
-                await self.prefetch_listing(slug, teams[slug])
+                if await self.prefetch_listing(slug, teams[slug]) is False:
+                    ok = False
             except Exception as exc:  # noqa: BLE001 — one team must not hide the rest
                 logger.warning("Could not list what team %s shares: %s", slug, exc)
+                ok = False
+        return ok
 
-    async def prefetch_listing(self, team_slug: str, team_name: str = "") -> None:
-        """Ask the service what *team_slug* shares and keep the answer."""
+    def _listings_slugs(self) -> List[str]:
+        return sorted({slug for slug, _instance in self._listings})
+
+    def _forget_teams(self, slugs: Iterable[str]) -> None:
+        """Drop everything held of *slugs* (the user left them, or they are gone)."""
+        gone = set(slugs)
+        if not gone:
+            return
+        self._listings = {k: v for k, v in self._listings.items() if k[0] not in gone}
+        self._reads = {k: v for k, v in self._reads.items() if k[0] not in gone}
+
+    async def prefetch_listing(self, team_slug: str, team_name: str = "") -> bool:
+        """Ask the service what *team_slug* shares and keep the answer.
+
+        Returns ``False`` when the list could not be read (the old answer is
+        kept). A team the service says the user may not read (403) or that is
+        gone (404), and a plan without team memory, count as an answer: its
+        listings are dropped.
+        """
         try:
             shared = await self._team_service.list_shared_instances(team_slug)
+        except (UpsellRequired, BetaWaitlist) as exc:
+            logger.debug("Team %s shares nothing on this plan: %s", team_slug, exc)
+            self._forget_teams([team_slug])
+            return True
         except MemoryBackendError as exc:
-            logger.debug("Team %s lists nothing shared: %s", team_slug, exc)
-            return
+            logger.debug("Team %s could not be listed: %s", team_slug, exc)
+            return False
+        except Exception as exc:  # noqa: BLE001 — an HTTP answer about the team
+            if getattr(exc, "status", None) in (403, 404):
+                logger.debug("Team %s is no longer readable: %s", team_slug, exc)
+                self._forget_teams([team_slug])
+                return True
+            raise
         # The fresh answer replaces the team's old one whole, so a grant that
         # was revoked or narrowed disappears instead of lingering.
         fresh: Dict[Tuple[str, str], SharedListing] = {}
@@ -166,6 +276,11 @@ class SharedMemoryReader:
             )
         self._listings = {k: v for k, v in self._listings.items() if k[0] != team_slug}
         self._listings.update(fresh)
+        # A server the team no longer shares is not read from the cache either.
+        self._reads = {
+            k: v for k, v in self._reads.items() if k[0] != team_slug or k in fresh
+        }
+        return True
 
     async def read(
         self, team_slug: str, team_name: str, instance_id: str
@@ -200,8 +315,12 @@ class SharedMemoryReader:
                 except ValueError as exc:  # an unsafe id from the service: skip it
                     logger.warning("Skipped shared module %r: %s", module, exc)
                     continue
-                if opened is not None:
+                if opened is None:
+                    continue
+                try:
                     modules[module] = _for_display(opened)
+                except Exception as exc:  # noqa: BLE001 — one bad module must not hide the rest
+                    logger.warning("Skipped shared module %r (%s)", module, type(exc).__name__)
         except MemoryBackendError as exc:
             logger.debug("Nothing readable from team %s: %s", team_slug, exc)
             return None
@@ -228,7 +347,13 @@ def _for_display(module: Dict[str, Any]) -> Dict[str, Any]:
     rows only let a table show them. Read-only: nothing here is saved.
     """
     shown = dict(module)
-    observed = dict(shown.get("observed") or {})
+    # A teammate's module is not validated on the way in: anything but a
+    # mapping where one belongs reads as empty.
+    observed = dict(shown["observed"]) if isinstance(shown.get("observed"), dict) else {}
+    if "declared" in shown and not isinstance(shown["declared"], dict):
+        shown["declared"] = {}
+    if not isinstance(shown.get("probed_at"), str):
+        shown["probed_at"] = ""
     if isinstance(shown.get("content"), str):
         observed.setdefault("note", shown["content"])
     if isinstance(shown.get("findings"), list):
@@ -255,32 +380,102 @@ class ShareCandidate:
     instance_id: str
 
 
+def is_own_server_of(share_row: Dict[str, Any], own: Dict[str, Any]) -> bool:
+    """Whether the team's *share_row* is the user's own server *own*.
+
+    The rule the server list and the connection features use
+    (``shared_servers.own_twin``): the team recorded the server's id, or both
+    rows have the same address and port. Every reader of team-shared memory
+    uses it, so a server listed once (as the user's own) has one memory.
+    """
+    from servonaut.services.shared_servers import is_same_server, is_shared_row
+
+    return not is_shared_row(own) and is_same_server(share_row, own)
+
+
+def own_server_for(share_row: Dict[str, Any], own_rows: Any) -> Optional[Dict[str, Any]]:
+    """The user's own row in *own_rows* that *share_row* is a copy of, else None.
+
+    The same choice as the server list: an id match first, else the first
+    row at the same address (``shared_servers.own_twin``).
+    """
+    from servonaut.services.shared_servers import own_twin
+
+    found = own_twin(share_row, [row for row in own_rows or [] if isinstance(row, dict)])
+    return found  # type: ignore[return-value]
+
+
+def share_rows(target: Dict[str, Any], fleet_rows: Any) -> list:
+    """The team rows that stand for *target*: itself when it is one, else the
+    rows of *fleet_rows* that are a copy of it (see :func:`is_own_server_of`)."""
+    from servonaut.services.shared_servers import is_shared_row
+
+    if is_shared_row(target):
+        return [target]
+    return [
+        row for row in fleet_rows or []
+        if isinstance(row, dict) and is_shared_row(row) and is_own_server_of(row, target)
+    ]
+
+
 def share_candidates(target: Dict[str, Any], fleet_rows: Any) -> list:
     """The teams that may share *target*, from the rows the user lists.
 
     A team's shared row names its team and the server's real ``instance_id``.
     One of the user's own servers that a team also shares has no such row of
     its own (it is folded into the own row), so the team rows that stand for
-    it are found among *fleet_rows*.
+    it are found among *fleet_rows*, by :func:`is_own_server_of`, because what
+    a team shares is read as this server's memory.
     """
     from servonaut.services.memory.team_merge import share_identity
-    from servonaut.services.shared_servers import is_shared_row, own_twin
 
-    if is_shared_row(target):
-        rows = [target]
-    else:
-        rows = [
-            row for row in fleet_rows or []
-            if isinstance(row, dict) and is_shared_row(row)
-            and (twin := own_twin(row, [target])) is not None and twin.get("id") == target.get("id")
-        ]
     found = []
-    for row in rows:
+    for row in share_rows(target, fleet_rows):
         slug = str(row.get("team_slug") or "")
         instance_id = share_identity(row)["instance_id"]
         if slug and instance_id:
             found.append(ShareCandidate(slug, str(row.get("team_name") or slug), instance_id))
     return found
+
+
+def grant_instance_id(row: Any) -> str:
+    """The provider-assigned id a team grant may be keyed on for *row*, else ``""``.
+
+    Only the id a cloud provider gave the server counts. A custom server's id
+    (``custom-<name>``) is made from its name, and a team share's own id is a
+    record id of the team, so neither says that a grant is this server.
+    """
+    from servonaut.services.shared_servers import is_shared_row
+
+    if not isinstance(row, dict) or is_shared_row(row) or row.get("is_custom") is True:
+        return ""
+    instance_id = str(row.get("id") or "").strip()
+    if not instance_id or instance_id.lower().startswith("custom-"):
+        return ""
+    # Records filed under a team's share (``shared``) hold a team record id. A
+    # ``custom`` provider is not excluded here: memory written before AWS had
+    # its own provider says so for EC2 ids, and a real custom server is told
+    # by its ``custom-`` id above.
+    if str(row.get("provider") or "").strip().lower() == "shared":
+        return ""
+    return instance_id
+
+
+def grant_candidates(target: Any, listings: Dict[Tuple[str, str], "SharedListing"]) -> list:
+    """The teams whose grant listing is keyed on *target*'s provider id.
+
+    *listings* is ``{(team_slug, owner's instance id): SharedListing}`` (what
+    :meth:`SharedMemoryReader.cached_listings` holds). Nothing is asked of the
+    service. Sorted by team slug.
+    """
+    instance_id = grant_instance_id(target)
+    if not instance_id:
+        return []
+    return [
+        ShareCandidate(slug, listing.team_name or slug, instance_id)
+        for (slug, listed_id), listing in sorted(listings.items())
+        if listed_id == instance_id and slug
+    ]
 
 
 def apply_display_names(instance: Dict[str, Any], app: Any) -> None:
@@ -306,38 +501,189 @@ def apply_display_names(instance: Dict[str, Any], app: Any) -> None:
     instance.update(real)
 
 
-def merge_shared(
+@dataclass(frozen=True)
+class TeamMerge:
+    """The user's own modules with the newer probed modules teams share.
+
+    Attributes:
+        modules: ``{module: data}`` as a reader shows it.
+        from_team: ``{module: team name}`` of every module taken from a team
+            copy (the name as received; readers make it inert).
+        pinned: ``{module: {key: declared entry}}``: the user's own pinned
+            (``declared``) values kept on top of a team's module. They are
+            the user's, never the team's.
+    """
+
+    modules: Dict[str, Dict[str, Any]]
+    from_team: Dict[str, str] = field(default_factory=dict)
+    pinned: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    def team_module(self, shared: Optional["SharedMemory"], name: str) -> Optional[Dict[str, Any]]:
+        """The team's own copy of module *name* (without the user's pins), or None."""
+        if shared is None or name not in self.from_team:
+            return None
+        return shared.modules.get(name)
+
+
+def _own_pins(module: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    declared = module.get("declared") if isinstance(module, dict) else None
+    return dict(declared) if isinstance(declared, dict) else {}
+
+
+def merge_team(
     local: Dict[str, Dict[str, Any]], shared: Optional[SharedMemory]
-) -> Dict[str, Dict[str, Any]]:
-    """*local* modules, with a shared module wherever it is newer or missing."""
+) -> TeamMerge:
+    """*local* modules, with a team's probed module wherever it is newer or missing.
+
+    Probed modules: the newest copy wins as a whole, except that the user's
+    own pinned (``declared``) values stay on top, field by field. Notes and
+    findings (:data:`AUTHORED_MODULES`) are never taken from a team here:
+    every team's copy is read through :func:`authored_copies` instead, so
+    neither replaces the user's own.
+    """
     if shared is None:
-        return local
+        return TeamMerge(dict(local))
     merged = dict(local)
+    from_team: Dict[str, str] = {}
+    pinned: Dict[str, Dict[str, Any]] = {}
     for name, module in shared.modules.items():
+        if name in AUTHORED_MODULES or not isinstance(module, dict):
+            continue
         mine = merged.get(name)
-        if mine is None or (module.get("probed_at") or "") > (mine.get("probed_at") or ""):
+        if mine is not None and (module.get("probed_at") or "") <= (mine.get("probed_at") or ""):
+            continue
+        pins = _own_pins(mine)
+        if pins:
+            theirs = module.get("declared")
+            theirs = dict(theirs) if isinstance(theirs, dict) else {}
+            merged[name] = {**module, "declared": {**theirs, **pins}}
+            pinned[name] = pins
+        else:
             merged[name] = module
-    return merged
+        from_team[name] = shared.sources.get(name) or shared.team_name
+    return TeamMerge(merged, from_team, pinned)
+
+
+def authored_copies(shared: Optional[SharedMemory], module: str) -> List[AuthoredCopy]:
+    """Every copy of the authored *module* in *shared*, in the order received."""
+    if shared is None:
+        return []
+    if shared.authored:
+        return [c for c in shared.authored if c.module == module and isinstance(c.data, dict)]
+    data = shared.modules.get(module)
+    if not isinstance(data, dict):
+        return []
+    return [AuthoredCopy(module, shared.sources.get(module) or shared.team_name, data)]
+
+
+def _all_authored(shared: SharedMemory) -> List[AuthoredCopy]:
+    return [c for name in sorted(AUTHORED_MODULES) for c in authored_copies(shared, name)]
+
+
+@dataclass(frozen=True)
+class TeamNotes:
+    """One distinct notes text teams share, with every label that supplied it."""
+
+    labels: Tuple[str, ...]
+    text: str
+
+
+def team_notes(shared: Optional[SharedMemory], own_notes: str = "") -> List[TeamNotes]:
+    """The notes teams share, comment primer removed, one entry per distinct text.
+
+    A copy whose text is already part of the user's own notes is left out
+    (the team holds the user's own text); copies with the same text are
+    shown once, with every label that supplied them.
+    """
+    from servonaut.services.memory.notes import notes_for_display
+    from servonaut.services.memory.shared_authored import shared_notes_text
+    from servonaut.services.memory.team_merge import is_contained_text
+
+    own = notes_for_display(own_notes if isinstance(own_notes, str) else "")
+    found: List[TeamNotes] = []
+    for copy in authored_copies(shared, "annotations"):
+        text = notes_for_display(shared_notes_text(copy.data))
+        if not text or (own and is_contained_text(own, text)):
+            continue
+        index = next((i for i, n in enumerate(found) if n.text == text), None)
+        if index is None:
+            found.append(TeamNotes((copy.label,), text))
+        elif copy.label not in found[index].labels:
+            found[index] = TeamNotes((*found[index].labels, copy.label), text)
+    return found
+
+
+def team_finding_items(
+    shared: Optional[SharedMemory], own_ids: Iterable[str] = (),
+) -> List[Tuple[str, Any]]:
+    """``(label, raw record)`` of every finding teams share, de-duplicated.
+
+    A finding whose id the user holds is left out (the team holds the user's
+    own). Another copy's finding is left out only when it is the same finding:
+    same id and same title and body (or, without an id, same title and body).
+    Two teams' findings that share an id but say different things are both
+    kept, each with its label, so one copy can never hide another. Within one
+    copy every record is kept, as written. The records are as received;
+    readers normalise them.
+    """
+    own = {str(i) for i in own_ids if i}
+    seen: set = set()
+    found: List[Tuple[str, Any]] = []
+    for copy in authored_copies(shared, "findings"):
+        records = copy.data.get("findings")
+        before = set(seen)
+        for record in records if isinstance(records, list) else []:
+            if isinstance(record, dict):
+                rid = record.get("id")
+                key = str(rid) if isinstance(rid, str) and rid else ""
+                text_key = (str(record.get("title") or ""), str(record.get("body") or ""))
+            else:
+                key, text_key = "", (str(record), "")
+            if key and key in own:
+                continue
+            identity = (key, *text_key)
+            if identity in before:
+                continue
+            seen.add(identity)
+            found.append((copy.label, record))
+    return found
+
+
+def has_team_authored(shared: Optional[SharedMemory]) -> bool:
+    """Whether *shared* holds any team's notes or findings."""
+    return shared is not None and bool(_all_authored(shared))
 
 
 def combine_shared(found: Any) -> Optional[SharedMemory]:
     """One view of what several teams share of a server (None if nothing).
 
-    Each module comes from the team whose copy is newest, and remembers
-    which team that was.
+    Each probed module comes from the team whose copy is newest, and
+    remembers which team that was. Notes and findings are never chosen
+    between: every copy is kept in ``authored``, labelled with its team.
     """
-    parts = [s for s in found if s is not None and s.modules]
+    parts = [
+        s for s in found
+        if s is not None and (s.modules or s.authored)
+    ]
     if not parts:
         return None
     modules: Dict[str, Dict[str, Any]] = {}
     sources: Dict[str, str] = {}
+    authored: List[AuthoredCopy] = []
     for part in parts:
         for name, module in part.modules.items():
+            if name in AUTHORED_MODULES:
+                continue
             mine = modules.get(name)
             if mine is None or (module.get("probed_at") or "") > (mine.get("probed_at") or ""):
                 modules[name] = module
                 sources[name] = part.sources.get(name, part.team_name)
-    return SharedMemory(parts[0].team_slug, parts[0].team_name, modules, sources)
+        authored.extend(_all_authored(part))
+    if not modules and not authored:
+        return None
+    return SharedMemory(
+        parts[0].team_slug, parts[0].team_name, modules, sources, tuple(authored),
+    )
 
 
 def shared_source_text(

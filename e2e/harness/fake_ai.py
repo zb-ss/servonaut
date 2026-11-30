@@ -5,13 +5,15 @@ loopback HTTP port:
 
 * OpenAI ``POST /v1/chat/completions``;
 * Anthropic ``POST /v1/messages``;
-* Ollama ``POST /api/chat``.
+* Ollama ``POST /api/chat``;
+* Gemini ``POST /v1beta/models/<model>:generateContent?key=<key>``.
 
 The product reaches it through its own ``ai_provider.base_url`` setting,
 so no product code is patched. Each provider has its own fabricated key
 (:data:`KEYS`) and accepts it only the way the real API expects it: OpenAI
 and Ollama as ``Authorization: Bearer``, Anthropic as ``x-api-key`` with an
-``anthropic-version``. A local Ollama needs no key at all.
+``anthropic-version``, Gemini as the ``key`` query parameter. A local Ollama
+needs no key at all.
 
 Requests are checked against the minimum each real API enforces, and a
 request the real API would refuse gets that provider's own 400 error
@@ -36,12 +38,13 @@ from aiohttp import web
 
 from e2e.harness.loopback import LoopbackServer
 
-PROVIDERS = ("openai", "anthropic", "ollama")
+PROVIDERS = ("openai", "anthropic", "ollama", "gemini")
 # Fabricated keys, one per provider; each fake accepts only its own.
 KEYS = {
     "openai": "sk-e2e-openai-0001",
     "anthropic": "sk-e2e-anthropic-0002",
     "ollama": "e2e-ollama-cloud-0003",
+    "gemini": "e2e-gemini-0004",
 }
 # The auth header names the fake reports back (never their values).
 AUTH_HEADERS = ("authorization", "x-api-key")
@@ -52,6 +55,8 @@ _PATHS = {
 }
 _OPENAI_ROLES = frozenset({"system", "developer", "user", "assistant", "tool"})
 _OLLAMA_ROLES = frozenset({"system", "user", "assistant", "tool"})
+_GEMINI_ROLES = frozenset({"user", "model", "function"})
+_GEMINI_PART_KINDS = ("text", "functionCall", "functionResponse")
 
 
 @dataclass(frozen=True)
@@ -136,6 +141,7 @@ class FakeAi(LoopbackServer):
         app = web.Application()
         for provider, path in _PATHS.items():
             app.router.add_post(path, self._handler(provider))
+        app.router.add_post("/v1beta/models/{target}", self._handler("gemini"))
         return app
 
     def _record(self, record: dict[str, Any]) -> None:
@@ -167,7 +173,7 @@ class FakeAi(LoopbackServer):
                 "path": request.path,
                 "body": body,
                 "auth_headers": [h for h in AUTH_HEADERS if h in request.headers],
-                "auth_ok": _auth_ok(provider, request.headers),
+                "auth_ok": _auth_ok(provider, request.headers, request.query),
                 "problem": None,
             }
             if not record["auth_ok"]:
@@ -183,9 +189,13 @@ class FakeAi(LoopbackServer):
             if turn.kind == "error":
                 return _error(provider, turn.status, turn.text)
             call_id = f"call-e2e-{number}"
-            if turn.kind == "tool_call" and provider != "ollama":
+            if turn.kind == "tool_call" and provider not in ("ollama", "gemini"):
                 self._issue(call_id)
-            return web.json_response(_answer(provider, turn, number, call_id, body["model"]))
+            model = (
+                request.match_info.get("target", "").split(":", 1)[0]
+                if provider == "gemini" else body["model"]
+            )
+            return web.json_response(_answer(provider, turn, number, call_id, model))
 
         return handle
 
@@ -195,9 +205,11 @@ class FakeAi(LoopbackServer):
 # ---------------------------------------------------------------------------
 
 
-def _auth_ok(provider: str, headers: Any) -> bool:
+def _auth_ok(provider: str, headers: Any, query: Any = None) -> bool:
     """True when the request carries this provider's key the way its API expects."""
     key = KEYS[provider]
+    if provider == "gemini":
+        return (query or {}).get("key") == key
     if provider == "openai":
         return headers.get("Authorization") == f"Bearer {key}"
     if provider == "anthropic":
@@ -211,7 +223,10 @@ def request_problem(provider: str, body: Any, issued: frozenset[str]) -> Optiona
     """Why the real *provider* API would refuse *body* with a 400, or None."""
     if not isinstance(body, dict):
         return "We could not parse the JSON body of your request."
-    checks = {"openai": _openai_problem, "anthropic": _anthropic_problem, "ollama": _ollama_problem}
+    checks = {
+        "openai": _openai_problem, "anthropic": _anthropic_problem,
+        "ollama": _ollama_problem, "gemini": _gemini_problem,
+    }
     return checks[provider](body, issued)
 
 
@@ -288,6 +303,45 @@ def _ollama_problem(body: dict[str, Any], issued: frozenset[str]) -> Optional[st
     return None
 
 
+def _gemini_problem(body: dict[str, Any], issued: frozenset[str]) -> Optional[str]:
+    """What the Gemini API refuses: bad roles or parts, a conversation that
+    does not open with the user or does not alternate, and a function
+    response that does not answer the function call just before it."""
+    contents = body.get("contents")
+    if not isinstance(contents, list) or not contents:
+        return "* GenerateContentRequest.contents: contents is not specified"
+    previous: Optional[dict[str, Any]] = None
+    for index, content in enumerate(contents):
+        role = content.get("role") if isinstance(content, dict) else None
+        if role not in _GEMINI_ROLES:
+            return f"* GenerateContentRequest.contents[{index}].role: invalid role {role!r}"
+        parts = content.get("parts")
+        if not isinstance(parts, list) or not parts:
+            return f"* GenerateContentRequest.contents[{index}].parts: contents.parts must not be empty."
+        for part in parts:
+            kinds = [k for k in _GEMINI_PART_KINDS if isinstance(part, dict) and k in part]
+            if len(kinds) != 1 or (kinds == ["text"] and not isinstance(part["text"], str)):
+                return f"* GenerateContentRequest.contents[{index}].parts: each part needs one kind of data"
+        if index == 0 and role != "user":
+            return "Please ensure that multiturn requests start with a user turn."
+        side = "model" if role == "model" else "user"
+        if previous is not None and side == ("model" if previous["role"] == "model" else "user"):
+            return "Please ensure that multiturn requests alternate between user and model."
+        answers = [p["functionResponse"].get("name") for p in parts if "functionResponse" in p]
+        if answers:
+            asked = [
+                p["functionCall"].get("name") for p in (previous or {}).get("parts", [])
+                if isinstance(p, dict) and "functionCall" in p
+            ]
+            if previous is None or previous["role"] != "model" or sorted(answers) != sorted(asked):
+                return (
+                    "Please ensure that function response turn comes immediately after "
+                    "a function call turn."
+                )
+        previous = content
+    return None
+
+
 def _error(provider: str, status: int, message: str) -> web.Response:
     """*message* in *provider*'s own error envelope."""
     kind = "invalid_request_error" if status == 400 else "e2e_error"
@@ -297,6 +351,8 @@ def _error(provider: str, status: int, message: str) -> web.Response:
         }
     elif provider == "anthropic":
         body = {"type": "error", "error": {"type": kind, "message": message}}
+    elif provider == "gemini":
+        body = {"error": {"code": status, "message": message, "status": "INVALID_ARGUMENT"}}
     else:
         body = {"error": message}
     return web.json_response(body, status=status)
@@ -346,6 +402,16 @@ def _answer(provider: str, turn: Turn, number: int, call_id: str, model: str) ->
             "content": content,
             "stop_reason": stop,
             "usage": {"input_tokens": usage_in, "output_tokens": usage_out},
+        }
+    if provider == "gemini":
+        if turn.kind == "tool_call":
+            parts: list[dict[str, Any]] = [{"functionCall": {"name": turn.tool, "args": turn.args}}]
+        else:
+            parts = [{"text": turn.text}]
+        return {
+            "candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": usage_in, "candidatesTokenCount": usage_out},
+            "modelVersion": model,
         }
     message = {"role": "assistant", "content": "" if turn.kind == "tool_call" else turn.text}
     if turn.kind == "tool_call":

@@ -57,6 +57,7 @@ from servonaut.config.schema import DEFAULT_CHAT_READONLY_COMMANDS
 from servonaut.mcp.audit import AuditOutcome, audit_call_context, record_outcomes
 from servonaut.mcp.guards import check_standard_command, render_standard_command
 from servonaut.services.ai_split_turns import prompt_deadline
+from servonaut.services.memory.ai_origin import servonaut_ai_call
 from servonaut.services.team_rules import TEAM_RULE_REASON, is_team_refusal
 
 if TYPE_CHECKING:
@@ -1345,7 +1346,7 @@ class AIToolBridge(_FloorDangerousMixin):
                 origin=self._audit_origin,
                 source=self._audit_source,
                 suppress_writes=True,
-            ) as call_ctx, record_outcomes() as outcomes:
+            ) as call_ctx, record_outcomes() as outcomes, servonaut_ai_call():
                 output = await handler(**accepted_args)
                 captured_telemetry = dict(call_ctx.extras)
                 captured_telemetry["duration_ms"] = max(

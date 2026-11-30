@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from dataclasses import replace
-from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from .interfaces import AIProviderInterface, AIAnalysisServiceInterface
 
@@ -963,15 +963,17 @@ class AIAnalysisService(AIAnalysisServiceInterface):
         memory_service: Optional[object] = None,
         config_memory: Optional[object] = None,
         prompt: str = "",
+        shared: Optional[object] = None,
+        team_label: Optional[Callable[[str], str]] = None,
+        include_notes: bool = True,
     ) -> Optional[str]:
         """Build a ``<CONTEXT name="server_memory:...">`` block.
 
         This produces the same envelope used by the hosted Servonaut chat
         path (see :mod:`servonaut.services.ai_memory_injector`) so the
-        format is identical regardless of which provider is active.  The
-        difference is *placement*: BYO providers prepend the block to the
-        system prompt (which we control), while the hosted path injects
-        as a synthetic user message.
+        format is identical regardless of which provider is active. Both
+        paths send it as a leading data message in the conversation, never
+        in the system prompt (see ``chat_service.with_memory_message``).
 
         Returns None when memory is unavailable / disabled / opted-out
         or no modules are stored.
@@ -985,6 +987,12 @@ class AIAnalysisService(AIAnalysisServiceInterface):
             prompt: User's latest message — drives conditional module
                 inclusion (logs / disk / databases / git) so the block
                 stays focused on what the model is being asked.
+            shared: The memory teams share of this server (a
+                ``SharedMemory``), already looked up by the caller; this
+                method does no IO for it. ``None`` leaves the block as it is
+                without teams.
+            team_label: Maps a team name to what the model may be told (demo
+                mode's stand-in); defaults to the name itself.
 
         Returns:
             One ``<CONTEXT>…</CONTEXT>`` block as a string, or None.
@@ -1004,6 +1012,11 @@ class AIAnalysisService(AIAnalysisServiceInterface):
                 name=instance_name or "",
                 provider=provider or "custom",
             )
+            team_kwargs: Dict[str, Any] = {}
+            if shared is not None:
+                team_kwargs["shared"] = {scope.id: shared}
+                if team_label is not None:
+                    team_kwargs["team_label"] = team_label
             body, telemetry = build_memory_context(
                 instances=[scope],
                 prompt=prompt,
@@ -1012,6 +1025,8 @@ class AIAnalysisService(AIAnalysisServiceInterface):
                 redaction_enabled=getattr(
                     config_memory, "redaction_enabled", True,
                 ),
+                include_notes=include_notes,
+                **team_kwargs,
             )
         except (OSError, json.JSONDecodeError, RuntimeError, asyncio.TimeoutError):
             # CancelledError and KeyboardInterrupt subclass BaseException

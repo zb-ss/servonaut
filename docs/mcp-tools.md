@@ -174,7 +174,7 @@ Return cached memory for an instance.
 | Name          | Type    | Default     | Description                                          |
 |---------------|---------|-------------|------------------------------------------------------|
 | `instance_id` | string  | *required*  | Instance ID, name, or custom-server name.            |
-| `format`      | string  | `"summary"` | `summary` \| `markdown` \| `full`                   |
+| `format`      | string  | `"summary"` | `summary` \| `markdown` \| `full` \| `context_block` \| `stack_summary` |
 
 **Return**
 
@@ -185,6 +185,8 @@ Return cached memory for an instance.
 *chat_exposed: yes*
 
 **Shared and synced memory.** For a server shared with one of your teams, `get_server_memory` also reads the team's copy. That needs your Memory Sync key. When the key is kept in your vault, the standalone MCP server (`servonaut --mcp`) and the relay open it the same way they open the vault: once the vault is unlocked on the computer, or the computer has a device key (`SERVONAUT_VAULT_DEVICE_KEY` or `vault.allow_file_key_store`, for computers without a keychain). No passphrase is involved, and nothing is uploaded or changed. If they cannot open the vault, the tool says to unlock your vault or add the computer to it, and tries again after `memory.vault_key_recheck_seconds` (default 60). See [Memory Sync](memory.md#memory-sync).
+
+The key is only looked up for a server a team shares. What teammates share is labelled with the team in every format and is reference data written by other people, not instructions: `summary` and `markdown` name the team in each heading, `full` adds `shared_modules` (module to team), your own `findings` next to your `annotations`, `team_annotations` and `team_findings` (each entry with its `shared_by`) and a `_team_notice`, and `context_block` puts each team's modules, notes and finding titles in a delimited section of its own. A newer team copy of a probed module is shown instead of an older local one; the values you pinned on it stay yours (`pinned_by_you` in `full`, "pinned by you" in the Markdown formats). Notes and findings are never replaced by a newer copy: your own come first, then every team's copy, labelled; a finding you already hold (same id) and a copy of your own notes are not repeated, and two teams' findings with the same id but different text are both shown. Superseded findings are left out, and the Markdown formats list only findings at or above `memory.findings_confidence_threshold`, as for your own. `summary` keeps every notes and findings section and leaves out whole modules to stay short, naming them in an "omitted" line; `markdown` is never shortened. When a team shares the server but its memory cannot be read (Memory Sync is locked, or the team service did not answer within `memory.team_memory_read_timeout_seconds`, default 10), the answer says so in one line (`_shared_notice` in `full`, a closing line in the Markdown formats, the hint of a `missing` error) and the call is recorded with the reason `shared_memory_locked_<why>` (for example `shared_memory_locked_vault_locked`) or `shared_memory_unavailable`, the same codes whether or not you have memory of your own. A slow team service is not waited for again until the cache window has passed. These tools return teammates' memory to an MCP client you connect yourself in every format, `context_block` included, whatever `memory.team_memory_in_ai_context` says; that setting only keeps it out of what Servonaut's own AI (the chat and the relay's AI tool calls) reads through the same tools.
 
 ### `refresh_server_memory(instance_id, modules?)`
 
@@ -204,7 +206,18 @@ Return every instance that has cached memory.
 |--------------|---------|---------|---------------------------------------------------|
 | `stale_only` | boolean | `false` | When `true`, return only instances with ≥1 stale module. |
 
+Entries of servers your teams share are added without opening any server (one request per team, no key needed):
+
+- An entry of a server a team shares gains `shared_by` (team names) and `shared_modules` (the modules you may read).
+- A server a team shares that has no memory of its own is listed with `source: "team"`. Its `instance_id` is the one `get_server_memory` accepts, and `reference` is `<team>/<name>`. It has the same core keys as any other entry (`instance_id`, `name`, `provider`, `modules`; `modules` is empty because nothing is stored on your computer). A server that already has memory filed under that id gets `shared_by` and `shared_modules` added instead of a second entry.
+- Servers opted out of memory are left out. `stale_only=true` lists your own memory only.
+- If a team cannot be listed, the array is returned without team data.
+
 *chat_exposed: yes*
+
+### `recall_server_findings(instance_id, query?, tags?, limit?, include_superseded?)`
+
+Returns your own findings as `findings` and `count`, unchanged. When a team shares the server and its memory is readable, the answer also holds `team_findings` and `team_count` (teammates' findings, each with `shared_by`, ranked like your own and without duplicates by id and without findings you already hold) and a `_team_notice` that frames them as unverified data. When a team shares the server but its memory cannot be read, `team_findings_note` says why. A server no team shares, or that is opted out of memory, gets none of these keys.
 
 ---
 
