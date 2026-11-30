@@ -117,6 +117,11 @@ def _sync(tmp_path: Path, memory: Any, post: Any = None):
     return sync, api
 
 
+def _stamp(memory: Any, instance_id: str = "i-1") -> Any:
+    """The outbox stamp the last save of *instance_id* was noted under."""
+    return memory.findings_outbox().entries().get(instance_id, {}).get("stamp")
+
+
 def _with_a_finding(tmp_path: Path):
     memory = _memory_service(tmp_path)
     memory.list_findings = MagicMock(return_value=[{"id": "f-1", "title": "Backups run at 02:00"}])
@@ -224,7 +229,7 @@ def test_unlocked_it_uploads_and_says_so(tmp_path: Path):
     sync.restrict_to_findings_uploads()
     with patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
         encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
-        outcome, _detail = run(_headless(sync).upload_saved_findings(memory, "i-1", timeout=5))
+        outcome, _detail = run(_headless(sync).upload_saved_findings(memory, "i-1", timeout=5, stamp=_stamp(memory)))
     assert outcome is FindingsUpload.UPLOADED
     assert api.post.await_count == 1 and memory.findings_outbox().entries() == {}
 
@@ -235,9 +240,7 @@ def test_locked_it_keeps_the_finding_and_never_unlocks_otherwise(tmp_path: Path,
 
     memory = _with_a_finding(tmp_path)
     sync, api = _sync(tmp_path, memory)
-    outcome, detail = run(_headless(sync, LockReason(reason)).upload_saved_findings(
-        memory, "i-1", timeout=5,
-    ))
+    outcome, detail = run(_headless(sync, LockReason(reason)).upload_saved_findings(memory, "i-1", timeout=5, stamp=_stamp(memory)))
     assert outcome is FindingsUpload.LOCKED
     assert "Saved on this computer only for now" in detail and "uploaded the next time" in detail
     api.post.assert_not_awaited()
@@ -259,7 +262,7 @@ def test_the_real_unlock_check_never_asks_for_a_passphrase(tmp_path: Path):
     manager.read_saved_memory_remember.return_value = (False, "")
     headless = HeadlessSharedMemory(MagicMock(spec=SharedMemoryReader), sync, manager)
     with patch.object(sync, "is_enrolled_locally", return_value=True):
-        outcome, detail = run(headless.upload_saved_findings(memory, "i-1", timeout=5))
+        outcome, detail = run(headless.upload_saved_findings(memory, "i-1", timeout=5, stamp=_stamp(memory)))
     assert outcome is FindingsUpload.LOCKED and "Keep unlocked for 30 days" in detail
     sync.unlock_local.assert_not_awaited()
     api.post.assert_not_awaited()
@@ -273,7 +276,7 @@ def test_a_failed_upload_is_reported_and_kept(tmp_path: Path):
     sync, _api = _sync(tmp_path, memory, post=APIError(code="server_error", message="down", status=500))
     with patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
         encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
-        outcome, detail = run(_headless(sync).upload_saved_findings(memory, "i-1", timeout=5))
+        outcome, detail = run(_headless(sync).upload_saved_findings(memory, "i-1", timeout=5, stamp=_stamp(memory)))
     assert outcome is FindingsUpload.FAILED and detail == (
         "the service could not be reached or answered with an error"
     )
@@ -301,7 +304,8 @@ def _tools(tmp_path: Path, uploader: Any = None, has_sync: bool = False):
      "down); it is retried later"),
     ("kept", "the server is not registered with Memory Sync yet",
      "sync: saved on this computer; not uploaded here (the server is not registered with Memory "
-     "Sync yet); the Servonaut app uploads it the next time Memory Sync runs there"),
+     "Sync yet); the Servonaut app uploads it when Memory Sync runs there with automatic sync "
+     "on, or when you press Sync now"),
     ("off", "findings sync is off (memory.findings_sync_enabled)",
      "sync: saved on this computer only; not uploaded (findings sync is off "
      "(memory.findings_sync_enabled))"),
@@ -318,9 +322,10 @@ def test_the_tool_result_says_what_became_of_the_upload(tmp_path: Path, outcome,
 
 
 @pytest.mark.parametrize("has_sync,expected", [
-    (True, "sync: queued; Memory Sync uploads it on its next run while it is unlocked in this app"),
-    (False, "sync: saved on this computer only; it is uploaded the next time Memory Sync runs "
-            "unlocked (in the Servonaut app or Servonaut's MCP server)"),
+    (True, "sync: queued; it is uploaded on the next automatic sync (when that is on) or when "
+           "you press Sync now in the Servonaut app"),
+    (False, "sync: saved on this computer only; Memory Sync is not set up here (it needs a "
+            "sign-in on a plan that includes it)"),
 ])
 def test_without_an_uploader_the_result_says_where_it_waits(tmp_path: Path, has_sync, expected):
     tools, memory = _tools(tmp_path, has_sync=has_sync)

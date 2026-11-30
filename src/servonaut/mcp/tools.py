@@ -512,25 +512,30 @@ class ServonautTools:
         """Bind the upload of saved findings for a process without an app.
 
         *uploader* is an async callable ``(memory_service, instance_id, *,
-        timeout)`` returning ``(FindingsUpload, detail)`` (see
+        timeout, stamp)`` returning ``(FindingsUpload, detail)`` (see
         ``headless_shared.HeadlessSharedMemory.upload_saved_findings``).
         """
         self._findings_uploader = uploader
 
-    async def _finding_sync_line(self, instance_id: str) -> str:
+    async def _finding_sync_line(self, instance_id: str, stamp: Optional[str] = None) -> str:
         """One line saying what became of a saved finding's upload. Never raises."""
         from servonaut.services.memory.headless_shared import FindingsUpload
 
         uploader = getattr(self, "_findings_uploader", None)
         if uploader is None:
             if self._memory_service.has_sync_service():
-                return ("sync: queued; Memory Sync uploads it on its next run while it is "
-                        "unlocked in this app")
-            return ("sync: saved on this computer only; it is uploaded the next time Memory "
-                    "Sync runs unlocked (in the Servonaut app or Servonaut's MCP server)")
+                return ("sync: queued; it is uploaded on the next automatic sync (when that is on) "
+                        "or when you press Sync now in the Servonaut app")
+            return ("sync: saved on this computer only; Memory Sync is not set up here "
+                    "(it needs a sign-in on a plan that includes it)")
+        if stamp is None:
+            return ("sync: saved on this computer only; it could not be queued for upload "
+                    "(another process holds the upload list)")
         try:
             wait = self._config_manager.get().memory.findings_upload_wait()
-            outcome, detail = await uploader(self._memory_service, instance_id, timeout=wait)
+            outcome, detail = await uploader(
+                self._memory_service, instance_id, timeout=wait, stamp=stamp,
+            )
         except Exception as exc:  # noqa: BLE001 - the finding is saved either way
             logger.warning("Saved finding not uploaded (%s)", type(exc).__name__)
             outcome, detail = FindingsUpload.FAILED, "the upload could not be started"
@@ -540,7 +545,8 @@ class ServonautTools:
             return f"sync: {detail}"
         if outcome is FindingsUpload.KEPT:
             return (f"sync: saved on this computer; not uploaded here ({detail}); the Servonaut "
-                    "app uploads it the next time Memory Sync runs there")
+                    "app uploads it when Memory Sync runs there with automatic sync on, or "
+                    "when you press Sync now")
         if outcome is FindingsUpload.OFF:
             return f"sync: saved on this computer only; not uploaded ({detail})"
         return (f"sync: saved on this computer; the upload did not go through ({detail}); "
@@ -3528,7 +3534,9 @@ class ServonautTools:
         # the sync queue is the loop's, so the queuing stays on it.
         stamp = await asyncio.to_thread(self._memory_service.mark_findings_for_upload, instance)
         self._memory_service.enqueue_findings_for(instance, stamp=stamp, marked=True)
-        sync_line = await self._finding_sync_line(str(instance.get("id") or instance_id))
+        sync_line = await self._finding_sync_line(
+            str(instance.get("id") or instance_id), stamp,
+        )
 
         finding_id = result.get("finding_id", "")
         auto_inject = result.get("auto_inject", False)

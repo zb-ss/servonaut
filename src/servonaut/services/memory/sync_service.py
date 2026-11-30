@@ -335,6 +335,9 @@ class MemorySyncService:
         # outcome)``, the outcome ``"accepted"``, a rejection reason, or one of
         # ``"findings_sync_off"``, ``"memory_off"``.
         self._findings_results: Dict[str, Tuple[str, str]] = {}
+        # (server, stamp) pairs already taken off the outbox: a later drain
+        # does not try again.
+        self._findings_settled: set = set()
         # A process without the app uploads findings only (see
         # ``restrict_to_findings_uploads``).
         self._findings_only = False
@@ -1760,14 +1763,48 @@ class MemorySyncService:
             else:
                 self._findings_results[env.instance_id] = (env.outbox_stamp, reason)
 
+    def _drop_superseded_findings(self) -> int:
+        """Drop queued findings envelopes the outbox no longer stands behind.
+
+        An envelope that went back to the queue after an error is older than
+        the outbox entry once another process uploaded a newer list (the entry
+        is gone) or saved again (the stamp differs); posting it would put the
+        old list over the newer one. Envelopes in flight and envelopes
+        without a stamp are left alone. Returns how many were dropped.
+        """
+        outbox = self._findings_outbox()
+        if outbox is None:
+            return 0
+        stamped = [e for e in self._pending if e.module == "findings" and e.outbox_stamp is not None]
+        if not stamped:
+            return 0
+        try:
+            current = {iid: held.get("stamp") for iid, held in outbox.entries().items()}
+        except Exception:  # noqa: BLE001 — no readable outbox: leave the queue as it is
+            return 0
+        stale = [e for e in stamped if current.get(e.instance_id) != e.outbox_stamp]
+        for env in stale:
+            self._pending.remove(env)
+            if self._outbox_picked.get(env.instance_id) == env.outbox_stamp:
+                del self._outbox_picked[env.instance_id]
+        if stale:
+            self._notify_listeners()
+        return len(stale)
+
     def _settle_saved_findings(self) -> None:
         """Take the servers whose findings the service accepted off the outbox."""
         outbox = self._findings_outbox()
         if outbox is None:
             return
         for iid, (stamp, outcome) in list(self._findings_results.items()):
-            if outcome == "accepted" and self._outbox_picked.get(iid) == stamp:
-                outbox.remove(iid, stamp)
+            if (
+                outcome == "accepted"
+                and self._outbox_picked.get(iid) == stamp
+                and (iid, stamp) not in self._findings_settled
+            ):
+                # Not removed because the entry is gone or newer: also settled.
+                if outbox.remove(iid, stamp) or outbox.entries().get(iid, {}).get("stamp") != stamp:
+                    self._findings_settled.add((iid, stamp))
 
     async def drain_now(self, *, instance_id: Optional[str] = None) -> SyncBatchResult:
         """Serialize one manual or background queue drain.
@@ -1780,6 +1817,7 @@ class MemorySyncService:
         """
         self.pick_up_saved_findings(instance_id)
         async with self._drain_lock:
+            self._drop_superseded_findings()
             self._team_top_up = None
             result = await self._drain_now_unlocked(instance_id=instance_id)
             self._settle_saved_findings()
@@ -3112,6 +3150,7 @@ class MemorySyncService:
                     "memory_disabled": env.memory_disabled,
                     "safe_metrics": env.safe_metrics,
                     "plaintext_payload": env.plaintext_payload,
+                    "outbox_stamp": env.outbox_stamp,
                 }
             )
 
@@ -3236,6 +3275,10 @@ class MemorySyncService:
                                 memory_disabled=data.get("memory_disabled", False),
                                 safe_metrics=data.get("safe_metrics"),
                                 plaintext_payload=data.get("plaintext_payload", {}),
+                                outbox_stamp=(
+                                    data["outbox_stamp"]
+                                    if isinstance(data.get("outbox_stamp"), str) else None
+                                ),
                             )
                             if len(self._pending) < _QUEUE_CAP:
                                 self._pending.append(env)
@@ -3267,4 +3310,6 @@ def _redacted_finding(record: Any) -> Any:
     for key in ("title", "body"):
         if isinstance(shown.get(key), str):
             shown[key] = default_redactor(shown[key])
+    if isinstance(shown.get("tags"), list):
+        shown["tags"] = [default_redactor(t) if isinstance(t, str) else t for t in shown["tags"]]
     return shown

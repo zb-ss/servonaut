@@ -72,6 +72,7 @@ _NOT_UPLOADED = {
     "quota_exceeded": (FindingsUpload.FAILED, "the Memory Sync quota is used up"),
     "no_active_keypair": (FindingsUpload.KEPT, "the service holds no Memory Sync key for you"),
 }
+_NOT_QUEUED = "it could not be queued for upload"
 _REFUSED = (FindingsUpload.KEPT, "the service did not accept it")
 _ERROR_TEXT = {
     "rate_limited": "the service asked to slow down",
@@ -194,8 +195,11 @@ class HeadlessSharedMemory:
         sync_service: Any,
         config_manager: Any,
         clock: Callable[[], float] = time.monotonic,
+        vault_is_unlocked: Optional[Callable[[], bool]] = None,
     ) -> None:
         self.reader = reader
+        # Whether the vault that holds the key is still open (None: not known).
+        self._vault_is_unlocked = vault_is_unlocked
         self._sync = sync_service
         self._config_manager = config_manager
         self._clock = clock
@@ -283,6 +287,7 @@ class HeadlessSharedMemory:
 
     async def upload_saved_findings(
         self, memory_service: Any, instance_id: str, *, timeout: float,
+        stamp: Optional[str] = None,
     ) -> Tuple[FindingsUpload, str]:
         """Upload the findings saved on this computer, *instance_id*'s included.
 
@@ -291,17 +296,46 @@ class HeadlessSharedMemory:
         at most *timeout* seconds. Returns ``(outcome, detail)``; ``detail``
         is a fixed plain-text reason, never the service's own words.
         ``UPLOADED`` only when the service accepted *instance_id*'s findings;
-        whatever is not uploaded stays in the findings outbox.
+        whatever is not uploaded stays in the findings outbox. *stamp* is the
+        outbox stamp the save was noted under; without one the save was not
+        queued, and nothing is reported as uploaded.
         """
+        if stamp is None:
+            return FindingsUpload.KEPT, _NOT_QUEUED
         try:
-            return await asyncio.wait_for(self._upload(memory_service, instance_id), timeout)
+            return await asyncio.wait_for(
+                self._upload(memory_service, instance_id, stamp), timeout,
+            )
         except asyncio.TimeoutError:
-            return FindingsUpload.FAILED, "it was not uploaded in time"
+            return FindingsUpload.FAILED, "it did not finish in time"
         except Exception as exc:  # noqa: BLE001 - a saved finding must never fail the tool
             logger.warning("Saved findings not uploaded (%s)", type(exc).__name__)
             return FindingsUpload.FAILED, _GENERIC_ERROR
 
-    async def _upload(self, memory_service: Any, instance_id: str) -> Tuple[FindingsUpload, str]:
+    def _grant_lapsed(self) -> bool:
+        """Whether the user's permission for the unlock this process holds is gone.
+
+        A key opened with the remembered passphrase needs the setting still
+        saved and unexpired; a key from the vault needs the vault still open.
+        """
+        try:
+            if self._sync.key_source == "passphrase":
+                remembered, expires_at = self._config_manager.read_saved_memory_remember()
+                return not remembered or remember_passphrase_expired(expires_at)
+            if self._vault_is_unlocked is not None:
+                return not self._vault_is_unlocked()
+        except Exception as exc:  # noqa: BLE001 - unsure: not granted
+            logger.debug("Unlock grant not re-checked (%s)", type(exc).__name__)
+            return True
+        return False
+
+    async def _upload(
+        self, memory_service: Any, instance_id: str, own_stamp: str,
+    ) -> Tuple[FindingsUpload, str]:
+        # A long-running process holds the key in memory: upload only while the
+        # grant it was unlocked with still stands.
+        if self.is_unlocked and self._grant_lapsed():
+            self._sync.lock()
         reason = await self.check_lock()
         if reason is not None:
             return FindingsUpload.LOCKED, upload_locked_text(reason)
@@ -312,7 +346,7 @@ class HeadlessSharedMemory:
             stamp = (await asyncio.to_thread(outbox.entries)).get(instance_id, {}).get("stamp")
             await self._sync.drain_now()
             result = self._sync.findings_result(instance_id)
-            if result is not None and (stamp is None or result[0] == stamp):
+            if result is not None and stamp is not None and result[0] == stamp:
                 if result[1] == "accepted":
                     return FindingsUpload.UPLOADED, (
                         "teammates can read it once the Servonaut app has synced"
@@ -323,11 +357,11 @@ class HeadlessSharedMemory:
             if status.last_error or status.halted_reason:
                 return FindingsUpload.FAILED, _error_text(status.halted_reason or status.last_error)
             if stamp is None:
-                # Taken off the outbox by another process: that happens only
-                # when the service accepted a read made after this save, or
-                # when memory is off for the server.
                 if self._sync._memory_off(self._sync._memory_settings(), instance_id, ""):
                     return FindingsUpload.OFF, "memory is off for this server"
+                # This save was noted under *own_stamp*, so the entry was there:
+                # another process took it off, which happens only when the
+                # service accepted a read made after this save.
                 return FindingsUpload.UPLOADED, "by another Servonaut process on this computer"
         return FindingsUpload.FAILED, "it is still waiting to be uploaded"
 
@@ -511,4 +545,9 @@ def build_headless_shared_memory(
         lambda: memory_settings().team_memory_cache_seconds,
         teams_provider=auth_service.list_teams_or_none,
     )
-    return HeadlessSharedMemory(reader, sync, config_manager)
+    return HeadlessSharedMemory(
+        reader, sync, config_manager,
+        vault_is_unlocked=(
+            (lambda: bool(vault_runtime.is_unlocked)) if vault_runtime is not None else None
+        ),
+    )

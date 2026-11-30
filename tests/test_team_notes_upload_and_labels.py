@@ -7,6 +7,8 @@ the app may do, and how teammates' copies are labelled and noted.
   registers a server, seals keys for members or writes a key pin.
 * Uploaded findings are redacted (title and body, whole) when redaction is on.
 * Labels, notices, the copies route and the listing union.
+* A queued findings upload that went stale is not sent; each test has its
+  own findings outbox.
 """
 from __future__ import annotations
 
@@ -22,7 +24,8 @@ import pytest
 from servonaut.config.schema import MemoryConfig
 from servonaut.services.memory.shared_view import SharedMemory, SharedMemoryReader
 from tests.test_team_notes_sharing import (
-    _headless, _listing, _memory_service, _note, _read, _sync, _team_service, _tools,
+    _headless, _listing, _memory_service, _note, _read, _stamp, _sync, _team_service, _tools,
+    _with_a_finding,
 )
 
 NEW = "2026-10-20T08:00:00+00:00"
@@ -62,10 +65,11 @@ def _headless_sync(tmp_path: Path, memory: Any, post: Any):
     return sync, api
 
 
-def _upload(sync: Any, memory: Any, timeout: float = 5.0):
+def _upload(sync: Any, memory: Any, timeout: float = 5.0, stamp: Any = ...):
+    stamp = _stamp(memory) if stamp is ... else stamp
     with patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
         encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
-        return run(_headless(sync).upload_saved_findings(memory, "i-1", timeout=timeout)), encrypt
+        return run(_headless(sync).upload_saved_findings(memory, "i-1", timeout=timeout, stamp=stamp)), encrypt
 
 
 # ---------------------------------------------------------------------------
@@ -165,11 +169,11 @@ def test_the_unlock_is_inside_the_timeout(tmp_path: Path):
 
     async def scenario():
         return await asyncio.wait_for(
-            headless.upload_saved_findings(memory, "i-1", timeout=0.2), 5,
+            headless.upload_saved_findings(memory, "i-1", timeout=0.2, stamp=_stamp(memory)), 5,
         )
 
     outcome, detail = run(scenario())
-    assert outcome is FindingsUpload.FAILED and "not uploaded in time" in detail
+    assert outcome is FindingsUpload.FAILED and "did not finish in time" in detail
 
 
 def test_the_failure_text_is_fixed_never_the_services_words(tmp_path: Path):
@@ -532,7 +536,7 @@ def test_the_thirty_day_remember_unlocks_and_uploads(tmp_path: Path, monkeypatch
     with patch.object(sync, "is_enrolled_locally", return_value=True), \
             patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
         encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
-        outcome, _detail = run(headless.upload_saved_findings(memory, "i-1", timeout=5))
+        outcome, _detail = run(headless.upload_saved_findings(memory, "i-1", timeout=5, stamp=_stamp(memory)))
     assert outcome is FindingsUpload.UPLOADED and api.post.await_count == 1
 
 
@@ -540,9 +544,232 @@ def test_a_finding_another_process_uploaded_is_reported_as_such(tmp_path: Path):
     from servonaut.services.memory.headless_shared import FindingsUpload
 
     memory = _saved(tmp_path)
-    stamp = memory.findings_outbox().entries()["i-1"]["stamp"]
-    memory.findings_outbox().remove("i-1", stamp)  # the other process's accepted upload
+    stamp = _stamp(memory)
     sync, api = _headless_sync(tmp_path, memory, _accepted)
-    (outcome, detail), _enc = _upload(sync, memory)
+    real_drain = sync.drain_now
+
+    async def drain_after_another_process_uploaded(*args, **kwargs):
+        memory.findings_outbox().remove("i-1", stamp)  # the other process's accepted upload
+        return await real_drain(*args, **kwargs)
+
+    sync.drain_now = drain_after_another_process_uploaded
+    (outcome, detail), _enc = _upload(sync, memory, stamp=stamp)
     assert outcome is FindingsUpload.UPLOADED and "another Servonaut process" in detail
     api.post.assert_not_awaited()
+
+
+def test_a_save_that_was_never_queued_is_not_reported_as_uploaded(tmp_path: Path):
+    from servonaut.services.memory.headless_shared import FindingsUpload
+
+    memory = _saved(tmp_path)
+    sync, api = _headless_sync(tmp_path, memory, _accepted)
+    (outcome, detail), _enc = _upload(sync, memory, stamp=None)
+    assert outcome is FindingsUpload.KEPT and "could not be queued" in detail
+    api.post.assert_not_awaited()
+
+
+def test_the_tool_says_nothing_was_uploaded_when_the_save_could_not_be_queued(tmp_path: Path):
+    from servonaut.services.memory.headless_shared import FindingsUpload
+
+    uploader = AsyncMock(return_value=(FindingsUpload.UPLOADED, ""))
+    tools, memory = _tools(tmp_path, uploader)
+    memory.findings_outbox().add = MagicMock(return_value=None)  # the file is held elsewhere
+    out = run(tools.remember_server_finding("web-1", title="Backups run at 02:00", body="seen in cron"))
+    assert out.splitlines()[-1] == (
+        "sync: saved on this computer only; it could not be queued for upload "
+        "(another process holds the upload list)"
+    )
+    assert "uploaded" not in out.splitlines()[-1].replace("upload list", "")
+    uploader.assert_not_awaited()
+
+
+def test_a_stale_accepted_result_is_not_taken_for_this_save(tmp_path: Path):
+    from servonaut.services.memory.headless_shared import FindingsUpload
+
+    memory = _saved(tmp_path)
+    sync, api = _headless_sync(tmp_path, memory, _rejected("validation_failed"))
+    sync._findings_results["i-1"] = ("an-earlier-stamp", "accepted")
+    (outcome, _detail), _enc = _upload(sync, memory)
+    assert outcome is not FindingsUpload.UPLOADED
+
+
+def test_a_lapsed_remember_window_locks_the_process_before_the_next_upload(tmp_path: Path):
+    from servonaut.services.memory.headless_shared import FindingsUpload, LockReason
+
+    memory = _saved(tmp_path)
+    sync, api = _headless_sync(tmp_path, memory, _accepted)
+    sync._key_source = "passphrase"
+    headless = _headless(sync)
+    manager = headless._config_manager
+    manager.read_saved_memory_remember = MagicMock(return_value=(True, ""))
+    with patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
+        encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
+        first = run(headless.upload_saved_findings(memory, "i-1", timeout=5, stamp=_stamp(memory)))
+        assert first[0] is FindingsUpload.UPLOADED
+        # The user switches the setting off in the app; a second save follows.
+        memory.enqueue_findings_for({"id": "i-1", "name": "web-1", "provider": "aws"})
+        manager.read_saved_memory_remember.return_value = (False, "")
+        headless.check_lock = AsyncMock(return_value=LockReason.NOT_KEPT)  # nothing unlocks it again
+        posts = api.post.await_count
+        second = run(headless.upload_saved_findings(memory, "i-1", timeout=5, stamp=_stamp(memory)))
+    assert second[0] is FindingsUpload.LOCKED
+    assert not sync.is_configured
+    assert api.post.await_count == posts
+
+
+def test_a_vault_that_closed_locks_the_process_before_the_next_upload(tmp_path: Path):
+    from servonaut.services.memory.headless_shared import FindingsUpload, LockReason
+
+    memory = _saved(tmp_path)
+    sync, api = _headless_sync(tmp_path, memory, _accepted)
+    sync._key_source = "vault"
+    headless = _headless(sync)
+    headless._vault_is_unlocked = lambda: False
+    headless.check_lock = AsyncMock(return_value=LockReason.VAULT_LOCKED)
+    outcome, _detail = run(headless.upload_saved_findings(memory, "i-1", timeout=5, stamp=_stamp(memory)))
+    assert outcome is FindingsUpload.LOCKED and not sync.is_configured
+    api.post.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# A queued upload that went stale is not sent
+# ---------------------------------------------------------------------------
+
+
+def _drained(sync: Any):
+    with patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
+        encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
+        return run(sync.drain_now())
+
+
+def test_a_queued_findings_upload_is_dropped_once_another_process_uploaded_a_newer_list(tmp_path: Path):
+    memory = _with_a_finding(tmp_path)
+    sync, api = _sync(tmp_path, memory)
+    assert sync.pick_up_saved_findings() == 1
+    stamp = _stamp(memory)
+    # Another process uploaded a newer list and took the server off the outbox.
+    memory.findings_outbox().remove("i-1", stamp)
+    _drained(sync)
+    api.post.assert_not_awaited()
+    assert sync.pending_count("i-1") == 0
+
+
+def test_a_queued_findings_upload_is_dropped_when_the_outbox_holds_a_newer_save(tmp_path: Path):
+    memory = _with_a_finding(tmp_path)
+    memory.list_findings = MagicMock(return_value=[{"id": "f-1", "title": "Old list"}])
+    sync, api = _sync(tmp_path, memory)
+    sync.pick_up_saved_findings()
+    memory.findings_outbox().add("i-1", "web-1", "aws")  # saved again elsewhere
+    memory.list_findings = MagicMock(return_value=[{"id": "f-1", "title": "Newer list"}])
+    _drained(sync)
+    sent = json.dumps(api.post.await_args.kwargs["json"]) if api.post.await_args else ""
+    assert api.post.await_count <= 1
+    assert "Old list" not in sent
+
+
+def test_a_queued_findings_upload_that_is_still_current_is_sent(tmp_path: Path):
+    memory = _with_a_finding(tmp_path)
+    sync, api = _sync(tmp_path, memory)
+    _drained(sync)
+    assert api.post.await_count == 1 and memory.findings_outbox().entries() == {}
+
+
+def test_the_stamp_of_a_queued_findings_upload_survives_a_restart(tmp_path: Path):
+    memory = _with_a_finding(tmp_path)
+    sync, _api = _sync(tmp_path, memory)
+    sync.pick_up_saved_findings()
+    stamp = _stamp(memory)
+    lines = [json.loads(line) for line in (tmp_path / "queue.jsonl").read_text().splitlines()]
+    assert [line["outbox_stamp"] for line in lines] == [stamp]
+    # A new process replays the queue, and the server meanwhile went off the outbox.
+    restarted, api = _sync(tmp_path, memory)
+    restarted._replay_jsonl()
+    memory.findings_outbox().remove("i-1", stamp)
+    _drained(restarted)
+    api.post.assert_not_awaited()
+
+
+def test_an_accepted_upload_is_taken_off_the_outbox_once(tmp_path: Path):
+    memory = _with_a_finding(tmp_path)
+    sync, _api = _sync(tmp_path, memory)
+    _drained(sync)
+    removed: List[Any] = []
+    real = memory.findings_outbox().remove
+    memory.findings_outbox().remove = lambda *a: removed.append(a) or real(*a)
+    sync._settle_saved_findings()
+    sync._settle_saved_findings()
+    assert removed == []  # already taken off: later drains do not retry
+
+
+def test_a_findings_tag_is_redacted_in_the_uploaded_copy(tmp_path: Path):
+    from servonaut.services.memory.sync_service import _redacted_finding
+
+    secret = "password=<not-a-real-password-1234>"
+    shown = _redacted_finding({"id": "f-1", "title": "t", "body": "b", "tags": [secret, "ok"]})
+    assert "not-a-real-password" not in json.dumps(shown) and "ok" in shown["tags"]
+
+
+def test_each_test_gets_its_own_findings_outbox():
+    from servonaut.services.memory.findings_outbox import FindingsOutbox
+
+    outbox = FindingsOutbox()
+    assert not outbox.path.exists() and outbox.entries() == {}
+    assert outbox.path != Path.home() / ".servonaut" / "memory" / "findings_outbox.json"
+
+
+# ---------------------------------------------------------------------------
+# Edges of the upload
+# ---------------------------------------------------------------------------
+
+
+def test_a_timeout_of_zero_uploads_nothing_and_keeps_the_entry(tmp_path: Path):
+    from servonaut.services.memory.headless_shared import FindingsUpload
+    from tests.test_team_notes_upload_and_labels import _headless_sync, _saved, _upload
+
+    memory = _saved(tmp_path)
+    sync, api = _headless_sync(tmp_path, memory, lambda *a, **k: {"accepted": [{}], "rejected": []})
+    (outcome, detail), _enc = _upload(sync, memory, timeout=0.0)
+    assert outcome is FindingsUpload.FAILED and "did not finish in time" in detail
+    api.post.assert_not_awaited()
+    assert set(memory.findings_outbox().entries()) == {"i-1"}
+
+
+def test_a_cancelled_upload_goes_out_on_the_next_try(tmp_path: Path):
+    memory = _with_a_finding(tmp_path)
+    blocked = asyncio.Event()
+    calls = {"n": 0}
+
+    async def post(*_a, **_k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            await blocked.wait()  # never set: the first upload is cut off
+        return {"accepted": [{"id": "env-1"}], "rejected": []}
+
+    sync, api = _sync(tmp_path, memory, post=post)
+
+    async def scenario():
+        with patch("servonaut.services.memory.sync_service.encrypt_envelope") as encrypt:
+            encrypt.return_value = MagicMock(to_dict=lambda: {"dek_wraps": []})
+            task = asyncio.ensure_future(sync.drain_now())
+            while calls["n"] == 0:
+                await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert set(memory.findings_outbox().entries()) == {"i-1"}
+            await sync.drain_now()
+
+    run(scenario())
+    assert api.post.await_count == 2 and memory.findings_outbox().entries() == {}
+
+
+def test_an_outbox_held_by_another_process_gives_no_stamp(tmp_path: Path):
+    from servonaut.services.memory import findings_outbox as module
+    from servonaut.services.memory.findings_outbox import FindingsOutbox
+
+    path = tmp_path / "held.json"
+    holder, waiter = FindingsOutbox(path), FindingsOutbox(path)
+    with patch.object(module, "LOCK_WAIT_SECONDS", 0.1):
+        with holder._lock().hold(1.0, 0.01):
+            assert waiter.add("i-1", "web-1", "aws") is None
+        assert waiter.add("i-1", "web-1", "aws") is not None

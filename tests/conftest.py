@@ -59,6 +59,20 @@ def _isolated_known_hosts(_session_known_hosts, monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.fixture(autouse=True)
+def _isolated_findings_outbox(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Give every test its own findings outbox file.
+
+    The default file lives under the worker-wide test home, so a test that
+    saves a finding would otherwise leave an entry for the next test that
+    drains Memory Sync.
+    """
+    from servonaut.services.memory import findings_outbox
+
+    path = tmp_path_factory.mktemp("outbox") / "findings_outbox.json"
+    monkeypatch.setattr(findings_outbox, "default_outbox_path", lambda: path)
+
+
+@pytest.fixture(autouse=True)
 def _scp_client_answers(monkeypatch: pytest.MonkeyPatch):
     """Answer the scp service's question about its client without starting it.
 
