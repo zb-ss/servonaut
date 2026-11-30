@@ -23,6 +23,7 @@ from textual.widgets import (
     Button, Checkbox, Footer, Input, Label, OptionList, Select, Static,
 )
 from textual.widgets.option_list import Option
+from textual.worker import WorkerState
 
 from servonaut.services.ssh_host_keys import (
     OFF_OPTIONS_KEEP_KNOWN_HOSTS,
@@ -1419,7 +1420,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                 ),
             )
             self.call_after_refresh(self._sync_power_buttons)
-            self._maybe_sync_transitional_power_state()
+            self.call_after_refresh(self._maybe_sync_transitional_power_state)
         # A team's shared server shows no instance ID; direct ssh_key rows ignore local key overrides.
         if self._instance.get('is_shared') is True or not self._instance.get('id'):
             self.query_one("#btn_copy_id").display = False
@@ -3121,7 +3122,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
 
     def _maybe_sync_transitional_power_state(self) -> None:
         """Refresh once in background when a card opens or resumes mid-transition."""
-        if not self.is_mounted or self._instance.get("is_shared") is True:
+        if self.is_being_dismantled() or self._instance.get("is_shared") is True:
             return
         if not (self._instance.get("is_hetzner") is True or is_aws_row(self._instance)):
             return
@@ -3130,6 +3131,11 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             return
         holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
         if any(self._busy.holds(h) for h in holds):
+            return
+        if any(
+            w.group == "sa_power_sync" and w.state in (WorkerState.PENDING, WorkerState.RUNNING)
+            for w in self.workers
+        ):
             return
         self.run_worker(
             self._sync_transitional_power_state_once(),
@@ -3167,7 +3173,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             logger.debug("Background transitional power sync failed: %s", type(exc).__name__)
             return
         normalized = _normalize_power_state(val, is_hetzner=is_hetzner)
-        if normalized is None or not self.is_mounted:
+        if normalized is None or self.is_being_dismantled() or not self.is_mounted:
             return
         holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
         if any(self._busy.holds(h) for h in holds):

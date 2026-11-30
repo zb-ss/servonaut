@@ -2413,22 +2413,56 @@ async def test_server_actions_power_failure_paths_and_shared_row_refusal(tmp_pat
         assert sa._instance["state"] == "running"
         assert sa.query_one("#btn_power_stop", ActionButton).disabled is False
 
-    # 2c. Opening or resuming a transitional card runs one background provider read and re-syncs controls
+    # 2c. Pushing a real transitional card triggers one background read even if on_screen_resume is bypassed,
+    # dedupes across mount/resume, and re-syncs again when a pushed overlay dismisses.
+    from textual.screen import ModalScreen, Screen
+
+    row_mount = {"id": "i-example-1", "name": "web-1", "type": "t3.micro", "state": "stopping", "region": "us-east-1"}
+    app_mount = _make_cloud_host(lambda: Screen())
+    app_mount.aws_service.get_instance_state = AsyncMock(return_value="stopped")
+    with patch.object(ServerActionsScreen, "on_screen_resume", lambda self: None):
+        async with app_mount.run_test(size=(160, 50)) as pilot:
+            await wait_until(lambda: app_mount.screen.is_mounted)
+            app_mount.push_screen(ServerActionsScreen(row_mount))
+            await wait_until(
+                lambda: isinstance(app_mount.screen, ServerActionsScreen)
+                and app_mount.screen.is_mounted
+                and row_mount["state"] == "stopped"
+                and app_mount.screen.query_one("#btn_power_start", ActionButton).disabled is False
+            )
+            app_mount.aws_service.get_instance_state.assert_awaited_once_with("i-example-1", "us-east-1")
+
     row_trans = {"id": "i-example-1", "name": "web-1", "type": "t3.micro", "state": "stopping", "region": "us-east-1"}
-    app_trans = _make_cloud_host(lambda: ServerActionsScreen(row_trans))
-    app_trans.aws_service.get_instance_state = AsyncMock(return_value="stopped")
+    app_trans = _make_cloud_host(lambda: Screen())
+
+    async def _slow_stopped(*_args) -> str:
+        await asyncio.sleep(0.02)
+        return "stopped"
+
+    app_trans.aws_service.get_instance_state = AsyncMock(side_effect=_slow_stopped)
     async with app_trans.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: app_trans.screen.is_mounted)
+        app_trans.push_screen(ServerActionsScreen(row_trans))
         await wait_until(
             lambda: isinstance(app_trans.screen, ServerActionsScreen)
             and app_trans.screen.is_mounted
             and row_trans["state"] == "stopped"
+            and app_trans.screen.query_one("#btn_power_start", ActionButton).disabled is False
         )
+        assert app_trans.aws_service.get_instance_state.await_count == 1
         sa = app_trans.screen
-        assert sa.query_one("#btn_power_start", ActionButton).disabled is False
         sa._instance["state"] = "pending"
         app_trans.aws_service.get_instance_state = AsyncMock(return_value="running")
-        sa.on_screen_resume()
-        await wait_until(lambda: row_trans["state"] == "running" and not sa.query_one("#btn_power_stop", ActionButton).disabled)
+        overlay = ModalScreen()
+        app_trans.push_screen(overlay)
+        await wait_until(lambda: app_trans.screen is overlay and overlay.is_mounted)
+        overlay.dismiss(None)
+        await wait_until(
+            lambda: app_trans.screen is sa
+            and row_trans["state"] == "running"
+            and not sa.query_one("#btn_power_stop", ActionButton).disabled
+        )
+        assert app_trans.aws_service.get_instance_state.await_count == 1
 
     # 3. Shared row hides #sa-provider and refuses power triggers before spawning any worker or provider call
     shared_aws = {
