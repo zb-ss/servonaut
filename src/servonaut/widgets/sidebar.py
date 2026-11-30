@@ -66,6 +66,7 @@ _SCREEN_TO_NAV: dict[str, str] = {
     "HetznerSSHKeysScreen": "nav_hetzner_ssh_keys",
     "LoginScreen": "nav_login",
     "TeamManagementScreen": "nav_teams",
+    "AgentActivityScreen": "nav_agent_activity",
     "BugReportScreen": "nav_bug_report",
 }
 
@@ -227,6 +228,9 @@ class Sidebar(Widget):
                                   "scan, review, and triage server-detected issues"),
                 self._nav("Fleet memory", "nav_memory",
                           tooltip="Fleet-wide server memory, Memory Sync, drift events, and exports"),
+                self._nav("Agent activity", "nav_agent_activity",
+                          tooltip="Read-only audit log of MCP, UI chat, relay, and "
+                                  "proactive agent activity"),
                 section_id="section_monitor",
                 collapsed=True,
             )

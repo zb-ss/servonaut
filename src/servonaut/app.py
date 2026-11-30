@@ -873,7 +873,7 @@ class ServonautApp(App):
             connection_service=self.connection_service,
             scp_service=self.scp_service,
             guard=CommandGuard(config.mcp, self.config_manager),
-            audit=AuditTrail(config.mcp.audit_path),
+            audit=AuditTrail(config.mcp.audit_path, default_origin="ui"),
             ovh_service=self.ovh_service,
             hetzner_service=self.hetzner_service,
             cloudtrail_service=self.cloudtrail_service,
@@ -1739,6 +1739,7 @@ class ServonautApp(App):
                     mcp_audit=ai_audit,
                     confirm_callback=build_modal_confirm(self),
                     auth_service=self.auth_service,
+                    audit_origin="ui",
                     # Inject the same ServonautTools the MCP server uses
                     # so AI-driven readonly tools (list_instances,
                     # describe_instance) execute via the local CLI
@@ -3490,6 +3491,7 @@ class ServonautApp(App):
         ("SSH certificates", "nav_ca", "Team SSH certificate authority and audit"),
         ("BW SSH vault", "nav_bw_vault", "Bitwarden SSH-key items and the servers using them"),
         ("Findings", "nav_findings", "Proactive monitoring findings across the fleet"),
+        ("Agent activity", "nav_agent_activity", "Read-only audit log of MCP, UI chat, and proactive agent calls"),
         ("Drift events", "nav_drift", "Configuration drift and anomaly events"),
         ("Memory export", "nav_memory_export", "Signed compliance export of server memory"),
         ("Settings", "nav_settings", "Configuration, scan rules and AI provider"),
@@ -4146,6 +4148,9 @@ class ServonautApp(App):
             self._open_fleet_memory_tab("drift")
         elif target_id == "nav_memory_export":
             self._open_fleet_memory_tab("export")
+        elif target_id == "nav_agent_activity":
+            from servonaut.screens.agent_activity import AgentActivityScreen
+            self.switch_screen(AgentActivityScreen())
         elif target_id == "nav_bug_report":
             if self.bug_report_service is None:
                 self.notify(
