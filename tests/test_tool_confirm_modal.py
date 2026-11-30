@@ -274,3 +274,12 @@ async def test_dialog_without_a_note_has_no_note_line(modal_class, note_id):
     async with app.run_test(headless=True) as pilot:
         await pilot.pause()
         assert not app._modal.query(f"#{note_id}")
+
+
+def test_dialog_arguments_show_strings_quoted_so_text_differs_from_booleans():
+    from servonaut.screens.tool_confirm_modal import _format_args
+
+    shown = _format_args({"delete_secret": "false", "remove": False, "limit": 5}).plain
+    assert 'delete_secret: "false"' in shown
+    assert "remove: false" in shown
+    assert "limit: 5" in shown

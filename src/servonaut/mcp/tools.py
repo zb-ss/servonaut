@@ -7864,6 +7864,11 @@ class ServonautTools:
         if not allowed:
             self._audit.log('waf_rate_rule_set', args, '', False, reason)
             return f"Blocked: {reason}"
+        if not isinstance(remove, bool):
+            self._audit.log(
+                'waf_rate_rule_set', args, '', False,
+                'validation: remove must be a boolean')
+            return "validation: remove must be true or false (a boolean)."
         try:
             self._names_account('aws', account)
         except UnknownAccountError as e:
@@ -8629,6 +8634,12 @@ class ServonautTools:
         if not allowed:
             self._audit.log('db_setup_remove', args, '', False, reason)
             return f"Blocked: {reason}"
+
+        if not isinstance(delete_secret, bool):
+            self._audit.log(
+                'db_setup_remove', args, '', False,
+                'validation: delete_secret must be a boolean')
+            return "validation: delete_secret must be true or false (a boolean)."
 
         if not (instance_id or "").strip():
             self._audit.log(

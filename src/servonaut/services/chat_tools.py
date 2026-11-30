@@ -182,7 +182,7 @@ def _type_ok(value: Any, kind: str) -> bool:
     return True if expected is None else isinstance(value, expected)
 
 
-def _value_problem(spec: Any, value: Any, path: str) -> Optional[str]:
+def _value_problem(spec: Any, value: Any, path: str, allow_unknown: bool = False) -> Optional[str]:
     """Why *value* does not match *spec* (one property's schema), or ``None``."""
     if not isinstance(spec, dict):
         return None
@@ -198,23 +198,28 @@ def _value_problem(spec: Any, value: Any, path: str) -> Optional[str]:
         if isinstance(spec.get("maxItems"), int) and len(value) > spec["maxItems"]:
             return f"{path} has more than {spec['maxItems']} items"
         for index, item in enumerate(value):
-            problem = _value_problem(spec.get("items"), item, f"{path}[{index}]")
+            problem = _value_problem(spec.get("items"), item, f"{path}[{index}]", allow_unknown)
             if problem:
                 return problem
     if isinstance(value, dict) and isinstance(spec.get("properties"), dict):
-        return _object_problem(spec, value, f"{path}.")
+        return _object_problem(spec, value, f"{path}.", allow_unknown)
     return None
 
 
-def _object_problem(schema: Dict[str, Any], value: Dict[str, Any], prefix: str = "") -> Optional[str]:
+def _object_problem(
+    schema: Dict[str, Any], value: Dict[str, Any], prefix: str = "",
+    allow_unknown: bool = False,
+) -> Optional[str]:
     properties = schema.get("properties") or {}
     unknown = sorted(str(k) for k in value if k not in properties)
-    if unknown:
+    if unknown and not allow_unknown:
         return f"unknown argument {prefix}{unknown[0]}" + (
             f" (and {len(unknown) - 1} more)" if len(unknown) > 1 else ""
         )
     for name, item in value.items():
-        problem = _value_problem(properties[name], item, f"{prefix}{name}")
+        if name not in properties:
+            continue
+        problem = _value_problem(properties[name], item, f"{prefix}{name}", allow_unknown)
         if problem:
             return problem
     return None
@@ -246,13 +251,17 @@ def tidy_arguments(tool_name: str, arguments: Any) -> Any:
     return tidied
 
 
-def argument_problem(tool_name: str, arguments: Any) -> Optional[str]:
+def argument_problem(
+    tool_name: str, arguments: Any, *, allow_unknown: bool = False,
+) -> Optional[str]:
     """Why *arguments* do not fit *tool_name*'s declared schema, or ``None``.
 
     Checked before a call is shown for approval or run: a value of the wrong
     type (such as the string ``"false"`` where a boolean is declared, which a
     handler would read as true) or an argument the tool does not declare is
-    refused, so what is approved is what runs.
+    refused, so what is approved is what runs. With *allow_unknown* an
+    argument the tool does not declare is left to the handler (the types of
+    the declared ones are still checked).
     """
     from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 
@@ -261,7 +270,7 @@ def argument_problem(tool_name: str, arguments: Any) -> Optional[str]:
     schema = (TOOL_SCHEMAS.get(tool_name) or {}).get("schema")
     if not isinstance(schema, dict):
         return None
-    return _object_problem(schema, arguments)
+    return _object_problem(schema, arguments, allow_unknown=allow_unknown)
 
 
 #: What the model is told when its arguments do not fit the tool.

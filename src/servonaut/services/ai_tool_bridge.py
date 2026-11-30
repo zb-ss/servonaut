@@ -828,6 +828,12 @@ class AIToolBridge(_FloorDangerousMixin):
         # Each escalation writes its own audit row.
         self._resolve_guard_level(call)
 
+        # 0a. The arguments must fit the tool's declared schema (a value of the
+        # wrong type is refused), so what is shown for approval is what runs.
+        invalid = self._check_argument_types(call)
+        if invalid is not None:
+            return invalid
+
         # 0b. ``ssh_exec_readonly`` runs model-written text on a server: it is
         # only read-only when the command is on the read-only list. Anything
         # else takes the ``run_command`` path.
@@ -912,6 +918,27 @@ class AIToolBridge(_FloorDangerousMixin):
             call,
             reason="tool_unavailable",
             error_message=hint,
+        )
+
+    def _check_argument_types(self, call: ToolCall) -> Optional[ToolResult]:
+        """Tidy the arguments, then refuse any that do not fit the tool's schema.
+
+        Uses the checks of the chat with the user's own provider. Arguments
+        the schema does not declare are left to the handler: the service's
+        catalog can be ahead of this version.
+        """
+        from servonaut.services.chat_tools import (
+            INVALID_ARGUMENTS_TEXT, argument_problem, tidy_arguments,
+        )
+
+        call.args = tidy_arguments(call.tool, call.args)
+        problem = argument_problem(call.tool, call.args, allow_unknown=True)
+        if problem is None:
+            return None
+        return self._error_with_audit(
+            call,
+            reason="invalid_arguments",
+            error_message=INVALID_ARGUMENTS_TEXT.format(tool=call.tool, problem=problem),
         )
 
     def _readonly_allowlist(self) -> List[str]:
