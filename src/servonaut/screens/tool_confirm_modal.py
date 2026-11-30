@@ -118,16 +118,17 @@ def _format_args(args: Dict[str, Any]) -> Content:
     """Render an args dict as ``key: value`` lines, one per argument.
 
     Every value is shown in full: the user approves what is displayed, so
-    nothing may be cut or hidden. The argument area scrolls. Non-string
-    values are JSON-serialised for compact display so a list of paths shows
-    up without Python's repr noise.
+    nothing may be cut or hidden. The argument area scrolls. A string is
+    shown between double quotes, as written (so the text ``false`` differs
+    from the boolean ``false``); other values are JSON-serialised for compact
+    display so a list of paths shows up without Python's repr noise.
     """
     if not args:
         return Content.styled("<no arguments>", "dim")
     lines = []
     for key, value in args.items():
         if isinstance(value, str):
-            display = value
+            display = f'"{value}"'
         else:
             try:
                 display = json.dumps(value, default=str)
