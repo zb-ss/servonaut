@@ -72,6 +72,12 @@ OVHCloudCreateScreen #cloud_create_container {
     margin: 0 0 1 0;
 }
 
+#btn_aws_refresh_keys,
+#btn_hetzner_register_key,
+#btn_ovh_register_key {
+    margin: 1 0 0 0;
+}
+
 .compute-workflow .compute-form-section AccountPicker {
     width: 1fr;
     height: auto;

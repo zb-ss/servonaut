@@ -75,6 +75,13 @@
     margin-bottom: 1;
 }
 
+#findings_relay_bridge,
+#finding_remediation_bridge,
+.findings_card ActionRow {
+    width: 100%;
+    height: auto;
+}
+
 .findings_card {
     border: round $border-blurred;
     background: transparent;
@@ -138,30 +145,6 @@
 .findings_kv_value {
     width: 1fr;
     height: auto;
-    color: $text;
-}
-
-.findings_actions_list {
-    height: auto;
-    padding: 0;
-}
-
-.findings_action_row {
-    height: 1;
-    layout: horizontal;
-    padding: 0;
-}
-
-.findings_action_key {
-    width: 6;
-    height: 1;
-    color: $text-accent;
-    text-style: bold;
-}
-
-.findings_action_label {
-    width: 1fr;
-    height: 1;
     color: $text;
 }
 

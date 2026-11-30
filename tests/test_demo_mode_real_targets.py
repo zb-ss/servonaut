@@ -226,7 +226,7 @@ AWS = {
 
 
 @pytest.mark.parametrize("row", [VPS, HETZNER, AWS], ids=["ovh", "hetzner", "aws"])
-def test_ban_ip_prefills_the_shown_address_and_bans_the_real_one(row: dict) -> None:
+def test_ban_ip_opens_blank_and_accepts_typed_address(row: dict) -> None:
     from servonaut.screens.ip_ban import IPBanScreen
     from servonaut.screens.server_actions import ServerActionsScreen
 
@@ -237,14 +237,15 @@ def test_ban_ip_prefills_the_shown_address_and_bans_the_real_one(row: dict) -> N
         screen.action_action_8()
     ban_screen = app.push_screen.call_args.args[0]
     assert isinstance(ban_screen, IPBanScreen)
-    assert ban_screen._prefill_ip == shown["public_ip"]
+    assert ban_screen._prefill_ip == ""
+    assert ban_screen._prefill_real_ip == ""
 
-    field = MagicMock(value=shown["public_ip"])
+    field = MagicMock(value="")
     with (
         patch.object(IPBanScreen, "app", new_callable=PropertyMock, return_value=app),
         patch.object(ban_screen, "query_one", return_value=field),
     ):
-        assert ban_screen._input_ip() == row["public_ip"]
+        assert ban_screen._input_ip() == ""
         field.value = "9.9.9.9"  # typed by the user: taken as typed
         assert ban_screen._input_ip() == "9.9.9.9"
 

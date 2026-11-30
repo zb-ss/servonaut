@@ -171,14 +171,17 @@ PRIMARY = {"manager": "#ovh_mgr_container", "create": "#cloud_create_container"}
 # instance); Start is disabled there and is covered by TOOLBAR below.
 TARGETS = {
     "manager": ("#ovh_mgr_table", "#btn_ovh_mgr_refresh", "#btn_ovh_mgr_new",
-                "#btn_ovh_mgr_stop", "#btn_ovh_mgr_reboot", "#btn_ovh_mgr_delete"),
-    "create": ("#input_name", "#input_region", "#flavors_table", "#btn_create", "#btn_back"),
+                "#btn_ovh_mgr_open", "#btn_ovh_mgr_stop", "#btn_ovh_mgr_reboot",
+                "#btn_ovh_mgr_delete"),
+    "create": ("#input_name", "#input_region", "#flavors_table", "#btn_ovh_register_key",
+               "#btn_create", "#btn_back"),
 }
 # The whole manager toolbar, enabled or not. It must fit the content width
 # wherever the content is shown; if the current layout clips it, these cells
 # stay red until a scoped responsive toolbar change is approved.
-TOOLBAR = ("#btn_ovh_mgr_refresh", "#btn_ovh_mgr_new", "#btn_ovh_mgr_start",
-           "#btn_ovh_mgr_stop", "#btn_ovh_mgr_reboot", "#btn_ovh_mgr_delete")
+TOOLBAR = ("#btn_ovh_mgr_refresh", "#btn_ovh_mgr_new", "#btn_ovh_mgr_open",
+           "#btn_ovh_mgr_start", "#btn_ovh_mgr_stop", "#btn_ovh_mgr_reboot",
+           "#btn_ovh_mgr_delete")
 PAINTED = {
     "manager": (("#ovh_mgr_table", "mail-1"),),
     "create": (("#flavors_table", "d2-2"),),

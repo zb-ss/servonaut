@@ -28,14 +28,14 @@ from tests.test_workspace_reflow import _painted
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
 
-# Modal default-focus and absent Escape behavior must come from original native evidence.
+# Modal default-focus and Escape cancel behavior.
 ORIGINAL_MODAL_FOCUS: dict[str, str | None] | None = {
     'passphrase': 'input_passphrase',
     'passphrase-confirm': 'input_passphrase',
     'enroll': 'ca_confirm_host',
     'enable': 'ca_enable_cancel',
 }
-ORIGINAL_ENROLL_ESCAPE: tuple[bool, tuple[object, ...]] | None = (True, ())
+ENROLL_ESCAPE_CANCEL_CONTRACT: tuple[bool, tuple[object, ...]] = (False, ("",))
 
 
 def _summary() -> dict[str, object]:
@@ -275,16 +275,16 @@ async def test_access_modal_default_focus_matches_qualified_original(kind: str) 
 
 
 @pytest.mark.asyncio
-async def test_enrollment_escape_matches_original_absent_binding_contract() -> None:
-    assert ORIGINAL_ENROLL_ESCAPE is not None, "Qualify original absent Escape behavior before setting its expectation"
+async def test_enrollment_escape_dismisses_with_cancel_contract() -> None:
     app = _AccessHost()
     results: list[object] = []
     async with app.run_test(size=(100, 30)) as pilot:
         modal = CaEnrollmentConfirmModal(_summary())
         await app.push_screen(modal, results.append)
+        modal.query_one("#ca_confirm_host", Input).value = "  different host  "
         await pilot.press("escape")
-        await pilot.pause()
-        assert (app.screen is modal, tuple(results)) == ORIGINAL_ENROLL_ESCAPE
+        await wait_until(lambda: len(results) == 1)
+        assert (app.screen is modal, tuple(results)) == ENROLL_ESCAPE_CANCEL_CONTRACT
 
 
 @pytest.mark.asyncio

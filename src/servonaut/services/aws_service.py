@@ -649,6 +649,22 @@ class AWSService(InstanceServiceInterface):
         ec2 = self._client('ec2', region)
         return ec2.terminate_instances(InstanceIds=[instance_id])
 
+    async def get_instance_state(self, instance_id: str, region: str) -> Optional[str]:
+        """Read the current EC2 state name (lowercased) for *instance_id*, or None."""
+        self._validate_instance_id(instance_id)
+        self._validate_region(region)
+        return await asyncio.to_thread(self._get_instance_state_sync, instance_id, region)
+
+    def _get_instance_state_sync(self, instance_id: str, region: str) -> Optional[str]:
+        ec2 = self._client('ec2', region)
+        resp = ec2.describe_instances(InstanceIds=[instance_id])
+        for reservation in resp.get('Reservations') or ():
+            for inst in reservation.get('Instances') or ():
+                state = (inst.get('State') or {}).get('Name')
+                if isinstance(state, str) and state.strip():
+                    return state.strip().lower()
+        return None
+
     async def run_instances(
         self,
         *,

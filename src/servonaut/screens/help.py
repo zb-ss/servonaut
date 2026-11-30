@@ -8,16 +8,19 @@ description here; without one, its footer label is.
 
 from __future__ import annotations
 
-from typing import Iterable, List, Sequence, Tuple
+from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Container, Horizontal
+from textual.css.query import NoMatches
 from textual.keys import format_key
+from textual.screen import Screen
 
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
-from textual.widgets import Footer, Static, Markdown, MarkdownViewer
+from textual.widgets import Footer, Markdown, MarkdownViewer, Static, Tree
+from textual.widgets._markdown import TrackedSlugs
 from textual.widgets.markdown import MarkdownTableOfContents
 
 # How the help writes named keys; any other key is shown as Textual shows it.
@@ -141,17 +144,64 @@ row. Highlighting part of a value with the mouse copies just that part.
 
 | Action | What it does |
 |--------|-------------|
-| **Browse Files** | Interactive remote filesystem tree via SSH |
-| **Run Command** | Execute commands on the server (overlay panel, `Up`/`Down` for history, `Ctrl+R` picker, `Ctrl+S` save) |
 | **SSH Connect** | Opens a **new terminal window** with SSH session |
-| **Memory** | View / refresh / pin / annotate the server's fact cache (see below) |
-| **SCP Transfer** | Upload/download files via SCP |
-| **View Scan Results** | Show keyword scan data for this server |
-| **View Logs** | Real-time log streaming via `tail -f` |
-| **AI Analysis** | Send logs to AI for analysis (requires `httpx`) |
-| **Ban IP** | Ban the instance's IP via configured method |
+| **Browse files** | Interactive remote filesystem tree via SSH |
+| **Run command** | Execute commands on the server (`Up`/`Down` history, `Ctrl+R` picker, `Ctrl+S` save) |
+| **Open memory** | View, refresh, pin, or annotate this server's fact cache (`m`) |
+| **SCP transfer** | Upload or download files via SCP |
+| **Use vault key** | Attach a Servonaut Vault SSH key to this server (`u`) |
+| **Bitwarden key** | Attach, edit, or remove a Bitwarden SSH item reference (`r` / `k`) |
+| **Local key…** | Bind an existing key in `~/.ssh/` to this server |
+| **Edit server…** | Edit custom server host, port, username, key, or options (`e`) |
+| **Start** / **Stop** / **Reboot** | Control power state for AWS EC2 or Hetzner Cloud servers |
+| **Stream logs** | Real-time log streaming via `tail -f` (`l`) |
+| **AI log analysis** | Send logs to AI for analysis (`7`, requires `httpx`) |
+| **Keyword scan** / **Scan DB** | Search configured log paths (`5`) or audit database credentials (`d`) |
+| **Ban IP…** | Open the IP ban manager (`8`) to block an offending external IP |
 
-## Server memory (AI-queryable fact cache)
+## Vault & SSH certificates
+
+End-to-end encrypted SSH keys and secrets stored locally and shared with teams:
+
+- **Personal & team vaults:** Manage vaults, devices, recovery, and exposure
+  rotation under **Access & secrets → Vault**.
+- **Server key binding:** Use `Use vault key` (`u`) on a server or
+  `Auto-bind keys` across your fleet; host keys are pinned automatically on
+  first verified session.
+- **SSH certificates:** Sign short-lived host/user certificates under
+  **Access & secrets → SSH certificates**, enroll servers, and deliver KRL
+  updates.
+- **Bitwarden Secrets:** Inspect and organize external SSH keys under
+  **Access & secrets → Secrets** (`b` for **Bitwarden SSH vault**, or
+  `Ctrl+P`) and **Secrets setup**.
+
+## Teams & shared servers
+
+Coordinate shared infrastructure between team members under **Team → Teams**:
+
+- Create teams, invite or manage members, and inspect team vault grants.
+- Share custom servers or fleet memory snapshots with a team from
+  **Server actions**, **Fleet memory**, or **Custom servers**.
+- Filter shared rows on **Instances** with the `Team` chip and bind team vault keys to shared hosts.
+
+## Cloud providers
+
+Provision and operate instances across AWS, OVHcloud, and Hetzner under
+the **AWS**, **OVH**, and **Hetzner** sidebar groups:
+
+- **Managers & wizards:** List every account's servers, launch new instances,
+  and run `Start` / `Stop` / `Reboot` / `Terminate` (AWS) or `Delete`
+  (OVH/Hetzner), or press `o` / `Enter` on any row to jump to **Server actions**.
+- **Multi-account switching:** Configure additional AWS profiles, OVH
+  accounts, and Hetzner projects in **Settings → Cloud providers**; servers
+  display as `account/name`.
+- **Project SSH keys:** Register Hetzner or OVH SSH keys directly from
+  `~/.ssh/*.pub` or Vault while adding keys or provisioning servers.
+- **Provider storage & networking:** Open S3 buckets, OVH DNS, IPs, snapshots,
+  or firewall, and storage views from the **AWS**, **OVH**, and **Hetzner**
+  sidebar groups.
+
+## Server memory & fleet sync
 
 Memory builds a structured, redactable snapshot of each server — OS,
 runtimes, services, web stack, recent log paths, annotations — and stores
@@ -162,24 +212,26 @@ round-trip.
 
 | Surface | How to use it |
 |---------|---------------|
-| **Sidebar → Fleet memory** | Fleet-wide status table. `s` scans every server, `f` refreshes stale modules, `enter` opens the per-server view. `space` marks a server (`m` marks all of yours) and `S` shares the marked servers with a team in one go. |
-| **Instance list → Mem column** | At-a-glance icon per row: `●` green fresh, `●` yellow stale, `○` not probed, `⛔` opted-out. |
+| **Monitor → Fleet memory** | Fleet sync, drift checks, and export (`s` scan all, `f` refresh stale, `enter` open server). |
+| **Team sharing on Fleet memory** | Press `space` to mark a server (`m` marks all of yours) and `S` to share the marked servers. |
 | **Instance list → `m`** | Opens the per-server Memory screen for the selected row. |
-| **Server Actions → `m`** | Same per-server view from the action stack. |
-| **MCP `get_server_memory`** | Agents call this first. If it returns `missing`, they should call `build_server_memory` to populate. |
-| **MCP `build_server_memory` / `refresh_server_memory`** | Trigger probing from an AI agent. Returns per-module successes + failures so the agent can explain what broke. |
+| **Server actions → `m`** | Same per-server view from the action stack; press `o` there to opt out or toggle inclusions. |
+| **Findings inbox (`f`)** | Triage AI-authored and scan findings across servers, with direct jump-to-remediation links. |
+| **MCP `get_server_memory` / `build_server_memory`** | Agents query cached facts first or probe on demand. |
 
-Memory is **opt-out per server** via `memory.per_server_overrides` in
-config.json. Sensitive probe output is scrubbed by the redaction library
-when `memory.redaction_enabled` is true (the default).
+Sensitive probe output is scrubbed automatically by the redaction service before
+leaving the host. Configure memory defaults and opt-out overrides in
+**Settings → Memory**.
 
 ## Custom servers
 
-Add non-AWS servers from any provider (DigitalOcean, Hetzner, on-prem, etc.).
-Custom servers appear alongside EC2 instances with a **Provider** column.
+Add non-AWS servers from any provider (bare-metal, VPS, on-prem, etc.).
+Custom servers appear alongside cloud instances with a **Provider** column.
 All features work transparently: SSH, SCP, file browsing, commands, log viewing, AI analysis.
 
-Each custom server has: name, host, port, username, SSH key, provider label, group, and tags.
+Each custom server has: name, host, port, username, SSH key, provider label,
+group, and tags. Edit or rename a custom server from **Fleet → Custom servers**
+or `Edit server…` (`e`) inside **Server actions**.
 
 ## Log viewer (tail -f)
 
@@ -188,23 +240,19 @@ Stream remote server logs in real-time via SSH.
 <<log-viewer-keys>>
 
 The viewer auto-detects readable log files on the server (syslog, auth.log,
-nginx, apache, mysql, postgresql). Configure custom paths per instance in settings.
+nginx, apache, mysql, postgresql). Configure custom paths per instance in **Settings**.
 
 ## CloudTrail event browser
 
-Browse AWS CloudTrail events with filters:
-
-- **Region** — specific region or all regions
-- **Time Range** — ISO format or relative (e.g., "24h")
-- **Event Name** — filter by API action (e.g., "RunInstances")
-- **Username** — filter by IAM user
-- **Resource Type** — filter by resource type
+Browse AWS CloudTrail events with filters for **Region**, **Time Range**,
+**Event Name**, **Username**, and **Resource Type**, or open CloudWatch log
+groups, top-IP insights, and CloudTrail from the **AWS** sidebar group.
 
 Select an event row to view the full raw JSON detail.
 
 ## IP ban manager
 
-Ban IPs using three AWS methods:
+Ban offending IPs using three AWS methods:
 
 | Method | How it works |
 |--------|-------------|
@@ -212,177 +260,75 @@ Ban IPs using three AWS methods:
 | **Security Group** | Adds deny ingress rule tagged "servonaut-ban" |
 | **NACL** | Creates DENY rule in Network ACL |
 
-Configure ban methods in `config.json` under `ip_ban_configs`.
+Configure ban targets in **Settings → IP ban**.
 All ban/unban operations are logged to `~/.servonaut/ip_ban_audit.json`.
 
-## AI log analysis
+## AI chat & log analysis
 
-Send log text to an AI provider for analysis. Requires `httpx` (`pip install 'servonaut[ai]'`).
-
-| Provider | Config |
-|----------|--------|
-| **OpenAI** | Set `openai_api_key`, default model: `gpt-4o-mini` |
-| **Anthropic** | Set `anthropic_api_key`, default model: `claude-sonnet-4-20250514` |
-| **Ollama** | Set `base_url` (default: `http://localhost:11434`), default model: `llama3` |
-
-Configure in Settings or in `config.json` under `ai_provider`.
-Large logs are automatically chunked. Token count and estimated cost are displayed.
-
-### API key formats
-
-The per-provider key fields (`openai_api_key`, `anthropic_api_key`, `gemini_api_key`,
-`ollama_api_key`) support three formats so you don't have to store secrets in `config.json`:
-
-| Format | Example | How it resolves |
-|--------|---------|-----------------|
-| `$ENV_VAR` | `$OPENAI_API_KEY` | Reads from environment variable |
-| `file:path` | `file:~/.secrets/openai_key` | Reads from file (whitespace-stripped) |
-| Plain text | `sk-abc123...` | Used as-is |
-
-You can also create `~/.secrets/servonaut.env` with `KEY=value` pairs — these are
-auto-loaded into the environment on startup (existing env vars take precedence).
+- **Slide-out chat (`F2`):** Toggle the AI assistant from any screen with fleet memory, server summaries, and confirmation-gated tools.
+- **Log analysis:** Send remote server logs to AI for focused triage (requires `httpx` via `pip install 'servonaut[ai]'`).
+- **Configuration:** Choose OpenAI, Anthropic, Gemini, or Ollama providers and models in **Settings → AI**.
+- **API key formats:** Key fields accept `$ENV_VAR`, `file:~/.secrets/key`, or plain text.
+- **Startup env file:** `~/.secrets/servonaut.env` (`KEY=value` lines) loads at startup without overriding existing env vars.
 
 ## MCP server (for AI agents)
 
-Expose Servonaut tools to AI agents like Claude Code.
+Expose Servonaut tools to AI agents like Claude Code, Codex, and Antigravity.
 
 ```
-servonaut --mcp           # Start MCP server (stdio)
-servonaut --mcp-install [TARGET]  # Auto-install (claude, opencode, cursor,
-                                  #   windsurf, vscode, codex, agy, all)
-servonaut --mcp-repair            # Repoint agents left on a removed install
+servonaut --mcp                  # Start MCP server (stdio)
+servonaut --mcp-install [TARGET] # Auto-install for an agent client
+servonaut --mcp-repair           # Repoint agents left on a removed install
 ```
 
-**Tools:** `list_instances`, `run_command`, `get_logs`, `check_status`, `get_server_info`, `transfer_file`
+**Tools:** `list_instances`, `run_command`, `get_logs`, `check_status`,
+`get_server_info`, `transfer_file`, `fleet_health_snapshot`, `get_server_memory`,
+and provider ops.
 
-**Guard levels** (set in `config.json` under `mcp.guard_level`):
+Configure guard levels (`readonly`, `standard`, `dangerous`) in **Settings → MCP server**.
+Dangerous commands (`rm -rf`, `shutdown`, `reboot`, etc.) are **always blocked**, and operations log to `~/.servonaut/mcp_audit.jsonl`.
 
-| Level | Allowed |
-|-------|---------|
-| `readonly` | list, status, info only |
-| `standard` | read + safe commands (ls, cat, grep, ps, df, etc.) |
-| `dangerous` | all operations (blocklist still enforced) |
+## Connection profiles & bastions
 
-Dangerous commands (`rm -rf`, `shutdown`, `reboot`, etc.) are **always blocked**.
-All operations logged to `~/.servonaut/mcp_audit.jsonl`.
+Configure bastion jump hosts and automatic instance match rules under **Settings → Connections**.
 
-## Instance caching
-
-Instances are cached to `~/.servonaut/cache.json` for fast startup.
-
-| Scenario | Behavior |
-|----------|----------|
-| First launch (no cache) | Fetches from AWS with progress bar |
-| Restart within TTL | **Instant load** from cache, no AWS call |
-| Restart after TTL | Shows stale data immediately, refreshes in background |
-| Press `r` | Refresh from every provider |
-
-Default TTL is **1 hour** (`cache_ttl_seconds: 3600` in config).
-
-## Multiple accounts
-
-A provider can have several accounts: AWS named profiles, Hetzner Cloud
-projects (one API token each) and OVH accounts. The provider's own settings
-are its first account; add more in Settings or in `config.json` under the
-provider's `accounts` list:
-
-```json
-{
-  "aws": {"accounts": [{"label": "prod", "profile": "prod", "regions": ["eu-west-1"]}]},
-  "hetzner": {
-    "enabled": true,
-    "api_token": "$HCLOUD_TOKEN",
-    "accounts": [{"label": "staging", "api_token": "$HCLOUD_TOKEN_STAGING"}]
-  }
-}
-```
-
-Every account has a short label, unique across providers; the first account
-is named after the provider unless you rename it. When a provider has more
-than one account, its servers are listed as `label/name` (for example
-`prod/web-1`) and search matches the label. The CLI, MCP tools and AI chat
-accept `label/name` too; a name shared by several servers is refused with the
-choices. Custom servers are `custom/name`.
-
-## Connection profiles (bastion support)
-
-For instances behind a bastion host, add to `~/.servonaut/config.json`:
-
-```json
-{
-  "connection_profiles": [
-    {
-      "name": "my-bastion",
-      "bastion_host": "bastion.example.com",
-      "bastion_user": "ec2-user",
-      "bastion_key": "~/.ssh/bastion-key.pem",
-      "ssh_port": 22
-    }
-  ],
-  "connection_rules": [
-    {
-      "name": "private-instances",
-      "match_conditions": {"name_contains": "myapp"},
-      "profile_name": "my-bastion"
-    }
-  ]
-}
-```
-
-**Match conditions:** `name_contains`, `name_regex`, `region`, `id`, `type_contains`, `has_public_ip`, `provider`, `account`, `group`, `tag:<key>`
+**Match conditions:** `name_contains`, `name_regex`, `region`, `id`,
+`type_contains`, `has_public_ip`, `provider`, `account`, `group`, `tag:<key>`.
 
 `account` matches a provider account label, so one account's servers can use their own bastion.
 
 ## SSH key management
 
-Keys are auto-discovered in `~/.ssh/` by AWS key pair name
-(e.g., `mykey`, `mykey.pem`, `id_rsa_mykey`).
+Local private keys are auto-discovered in `~/.ssh/` by AWS key pair name
+(e.g., `mykey`, `mykey.pem`, `id_rsa_mykey`). Bind per-instance keys or set
+a default key in **Access & secrets → Local SSH keys** (or `Local key…` from **Server actions**).
 
-You can also set keys per-instance or set a default key in Settings.
+To inject keys into new Hetzner or OVH projects when creating servers, add a
+project key inline via **Pick from `~/.ssh/*.pub`** or
+**Pick public key from vault**.
 
-## Configuration reference
+## Settings & config snapshots
 
-Config file: `~/.servonaut/config.json`
+- **Configuration:** Edit provider credentials, cache TTL (default 1 hour in
+  `~/.servonaut/cache.json`), terminal emulator, theme (`Ctrl+P → Theme`), and
+  scan defaults in **Settings**.
+- **Sync:** `~/.servonaut/config.json` stays updated when settings change.
+- **Encrypted backups:** Sync or restore settings snapshots in **Settings → Backups** (or via **Account / login** and `Ctrl+P`).
 
-| Field | Default | Description |
-|-------|---------|-------------|
-| `default_username` | `ec2-user` | SSH username |
-| `default_key` | (empty) | Default SSH key for all instances |
-| `cache_ttl_seconds` | `3600` | Cache duration (1 hour) |
-| `terminal_emulator` | `auto` | Terminal: `auto`, `gnome-terminal`, `konsole`, `alacritty`, etc. |
-| `default_scan_paths` | `["~/"]` | Paths to scan on all servers |
-| `theme` | `servonaut` | Colour theme (Settings → Appearance, or Ctrl+P → Theme) |
-| `custom_servers` | `[]` | Non-AWS custom server list |
-| `log_viewer_tail_lines` | `100` | Initial tail lines for log viewer |
-| `log_viewer_max_lines` | `10000` | Max lines before clearing log viewer |
-| `cloudtrail_default_lookback_hours` | `24` | Default CloudTrail time range |
-| `cloudtrail_max_events` | `500` | Max CloudTrail events per fetch (the browser pages 100 at a time) |
-| `ip_ban_configs` | `[]` | IP ban method configurations |
-| `ai_provider` | OpenAI defaults | AI provider settings (provider, api_key, model, etc.) |
-| `mcp.guard_level` | `standard` | MCP server guard level |
-
-## Command overlay shortcuts
+## Command overlay & copying
 
 <<command-overlay-keys>>
 
+| Method | Where copy works |
+|--------|---------------|
+| **Mouse highlight** | Static text, detail panels, `TextArea` widgets |
+| **`y` / `Y` keys** | Instance list (`y` row, `Y` pick field), log viewer, command output |
+| **`v` key (Copy Mode)** | Log viewer and command output open a selectable `TextArea` |
+
 ## Logging & debugging
 
-Logs: `~/.servonaut/logs/servonaut.log` (auto-rotated: 2 MB per file, 5
-backups → `servonaut.log.1` … `servonaut.log.5`, max ~10 MB on disk).
-Debug mode: `servonaut --debug`
-
-SSH failures keep the terminal window **open** so you can read the error message.
-
-## Copying text
-
-| Method | Where it works |
-|--------|---------------|
-| **Mouse highlight** | Static text, detail panels, TextArea widgets |
-| **`y` key** | Instance list (full row), log viewer (buffer), command output |
-| **`v` key (Copy Mode)** | Log viewer, command output — opens selectable TextArea |
-
-Mouse text selection auto-copies to clipboard on Static widgets and TextArea fields.
-For scrollable views (log output, tables), use `v` to enter Copy Mode.
+Logs: `~/.servonaut/logs/servonaut.log` (auto-rotated: 2 MB per file, 5 backups, max ~10 MB on disk).
+Debug mode: `servonaut --debug`. SSH failures keep the terminal window **open** so you can read the error message.
 
 ## Global shortcuts
 
@@ -390,8 +336,115 @@ For scrollable views (log output, tables), use `v` to enter Copy Mode.
 """
 
 
+_SCREEN_TOPICS: dict[str, Optional[str]] = {
+    "InstanceListScreen": None,
+    "MainMenuScreen": None,
+    "ServerActionsScreen": "server-actions",
+    "FileBrowserScreen": "server-actions",
+    "BrowseRemoteScreen": "server-actions",
+    "SCPTransferScreen": "server-actions",
+    "ScanResultsScreen": "server-actions",
+    "DbCredentialScanScreen": "server-actions",
+    "DbFleetScanScreen": "server-actions",
+    "DbCoverageScreen": "server-actions",
+    "DbScanRootsScreen": "server-actions",
+    "OVHResizeScreen": "server-actions",
+    "OVHSnapshotsScreen": "server-actions",
+    "OVHFirewallScreen": "server-actions",
+    "OVHReinstallScreen": "server-actions",
+    "VaultScreen": "vault--ssh-certificates",
+    "VaultAutoBindScreen": "vault--ssh-certificates",
+    "CaScreen": "vault--ssh-certificates",
+    "BwVaultManagerScreen": "vault--ssh-certificates",
+    "SecretsScreen": "vault--ssh-certificates",
+    "SecretsSetupScreen": "vault--ssh-certificates",
+    "SecretsListScreen": "vault--ssh-certificates",
+    "TeamManagementScreen": "teams--shared-servers",
+    "ShareInstanceScreen": "teams--shared-servers",
+    "BulkShareScreen": "teams--shared-servers",
+    "MemberKeyChangeScreen": "teams--shared-servers",
+    "AWSManagerScreen": "cloud-providers",
+    "AWSCreateScreen": "cloud-providers",
+    "OVHManagerScreen": "cloud-providers",
+    "OVHCloudCreateScreen": "cloud-providers",
+    "HetznerManagerScreen": "cloud-providers",
+    "HetznerCreateScreen": "cloud-providers",
+    "OVHSetupScreen": "cloud-providers",
+    "HetznerSetupScreen": "cloud-providers",
+    "ObjectStorageScreen": "cloud-providers",
+    "OVHStorageScreen": "cloud-providers",
+    "OVHDNSScreen": "cloud-providers",
+    "OVHIPManagementScreen": "cloud-providers",
+    "OVHBillingScreen": "cloud-providers",
+    "SnapshotManagerScreen": "cloud-providers",
+    "MemoryScreen": "server-memory--fleet-sync",
+    "FleetMemoryScreen": "server-memory--fleet-sync",
+    "MemorySummaryScreen": "server-memory--fleet-sync",
+    "MemorySyncSetupScreen": "server-memory--fleet-sync",
+    "MemoryDriftScreen": "server-memory--fleet-sync",
+    "MemoryExportScreen": "server-memory--fleet-sync",
+    "MemoryFindingScreen": "server-memory--fleet-sync",
+    "FindingsScreen": "server-memory--fleet-sync",
+    "FindingDetailScreen": "server-memory--fleet-sync",
+    "CustomServersScreen": "custom-servers",
+    "LogViewerScreen": "log-viewer-tail--f",
+    "CloudTrailBrowserScreen": "cloudtrail-event-browser",
+    "CloudWatchBrowserScreen": "cloudtrail-event-browser",
+    "IPBanScreen": "ip-ban-manager",
+    "AIAnalysisScreen": "ai-chat--log-analysis",
+    "AIConversationsScreen": "ai-chat--log-analysis",
+    "KeyManagementScreen": "ssh-key-management",
+    "HetznerSSHKeysScreen": "ssh-key-management",
+    "OVHSSHKeysScreen": "ssh-key-management",
+    "SettingsScreen": "settings--config-snapshots",
+    "BackupRestoreScreen": "settings--config-snapshots",
+    "LoginScreen": "settings--config-snapshots",
+    "BugReportScreen": "settings--config-snapshots",
+    "CommandOverlay": "command-overlay--copying",
+}
+
+
+def topic_for_screen(screen: Optional[Screen]) -> Optional[str]:
+    """Return the manual heading slug matching *screen*, or ``None`` for the top."""
+    if screen is None:
+        return None
+    return _SCREEN_TOPICS.get(type(screen).__name__)
+
+
+def _matching_header_id(
+    table_of_contents: Sequence[tuple[int, str, str]],
+    anchor: str,
+) -> Optional[str]:
+    slugs = TrackedSlugs()
+    for _, title, header_id in table_of_contents:
+        if slugs.slug(title) == anchor:
+            return header_id
+    return None
+
+
+def _find_toc_node(node: Any, header_id: str) -> Any:
+    if isinstance(getattr(node, "data", None), dict) and node.data.get("block_id") == header_id:
+        return node
+    for child in getattr(node, "children", ()):
+        found = _find_toc_node(child, header_id)
+        if found is not None:
+            return found
+    return None
+
+
 class _HelpViewer(MarkdownViewer, can_focus=True):
     """Native topic navigation while retaining the manual's public widget ID."""
+
+    def __init__(
+        self,
+        markdown: Optional[str] = None,
+        *,
+        topic: Optional[str] = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(markdown, **kwargs)
+        self._initial_topic: Optional[str] = topic
+        self._topic_applied: bool = topic is None
 
     def compose(self) -> ComposeResult:
         document = Markdown(id="help_content")
@@ -399,10 +452,39 @@ class _HelpViewer(MarkdownViewer, can_focus=True):
         yield document
         yield MarkdownTableOfContents(document, id="help_topics")
 
+    def _on_markdown_table_of_contents_updated(
+        self, message: Markdown.TableOfContentsUpdated,
+    ) -> None:
+        super()._on_markdown_table_of_contents_updated(message)
+        if self._topic_applied or not self._initial_topic:
+            return
+        header_id = _matching_header_id(message.table_of_contents, self._initial_topic)
+        if header_id is None:
+            return
+        self._topic_applied = True
+        self.call_after_refresh(self._jump_to_header, header_id)
+
+    def _jump_to_header(self, header_id: str) -> None:
+        try:
+            block = self.document.query_one(f"#{header_id}")
+        except NoMatches:
+            return
+        self.scroll_to_widget(block, top=True, animate=False)
+        try:
+            toc = self.query_one(MarkdownTableOfContents)
+            tree = toc.query_one(Tree)
+        except NoMatches:
+            return
+        node = _find_toc_node(tree.root, header_id)
+        if node is not None:
+            with tree.prevent(Tree.NodeSelected):
+                tree.move_cursor(node, animate=False)
+
 
 class HelpScreen(WorkspaceScreen):
     """Help screen displaying the user manual."""
 
+    AUTO_FOCUS = "#help_container"
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 40
     CONTENT_NARROW_WIDTH = 100
@@ -411,6 +493,10 @@ class HelpScreen(WorkspaceScreen):
         Binding("escape", "back", "Back", show=True),
         Binding("q", "back", "Close", show=False),
     ]
+
+    def __init__(self, topic: Optional[str] = None) -> None:
+        super().__init__()
+        self._topic: Optional[str] = topic
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -424,7 +510,11 @@ class HelpScreen(WorkspaceScreen):
                     classes="screen-description",
                     markup=False,
                 )
-                yield _HelpViewer(build_help_text(), id="help_container")
+                yield _HelpViewer(
+                    build_help_text(),
+                    topic=self._topic,
+                    id="help_container",
+                )
         yield Footer()
 
     def action_back(self) -> None:

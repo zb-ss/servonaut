@@ -53,6 +53,12 @@ class BusyWork:
         """Whether running work holds *selector* back."""
         return any(selector in job.holds for job in self._jobs)
 
+    def set_held_disabled(self, selector: str, disabled: bool) -> None:
+        """Update the disabled state to restore when all holds on *selector* finish."""
+        if selector in self._held:
+            _prev_disabled, was_focused = self._held[selector]
+            self._held[selector] = (disabled, was_focused)
+
     @contextmanager
     def running(self, message: str, *, hold: Iterable[str] = ()) -> Iterator[BusyJob]:
         """Show *message* and hold *hold* back for the body, also when it fails or is cancelled."""

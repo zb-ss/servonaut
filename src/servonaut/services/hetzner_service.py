@@ -90,9 +90,9 @@ _STATUS_MAP: Dict[str, str] = {
     'initializing': 'pending',
     'starting': 'pending',
     'running': 'running',
-    'stopping': 'stopped',
+    'stopping': 'stopping',
     'off': 'stopped',
-    'deleting': 'pending',
+    'deleting': 'deleting',
     'rebuilding': 'pending',
     'migrating': 'pending',
     'unknown': 'unknown',
@@ -793,6 +793,23 @@ class HetznerService:
         self._invalidate_cache()
         self._audit(action, identifier, success=True)
         return True
+
+    async def fetch_server_status(self, identifier: str) -> Optional[str]:
+        """Read the current lowercased Hetzner server status for *identifier*, or None."""
+        if not isinstance(identifier, str) or not identifier:
+            return None
+        if not (identifier.isdigit() or _NAME_RE.match(identifier)):
+            return None
+
+        def _read() -> Optional[str]:
+            client = self._get_client()
+            server = self._lookup_server_blocking(client, identifier)
+            if server is None:
+                return None
+            status = getattr(server, "status", None)
+            return status.strip().lower() if isinstance(status, str) and status.strip() else None
+
+        return await asyncio.to_thread(_read)
 
     # ------------------------------------------------------------------
     # SSH keys

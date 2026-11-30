@@ -25,9 +25,10 @@ import asyncio
 import json
 import logging
 import os
+import platform
 import shutil
 from dataclasses import dataclass
-from typing import List
+from typing import Callable, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,37 @@ class BwsProject:
 def bws_installed() -> bool:
     """``True`` iff the ``bws`` CLI is resolvable on PATH."""
     return shutil.which("bws") is not None
+
+
+_PLATFORM_MAP = {
+    "darwin": "macos",
+    "linux": "linux",
+    "windows": "windows",
+}
+
+
+def detect_bws_platform(
+    system_fn: Optional[Callable[[], str]] = None,
+) -> str:
+    """Return normalized OS key ('macos', 'linux', 'windows', 'unknown')."""
+    raw = (system_fn or platform.system)().strip().lower()
+    return _PLATFORM_MAP.get(raw, "unknown")
+
+
+def bws_install_command(
+    plat: Optional[str] = None,
+    *,
+    system_fn: Optional[Callable[[], str]] = None,
+    which_fn: Optional[Callable[[str], Optional[str]]] = None,
+) -> Optional[List[str]]:
+    """Return the auto-install argv for this OS/toolchain, or None when manual."""
+    resolved = plat if plat is not None else detect_bws_platform(system_fn)
+    which = which_fn or shutil.which
+    if resolved == "macos":
+        return ["brew", "install", "bws"] if which("brew") else None
+    if resolved == "linux":
+        return ["cargo", "install", "bws"] if which("cargo") else None
+    return None
 
 
 def token_is_set(token_env_var: str = DEFAULT_TOKEN_ENV_VAR) -> bool:

@@ -15,7 +15,6 @@ unentitled session sees the upgrade card, never the list.
 from __future__ import annotations
 
 import logging
-import webbrowser
 from typing import List, Optional
 
 from rich.markup import escape
@@ -29,6 +28,7 @@ from servonaut.widgets.dialogs import (
 )
 from textual.widgets import Button, Checkbox, DataTable, Input, Static
 
+from servonaut.screens._browser import open_browser_url
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_session_service import (
@@ -36,11 +36,11 @@ from servonaut.services.bw_session_service import (
     BwItemSummary,
     BwSessionService,
 )
+from servonaut.services.plan_labels import PRICING_URL
 
 logger = logging.getLogger(__name__)
 
 _ENTITLEMENT_FEATURE = "secrets_management"
-_PRICING_URL = "https://servonaut.dev/pricing"
 _DOCS_URL = "https://servonaut.dev/docs/secrets-management"
 
 
@@ -300,13 +300,7 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
         self.dismiss(None)
 
     def action_open_pricing(self) -> None:
-        try:
-            webbrowser.open(_PRICING_URL)
-        except Exception:  # noqa: BLE001
-            self.app.notify(f"Open {_PRICING_URL}", markup=False)
+        open_browser_url(self.app.notify, PRICING_URL)
 
     def action_open_docs(self) -> None:
-        try:
-            webbrowser.open(_DOCS_URL)
-        except Exception:  # noqa: BLE001
-            self.app.notify(f"Open {_DOCS_URL}", markup=False)
+        open_browser_url(self.app.notify, _DOCS_URL)

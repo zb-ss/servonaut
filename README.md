@@ -325,8 +325,9 @@ The TUI opens to a unified instance list (AWS + OVH + Hetzner + custom servers i
 **Server Actions** — clicking any instance row opens a per-instance dashboard: the detail pane shows the server's identity, a memory snapshot, and an opt-in live resource monitor (`W`), and the action rail covers:
 
 - SSH connect (`s`) · Run command (`c`) · Browse files (`b`) · SCP transfer (`t`)
-- Stream logs (`l` / `tail -f`) · AI log analysis (`a`) · Keyword scan (`5`) · Ban IP (`8`)
-- Use vault key (`u`) · Manage/Verify SSH Ref (`r` / `v`)
+- Stream logs (`l` / `tail -f`) · AI log analysis (`7`) · Keyword scan (`5`) · Scan DB (`d`) · Ban IP (`8`)
+- Use vault key (`u`) · Bitwarden key (`r`) · Local key… · Verify SSH (`v`)
+- Edit server… (`e`, custom servers) · Open memory (`m`) · Findings (`f`) · Start / Stop / Reboot (AWS & Hetzner)
 
 **SCP Transfer** copies files and folders in either direction. Use **Browse...**
 beside Source or Destination to pick a path, or type a path to rename the copy.
@@ -339,7 +340,7 @@ still run; folder uploads ask for confirmation before copying without a check.
 Remote `~`, `$HOME` and `${HOME}` refer to the connected account's home;
 use an absolute path instead of `~user` for another account's home.
 
-The **SSH Ref** editor pairs with a Bitwarden vault — pick an SSH key from a list instead of pasting a UUID, or import keys straight from `~/.ssh` (passphrase-protected included), so a machine with no local keys can still connect. The TUI, CLI, and MCP agents all resolve the key from your vault at connect time *(Solo+)*. → [docs](docs/bitwarden-ssh.md)
+The **Bitwarden key** editor pairs with a Bitwarden vault — pick an SSH key from a list instead of pasting a UUID, or import keys straight from `~/.ssh` (passphrase-protected included), so a machine with no local keys can still connect. The TUI, CLI, and MCP agents all resolve the key from your vault at connect time *(Solo+)*. → [docs](docs/bitwarden-ssh.md)
 
 Command history persists across sessions — `Ctrl+R` to search history and saved commands, `Ctrl+S` to save favorites.
 

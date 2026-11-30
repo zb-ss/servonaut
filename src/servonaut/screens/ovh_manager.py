@@ -41,7 +41,11 @@ from servonaut.utils.markup import inert_text, literal, with_bold_values
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_actions import (
-    ActionSpec, ProviderActionsMixin, action_rail, action_unavailable,
+    ActionSpec,
+    ProviderActionsMixin,
+    action_rail,
+    action_unavailable,
+    resolve_manager_instance,
 )
 from servonaut.screens._demo_resolve import (
     DemoRowsMixin,
@@ -136,6 +140,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         Binding("escape", "back", "Back", show=True),
         Binding("f5", "refresh", "Refresh", show=True),
         Binding("n", "new", "New", show=True),
+        Binding("o", "open", "Open", show=True),
         Binding("s", "start", "Start", show=True),
         Binding("t", "stop", "Stop", show=True),
         Binding("b", "reboot", "Reboot", show=True),
@@ -197,6 +202,9 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
                     ActionSpec("btn_ovh_mgr_new", "+ New cloud", "n", role="primary", short="+ New", disabled=False),
                 ),
                 selection=selection,
+                inspect=(
+                    ActionSpec("btn_ovh_mgr_open", "Open server", "o", short="Open"),
+                ),
                 power=(
                     ActionSpec("btn_ovh_mgr_start", "Start", "s", role="primary"),
                     ActionSpec("btn_ovh_mgr_stop", "Stop", "t"),
@@ -248,7 +256,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     # Loading
     # ------------------------------------------------------------------
 
-    def _refresh(self) -> None:
+    def _refresh(self, *, update_fleet: bool = False) -> None:
         if self._loading:
             return
         if inventory(self.app, "ovh") is None:
@@ -260,7 +268,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         self._loading = True
         self._set_status("[dim]Loading instances…[/dim]")
         self.run_worker(
-            self._load_instances(),
+            self._load_instances(update_fleet=update_fleet),
             exclusive=True,
             name="ovh_mgr_load",
         )
@@ -485,6 +493,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         else:
             reboot_reason = "Reboot is not available for this server type."
         return {
+            "btn_ovh_mgr_open": action_unavailable(has_row, True, ""),
             "btn_ovh_mgr_start": action_unavailable(
                 has_row, start_stop and state in _STOPPED,
                 "Start needs a stopped VPS or cloud instance.",
@@ -512,6 +521,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         mapping = {
             "btn_ovh_mgr_refresh": self.action_refresh,
             "btn_ovh_mgr_new": self.action_new,
+            "btn_ovh_mgr_open": self.action_open,
             "btn_ovh_mgr_start": self.action_start,
             "btn_ovh_mgr_stop": self.action_stop,
             "btn_ovh_mgr_reboot": self.action_reboot,
@@ -520,6 +530,12 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         handler = mapping.get(event.button.id or "")
         if handler is not None:
             handler()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.data_table.id != "ovh_mgr_table" or self.app.screen is not self:
+            return
+        event.stop()
+        self.action_open()
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -551,7 +567,19 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     def _on_create_closed(self, created: Optional[bool]) -> None:
         """Reload the list once the wizard has created an instance."""
         if created:
-            self._refresh()
+            self._refresh(update_fleet=True)
+
+    def action_open(self) -> None:
+        if self.refuse_unavailable("btn_ovh_mgr_open"):
+            return
+        inst = self._selected_instance()
+        if inst is None:
+            return
+        target = resolve_manager_instance(
+            self.app, "ovh", self._instances, self._raw_instances, inst,
+        )
+        from servonaut.screens.server_actions import ServerActionsScreen
+        self.app.push_screen(ServerActionsScreen(target))
 
     def action_start(self) -> None:
         if not self.refuse_unavailable("btn_ovh_mgr_start"):

@@ -382,7 +382,8 @@ DbCoverageScreen.-content-narrow #db_cov_body {
 }
 
 DbCredentialScanScreen.-content-narrow .db-action-row,
-DbFleetScanScreen.-content-narrow .db-action-row {
+DbFleetScanScreen.-content-narrow .db-action-row,
+DbCoverageScreen.-content-narrow .db-action-row {
     layout: grid;
     grid-size: 3;
     grid-columns: 1fr 1fr 1fr;
@@ -397,10 +398,6 @@ DbCoverageScreen.-content-narrow .db-filter-row {
 DbCoverageScreen.-content-narrow #db_cov_refresh {
     width: 14;
     margin-left: 1;
-}
-
-DbCoverageScreen.-content-narrow .db-action-row {
-    layout: horizontal;
 }
 
 DbCoverageScreen.-content-narrow #db_cov_remove {

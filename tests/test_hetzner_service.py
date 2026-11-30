@@ -208,7 +208,13 @@ class TestFetchInstances:
 
     def test_status_mapping(self, tmp_path, monkeypatch):
         svc = HetznerService(_make_config(tmp_path))
-        cases = [("starting", "pending"), ("off", "stopped"), ("unknown", "unknown")]
+        cases = [
+            ("starting", "pending"),
+            ("stopping", "stopping"),
+            ("deleting", "deleting"),
+            ("off", "stopped"),
+            ("unknown", "unknown"),
+        ]
         for raw, expected in cases:
             fake_client = MagicMock()
             fake_client.servers.get_all.return_value = [

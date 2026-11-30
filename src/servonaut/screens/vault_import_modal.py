@@ -100,6 +100,8 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         session_service: BwSessionService | None = None,
         resolver: BwResolver | None = None,
         vault_name: str = "",
+        initial_source: str | None = None,
+        preselect_bw_item_id: str | None = None,
     ) -> None:
         super().__init__()
         self._service = service
@@ -108,6 +110,8 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         self._directory = directory or Path.home() / ".ssh"
         self._session_service = session_service
         self._resolver = resolver
+        self._initial_source = initial_source
+        self._preselect_bw_item_id = preselect_bw_item_id
         self._source: str | None = None
         self._local_keys: list[ScannedKey] = []
         self._bw_items: list[BwItemSummary] = []
@@ -118,6 +122,27 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         self._importing = False
         self._status_raw = "Choose a source to begin."
         self._busy = BusyWork(self, "#vault_import_busy", display=self._display)
+
+    def on_mount(self) -> None:
+        if self._initial_source in {"bitwarden", "ssh"}:
+            self.call_after_refresh(self._start_initial_source)
+
+    def _start_initial_source(self) -> None:
+        if (
+            not self.is_mounted
+            or self._loading
+            or self._importing
+            or not self.query(FilterableSelection)
+        ):
+            return
+        if self._initial_source == "bitwarden":
+            self._source = "bitwarden"
+            self._picker().clear_search()
+            self.run_worker(self._load_bitwarden(), group="vault_import", exclusive=True)
+        elif self._initial_source == "ssh":
+            self._source = "ssh"
+            self._picker().clear_search()
+            self.run_worker(self._load_local(), group="vault_import", exclusive=True)
 
     def _bw_service(self) -> BwSessionService | None:
         return self._session_service or getattr(self.app, "bw_session_service", None)
@@ -360,6 +385,7 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
                 value=index,
                 label=label + note,
                 search_text=" ".join(pieces),
+                selected=bool(self._preselect_bw_item_id and item.id == self._preselect_bw_item_id and not note),
                 disabled=bool(note),
                 sort_keys={
                     "name": name.casefold(),

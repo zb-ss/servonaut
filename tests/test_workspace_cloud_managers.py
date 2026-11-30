@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -123,9 +124,11 @@ FOCUS_TARGETS = {
 
 
 async def _ready(app: _CloudApp, table_id: str) -> WorkspaceScreen:
-    await wait_until(lambda: isinstance(app.screen, app.screen_type))
-    screen = app.screen
-    await wait_until(lambda: bool(screen.query(f"#{table_id}")))
+    screen = await wait_for_screen_ready(
+        app,
+        app.screen_type,
+        required=(f"#{table_id}", "#workspace_navigation", "#workspace_chat"),
+    )
     table = screen.query_one(f"#{table_id}", DataTable)
     await wait_until(lambda: table.row_count > 0)
     return screen
@@ -155,6 +158,27 @@ def _assert_exposed(app: _CloudApp, selector: str) -> None:
     assert app.get_widget_at(*target.region.center)[0] is target
 
 
+def _is_exposed(app: _CloudApp, selector: str) -> bool:
+    from textual.errors import NoWidget
+
+    target = app.screen.query_one(selector)
+    if not (target.region.width > 0 and target.region.height > 0):
+        return False
+    if not app.screen.region.contains(*target.region.center):
+        return False
+    try:
+        return app.get_widget_at(*target.region.center)[0] is target
+    except NoWidget:
+        return False
+
+
+async def _wait_exposed(app: _CloudApp, selector: str) -> None:
+    try:
+        await wait_until(lambda: _is_exposed(app, selector))
+    except asyncio.TimeoutError:
+        _assert_exposed(app, selector)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 @pytest.mark.parametrize("visible", [False, True])
@@ -166,30 +190,31 @@ async def test_provider_workspace_controls_preserve_content_and_keyboard_reachab
     app = _CloudApp(screen_type, visible)
     async with app.run_test(size=size) as pilot:
         screen = await _ready(app, table_id)
-        await pilot.pause()
-        origin = app.focused
         initial_id, next_id = FOCUS_TARGETS[screen_type]
-        assert origin is screen.query_one(f"#{initial_id}")
+        initial = screen.query_one(f"#{initial_id}")
+        await wait_until(lambda: app.focused is initial and screen.size.width == size[0])
+        origin = app.focused
         await pilot.press("tab")
         if screen.has_class("-content-narrow") and screen.query(".provider-manager-rail"):
             # Narrow: the actions come before the table, so Tab reaches them first.
-            assert app.focused is screen.query(".provider-manager-rail ActionButton").first()
+            expected_next = screen.query(".provider-manager-rail ActionButton").first()
         else:
-            assert app.focused is screen.query_one(f"#{next_id}")
+            expected_next = screen.query_one(f"#{next_id}")
+        await wait_until(lambda: app.focused is expected_next)
         origin.focus()
+        await wait_until(lambda: app.focused is origin)
         assert screen.query_one(Sidebar).display is visible
         assert screen.query_one("#workspace_context", Static).render().plain == label
         for selector in ("#workspace_navigation", "#workspace_chat"):
-            _assert_exposed(app, selector)
+            await _wait_exposed(app, selector)
         await pilot.press("shift+f6", "escape")
-        assert app.screen is screen and app.focused is origin
+        await wait_until(lambda: app.screen is screen and app.focused is origin)
         assert screen.query_one(Sidebar).display is visible
         for selector in (f"#{table_id}", f"#{action_id}"):
             await _tab_to(app, pilot, selector)
-            await pilot.pause()
-            _assert_exposed(app, selector)
+            await _wait_exposed(app, selector)
         await pilot.press("escape")
-        assert app.screen is not screen
+        await wait_until(lambda: app.screen is not screen)
 
 
 @pytest.mark.asyncio

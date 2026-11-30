@@ -55,7 +55,34 @@ def _logins(logins_by_server: Any, server_labels: Mapping[str, str]) -> list[str
     return lines
 
 
-def status_text(status: Mapping[str, Any], *, team: str, server_labels: Mapping[str, str]) -> str:
+def _host_lines(hosts: Sequence[Mapping[str, Any]] | None, server_labels: Mapping[str, str]) -> list[str]:
+    if not hosts:
+        return []
+    lines = []
+    for entry in hosts:
+        if not isinstance(entry, Mapping):
+            continue
+        server_id = str(entry.get("server_id") or "")
+        if not server_id:
+            continue
+        name = server_labels.get(server_id) or f"server {server_id[:8]}"
+        host_status = terminal_safe(entry.get("status") or "unknown")
+        details = [host_status]
+        if entry.get("needs_refresh") is True:
+            details.append("needs refresh")
+        if entry.get("krl_drift") is True:
+            details.append("KRL drift")
+        lines.append(f"Host {terminal_safe(name)}: {', '.join(details)}")
+    return lines
+
+
+def status_text(
+    status: Mapping[str, Any],
+    *,
+    team: str,
+    server_labels: Mapping[str, str],
+    hosts: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
     """A team's CA status (``ca_status``) in words."""
     if not status.get("enabled"):
         return (
@@ -77,11 +104,31 @@ def status_text(status: Mapping[str, Any], *, team: str, server_labels: Mapping[
     lines.extend(_logins(status.get("logins_by_server"), server_labels))
     if isinstance(status.get("krl_version"), int):
         lines.append(f"Revocation list: version {status['krl_version']}")
+    lines.extend(_host_lines(hosts, server_labels))
     return "\n".join(lines)
 
 
-def enroll_text(result: Mapping[str, Any], *, server: str) -> str:
-    """The outcome of enrolling *server* (``ca_enroll``) in words."""
+_OUTCOME_VERBS = {
+    "enroll": (
+        "is enrolled: it accepts this team's SSH certificates.",
+        "Enrolling",
+        "an enrollment",
+    ),
+    "refresh": (
+        "is refreshed: its SSH certificate configuration is up to date.",
+        "Refreshing",
+        "a host refresh",
+    ),
+    "unenroll": (
+        "is unenrolled: it no longer trusts this team's SSH certificates.",
+        "Unenrolling",
+        "an unenrollment",
+    ),
+}
+
+
+def enroll_text(result: Mapping[str, Any], *, server: str, kind: str = "enroll") -> str:
+    """The outcome of a CA host action (*enroll*, *refresh*, *unenroll*) for *server*."""
     outcome = result.get("result") if isinstance(result.get("result"), Mapping) else result
     steps = [step for step in outcome.get("steps") or [] if isinstance(step, Mapping)]
     checks = " · ".join(
@@ -89,11 +136,14 @@ def enroll_text(result: Mapping[str, Any], *, server: str) -> str:
         for step in steps
     )
     status = str(outcome.get("status") or "unknown")
+    ok_clause, fail_verb, resumed_noun = _OUTCOME_VERBS.get(
+        kind, ("updated.", "Updating", "an update")
+    )
     if status == "succeeded":
-        lines = [f"{server} is enrolled: it accepts this team's SSH certificates."]
+        lines = [f"{server} {ok_clause}"]
     else:
         error = outcome.get("error_code")
-        lines = [f"Enrolling {server} did not complete: {terminal_safe(status)}"
+        lines = [f"{fail_verb} {server} did not complete: {terminal_safe(status)}"
                  + (f" ({terminal_safe(error)})." if error else ".")]
         lines.extend(
             f"{_STEP_NAMES.get(str(step.get('name')), terminal_safe(step.get('name')))}: {terminal_safe(step['detail'])}"
@@ -102,7 +152,7 @@ def enroll_text(result: Mapping[str, Any], *, server: str) -> str:
     if checks:
         lines.append(f"Checks: {checks}")
     if result.get("resumed") is True:
-        lines.append("This continued an enrollment that was already under way.")
+        lines.append(f"This continued {resumed_noun} that was already under way.")
     return "\n".join(lines)
 
 

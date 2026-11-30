@@ -93,12 +93,13 @@ async def test_diagnostics_and_memory_cards_hold_the_agreed_actions() -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _open_actions(app, pilot)
         diagnostics = [b.id for b in screen.query("#sa-diagnostics ActionButton")]
-        assert diagnostics == ["btn_logs", "btn_ai_analysis", "btn_scan", "btn_ban_ip"]
+        assert diagnostics == ["btn_logs", "btn_ai_analysis", "btn_scan", "btn_db_creds", "btn_ban_ip"]
         ban = _button(screen, "btn_ban_ip")
         assert ban.has_class("-error") and ban.words == "Ban IP…"
         assert _button(screen, "btn_scan").words == "Keyword scan"
+        assert _button(screen, "btn_db_creds").words == "Scan DB"
         memory = [b.id for b in screen.query("#card_memory ActionButton")]
-        assert memory == ["btn_memory", "btn_findings", "btn_db_creds"]
+        assert memory == ["btn_memory", "btn_findings"]
         assert not screen.query("#btn_host_key_policy")
 
 

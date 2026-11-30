@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import subprocess
 from collections.abc import Mapping
@@ -22,6 +23,7 @@ from textual.widgets import (
     Button, Checkbox, Footer, Input, Label, OptionList, Select, Static,
 )
 from textual.widgets.option_list import Option
+from textual.worker import WorkerState
 
 from servonaut.services.ssh_host_keys import (
     OFF_OPTIONS_KEEP_KNOWN_HOSTS,
@@ -51,16 +53,35 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
 from servonaut.services.vault.auto_bind import MATCHED_BY_KEY_FILE, MATCHED_BY_KEY_PAIR, match_ssh_key
+from servonaut.config.schema import (
+    DEFAULT_POWER_POLL_INTERVAL_SECONDS,
+    DEFAULT_POWER_POLL_TIMEOUT_SECONDS,
+    MAX_POWER_POLL_INTERVAL_SECONDS,
+    MAX_POWER_POLL_TIMEOUT_SECONDS,
+    MIN_POWER_POLL_INTERVAL_SECONDS,
+    MIN_POWER_POLL_TIMEOUT_SECONDS,
+    _usable_seconds,
+)
+from servonaut.services.hetzner_service import _STATUS_MAP as _HETZNER_STATUS_MAP
 from servonaut.screens._demo_resolve import (
     connection_instance,
     display_text,
     fleet_rows,
     display_username,
     hide_login,
+    real_fleet_rows,
     refuse_unresolved,
+    row_source,
     team_rows,
 )
-from servonaut.screens._provider_accounts import ServerAccountMixin
+from servonaut.screens._provider_accounts import (
+    ServerAccountMixin,
+    UnknownAccountError,
+    row_account,
+    row_service,
+    with_account,
+)
+from servonaut.screens.power_confirm import confirm_power_action
 from servonaut.utils.instance_resolver import display_name
 
 #: Per-action one-line help shown in the detail pane on focus.
@@ -91,14 +112,19 @@ _ACTION_HELP: dict[str, str] = {
     "btn_db_creds": "Scan this server for DB credentials and store them in your secret vault.",
     "btn_ai_analysis": "Analyze log text with AI (OpenAI, Anthropic, or Ollama).",
     "btn_scp": "Upload or download files via SCP.",
-    "btn_ban_ip": "Ban this server's public IP via WAF, Security Group, or NACL.",
-    "btn_manage_ssh_ref": "Add, edit, or remove the Bitwarden SSH item ref.",
+    "btn_ban_ip": "Ban or unban an offending IP address via WAF, security group, or NACL.",
+    "btn_manage_ssh_ref": "Choose, edit, or remove the Bitwarden SSH key for this server.",
     "btn_use_vault_key": "Bind a verified native-vault SSH key to this server.",
+    "btn_local_key": "Set or inspect the local SSH key file mapped to this server.",
+    "btn_edit_server_details": "Edit this custom server's host, port, username, SSH key, or options.",
     "btn_verify_ssh": "Run a local SSH probe and report the result.",
     "btn_ovh_reinstall": "Reinstall this OVH server with a new OS image.",
     "btn_ovh_resize": "Change the VPS model or Cloud flavor.",
     "btn_ovh_snapshots": "Create, restore, or delete snapshots.",
     "btn_ovh_firewall": "Manage VPS firewall rules.",
+    "btn_power_start": "Power this server on.",
+    "btn_power_stop": "Gracefully stop this server.",
+    "btn_power_reboot": "Reboot this server.",
     "btn_back": "Return to the instance list.",
     "btn_live": "Start or stop live CPU, memory and disk polling over SSH.",
     "btn_live_refresh": "Take one CPU, memory, disk and uptime sample over SSH, without starting the poll.",
@@ -108,6 +134,79 @@ _ACTION_HELP: dict[str, str] = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+# States considered transitional vs terminal during provider power operations.
+_TRANSITIONAL_POWER_STATES = frozenset({
+    "pending", "starting", "initializing", "stopping", "rebuilding", "migrating", "deleting",
+})
+_TERMINATED_POWER_STATES = frozenset({"terminated", "shutting-down", "deleting"})
+
+
+def _is_terminated_power_state(state: object) -> bool:
+    return str(state or "").strip().lower() in _TERMINATED_POWER_STATES
+
+
+def _normalize_power_state(raw_state: object, *, is_hetzner: bool) -> Optional[str]:
+    """Lowercase *raw_state* and map raw Hetzner statuses into normalized fleet states."""
+    if not isinstance(raw_state, str) or not raw_state.strip():
+        return None
+    cleaned = raw_state.strip().lower()
+    if is_hetzner:
+        return _HETZNER_STATUS_MAP.get(cleaned, cleaned)
+    return cleaned
+
+
+def _should_continue_power_poll(op: str, state: Optional[str]) -> bool:
+    if _power_action_settled(op, state):
+        return False
+    if state in _TRANSITIONAL_POWER_STATES:
+        return True
+    # Stop / ACPI shutdown and start / power-on may report prior steady state briefly before transitioning.
+    if op == "stop" and state == "running":
+        return True
+    return op == "start" and state in {"stopped", "off"}
+
+
+def _power_action_settled(op: str, state: Optional[str]) -> bool:
+    if op == "start":
+        return state == "running"
+    if op == "stop":
+        return state in {"stopped", "off"} or _is_terminated_power_state(state)
+    if op == "reboot":
+        return state == "running"
+    return False
+
+
+_POWER_ACTION_SPECS: dict[str, dict[str, Optional[str]]] = {
+    "start": {
+        "action": "Start",
+        "aws_method": "start_instance",
+        "hetzner_method": "power_on",
+        "in_progress": "Starting",
+        "done": "Started {server}.",
+        "failed": "Could not start {server}",
+        "confirm": None,
+    },
+    "stop": {
+        "action": "Stop",
+        "aws_method": "stop_instance",
+        "hetzner_method": "shutdown",
+        "in_progress": "Stopping",
+        "done": "Stopped {server}.",
+        "failed": "Could not stop {server}",
+        "confirm": "This server will shut down and drop any active sessions.",
+    },
+    "reboot": {
+        "action": "Reboot",
+        "aws_method": "reboot_instance",
+        "hetzner_method": "reboot",
+        "in_progress": "Rebooting",
+        "done": "Reboot sent to {server}.",
+        "failed": "Could not reboot {server}",
+        "confirm": "Active sessions will disconnect while the server restarts.",
+    },
+}
 
 
 def _tip(button_id: str) -> str:
@@ -1112,7 +1211,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
     5. View Scan Results - Show keyword scan results
     6. View Logs - Real-time remote log viewer
     7. AI Analysis - AI-powered log analysis
-    8. Ban IP - Ban this instance's public IP
+    8. Ban IP - Open IP ban manager
     9. Back - Return to instance list
     """
 
@@ -1133,7 +1232,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         Binding("7", "action_7", "AI analysis", show=False),
         Binding("8", "action_8", "Ban IP", show=False),
         Binding("a", "action_7", "AI analysis", show=False),
-        Binding("k", "manage_ssh_ref", "SSH ref", show=False),
+        Binding("k", "manage_ssh_ref", "Bitwarden key", show=False),
+        Binding("e", "edit_custom_server", "Edit server", show=False),
         Binding("S", "share_with_team", "Share with team", show=False),
         Binding("m", "open_memory", "Memory", show=False),
         Binding("d", "scan_db_creds", "Scan DB", show=False),
@@ -1142,7 +1242,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         Binding("w", "toggle_live", "Monitoring", show=False),
         Binding("W", "toggle_live", "Monitoring", show=False),
         Binding("R", "refresh_live", "Refresh stats", show=False),
-        Binding("r", "manage_ssh_ref", "SSH ref", show=False),
+        Binding("r", "manage_ssh_ref", "Bitwarden key", show=False),
         Binding("v", "verify_ssh", "Verify SSH", show=False),
         Binding("u", "use_vault_key", "Vault key", show=False),
         Binding("question_mark", "app.show_help", "All keys", show=True),
@@ -1250,6 +1350,13 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         except NoMatches:
             pass
 
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "edit_custom_server" and (
+            self._instance.get("is_custom") is not True or self._instance.get("is_shared") is True
+        ):
+            return False
+        return super().check_action(action, parameters)
+
     def on_mount(self) -> None:
         """Focus the first action button and populate the detail pane."""
         self.query_one("#btn_ssh", Button).focus()
@@ -1261,24 +1368,63 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         if self._instance.get('is_ovh') and self._instance.get('provider_type') == 'vps':
             if self._instance.get('public_ip'):
                 self.run_worker(self._fetch_rdns(), exclusive=False)
-        # Provider extras live in their own card, never in the main toolbar.
+        # Provider extras & power controls live in their own card, never in the main toolbar.
         if self._instance.get('is_ovh'):
             self.query_one("#sa-overview").mount(
                 Vertical(
                     Static("[bold]OVH[/bold]", classes="sa-card-title"),
                     _card_actions(
-                        ActionButton("Reinstall OS", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
                         ActionButton("Resize / upgrade", short="Resize", id="btn_ovh_resize", tooltip=_tip("btn_ovh_resize")),
                         ActionButton("Snapshots", id="btn_ovh_snapshots", tooltip=_tip("btn_ovh_snapshots")),
                         ActionButton("Firewall", id="btn_ovh_firewall", tooltip=_tip("btn_ovh_firewall")),
+                        ActionButton("Reinstall OS", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
                     ),
                     id="sa-provider",
                     classes="sa-section",
                 ),
             )
-        # A team's shared server shows no instance ID, so there is nothing to copy.
+        elif self._instance.get("is_shared") is not True and (
+            self._instance.get("is_hetzner") is True or is_aws_row(self._instance)
+        ) and not _is_terminated_power_state(self._instance.get("state")):
+            provider_title = "Hetzner" if self._instance.get("is_hetzner") is True else "AWS"
+            can_start, can_stop, can_reboot, start_tip, stop_tip, reboot_tip = (
+                self._power_button_states()
+            )
+            self.query_one("#sa-overview").mount(
+                Vertical(
+                    Static(f"[bold]{provider_title}[/bold]", classes="sa-card-title"),
+                    _card_actions(
+                        ActionButton(
+                            "Start",
+                            id="btn_power_start",
+                            role="primary" if can_start else "default",
+                            disabled=not can_start,
+                            tooltip=start_tip,
+                        ),
+                        ActionButton(
+                            "Stop",
+                            id="btn_power_stop",
+                            role="warning",
+                            disabled=not can_stop,
+                            tooltip=stop_tip,
+                        ),
+                        ActionButton(
+                            "Reboot",
+                            id="btn_power_reboot",
+                            disabled=not can_reboot,
+                            tooltip=reboot_tip,
+                        ),
+                    ),
+                    id="sa-provider",
+                    classes="sa-section",
+                ),
+            )
+            self.call_after_refresh(self._sync_power_buttons)
+            self.call_after_refresh(self._maybe_sync_transitional_power_state)
+        # A team's shared server shows no instance ID; direct ssh_key rows ignore local key overrides.
         if self._instance.get('is_shared') is True or not self._instance.get('id'):
             self.query_one("#btn_copy_id").display = False
+        self._sync_local_key_button()
         if self._can_share_with_team():
             self.run_worker(
                 self._probe_manageable_teams(), group="team_share_gate", exclusive=True
@@ -1358,18 +1504,43 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                 yield Vertical(
                     VerticalScroll(
                         Horizontal(
-                            _card(
-                                "card_identity",
+                            Vertical(
                                 Static(identity, id="server_identity"),
-                                ActionButton("Copy instance ID", short="Copy ID", id="btn_copy_id", tooltip=_tip("btn_copy_id")),
-                                ActionButton("Copy summary", id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
+                                _card_actions(
+                                    ActionButton("Copy instance ID", short="Copy ID", id="btn_copy_id", tooltip=_tip("btn_copy_id")),
+                                    ActionButton("Copy summary", short="Summary", id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
+                                ),
+                                *(
+                                    (
+                                        _card_actions(
+                                            ActionButton(
+                                                "Edit server…",
+                                                "e",
+                                                short="Edit",
+                                                id="btn_edit_server_details",
+                                                tooltip=_tip("btn_edit_server_details"),
+                                            ),
+                                        ),
+                                    )
+                                    if self._instance.get("is_custom") is True
+                                    and self._instance.get("is_shared") is not True
+                                    else ()
+                                ),
+                                id="card_identity",
+                                classes="sa-section",
                             ),
-                            _card(
-                                "card_network",
+                            Vertical(
                                 Static(connection, id="server_info"),
-                                ActionButton("Use vault key", "u", short="Vault key", id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key")),
-                                ActionButton("SSH ref", "r", id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
-                                ActionButton("Verify SSH", "v", short="Verify", id="btn_verify_ssh", tooltip=_tip("btn_verify_ssh")),
+                                _card_actions(
+                                    ActionButton("Use vault key", "u", short="Vault key", id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key")),
+                                    ActionButton("Bitwarden key", "r", short="BW key", id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
+                                ),
+                                _card_actions(
+                                    ActionButton("Local key…", short="Local", id="btn_local_key", tooltip=_tip("btn_local_key")),
+                                    ActionButton("Verify SSH", "v", short="Verify", id="btn_verify_ssh", tooltip=_tip("btn_verify_ssh")),
+                                ),
+                                id="card_network",
+                                classes="sa-section",
                             ),
                             id="sa-facts",
                         ),
@@ -1385,7 +1556,6 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                                 Static("[bold]Memory[/bold]\n\n[dim]Loading cached facts…[/dim]", id="memory_panel"),
                                 ActionButton("Open memory", "m", short="Memory", id="btn_memory", tooltip=_tip("btn_memory")),
                                 ActionButton("Findings", "f", id="btn_findings", tooltip=_tip("btn_findings")),
-                                ActionButton("Scan DB", "d", id="btn_db_creds", tooltip=_tip("btn_db_creds")),
                             ),
                             id="sa-monitoring",
                         ),
@@ -1394,7 +1564,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                             _card_actions(
                                 ActionButton("Stream logs", "l", short="Logs", id="btn_logs", tooltip=_tip("btn_logs")),
                                 ActionButton("AI log analysis", "7", short="AI analysis", id="btn_ai_analysis", tooltip=_tip("btn_ai_analysis")),
-                                ActionButton("Keyword scan", "5", id="btn_scan", tooltip=_tip("btn_scan")),
+                                ActionButton("Keyword scan", "5", short="Scan", id="btn_scan", tooltip=_tip("btn_scan")),
+                                ActionButton("Scan DB", "d", id="btn_db_creds", tooltip=_tip("btn_db_creds")),
                                 ActionButton("Ban IP…", "8", id="btn_ban_ip", role="error", tooltip=_tip("btn_ban_ip")),
                             ),
                             id="sa-diagnostics",
@@ -1631,14 +1802,22 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
 
     def _colorize_state(self, state: str) -> Content:
         """Instance state, coloured when it is one the pane knows."""
+        key = str(state or "").strip().lower()
         state_styles = {
             "running": "$text-success",
             "stopped": "$text-error",
+            "off": "$text-error",
             "stopping": "$text-warning",
             "pending": "$text-accent",
+            "starting": "$text-accent",
+            "initializing": "$text-accent",
+            "rebuilding": "$text-accent",
+            "migrating": "$text-accent",
             "terminated": "dim",
+            "shutting-down": "dim",
+            "deleting": "dim",
         }
-        return literal(str(state), state_styles.get(state, ""))
+        return literal(str(state), state_styles.get(key, ""))
 
     async def _fetch_rdns(self) -> None:
         """Fetch the VPS's reverse DNS and show it in the server info pane.
@@ -1682,6 +1861,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         self.query_one("#server_identity", Static).update(identity)
         self.query_one("#server_info", Static).update(connection)
         self._sync_vault_button_role()
+        self._sync_power_buttons()
 
     # ------------------------------------------------------------------
     # Detail pane: focus help, cached memory snapshot, live stats
@@ -1828,6 +2008,70 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             return
         suggested = self._vault_runtime_for_lookup() is not None and not self._has_vault_key_bound()
         button.set_role("primary" if suggested else "default")
+
+    def _power_button_states(self) -> tuple[bool, bool, bool, str, str, str]:
+        """Compute Start/Stop/Reboot availability and tooltips for the current server state."""
+        state = str(self._instance.get("state") or "").strip().lower()
+        is_hetzner = self._instance.get("is_hetzner") is True
+        can_start = state in {"stopped", "off"} if is_hetzner else state == "stopped"
+        can_stop = state == "running"
+        can_reboot = state == "running"
+        if _is_terminated_power_state(state):
+            start_tip = stop_tip = reboot_tip = "This server is terminated."
+        elif state in _TRANSITIONAL_POWER_STATES:
+            busy_tip = f"Server is currently {state}."
+            start_tip = stop_tip = reboot_tip = busy_tip
+        else:
+            start_tip = _tip("btn_power_start") if can_start else "Start needs a stopped server."
+            stop_tip = _tip("btn_power_stop") if can_stop else "Stop needs a running server."
+            reboot_tip = _tip("btn_power_reboot") if can_reboot else "Reboot needs a running server."
+        return can_start, can_stop, can_reboot, start_tip, stop_tip, reboot_tip
+
+    def _sync_power_buttons(self) -> None:
+        """Enable Start / Stop / Reboot for the current AWS or Hetzner server state."""
+        terminated = _is_terminated_power_state(self._instance.get("state"))
+        try:
+            card = self.query_one("#sa-provider")
+            card.display = not terminated
+        except NoMatches:
+            card = None
+        if terminated:
+            return
+        try:
+            start_btn = self.query_one("#btn_power_start", ActionButton)
+            stop_btn = self.query_one("#btn_power_stop", ActionButton)
+            reboot_btn = self.query_one("#btn_power_reboot", ActionButton)
+        except NoMatches:
+            return
+        can_start, can_stop, can_reboot, start_tip, stop_tip, reboot_tip = (
+            self._power_button_states()
+        )
+        controls = (
+            ("#btn_power_start", start_btn, can_start, "primary" if can_start else "default", start_tip),
+            ("#btn_power_stop", stop_btn, can_stop, "warning", stop_tip),
+            ("#btn_power_reboot", reboot_btn, can_reboot, "default", reboot_tip),
+        )
+        for selector, button, allowed, role, tip in controls:
+            button.set_role(role)
+            button.tooltip = tip
+            if self._busy.holds(selector):
+                self._busy.set_held_disabled(selector, not allowed)
+                button.disabled = True
+            else:
+                button.disabled = not allowed
+
+    def _can_override_local_key(self) -> bool:
+        """Whether Local key… per-instance overrides can take effect for this server."""
+        if self._instance.get("is_shared") is True:
+            return False
+        real = connection_instance(self.app, self._instance) or self._instance
+        return not str(real.get("ssh_key") or "").strip()
+
+    def _sync_local_key_button(self) -> None:
+        try:
+            self.query_one("#btn_local_key").display = self._can_override_local_key()
+        except NoMatches:
+            pass
 
     def _sync_live_button(self) -> None:
         """Show whether live polling is running on its button."""
@@ -2056,9 +2300,40 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             pass
 
     def on_screen_resume(self) -> None:
-        """Count the open findings again: the inbox may have changed them."""
+        """Refresh fleet state, buttons, and open findings count on return."""
+        self.on_fleet_refreshed()
+        self._maybe_sync_transitional_power_state()
         if getattr(self.app, "findings_service", None) is not None:
             self.run_worker(self._load_findings_count(), group="findings_count", exclusive=True)
+
+    def on_fleet_refreshed(self) -> None:
+        """Re-bind the displayed row from ``app.instances`` and re-sync controls."""
+        cur_real = connection_instance(self.app, self._instance) or self._instance
+        cur_id = str(cur_real.get("id") or self._instance.get("id") or "")
+        cur_src = row_source(cur_real)
+        cur_prov = str(cur_real.get("provider") or self._instance.get("provider") or "").lower()
+        cur_acct = str(cur_real.get("account") or "")
+        cur_shared = bool(self._instance.get("is_shared"))
+        if cur_id:
+            for cand in getattr(self.app, "instances", None) or ():
+                if not isinstance(cand, dict):
+                    continue
+                if bool(cand.get("is_shared")) != cur_shared:
+                    continue
+                cand_real = connection_instance(self.app, cand) or cand
+                if row_source(cand_real) != cur_src:
+                    continue
+                if str(cand_real.get("id") or "") != cur_id:
+                    continue
+                if cur_prov and str(cand_real.get("provider") or "").lower() != cur_prov:
+                    continue
+                if cur_acct and cand_real.get("account") and str(cand_real.get("account")) != cur_acct:
+                    continue
+                self._instance = cand
+                break
+        if self.is_mounted:
+            self._sync_local_key_button()
+            self._render_server_info()
 
     def on_screen_suspend(self) -> None:
         """Stop live polling when navigating away (no background SSH traffic)."""
@@ -2119,8 +2394,18 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         elif button_id == "btn_ovh_firewall":
             from servonaut.screens.ovh_firewall import OVHFirewallScreen
             self.app.push_screen(OVHFirewallScreen(self._instance))
+        elif button_id == "btn_power_start":
+            self._trigger_power_action("start")
+        elif button_id == "btn_power_stop":
+            self._trigger_power_action("stop")
+        elif button_id == "btn_power_reboot":
+            self._trigger_power_action("reboot")
         elif button_id == "btn_manage_ssh_ref":
             self.action_manage_ssh_ref()
+        elif button_id == "btn_local_key":
+            self.action_local_key()
+        elif button_id == "btn_edit_server_details":
+            self.action_edit_custom_server()
         elif button_id == "btn_use_vault_key":
             self.action_use_vault_key()
         elif button_id == "btn_verify_ssh":
@@ -2481,7 +2766,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             # BW path — resolve key body via bw CLI, write persistent tmpfile
             if not resolved.item_id:
                 self.app.notify(
-                    "Bitwarden ref is missing item_id — re-register via Settings.",
+                    "Bitwarden key reference is missing its item ID — press r (Bitwarden key) "
+                    "to select the key again, or open Secrets → Bitwarden SSH vault.",
                     severity="error",
                     markup=False,
                 )
@@ -2719,14 +3005,350 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         self.app.push_screen(AIAnalysisScreen(text="", instance=self._instance))
 
     def action_action_8(self) -> None:
-        """Ban IP — open IP ban manager pre-filled with this instance's public IP."""
+        """Ban IP — open IP ban manager without pre-filling this server's own public IP."""
         if self._refuse_if_unresolved():
             return
         from servonaut.screens.ip_ban import IPBanScreen
-        # Pre-fill what the screen shows; a ban of it targets the real address.
-        shown_ip = self._instance.get('public_ip') or ""
-        real_ip = connection_instance(self.app, self._instance).get('public_ip') or ""
-        self.app.push_screen(IPBanScreen(prefill_ip=shown_ip, prefill_real_ip=real_ip))
+        self.app.push_screen(IPBanScreen())
+
+    def action_local_key(self) -> None:
+        """Open Local SSH keys pre-filled for overriding this server's local key."""
+        if not self._can_override_local_key():
+            return
+        if self._refuse_if_unresolved():
+            return
+        from servonaut.screens.key_management import KeyManagementScreen
+
+        real = connection_instance(self.app, self._instance)
+        real_id = None if self.app.demo_mode else (str(real.get("id") or "") or None)
+        self.app.push_screen(
+            KeyManagementScreen(target_instance_id=real_id),
+            lambda _res=None: self._render_server_info() if self.is_mounted else None,
+        )
+
+    def action_edit_custom_server(self) -> None:
+        """Open Custom servers directly on the edit form for this custom server."""
+        if self._instance.get("is_custom") is not True or self._instance.get("is_shared") is True:
+            return
+        if self._refuse_if_unresolved():
+            return
+        from servonaut.screens.custom_servers import CustomServersScreen
+
+        real_name = str(connection_instance(self.app, self._instance).get("name") or "")
+        self.app.push_screen(
+            CustomServersScreen(edit_server_name=real_name or None),
+            lambda saved_name=None: self._on_custom_server_edited(saved_name, real_name),
+        )
+
+    def _on_custom_server_edited(self, saved_name: Optional[str], previous_name: str) -> None:
+        """Refresh displayed identity/connection details or leave if the server was removed."""
+        if not self.is_mounted:
+            return
+        candidates = [c for c in (saved_name, previous_name) if isinstance(c, str) and c]
+        real_rows = real_fleet_rows(self.app)
+        matching_real = next(
+            (
+                row
+                for row in real_rows
+                if row.get("is_custom") is True and str(row.get("name") or "") in candidates
+            ),
+            None,
+        )
+        if matching_real is None:
+            self.app.pop_screen()
+            return
+        target_id = str(matching_real.get("id") or "")
+        shown_rows = list(getattr(self.app, "instances", []) or [])
+        updated_display = next(
+            (
+                row
+                for row in shown_rows
+                if connection_instance(self.app, row).get("is_custom") is True
+                and (
+                    str(connection_instance(self.app, row).get("id") or "") == target_id
+                    or str(connection_instance(self.app, row).get("name") or "") in candidates
+                )
+            ),
+            None,
+        )
+        if updated_display is None and not (self.app.demo_mode and self.app.redaction_service):
+            updated_display = matching_real
+        if updated_display is not None:
+            self._instance = updated_display
+        self._sync_local_key_button()
+        self._render_server_info()
+        self._render_memory_panel()
+        for controls in self.query(WorkspaceControls):
+            controls.set_context(self._workspace_context())
+
+    def _trigger_power_action(self, op: str) -> None:
+        """Start, gracefully stop, or reboot an AWS or Hetzner server."""
+        if self._refuse_if_unresolved():
+            return
+        if self._instance.get("is_shared") is True:
+            return
+        self.run_worker(
+            self._run_power_action(op),
+            group="sa_power_lifecycle",
+            exclusive=True,
+        )
+
+    def _power_poll_bounds(self) -> tuple[float, float]:
+        """Return clamped ``(interval_seconds, timeout_seconds)`` from app configuration."""
+        cfg_mgr = getattr(self.app, "config_manager", None)
+        cfg = None
+        if cfg_mgr is not None and callable(getattr(cfg_mgr, "get", None)):
+            try:
+                cfg = cfg_mgr.get()
+            except Exception:  # noqa: BLE001
+                cfg = None
+        raw_interval = _usable_seconds(
+            getattr(cfg, "power_poll_interval_seconds", None),
+            DEFAULT_POWER_POLL_INTERVAL_SECONDS,
+        )
+        raw_timeout = _usable_seconds(
+            getattr(cfg, "power_poll_timeout_seconds", None),
+            DEFAULT_POWER_POLL_TIMEOUT_SECONDS,
+        )
+        interval = min(
+            max(raw_interval, MIN_POWER_POLL_INTERVAL_SECONDS),
+            MAX_POWER_POLL_INTERVAL_SECONDS,
+        )
+        timeout = min(
+            max(raw_timeout, MIN_POWER_POLL_TIMEOUT_SECONDS),
+            MAX_POWER_POLL_TIMEOUT_SECONDS,
+        )
+        return interval, timeout
+
+    def _maybe_sync_transitional_power_state(self) -> None:
+        """Refresh once in background when a card opens or resumes mid-transition."""
+        if self.is_being_dismantled() or self._instance.get("is_shared") is True:
+            return
+        if not (self._instance.get("is_hetzner") is True or is_aws_row(self._instance)):
+            return
+        state = str(self._instance.get("state") or "").strip().lower()
+        if state not in _TRANSITIONAL_POWER_STATES:
+            return
+        holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
+        if any(self._busy.holds(h) for h in holds):
+            return
+        if any(
+            w.group == "sa_power_sync" and w.state in (WorkerState.PENDING, WorkerState.RUNNING)
+            for w in self.workers
+        ):
+            return
+        self.run_worker(
+            self._sync_transitional_power_state_once(),
+            group="sa_power_sync",
+            exclusive=True,
+        )
+
+    async def _sync_transitional_power_state_once(self) -> None:
+        """Read current provider state once without busy-holds or toasts."""
+        real = connection_instance(self.app, self._instance)
+        real_id = str(real.get("id") or "")
+        region = str(real.get("region") or "")
+        is_hetzner = self._instance.get("is_hetzner") is True
+        if not real_id:
+            return
+        try:
+            svc = row_service(self.app, real)
+        except Exception:  # noqa: BLE001
+            return
+        if svc is None:
+            return
+        reader = (
+            getattr(svc, "fetch_server_status", None)
+            if is_hetzner
+            else getattr(svc, "get_instance_state", None)
+        )
+        if not callable(reader):
+            return
+        try:
+            res = reader(real_id) if is_hetzner else reader(real_id, region)
+            if not hasattr(res, "__await__"):
+                return
+            val = await res
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Background transitional power sync failed: %s", type(exc).__name__)
+            return
+        normalized = _normalize_power_state(val, is_hetzner=is_hetzner)
+        if normalized is None or self.is_being_dismantled() or not self.is_mounted:
+            return
+        holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
+        if any(self._busy.holds(h) for h in holds):
+            return
+        if self._instance.get("state") == normalized and real.get("state") == normalized:
+            return
+        self._instance["state"] = normalized
+        real["state"] = normalized
+        self._render_server_info()
+        self._sync_power_buttons()
+
+    async def _read_or_poll_power_state(
+        self,
+        svc: Any,
+        *,
+        op: str,
+        is_hetzner: bool,
+        instance_id: str,
+        region: str,
+        shown_name: str,
+        real: Dict[str, Any],
+    ) -> Optional[str]:
+        """Read current provider state and poll until settled or timeout expires."""
+        reader = (
+            getattr(svc, "fetch_server_status", None)
+            if is_hetzner
+            else getattr(svc, "get_instance_state", None)
+        )
+        if not callable(reader):
+            return None
+
+        async def _safe_read() -> Optional[str]:
+            try:
+                val = await (reader(instance_id) if is_hetzner else reader(instance_id, region))
+            except Exception as exc:  # noqa: BLE001 - action already accepted
+                logger.warning(
+                    "Failed to read power state after %s for %s: %s",
+                    op,
+                    log_safe(self.app, shown_name),
+                    log_safe(self.app, exc),
+                )
+                return None
+            return _normalize_power_state(val, is_hetzner=is_hetzner)
+
+        def _apply_state(state: str) -> None:
+            if state == self._instance.get("state") and real.get("state") == state:
+                return
+            self._instance["state"] = state
+            real["state"] = state
+            if self.is_mounted:
+                self._render_server_info()
+                self._sync_power_buttons()
+
+        interval, timeout = self._power_poll_bounds()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        state = await _safe_read()
+        if state is not None:
+            _apply_state(state)
+
+        while state is None or _should_continue_power_poll(op, state):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(interval, remaining))
+            next_state = await _safe_read()
+            if next_state is None:
+                continue
+            state = next_state
+            _apply_state(state)
+        return state
+
+    async def _run_power_action(self, op: str) -> None:
+        spec = _POWER_ACTION_SPECS[op]
+        is_hetzner = self._instance.get("is_hetzner") is True
+        provider_label = "Hetzner Cloud" if is_hetzner else "AWS EC2"
+        shown_name = display_name(self._instance) or str(self._instance.get("id") or "server")
+
+        real = connection_instance(self.app, self._instance)
+        real_id = str(real.get("id") or "")
+        region = str(real.get("region") or "")
+        try:
+            svc = row_service(self.app, real)
+        except UnknownAccountError as exc:
+            self.app.notify(scrub_for_display(self.app, str(exc)), severity="error", markup=False)
+            return
+        if svc is None or not real_id:
+            self.app.notify(
+                f"{provider_label} service is unavailable for {shown_name}.",
+                severity="warning",
+                markup=False,
+            )
+            return
+
+        consequence = spec["confirm"]
+        if consequence is not None:
+            confirmed = await confirm_power_action(
+                self.app,
+                action=str(spec["action"]),
+                server_name=shown_name,
+                provider=provider_label,
+                consequence=consequence,
+            )
+            if not confirmed:
+                return
+
+        method_name = str(spec["hetzner_method"] if is_hetzner else spec["aws_method"])
+        holds = ("#btn_power_start", "#btn_power_stop", "#btn_power_reboot")
+        observed_state: Optional[str] = None
+        with self._busy.running(f"{spec['in_progress']} {shown_name}…", hold=holds):
+            try:
+                method = getattr(svc, method_name)
+                if is_hetzner:
+                    await method(real_id)
+                else:
+                    await method(real_id, region)
+            except Exception as exc:  # noqa: BLE001
+                msg = scrub_for_display(self.app, str(exc))
+                self.app.notify(
+                    f"{str(spec['failed']).format(server=shown_name)}: {msg}",
+                    severity="error",
+                    markup=False,
+                )
+                return
+
+            # Record accepted AWS actions before polling so Esc/cancel never drops audit entries.
+            if not is_hetzner:
+                aws_audit = getattr(self.app, "aws_audit", None)
+                if aws_audit is not None:
+                    try:
+                        aws_audit.log_action(
+                            action=method_name,
+                            target=real_id,
+                            details=with_account(
+                                self.app,
+                                "aws",
+                                row_account(self.app, self._instance),
+                                {"region": region},
+                            ),
+                            confirmed=True,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "AWS audit write failed after %s for %s: %s",
+                            method_name,
+                            log_safe(self.app, shown_name),
+                            log_safe(self.app, exc),
+                        )
+
+            observed_state = await self._read_or_poll_power_state(
+                svc,
+                op=op,
+                is_hetzner=is_hetzner,
+                instance_id=real_id,
+                region=region,
+                shown_name=shown_name,
+                real=real,
+            )
+
+        if self.is_mounted:
+            self._render_server_info()
+            self._sync_power_buttons()
+        if _power_action_settled(op, observed_state):
+            msg = str(spec["done"]).format(server=shown_name)
+        elif observed_state:
+            msg = (
+                f"{spec['action']} for {shown_name} is still in progress "
+                f"({observed_state}); the instance list will update on refresh."
+            )
+        else:
+            msg = (
+                f"{spec['action']} for {shown_name} is still in progress; "
+                "the instance list will update on refresh."
+            )
+        self.app.notify(msg, markup=False)
 
     def action_open_memory(self) -> None:
         """Open MemoryScreen for this instance."""

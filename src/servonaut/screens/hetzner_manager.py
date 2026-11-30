@@ -39,7 +39,11 @@ from servonaut.utils.markup import inert_text, literal, with_bold_values
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_actions import (
-    ActionSpec, ProviderActionsMixin, action_rail, action_unavailable,
+    ActionSpec,
+    ProviderActionsMixin,
+    action_rail,
+    action_unavailable,
+    resolve_manager_instance,
 )
 from servonaut.screens._demo_resolve import (
     DemoRowsMixin,
@@ -129,6 +133,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         Binding("escape", "back", "Back", show=True),
         Binding("f5", "refresh", "Refresh", show=True),
         Binding("n", "new", "New", show=True),
+        Binding("o", "open", "Open", show=True),
         Binding("s", "power_on", "Start", show=True),
         Binding("t", "shutdown", "Shutdown", show=True),
         Binding("b", "reboot", "Reboot", show=True),
@@ -190,6 +195,9 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
                     ActionSpec("btn_hetzner_mgr_new", "+ New", "n", role="primary", disabled=False),
                 ),
                 selection=selection,
+                inspect=(
+                    ActionSpec("btn_hetzner_mgr_open", "Open server", "o", short="Open"),
+                ),
                 power=(
                     ActionSpec("btn_hetzner_mgr_power_on", "Start", "s", role="primary"),
                     ActionSpec("btn_hetzner_mgr_shutdown", "Shutdown", "t"),
@@ -246,7 +254,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     # Loading
     # ------------------------------------------------------------------
 
-    def _refresh(self) -> None:
+    def _refresh(self, *, update_fleet: bool = False) -> None:
         if self._loading:
             return
         if inventory(self.app, "hetzner") is None:
@@ -258,7 +266,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         self._loading = True
         self._set_status("[dim]Loading servers…[/dim]")
         self.run_worker(
-            self._load_instances(),
+            self._load_instances(update_fleet=update_fleet),
             exclusive=True,
             name="hetzner_mgr_load",
         )
@@ -329,6 +337,8 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
             return themed_text(self.app, state, "$text-warning")
         if s in {"pending", "starting", "stopping", "rebuilding"}:
             return themed_text(self.app, state, "$text-accent")
+        if s == "deleting":
+            return themed_text(self.app, state, "dim")
         if s == "error":
             return themed_text(self.app, state, "$text-error")
         return Text(inert_text(state))
@@ -432,6 +442,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         has_row = inst is not None
         running = state in _RUNNING
         return {
+            "btn_hetzner_mgr_open": action_unavailable(has_row, True, ""),
             "btn_hetzner_mgr_power_on": action_unavailable(has_row, state in _STOPPED, "Start needs a stopped server."),
             "btn_hetzner_mgr_shutdown": action_unavailable(has_row, running, "Shutdown needs a running server."),
             "btn_hetzner_mgr_power_off": action_unavailable(
@@ -449,6 +460,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         mapping = {
             "btn_hetzner_mgr_refresh": self.action_refresh,
             "btn_hetzner_mgr_new": self.action_new,
+            "btn_hetzner_mgr_open": self.action_open,
             "btn_hetzner_mgr_power_on": self.action_power_on,
             "btn_hetzner_mgr_shutdown": self.action_shutdown,
             "btn_hetzner_mgr_power_off": self.action_power_off,
@@ -458,6 +470,12 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         handler = mapping.get(event.button.id or "")
         if handler is not None:
             handler()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.data_table.id != "hetzner_mgr_table" or self.app.screen is not self:
+            return
+        event.stop()
+        self.action_open()
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -478,7 +496,19 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     def _on_create_closed(self, created: Optional[bool]) -> None:
         """Reload the list once the wizard has created a server."""
         if created:
-            self._refresh()
+            self._refresh(update_fleet=True)
+
+    def action_open(self) -> None:
+        if self.refuse_unavailable("btn_hetzner_mgr_open"):
+            return
+        inst = self._selected_instance()
+        if inst is None:
+            return
+        target = resolve_manager_instance(
+            self.app, "hetzner", self._instances, self._raw_instances, inst,
+        )
+        from servonaut.screens.server_actions import ServerActionsScreen
+        self.app.push_screen(ServerActionsScreen(target))
 
     def action_power_on(self) -> None:
         if not self.refuse_unavailable("btn_hetzner_mgr_power_on"):
