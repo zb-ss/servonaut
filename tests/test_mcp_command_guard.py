@@ -448,3 +448,32 @@ def test_a_quoted_word_without_glob_characters_stays_quoted(command, tmp_path):
         capture_output=True, text=True, check=True,
     ).stdout
     assert words == "".join(f"[{w}]" for w in shlex.split(command)[1:])
+
+
+@pytest.mark.parametrize("command", [
+    "date -D +%Y%m%d%H%M +x +202001010000",
+    "date -D -%Y%m%d%H%M -- -202001010000",
+    "date -f +%Y%m%d%H%M +x +202001010000",
+    "date +%s +x",
+    "date -- +%s",
+    "date -u -D %s",
+    "date +%s -f x",
+    "date --unknown",
+    "date -d",
+])
+def test_date_takes_one_format_and_display_options_only(command):
+    from servonaut.mcp.guards import check_standard_command
+
+    assert check_standard_command(command, _DEFAULTS)[0] is False
+
+
+@pytest.mark.parametrize("command", [
+    "date", "date -u", "date +%s", "date -I", "date -R", "date -Iseconds",
+    "date -u +%FT%T", "date --utc", "date --iso-8601=seconds",
+    "date --date='1 day ago' +%F", "date -r /etc/hostname",
+    "date --reference /etc/hostname", "date +%s -u",
+])
+def test_common_date_read_forms_stay_accepted(command):
+    from servonaut.mcp.guards import check_standard_command
+
+    assert check_standard_command(command, _DEFAULTS)[0] is True
