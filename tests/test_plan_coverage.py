@@ -156,7 +156,7 @@ class TestAuthServiceFeatures:
         assert auth.has_feature("personal_vault") is True
 
     def test_plan_table_applies_when_no_flags_at_all(self, tmp_path, monkeypatch):
-        auth = _service(tmp_path, monkeypatch, plan="solo", email="a@example.invalid")
+        auth = _service(tmp_path, monkeypatch, plan="solo", locale="en")
         assert auth.has_feature("memory_sync") is True
         assert auth.has_feature("team_vault") is False
 
