@@ -447,6 +447,16 @@ The CLI and the MCP server never unlock Memory Sync with a passphrase, so for an
 
 A team's server you do not own yourself keeps its own record, filed under `~/.servonaut/memory/shared/<share id>/` rather than under the team's name.
 
+#### When only a private address matches
+
+A team's server counts as one of yours when the team recorded your server's id, or when both use the same address and port. A private address such as `10.0.0.5` exists in many networks, so a match that rests on a private address alone may be a different machine. In that case the Memory screen shows a notice, "Ops shares a server at 10.0.0.5:22, the same private address as db-1. It is treated as the same server; private addresses can repeat across networks.", and adds "· matched by private address" to the team's notes and findings. Select "Same server?" to answer:
+
+- **Same server** removes the notice for that server and team.
+- **Different server** stops using that team's memory for that server: its probed modules, notes and findings are no longer shown on the Memory screen, added to AI chats (Servonaut AI or your own key, context and tool reads), or returned by `get_server_memory`, `recall_server_findings`, `list_server_memories`, `servonaut memory show` and `servonaut ai chat --instance`. The Memory screen keeps one line, "Not using Ops's memory for this server", with **Undo**.
+- **Decide later** saves nothing, and the notice stays.
+
+Only memory follows the answer. The team's SSH keys, agent rules and vault bindings for the server stay as they are. In the AI chat, the memory banner adds "Matched by private address only · same server?" while the team's memory is in use, and opens the same question. Answers are saved per server and team under `memory.team_server_answers` in `config.json` (an empty list by default); only the app writes them, and the CLI and MCP server read the saved file.
+
 ### Sharing memory with a team
 
 In Fleet Memory, select a server and press `S`. Pick the team, the lowest role that may read it, and the modules. The form lists the members who will be able to read it. After you share, it names any member who has no memory key yet. Ask them to set up Memory Sync: the snapshots you upload after that reach them too. A member cannot see a share at all until it is sealed for their key, so add them to the snapshots already shared as well: open the share again (below).
