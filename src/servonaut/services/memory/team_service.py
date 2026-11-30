@@ -987,6 +987,21 @@ class TeamMemoryService:
         self._refuse_changed_keys(team_slug, self.eligible_members(member_pubkeys, required_role))
         if not self.is_unlocked():
             raise MemorySyncLockedError()
+        # Shielded: leaving the screen cancels its workers, and a cancel
+        # between the revoke and the new share would leave the server unshared.
+        return await asyncio.shield(self._revoke_then_share(
+            team_slug, grant_id, instance_id, required_role, modules, member_pubkeys,
+        ))
+
+    async def _revoke_then_share(
+        self,
+        team_slug: str,
+        grant_id: str,
+        instance_id: str,
+        required_role: str,
+        modules: List[str],
+        member_pubkeys: List[TeamMemberKey],
+    ) -> Grant:
         await self.revoke_grant(team_slug, grant_id)
         return await self.share_instance(
             team_slug, instance_id, required_role, modules, member_pubkeys

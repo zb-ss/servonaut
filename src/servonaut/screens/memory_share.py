@@ -638,6 +638,8 @@ class ShareInstanceScreen(WorkspaceScreen):
     def action_cancel(self) -> None:
         self.app.pop_screen()
 
+    _pressed_button: Optional[str] = None
+
     def _share_worker_running(self) -> bool:
         """Whether a share, revoke or re-share is still running."""
         return any(w.group == "memory_share" and not w.is_finished for w in self.workers)
@@ -651,7 +653,14 @@ class ShareInstanceScreen(WorkspaceScreen):
         if getattr(event.worker, "group", None) != "memory_share":
             return
         try:
-            self.query_one("#share-existing-row").disabled = self._share_worker_running()
+            busy = self._share_worker_running()
+            self.query_one("#share-existing-row").disabled = busy
+            if not busy and self._pressed_button is not None:
+                # Disabling the row dropped the focus: give it back.
+                button = self.query_one(f"#{self._pressed_button}", Button)
+                if button.display:
+                    button.focus()
+                self._pressed_button = None
         except Exception:  # noqa: BLE001 - the form may be closing
             pass
 
@@ -659,6 +668,7 @@ class ShareInstanceScreen(WorkspaceScreen):
         button_id = event.button.id
         if button_id != "share-btn-cancel" and self._share_worker_running():
             return  # one action at a time
+        self._pressed_button = button_id if button_id != "share-btn-cancel" else None
         self._status_locked = False
         self._status_locked_team = None
         if button_id == "share-btn-confirm":

@@ -640,3 +640,17 @@ async def test_a_share_of_every_module_offers_nothing_to_add():
         screen = await _live_panel(app, pilot)
         assert not screen.query_one("#share-btn-add-authored", Button).display
         assert screen._add_authored_action() is None
+
+
+async def test_focus_returns_to_the_pressed_button_when_the_action_ends():
+    backend = _Backend(members=[_member(1, "Kim Admin", "admin")],
+                       live=[_grant("g-1", required_role="admin", modules=["os"])])
+    backend.fail_post = RuntimeError("down")  # the action ends with the form still open
+    app = _Host(backend)
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _live_panel(app, pilot)
+        button = screen.query_one("#share-btn-reshare", Button)
+        button.press()
+        await _settle(pilot, screen, lambda: any(c.startswith("POST") for c in backend.calls), "grant")
+        await _settle(pilot, screen, lambda: not screen.query_one("#share-existing-row").disabled, "row back")
+        await _settle(pilot, screen, lambda: app.focused is button, "focus back")

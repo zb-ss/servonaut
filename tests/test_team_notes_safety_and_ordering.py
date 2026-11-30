@@ -336,3 +336,36 @@ def test_two_people_with_one_name_who_share_different_modules_stay_apart():
 def test_a_chosen_name_cannot_equal_another_persons_distinguished_label():
     assert sharer_label("Ana #8", 9, "Ops") == "Ana 8 (Ops)"
     assert sharer_label("Ana", 8, "Ops", distinguish=True) == "Ana #8 (Ops)"
+
+
+# ---------------------------------------------------------------------------
+# Sharing again is not split when the screen goes away
+# ---------------------------------------------------------------------------
+
+
+def test_cancelling_a_reshare_between_the_revoke_and_the_share_still_shares_again():
+    service, _api = _real_team_service(lambda _key: AssertionError("not asked"))
+    service._refuse_changed_keys = lambda *a, **k: None
+    service.is_unlocked = lambda: True
+    shared: List[str] = []
+
+    async def slow_revoke(*_a):
+        await asyncio.sleep(0.2)
+
+    async def share(*_a):
+        shared.append("shared")
+        return "grant"
+
+    service.revoke_grant = slow_revoke
+    service.share_instance = share
+
+    async def scenario():
+        task = asyncio.ensure_future(service.reshare_instance("ops", "g-1", "i-1", "viewer", ["os"], []))
+        await asyncio.sleep(0.05)
+        task.cancel()  # the screen was closed mid-way
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.4)
+
+    run(scenario())
+    assert shared == ["shared"]
