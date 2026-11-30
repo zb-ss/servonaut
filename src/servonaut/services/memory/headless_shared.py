@@ -343,7 +343,10 @@ class HeadlessSharedMemory:
         self._sync.resume_for_this_run()
         outbox = memory_service.findings_outbox()
         for _ in range(_MAX_DRAINS):
-            stamp = (await asyncio.to_thread(outbox.entries)).get(instance_id, {}).get("stamp")
+            held = await asyncio.to_thread(outbox.entries_or_none)
+            if held is None:
+                return FindingsUpload.FAILED, "it is still waiting to be uploaded"
+            stamp = held.get(instance_id, {}).get("stamp")
             await self._sync.drain_now()
             result = self._sync.findings_result(instance_id)
             if result is not None and stamp is not None and result[0] == stamp:

@@ -1779,9 +1779,12 @@ class MemorySyncService:
         if not stamped:
             return 0
         try:
-            current = {iid: held.get("stamp") for iid, held in outbox.entries().items()}
+            held_now = outbox.entries_or_none()
         except Exception:  # noqa: BLE001 — no readable outbox: leave the queue as it is
             return 0
+        if held_now is None:  # cannot tell: nothing is dropped
+            return 0
+        current = {iid: held.get("stamp") for iid, held in held_now.items()}
         stale = [e for e in stamped if current.get(e.instance_id) != e.outbox_stamp]
         for env in stale:
             self._pending.remove(env)
@@ -1802,8 +1805,13 @@ class MemorySyncService:
                 and self._outbox_picked.get(iid) == stamp
                 and (iid, stamp) not in self._findings_settled
             ):
-                # Not removed because the entry is gone or newer: also settled.
-                if outbox.remove(iid, stamp) or outbox.entries().get(iid, {}).get("stamp") != stamp:
+                if outbox.remove(iid, stamp):
+                    self._findings_settled.add((iid, stamp))
+                    continue
+                # Not removed: settled only when the file shows the entry gone
+                # or newer; an unreadable file settles nothing.
+                held_now = outbox.entries_or_none()
+                if held_now is not None and held_now.get(iid, {}).get("stamp") != stamp:
                     self._findings_settled.add((iid, stamp))
 
     async def drain_now(self, *, instance_id: Optional[str] = None) -> SyncBatchResult:

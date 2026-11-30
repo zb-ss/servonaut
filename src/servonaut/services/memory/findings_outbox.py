@@ -79,6 +79,17 @@ class FindingsOutbox:
             logger.debug("Findings outbox not read (%s)", type(exc).__name__)
             return {}
 
+    def entries_or_none(self) -> Optional[Dict[str, Dict[str, str]]]:
+        """Like :meth:`entries`, but ``None`` when the file could not be read.
+
+        For callers that must tell "nothing waits" from "cannot tell".
+        """
+        try:
+            return self._read()
+        except OSError as exc:
+            logger.debug("Findings outbox not read (%s)", type(exc).__name__)
+            return None
+
     def remove(self, instance_id: str, stamp: str) -> bool:
         """Take *instance_id* off when its stamp is still *stamp*. Never raises."""
         try:

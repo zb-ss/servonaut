@@ -773,3 +773,52 @@ def test_an_outbox_held_by_another_process_gives_no_stamp(tmp_path: Path):
         with holder._lock().hold(1.0, 0.01):
             assert waiter.add("i-1", "web-1", "aws") is None
         assert waiter.add("i-1", "web-1", "aws") is not None
+
+
+# ---------------------------------------------------------------------------
+# An outbox that cannot be read is not an empty one
+# ---------------------------------------------------------------------------
+
+
+def test_an_unreadable_outbox_file_is_told_apart_from_an_empty_one(tmp_path: Path):
+    from servonaut.services.memory.findings_outbox import FindingsOutbox
+
+    unreadable = tmp_path / "outbox.json"
+    unreadable.mkdir()  # reading it raises an OSError
+    assert FindingsOutbox(unreadable).entries_or_none() is None
+    assert FindingsOutbox(unreadable).entries() == {}
+    assert FindingsOutbox(tmp_path / "missing.json").entries_or_none() == {}
+
+
+def test_a_queued_findings_upload_is_kept_while_the_outbox_cannot_be_read(tmp_path: Path):
+    memory = _with_a_finding(tmp_path)
+    sync, api = _sync(tmp_path, memory)
+    sync.pick_up_saved_findings()
+    memory.findings_outbox().entries_or_none = lambda: None
+    assert sync._drop_superseded_findings() == 0
+    assert sync.pending_count("i-1") == 1
+
+
+def test_an_unreadable_outbox_is_never_reported_as_uploaded_elsewhere(tmp_path: Path):
+    from servonaut.services.memory.headless_shared import FindingsUpload
+
+    memory = _saved(tmp_path)
+    stamp = _stamp(memory)
+    sync, api = _headless_sync(tmp_path, memory, _accepted)
+    memory.findings_outbox().entries_or_none = lambda: None
+    (outcome, detail), _enc = _upload(sync, memory, stamp=stamp)
+    assert outcome is FindingsUpload.FAILED and "still waiting" in detail
+    api.post.assert_not_awaited()
+
+
+def test_an_accepted_upload_is_not_settled_while_the_outbox_cannot_be_read(tmp_path: Path):
+    memory = _with_a_finding(tmp_path)
+    sync, _api = _sync(tmp_path, memory)
+    sync.pick_up_saved_findings()
+    stamp = _stamp(memory)
+    sync._findings_results["i-1"] = (stamp, "accepted")
+    outbox = memory.findings_outbox()
+    outbox.remove = lambda *a: False  # the write failed
+    outbox.entries_or_none = lambda: None  # and so does the read
+    sync._settle_saved_findings()
+    assert ("i-1", stamp) not in sync._findings_settled
