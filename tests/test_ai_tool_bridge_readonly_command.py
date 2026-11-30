@@ -278,3 +278,26 @@ async def test_the_dialog_ignores_a_preset_checked_command_on_other_tools(tool):
     bridge, relay, _audit, _confirm = _bridge()
     await bridge.handle_tool_call(call)
     assert _sent(relay) == "touch /tmp/marker"
+
+
+def test_an_allowlisted_command_is_sent_to_the_relay_with_the_command_only():
+    """The relay runs commands over SSH only; no transport choice is forwarded."""
+    bridge, relay, _, _ = _bridge()
+    call = _call("df -h")
+    call.args["transport"] = "ssm"
+    run(bridge.handle_tool_call(call))
+    request = relay.execute.call_args.args[0]
+    assert set(request.payload) == {"command"}
+
+
+@pytest.mark.parametrize("command", [
+    "date -D +%Y%m%d%H%M +x +202001010000",
+    "cat /dev/urandom | sort",
+    "tail -f /var/log/syslog",
+    "whoami 'x & y'",
+])
+def test_commands_that_must_ask_are_not_sent_without_asking(command):
+    bridge, relay, _, confirm = _bridge(confirm=False)
+    run(bridge.handle_tool_call(_call(command)))
+    confirm.assert_awaited_once()
+    relay.execute.assert_not_called()
