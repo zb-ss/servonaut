@@ -1693,6 +1693,7 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
         assert editor._existing_ref is None
         assert editor.query_one("#item_id", Input).value == "item-zero"
         assert "fresh-bw-key" in _static_text(editor.query_one("#ssh_ref_selected", Static))
+        await wait_until(lambda: editor.query_one("#vault_url", Input).value == "https://vault.example.com")
         editor.action_cancel()
         await wait_until(lambda: app.screen is mgr)
 
@@ -1717,7 +1718,9 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
             assert ed_replace._edit_mode is True
             assert ed_replace.query_one("#item_id", Input).value == "item-zero"
             assert ed_replace.query_one("#collection_id", Input).value == ""
-            assert ed_replace.query_one("#vault_url", Input).value == "https://vault.example.com"
+            await wait_until(
+                lambda: ed_replace.query_one("#vault_url", Input).value == "https://vault.example.com"
+            )
             assert ed_replace.query_one("#delete_btn", Button).display is True
             assert any("already has a Bitwarden key" in str(call.args[0]) for call in notify_mock.call_args_list)
             ed_replace.action_cancel()
@@ -1761,6 +1764,7 @@ async def test_bw_vault_manager_edit_ref_zero_one_many_and_replace_existing() ->
         )
         assert app.screen._edit_mode is True
         assert app.screen._instance["id"] == "i-example-3"
+        await wait_until(lambda: app.screen.query_one("#vault_url", Input).value == "https://vault.example.com")
         app.screen.action_cancel()
         await wait_until(lambda: app.screen is mgr)
 
@@ -2194,15 +2198,6 @@ async def test_server_actions_card_placement_and_state_buttons() -> None:
                 assert reboot_btn.disabled is True
 
 
-async def _focus_and_click_action(pilot, selector: str) -> None:
-    """Jump immediately to *selector*, then verify and click it via click_action."""
-    btn = pilot.app.screen.query_one(selector, Button)
-    btn.scroll_visible(animate=False, immediate=True)
-    btn.focus(scroll_visible=False)
-    await pilot.pause()
-    await click_action(pilot, selector)
-
-
 @pytest.mark.asyncio
 async def test_server_actions_aws_power_lifecycle() -> None:
     from servonaut.screens._demo_resolve import replace_instances
@@ -2239,7 +2234,11 @@ async def test_server_actions_aws_power_lifecycle() -> None:
 
         with patch.object(sa, "_power_poll_bounds", return_value=(0.0, 1.0)):
             # Button press -> PowerActionConfirmModal with No focused; declining sends zero provider calls
-            await _focus_and_click_action(pilot, "#btn_power_stop")
+            btn = sa.query_one("#btn_power_stop", ActionButton)
+            btn.scroll_visible(animate=False, immediate=True)
+            btn.focus(scroll_visible=False)
+            await pilot.pause()
+            await click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
             assert app_aws.focused is app_aws.screen.query_one("#btn_power_confirm_no", Button)
             await pilot.press("enter")
@@ -2248,9 +2247,13 @@ async def test_server_actions_aws_power_lifecycle() -> None:
 
             # Confirmed Stop polls stopping -> stopped
             await wait_until(lambda: not sa.query_one("#btn_power_stop", ActionButton).has_class("-active"))
-            await _focus_and_click_action(pilot, "#btn_power_stop")
+            btn = sa.query_one("#btn_power_stop", ActionButton)
+            btn.scroll_visible(animate=False, immediate=True)
+            btn.focus(scroll_visible=False)
+            await pilot.pause()
+            await click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
-            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
+            await click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(lambda: app_aws.aws_service.stop_instance.await_count == 1 and sa._instance["state"] == "stopped")
             assert app_aws.screen is sa
             assert sa.query_one("#btn_power_start", ActionButton).disabled is False
@@ -2262,7 +2265,11 @@ async def test_server_actions_aws_power_lifecycle() -> None:
                 await hold_gate.wait()
 
             app_aws.aws_service.start_instance = AsyncMock(side_effect=_slow_start)
-            await _focus_and_click_action(pilot, "#btn_power_start")
+            btn = sa.query_one("#btn_power_start", ActionButton)
+            btn.scroll_visible(animate=False, immediate=True)
+            btn.focus(scroll_visible=False)
+            await pilot.pause()
+            await click_action(pilot, "#btn_power_start")
             await wait_until(lambda: app_aws.aws_service.start_instance.await_count == 1)
             assert sa.query_one("#btn_power_start", ActionButton).disabled is True
             assert sa.query_one("#btn_power_stop", ActionButton).disabled is True
@@ -2278,9 +2285,13 @@ async def test_server_actions_aws_power_lifecycle() -> None:
             assert sa.query_one("#btn_power_stop", ActionButton).disabled is False
 
             # Reboot confirms and completes via poll
-            await _focus_and_click_action(pilot, "#btn_power_reboot")
+            btn = sa.query_one("#btn_power_reboot", ActionButton)
+            btn.scroll_visible(animate=False, immediate=True)
+            btn.focus(scroll_visible=False)
+            await pilot.pause()
+            await click_action(pilot, "#btn_power_reboot")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
-            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
+            await click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(lambda: app_aws.aws_service.reboot_instance.await_count == 1 and not sa._busy.holds("#btn_power_reboot"))
 
             # replace_instances updates app.instances and triggers on_fleet_refreshed -> hides #sa-provider when terminated
@@ -2379,7 +2390,11 @@ async def test_server_actions_power_account_audit_and_shared_refusal() -> None:
 
         # UnknownAccountError refuses BEFORE opening confirm dialog
         with patch("servonaut.screens.server_actions.row_service", side_effect=UnknownAccountError("bad account")):
-            await _focus_and_click_action(pilot, "#btn_power_stop")
+            btn = sa.query_one("#btn_power_stop", ActionButton)
+            btn.scroll_visible(animate=False, immediate=True)
+            btn.focus(scroll_visible=False)
+            await pilot.pause()
+            await click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: any("bad account" in m for m, _ in app_err.captured_notes))
             assert app_err.screen is sa
             app_err.aws_service.stop_instance.assert_not_awaited()
@@ -2394,9 +2409,13 @@ async def test_server_actions_power_account_audit_and_shared_refusal() -> None:
         # Confirmed Stop completes even when aws_audit.log_action raises; polls stopping -> stopped
         with patch.object(sa, "_power_poll_bounds", return_value=(0.0, 1.0)):
             await wait_until(lambda: not sa.query_one("#btn_power_stop", ActionButton).has_class("-active"))
-            await _focus_and_click_action(pilot, "#btn_power_stop")
+            btn = sa.query_one("#btn_power_stop", ActionButton)
+            btn.scroll_visible(animate=False, immediate=True)
+            btn.focus(scroll_visible=False)
+            await pilot.pause()
+            await click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_err.screen, PowerActionConfirmModal) and app_err.screen.is_mounted)
-            await _focus_and_click_action(pilot, "#btn_power_confirm_yes")
+            await click_action(pilot, "#btn_power_confirm_yes")
             await wait_until(
                 lambda: app_err.aws_service.stop_instance.await_count == 1 and sa._instance["state"] == "stopped"
             )

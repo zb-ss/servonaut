@@ -141,6 +141,14 @@ async def _toggle(app: _CloudApp, pilot: Pilot) -> None:
     await pilot.pause()
 
 
+async def _enter_navigation(pilot: Pilot, screen: WorkspaceScreen) -> Sidebar:
+    """Press Shift+F6 and wait until keyboard focus actually enters the sidebar rail."""
+    await pilot.press("shift+f6")
+    sidebar = screen.query_one(Sidebar)
+    await wait_until(lambda: sidebar.navigation_mode and sidebar.has_focus_within)
+    return sidebar
+
+
 async def _tab_to(app: _CloudApp, pilot: Pilot, selector: str) -> None:
     target = app.screen.query_one(selector)
     assert target in app.screen.focus_chain
@@ -207,7 +215,8 @@ async def test_provider_workspace_controls_preserve_content_and_keyboard_reachab
         assert screen.query_one("#workspace_context", Static).render().plain == label
         for selector in ("#workspace_navigation", "#workspace_chat"):
             await _wait_exposed(app, selector)
-        await pilot.press("shift+f6", "escape")
+        await _enter_navigation(pilot, screen)
+        await pilot.press("escape")
         await wait_until(lambda: app.screen is screen and app.focused is origin)
         assert screen.query_one(Sidebar).display is visible
         for selector in (f"#{table_id}", f"#{action_id}"):
@@ -242,11 +251,13 @@ async def test_navigation_disabled_none_is_final_and_content_shortcuts_still_wor
             action()
 
         monkeypatch.setattr(screen, method, record_action)
-        await pilot.press("shift+f6")
+        sidebar = await _enter_navigation(pilot, screen)
         assert screen.check_action(method.removeprefix("action_"), ()) is None
         await pilot.press(key)
         action.assert_not_called()
-        await pilot.press("escape", key)
+        await pilot.press("escape")
+        await wait_until(lambda: not sidebar.navigation_mode and not sidebar.has_focus_within)
+        await pilot.press(key)
         assert app.screen is screen
         action.assert_called_once_with()
 
@@ -297,8 +308,10 @@ async def test_wizard_input_editing_and_bottom_action_survive_navigation(
         field = screen.query_one(f"#{input_id}", Input)
         field.focus()
         await pilot.press(*"web-nsdr")
-        await pilot.press("shift+f6", "escape")
-        assert field.value == "web-nsdr" and app.focused is field
+        await _enter_navigation(pilot, screen)
+        await pilot.press("escape")
+        await wait_until(lambda: app.focused is field)
+        assert field.value == "web-nsdr"
         await _tab_to(app, pilot, f"#{back_id}")
         await pilot.pause()
         _assert_exposed(app, f"#{back_id}")
