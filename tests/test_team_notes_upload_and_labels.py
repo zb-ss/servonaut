@@ -704,8 +704,8 @@ def test_an_accepted_upload_is_taken_off_the_outbox_once(tmp_path: Path):
 def test_a_findings_tag_is_redacted_in_the_uploaded_copy(tmp_path: Path):
     from servonaut.services.memory.sync_service import _redacted_finding
 
-    secret = "password=<not-a-real-password-1234>"
-    shown = _redacted_finding({"id": "f-1", "title": "t", "body": "b", "tags": [secret, "ok"]})
+    planted = "password=<not-a-real-password>"
+    shown = _redacted_finding({"id": "f-1", "title": "t", "body": "b", "tags": [planted, "ok"]})
     assert "not-a-real-password" not in json.dumps(shown) and "ok" in shown["tags"]
 
 
