@@ -767,9 +767,12 @@ class MemoryCloud:
                             "message": "a wrap covers a module the grant does not share",
                         }
                     }
+            # As the service: one live share per team of the caller's own copy of
+            # the server; a teammate's share of the same server does not count.
             if any(
                 g["team_slug"] == team_slug
                 and g["instance_id"] == instance_id
+                and g["granted_by_user_id"] == self._user_id()
                 and g["status"] == "active"
                 for g in self._grants
             ):
