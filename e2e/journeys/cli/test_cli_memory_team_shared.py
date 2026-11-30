@@ -11,7 +11,7 @@ and for db-1, a server only the team has.
   back to the team's copy; ``--stale`` stays the user's own.
 * ``memory show ops/db-1`` shows the team's copy of a server only the team has.
 * When two teams share notes and findings of app-1, every copy follows the
-  user's own notes, labelled with its team, in the summary, in JSON and with
+  user's own notes, labelled with the person and team, in the summary, in JSON and with
   ``--module annotations`` / ``--module findings``.
 * With Memory Sync locked (the device key removed) the command prints the
   user's own memory, says why the team's is missing on stderr only, and does
@@ -29,7 +29,7 @@ from e2e.harness import fleet
 from e2e.harness.memory_seed import seed_memory, seed_notes
 from e2e.harness.team_shared_readers import (
     APP_1_MARKER, DB_1_MARKER, DB_1_REFERENCE, INFRA_FINDING_TITLE, INFRA_NOTES_MARKER,
-    OPS_NOTES_MARKER, SECOND_TEAM_NAME, SECTION_MARKER, TEAM_NAME,
+    INFRA_LABEL, OPS_LABEL, OPS_NOTES_MARKER, SECTION_MARKER, TEAM_NAME,
     guarded_writes_since, vault_account_with_team_memory,
 )
 from e2e.journeys.custody.conftest import custody_device, signed_in_home  # noqa: F401  (fixtures)
@@ -134,18 +134,18 @@ async def test_show_lists_every_teams_notes_after_the_users_own(
     assert summary.returncode == 0, summary.describe()
     out = summary.stdout
     assert out.index(OWN_NOTES_MARKER) < out.index(OPS_NOTES_MARKER), summary.describe()
-    assert INFRA_NOTES_MARKER in out and f"Notes shared by {SECOND_TEAM_NAME}" in out
+    assert INFRA_NOTES_MARKER in out and f"Notes shared by {INFRA_LABEL}" in out
 
     copies = json.loads(as_json.stdout)["_team_copies"]
-    assert {n["shared_by"] for n in copies["team_annotations"]} == {TEAM_NAME, SECOND_TEAM_NAME}
+    assert {n["shared_by"] for n in copies["team_annotations"]} == {OPS_LABEL, INFRA_LABEL}
 
     assert notes.returncode == 0, notes.describe()
     shown = json.loads(notes.stdout)
     assert OWN_NOTES_MARKER in shown["content"]
-    assert {n["shared_by"] for n in shown["team_annotations"]} == {TEAM_NAME, SECOND_TEAM_NAME}
+    assert {n["shared_by"] for n in shown["team_annotations"]} == {OPS_LABEL, INFRA_LABEL}
 
     assert findings.returncode == 0, findings.describe()
     team = {f["title"]: f["shared_by"] for f in json.loads(findings.stdout)["team_findings"]}
-    assert team.get(INFRA_FINDING_TITLE) == SECOND_TEAM_NAME and len(team) == 2
+    assert team.get(INFRA_FINDING_TITLE) == INFRA_LABEL and len(team) == 2
 
     assert guarded_writes_since(fake_cloud, mark) == []

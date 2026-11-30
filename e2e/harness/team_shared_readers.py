@@ -42,6 +42,11 @@ FINDING_TITLE = "Nightly export fills the data disk"
 FINDING_BODY = "The export job keeps three copies; prune two (verified by a teammate)."
 SECTION_MARKER = "TEAM-SHARED DATA"
 
+#: The teammates' names as the service gives them (``shared_by``), and the
+#: labels their notes and findings carry: the person and the team.
+TEAMMATE_NAME = "Teammate"
+OPS_LABEL = f"{TEAMMATE_NAME} ({TEAM_NAME})"
+
 #: Routes whose writes would mean a reader enrolled, uploaded or changed memory or a team.
 _GUARDED_PREFIXES = ("/api/v1/memory", "/api/v1/teams", "/api/v1/keys")
 
@@ -59,6 +64,7 @@ APP_1_SECOND_TWIN = {**APP_1_TWIN, "id": "srv-3", "name": "app-1-infra"}
 OPS_NOTES_MARKER = "ops-notes-marker-61e2"
 INFRA_NOTES_MARKER = "infra-notes-marker-0f4b"
 INFRA_FINDING_TITLE = "Swap is disabled on purpose"
+INFRA_LABEL = f"Teammate ({SECOND_TEAM_NAME})"
 
 
 def share_teams(fake_cloud: Any, *, listed: bool = True, second_team: bool = False) -> None:

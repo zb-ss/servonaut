@@ -104,8 +104,9 @@ async def test_the_form_starts_with_the_single_forms_defaults():
     async with app.run_test(size=(140, 50)) as pilot:
         screen = await _open(app, pilot)
         ticked = set(screen.query_one("#bulk-modules-list", SelectionList).selected)
-        assert {"os", "runtimes", "services", "git", "logs"} <= ticked
-        assert not ticked & {"annotations", "findings"}
+        # Notes and findings too: the form says what they hold.
+        assert {"os", "runtimes", "services", "git", "logs", "annotations", "findings"} <= ticked
+        assert "free text written by people and agents" in _text(screen, "#bulk-authored-hint")
         assert screen.query_one("#bulk-update-existing", Checkbox).value is False
         confirm = screen.query_one("#bulk-btn-confirm", Button)
         assert str(confirm.label) == "Share 3 servers" and not confirm.disabled

@@ -606,6 +606,74 @@ class TeamMemoryService:
             raise _translate_api_error(exc, team_slug=team_slug) from exc
         return self._open_shared(raw, material, instance_id, module)
 
+    async def read_shared_copies(
+        self, team_slug: str, instance_id: str, module: str
+    ) -> Optional[Dict[str, Any]]:
+        """Open every sharer's copy of an authored *module* (notes or findings).
+
+        Returns ``{"copies": [{"opened", "shared_by", "granted_by_user_id"}],
+        "omitted": n}``: newest first, one per person who shared the server
+        with the team, never the caller's own copy (``is_own``, or the
+        caller's own user id), at most :data:`MAX_TEAM_COPIES`; ``omitted``
+        counts the copies not returned (by the service or cut here). Copies
+        that cannot be opened are skipped. No copies when nothing is readable
+        or Memory Sync is locked.
+
+        ``None`` only when the service has no such route (an older service:
+        the router answers 404): the caller then reads the single newest copy
+        (:meth:`read_shared_module`). Any other 404 is the service's answer
+        and reads as no copies.
+
+        Raises:
+            UpsellRequired: If ``memory_team_share`` is not in the plan.
+            BackendMaintenance: On 503.
+        """
+        self._require_feature()
+        for value, what in ((team_slug, "team"), (instance_id, "server"), (module, "module")):
+            check_segment(value, what)
+        if module not in ("annotations", "findings"):
+            raise ValueError(f"copies are read for notes and findings only, not {module!r}")
+        nothing: Dict[str, Any] = {"copies": [], "omitted": 0}
+        material = self._key_store_provider()
+        if material is None:
+            return nothing
+        from servonaut.services.api_client import APIError
+
+        try:
+            data = await self._api.get(
+                f"/api/v1/teams/{team_slug}/memory/{instance_id}/{module}/copies"
+            )
+        except APIError as exc:
+            if exc.status == 404:
+                return None if _is_router_404(exc) else nothing
+            raise _translate_api_error(exc, team_slug=team_slug) from exc
+        except Exception as exc:
+            raise _translate_api_error(exc, team_slug=team_slug) from exc
+        copies = data.get("copies") if isinstance(data, dict) else None
+        omitted = data.get("omitted") if isinstance(data, dict) else 0
+        omitted = omitted if isinstance(omitted, int) and not isinstance(omitted, bool) and omitted > 0 else 0
+        own_id = getattr(material, "user_id", None)
+        found: List[Dict[str, Any]] = []
+        for raw in copies if isinstance(copies, list) else []:
+            if not isinstance(raw, dict) or raw.get("is_own") is True:
+                continue
+            sharer = raw.get("granted_by_user_id")
+            sharer = sharer if isinstance(sharer, int) and not isinstance(sharer, bool) else None
+            if sharer is not None and sharer == own_id:
+                continue  # the caller's own copy, whatever ``is_own`` said
+            if len(found) >= MAX_TEAM_COPIES:
+                omitted += 1
+                continue
+            opened = self._open_shared(raw, material, instance_id, module)
+            if opened is None:
+                continue
+            found.append({
+                "opened": opened,
+                "shared_by": raw.get("shared_by") if isinstance(raw.get("shared_by"), str) else "",
+                "granted_by_user_id": sharer,
+            })
+        return {"copies": found, "omitted": omitted}
+
     def _open_shared(
         self, raw: Dict[str, Any], material: Any, instance_id: str, module: str
     ) -> Optional[Dict[str, Any]]:
@@ -919,6 +987,21 @@ class TeamMemoryService:
         self._refuse_changed_keys(team_slug, self.eligible_members(member_pubkeys, required_role))
         if not self.is_unlocked():
             raise MemorySyncLockedError()
+        # Shielded: leaving the screen cancels its workers, and a cancel
+        # between the revoke and the new share would leave the server unshared.
+        return await asyncio.shield(self._revoke_then_share(
+            team_slug, grant_id, instance_id, required_role, modules, member_pubkeys,
+        ))
+
+    async def _revoke_then_share(
+        self,
+        team_slug: str,
+        grant_id: str,
+        instance_id: str,
+        required_role: str,
+        modules: List[str],
+        member_pubkeys: List[TeamMemberKey],
+    ) -> Grant:
         await self.revoke_grant(team_slug, grant_id)
         return await self.share_instance(
             team_slug, instance_id, required_role, modules, member_pubkeys
@@ -1313,6 +1396,28 @@ class TeamMemoryService:
 # ---------------------------------------------------------------------------
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+
+
+#: Most copies of one module read per team: the service's own limit, kept
+#: here too in case an answer holds more.
+MAX_TEAM_COPIES = 20
+
+#: Error codes a 404 carries when no route matched (an older service).
+_ROUTER_404_CODES = frozenset({"unknown", "not_found", "route_not_found"})
+
+
+def _is_router_404(exc: Any) -> bool:
+    """Whether a 404 says the route does not exist, rather than answering for it.
+
+    An older service has no copies route: its router answers 404 with no
+    error envelope (code ``unknown``) or a generic ``not_found`` saying no
+    route matched. A 404 with any other code is the route's own answer.
+    """
+    code = str(getattr(exc, "code", "") or "")
+    message = str(getattr(exc, "message", "") or "").lower()
+    if code == "unknown":
+        return True
+    return code in _ROUTER_404_CODES and "no route" in message
 
 
 def _is_missing(exc: BaseException) -> bool:

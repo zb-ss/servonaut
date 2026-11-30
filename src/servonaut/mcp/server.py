@@ -49,6 +49,9 @@ def _wire_headless_shared_memory(tools, config_manager, auth_service, vault_runt
         )
         if shared is not None:
             tools.set_shared_memory_reader(shared.reader, shared.check_lock)
+            # Findings saved through the tools are uploaded with the same
+            # remembered unlock (never a prompt, never an enrolment).
+            tools.set_findings_uploader(shared.upload_saved_findings)
             logger.info("Shared team memory wired for MCP")
     except Exception as e:  # noqa: BLE001 - never block startup
         logger.warning("Shared team memory unavailable in MCP: %s", e)

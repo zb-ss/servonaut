@@ -33,6 +33,7 @@ from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.services.memory.interfaces import MemoryBackendError
+from servonaut.services.memory.shared_view import missing_authored
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds, wait_text
 from servonaut.styles import CSS_FILES
 from servonaut.utils.markup import literal, scrub
@@ -54,9 +55,17 @@ _ROLE_OPTIONS: List[tuple[str, str]] = [
 # the default is a product decision, not a picker change.
 _DEFAULT_SHARED_MODULES = frozenset({"os", "runtimes", "services", "git", "logs"})
 
-# User- and agent-authored modules. Offered, but unticked by default: they
-# can hold free-form notes, so sharing them is an explicit opt-in.
+# User- and agent-authored modules: notes and findings. Ticked by default,
+# because they are what teammates (and their agents) need most; the form says
+# what they hold, so the user can untick them. A share that already exists
+# never gains them silently: the form offers to add them (one action).
 _AUTHORED_MODULES = ["annotations", "findings"]
+
+# Under the module list: what the notes and findings modules hold.
+AUTHORED_MODULES_TEXT = (
+    "annotations and findings are free text written by people and agents "
+    "(notes and findings); untick them to keep that text out of the share."
+)
 
 
 # Under the readers: what happens for a member who sets up Memory Sync later.
@@ -125,8 +134,9 @@ def _module_options() -> List[tuple[str, str, bool]]:
     probed = [
         (m, m, m in _DEFAULT_SHARED_MODULES) for m in default_module_names()
     ]
-    authored = [(m, m, False) for m in _AUTHORED_MODULES]
+    authored = [(m, m, True) for m in _AUTHORED_MODULES]
     return probed + authored
+
 
 
 class PurgeCopiesModal(ModalScreen[bool]):
@@ -272,6 +282,7 @@ class ShareInstanceScreen(WorkspaceScreen):
                                     *_module_options(),
                                     id="share-modules-list",
                                 ),
+                                Static(AUTHORED_MODULES_TEXT, id="share-authored-hint"),
                                 id="share-modules-panel",
                             ),
                             id="share-access-fields",
@@ -281,6 +292,10 @@ class ShareInstanceScreen(WorkspaceScreen):
                             Static("", id="share-existing-text"),
                             Container(
                                 Button("Share with them too", id="share-btn-add"),
+                                Button(
+                                    "Also share notes and findings",
+                                    id="share-btn-add-authored",
+                                ),
                                 Button("Review changed keys", id="share-btn-keys"),
                                 Button("Share again", id="share-btn-reshare"),
                                 Button("Revoke", id="share-btn-revoke"),
@@ -556,12 +571,21 @@ class ShareInstanceScreen(WorkspaceScreen):
         addable = bool(grant is not None and self._addable)
         self.query_one("#share-btn-keys", Button).display = waiting
         self.query_one("#share-btn-add", Button).display = addable
+        missing = missing_authored(grant.modules) if grant is not None else []
+        self.query_one("#share-btn-add-authored", Button).display = bool(missing)
         if grant is None:
             return
         modules = ", ".join(grant.modules) if grant.modules else "all modules"
         text = Content(
             f"Already shared with this team: role {grant.required_role}, modules {modules}."
         )
+        if missing:
+            text = Content.assemble(
+                text, f"\nNot shared: {', '.join(missing)} (notes and findings). "
+                "Also share notes and findings to let the team read them; "
+                "the share is sent again as it is, and members who can read it now "
+                "also get their keys.",
+            )
         if addable:
             who = _shown_names(self.app, list(self._addable))
             text = Content.assemble(
@@ -614,8 +638,37 @@ class ShareInstanceScreen(WorkspaceScreen):
     def action_cancel(self) -> None:
         self.app.pop_screen()
 
+    _pressed_button: Optional[str] = None
+
+    def _share_worker_running(self) -> bool:
+        """Whether a share, revoke or re-share is still running."""
+        return any(w.group == "memory_share" and not w.is_finished for w in self.workers)
+
+    def on_worker_state_changed(self, event: Any) -> None:
+        """Keep the share buttons off while one action runs.
+
+        Each action is an exclusive worker, so a second press would cancel the
+        first between its revoke and its share and leave the server unshared.
+        """
+        if getattr(event.worker, "group", None) != "memory_share":
+            return
+        try:
+            busy = self._share_worker_running()
+            self.query_one("#share-existing-row").disabled = busy
+            if not busy and self._pressed_button is not None:
+                # Disabling the row dropped the focus: give it back.
+                button = self.query_one(f"#{self._pressed_button}", Button)
+                if button.display:
+                    button.focus()
+                self._pressed_button = None
+        except Exception:  # noqa: BLE001 - the form may be closing
+            pass
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
+        if button_id != "share-btn-cancel" and self._share_worker_running():
+            return  # one action at a time
+        self._pressed_button = button_id if button_id != "share-btn-cancel" else None
         self._status_locked = False
         self._status_locked_team = None
         if button_id == "share-btn-confirm":
@@ -630,6 +683,13 @@ class ShareInstanceScreen(WorkspaceScreen):
             action = self._review_action()
             if action is not None:
                 self._ask_keys(list(self._waiting), action, mode="catch_up")
+        elif button_id == "share-btn-add-authored":
+            action = self._add_authored_action()
+            if action is not None:
+                self.run_worker(
+                    functools.partial(self._do_reshare, action),
+                    group="memory_share", name="share_add_authored", exclusive=True,
+                )
         elif button_id == "share-btn-add":
             action = self._review_action()
             if action is not None:
@@ -683,6 +743,19 @@ class ShareInstanceScreen(WorkspaceScreen):
             role=grant.required_role,
             modules=tuple(grant.modules) if grant.modules is not None else None,
             grant_id=grant.id,
+        )
+
+    def _add_authored_action(self) -> Optional[_ShareAction]:
+        """The live share as it is, plus notes and findings."""
+        action = self._review_action()
+        if action is None or action.modules is None:
+            return None
+        missing = missing_authored(action.modules)
+        if not missing:
+            return None
+        return _ShareAction(
+            team_slug=action.team_slug, instance_id=action.instance_id, role=action.role,
+            modules=(*action.modules, *missing), grant_id=action.grant_id,
         )
 
     def _key_race(self, team_slug: str) -> None:

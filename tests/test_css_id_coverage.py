@@ -58,6 +58,9 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "aa_title",
         # key_management.tcss: KeyManagementScreen .key-section
         "agent_key_section",
+        # Plain wrapping text under the module list: Static defaults apply.
+        "share-authored-hint",
+        "bulk-authored-hint",
         "available_key_section",
         "instance_key_section",
         # key_management.tcss: KeyManagementScreen .setting_row

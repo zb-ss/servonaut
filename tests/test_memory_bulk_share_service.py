@@ -207,6 +207,7 @@ async def test_an_unchanged_share_is_not_checked_unless_asked_to_update():
     backend.coverage["g-1"] = {"os": [lee]}
     service, _ = _service(backend)
     report = await service.share(SLUG, "member", ["os", "logs"], _targets("web-1"))
+    # Left as it was; this form shares no notes or findings, so nothing to advise.
     assert (report.outcomes[0].status, report.outcomes[0].reason) == (ALREADY_SHARED, "")
     assert not any(c.endswith("/wraps") for c in backend.calls)
 
