@@ -303,7 +303,7 @@ async def test_markup_in_streamed_content_is_shown_literally(tui, seed, fake_clo
         prompt = await t.wait_for_screen("ToolConfirmModal")
         assert any(kind == "thinking" and streamed in text for kind, text in bubbles(t))
         assert plain(prompt.query_one("#tool_confirm_args")) == (
-            "instance_id: web-1\ntitle: [b]Disk[/b] [/]\nbody: [red]full[/red]"
+            'instance_id: "web-1"\ntitle: "[b]Disk[/b] [/]"\nbody: "[red]full[/red]"'
         )
         await t.press("n")
         # An unknown tool is asked about too, under its literal name, and
