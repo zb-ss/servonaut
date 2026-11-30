@@ -555,23 +555,23 @@ def _compact_for_post(
 _READONLY_COMMAND_TOOLS = frozenset({"ssh_exec_readonly"})
 
 READONLY_NOTE_TEXT = (
-    "This command is not on the read-only command list, "
-    "so Servonaut asks before running it."
+    "This command is not on the read-only command list, or it uses an option "
+    "or a path that needs your approval, so Servonaut asks before running it."
 )
 READONLY_NO_ENTITLEMENT_TEXT = (
-    "Not run: this command is not on the read-only command list "
-    "({check_reason}). It needs the same approval as run_command, and "
+    "Not run: this command needs approval ({check_reason}). It needs the "
+    "same approval as run_command, and "
     "dangerous tools are not enabled for this account. Use a command from "
     "the read-only list or one of the read-only tools."
 )
 READONLY_HEADLESS_TEXT = (
-    "Not run: this command is not on the read-only command list "
-    "({check_reason}), and nobody is at this computer to approve it. Run it "
+    "Not run: this command needs approval ({check_reason}), and nobody is "
+    "at this computer to approve it. Run it "
     "from the chat in the Servonaut app, or use a command from the "
     "read-only list."
 )
 READONLY_REFUSED_TEXT = (
-    "Not run: this command is not on the read-only command list ({check_reason})."
+    "Not run: this command needs approval ({check_reason})."
 )
 READONLY_MISSING_TEXT = "ssh_exec_readonly needs a command."
 
