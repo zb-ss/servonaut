@@ -302,6 +302,8 @@ class HeadlessSharedMemory:
         """
         if stamp is None:
             return FindingsUpload.KEPT, _NOT_QUEUED
+        if timeout <= 0:
+            return FindingsUpload.KEPT, "uploads here are switched off (the upload timeout is 0)"
         try:
             return await asyncio.wait_for(
                 self._upload(memory_service, instance_id, stamp), timeout,
@@ -323,6 +325,8 @@ class HeadlessSharedMemory:
                 remembered, expires_at = self._config_manager.read_saved_memory_remember()
                 return not remembered or remember_passphrase_expired(expires_at)
             if self._vault_is_unlocked is not None:
+                # This process's own view of the vault: a vault locked by
+                # another process is not noticed until the key is asked for.
                 return not self._vault_is_unlocked()
         except Exception as exc:  # noqa: BLE001 - unsure: not granted
             logger.debug("Unlock grant not re-checked (%s)", type(exc).__name__)

@@ -524,13 +524,17 @@ class ServonautTools:
         uploader = getattr(self, "_findings_uploader", None)
         if uploader is None:
             if self._memory_service.has_sync_service():
+                if stamp is None:
+                    return ("sync: saved on this computer; it could not be added to the upload "
+                            "list, so it is uploaded only if Memory Sync is unlocked and "
+                            "running in this app")
                 return ("sync: queued; it is uploaded on the next automatic sync (when that is on) "
-                        "or when you press Sync now in the Servonaut app")
+                        "or when you press Sync all local memory in the Servonaut app")
             return ("sync: saved on this computer only; Memory Sync is not set up here "
                     "(it needs a sign-in on a plan that includes it)")
         if stamp is None:
             return ("sync: saved on this computer only; it could not be queued for upload "
-                    "(another process holds the upload list)")
+                    "(the upload list could not be written)")
         try:
             wait = self._config_manager.get().memory.findings_upload_wait()
             outcome, detail = await uploader(
@@ -546,7 +550,7 @@ class ServonautTools:
         if outcome is FindingsUpload.KEPT:
             return (f"sync: saved on this computer; not uploaded here ({detail}); the Servonaut "
                     "app uploads it when Memory Sync runs there with automatic sync on, or "
-                    "when you press Sync now")
+                    "when you press Sync all local memory")
         if outcome is FindingsUpload.OFF:
             return f"sync: saved on this computer only; not uploaded ({detail})"
         return (f"sync: saved on this computer; the upload did not go through ({detail}); "

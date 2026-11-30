@@ -577,7 +577,7 @@ def test_the_tool_says_nothing_was_uploaded_when_the_save_could_not_be_queued(tm
     out = run(tools.remember_server_finding("web-1", title="Backups run at 02:00", body="seen in cron"))
     assert out.splitlines()[-1] == (
         "sync: saved on this computer only; it could not be queued for upload "
-        "(another process holds the upload list)"
+        "(the upload list could not be written)"
     )
     assert "uploaded" not in out.splitlines()[-1].replace("upload list", "")
     uploader.assert_not_awaited()
@@ -729,7 +729,7 @@ def test_a_timeout_of_zero_uploads_nothing_and_keeps_the_entry(tmp_path: Path):
     memory = _saved(tmp_path)
     sync, api = _headless_sync(tmp_path, memory, lambda *a, **k: {"accepted": [{}], "rejected": []})
     (outcome, detail), _enc = _upload(sync, memory, timeout=0.0)
-    assert outcome is FindingsUpload.FAILED and "did not finish in time" in detail
+    assert outcome is FindingsUpload.KEPT and "timeout is 0" in detail
     api.post.assert_not_awaited()
     assert set(memory.findings_outbox().entries()) == {"i-1"}
 
@@ -830,3 +830,12 @@ def test_the_test_outboxes_share_one_directory_and_differ_by_file(request):
     shared_directory = request.getfixturevalue("_outbox_directory")
     path = FindingsOutbox().path
     assert path.parent == shared_directory and path.suffix == ".json"
+
+
+def test_the_app_does_not_say_queued_when_the_save_could_not_be_listed(tmp_path: Path):
+    tools, memory = _tools(tmp_path, has_sync=True)
+    memory.findings_outbox().add = MagicMock(return_value=None)
+    out = run(tools.remember_server_finding("web-1", title="Backups run at 02:00", body="seen in cron"))
+    line = out.splitlines()[-1]
+    assert line.startswith("sync: saved on this computer; it could not be added to the upload list")
+    assert "queued;" not in line

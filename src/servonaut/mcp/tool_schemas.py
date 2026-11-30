@@ -965,7 +965,7 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "unlocked for 30 days\"); this never prompts. While Memory Sync is "
             "locked it stays on this computer and is uploaded once Memory Sync is "
             "unlocked and runs: in this server on a later save, or in the Servonaut "
-            "app with automatic sync on or when the user presses Sync now. The "
+            "app with automatic sync on or when the user presses Sync all local memory. The "
             "result's sync line says which happened, and "
             "says uploaded only when Memory Sync accepted it. With redaction on "
             "(the default) secrets in the title and body are redacted in the "

@@ -305,7 +305,7 @@ def _tools(tmp_path: Path, uploader: Any = None, has_sync: bool = False):
     ("kept", "the server is not registered with Memory Sync yet",
      "sync: saved on this computer; not uploaded here (the server is not registered with Memory "
      "Sync yet); the Servonaut app uploads it when Memory Sync runs there with automatic sync "
-     "on, or when you press Sync now"),
+     "on, or when you press Sync all local memory"),
     ("off", "findings sync is off (memory.findings_sync_enabled)",
      "sync: saved on this computer only; not uploaded (findings sync is off "
      "(memory.findings_sync_enabled))"),
@@ -323,7 +323,7 @@ def test_the_tool_result_says_what_became_of_the_upload(tmp_path: Path, outcome,
 
 @pytest.mark.parametrize("has_sync,expected", [
     (True, "sync: queued; it is uploaded on the next automatic sync (when that is on) or when "
-           "you press Sync now in the Servonaut app"),
+           "you press Sync all local memory in the Servonaut app"),
     (False, "sync: saved on this computer only; Memory Sync is not set up here (it needs a "
             "sign-in on a plan that includes it)"),
 ])
