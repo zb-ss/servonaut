@@ -138,6 +138,36 @@ def test_delete_refuses_an_item_that_is_not_an_active_key(service, capsys) -> No
     service.delete_ssh_key.assert_not_awaited()
 
 
+def test_delete_break_glass_requires_flag_and_warns_specifically(service, monkeypatch, capsys) -> None:
+    service.ssh_key_usage.return_value = {
+        "team_servers": [], "own_servers": [], "unchecked": [], "checked": 1,
+        "type": "break_glass", "name": "Emergency Root", "fingerprint": "SHA256:bg",
+    }
+    monkeypatch.setattr(vault.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(vault.sys.stdin, "readline", lambda: "n\n")
+    assert _run("delete", "bg-1", "--vault", VAULT_ID, "--break-glass") == 5
+    aborted = capsys.readouterr().err
+    assert "Break-glass key: Emergency Root (SHA256:bg)" in aborted
+    assert "SSH CA enrollment" in aborted and "root's authorized_keys" in aborted
+    assert "Delete this emergency break-glass key from the team vault [y/N]" in aborted
+    service.delete_ssh_key.assert_not_awaited()
+
+    assert _run("delete", "bg-1", "--vault", VAULT_ID, "--break-glass", "--yes", "--json") == 0
+    service.ssh_key_usage.assert_awaited_with(
+        vault_id=VAULT_ID, item_id="bg-1", servers=[{"id": "i-1", "name": "web-1"}], allow_break_glass=True,
+    )
+    service.delete_ssh_key.assert_awaited_once_with(
+        vault_id=VAULT_ID, item_id="bg-1", servers=[{"id": "i-1", "name": "web-1"}], allow_break_glass=True,
+    )
+
+
+def test_delete_break_glass_flag_refuses_regular_ssh_key(service, capsys) -> None:
+    service.ssh_key_usage.return_value["type"] = "ssh_key"
+    assert _run("delete", "key", "--vault", VAULT_ID, "--break-glass", "--yes") == 1
+    assert "not a break-glass key" in capsys.readouterr().err
+    service.delete_ssh_key.assert_not_awaited()
+
+
 def test_rename_human_output_is_a_terminal_safe_sentence(service, capsys) -> None:
     service.rename_ssh_key.return_value["name"] = "app-1\u202e\n"
     assert _run("rename", "key", "--vault", VAULT_ID, "--name", "app-1") == 0

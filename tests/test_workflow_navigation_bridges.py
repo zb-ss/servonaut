@@ -1956,9 +1956,9 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
             "public_fingerprint": "SHA256:bgkey", "bound_server_ids": [], "deleted_at": None,
         }]
     })
-    vault_svc.ssh_key_choices = AsyncMock(return_value=[
+    vault_svc.ssh_key_choices.return_value = [
         {"item_id": "bg-1", "name": "Emergency CA Root", "label": "Emergency CA Root", "fingerprint": "SHA256:bgkey"}
-    ])
+    ]
 
     app = _make_cloud_host(VaultScreen)
     app.vault_available = True
@@ -2023,12 +2023,14 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
         assert "Emergency CA Root" in str(vs._item_name_cell(vs._items[0]))
 
         # Team owner can open break-glass deletion review with CA consequence warning; member cannot.
-        vault_svc.ssh_key_usage = AsyncMock(return_value={
+        vault_svc.ssh_key_usage.reset_mock()
+        vault_svc.ssh_key_usage.return_value = {
             "team_servers": [], "own_servers": [], "unchecked": [], "unchecked_targets": [],
             "other_members": {"members": 0, "servers": 0}, "can_unbind": False,
-            "name": "Emergency CA Root", "fingerprint": "SHA256:bgkey",
-        })
-        vault_svc.delete_ssh_key = AsyncMock(return_value={"item_id": "bg-1", "deleted": True})
+            "type": "break_glass", "name": "Emergency CA Root", "fingerprint": "SHA256:bgkey",
+        }
+        vault_svc.delete_ssh_key.reset_mock()
+        vault_svc.delete_ssh_key.return_value = {"item_id": "bg-1", "deleted": True}
         confirmed: list[object] = []
 
         async def _confirm_delete(screen):
@@ -2046,7 +2048,12 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
             vs.query_one("#vault_table", DataTable).move_cursor(row=0)
             vs.action_delete_key()
             await wait_until(lambda: len(confirmed) == 1)
-            vault_svc.delete_ssh_key.assert_awaited_once()
+            vault_svc.ssh_key_usage.assert_awaited_once_with(
+                vault_id="v-team", item_id="bg-1", servers=[], allow_break_glass=True,
+            )
+            vault_svc.delete_ssh_key.assert_awaited_once_with(
+                vault_id="v-team", item_id="bg-1", servers=[], allow_break_glass=True,
+            )
         assert confirmed[0]._title == "Delete break-glass key"
         assert any("authorized_keys" in item for item in confirmed[0]._consequences)
 

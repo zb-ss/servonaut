@@ -8,6 +8,7 @@ same output across the entire session.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import os
 import re
@@ -135,7 +136,7 @@ _ECR_HOST_RE = re.compile(
 # Known limitation: very short IPv6 forms like "::1" (loopback) are not matched
 # because they contain only 1 colon — see docs/demo-mode.md.
 _IPV6_RE = re.compile(
-    r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b"
+    r"(?<!:)\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b(?!:)"
 )
 # "::"-compressed IPv6 with a group on the left (2606:4700:4700::1111). The
 # plain rule above cuts such an address at the "::" and, when the part it
@@ -145,6 +146,9 @@ _IPV6_RE = re.compile(
 _IPV6_COMPRESSED_RE = re.compile(
     r"\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6}::"
     r"(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?(?![0-9A-Za-z_:])"
+)
+_IPV6_CIDR_RE = re.compile(
+    r"(?<![0-9A-Za-z_:])([0-9a-fA-F:]{2,39})/(\d{1,3})\b"
 )
 
 # S3 bucket names — only explicit s3:// URIs (unambiguous).
@@ -833,6 +837,17 @@ class RedactionService:
                 return value
             return "2001:db8::1"
 
+        def _replace_cidr(m: re.Match) -> str:
+            addr, prefix = m.group(1), m.group(2)
+            try:
+                ipaddress.IPv6Network(m.group(0), strict=False)
+            except ValueError:
+                return m.group(0)
+            if addr.lower() in ("2001:db8::", "::"):
+                return m.group(0)
+            return f"2001:db8::/{prefix}"
+
+        text = _IPV6_CIDR_RE.sub(_replace_cidr, text)
         text = _IPV6_COMPRESSED_RE.sub(_replace_compressed, text)
         return _IPV6_RE.sub(_replace, text)
 

@@ -161,7 +161,7 @@ def _closed_job_error(exc: APIError | None = None, *, job_status: Any = None) ->
     return None
 
 
-def _normalized_cidrs(values: Sequence[str]) -> list[str]:
+def normalized_cidrs(values: Sequence[str]) -> list[str]:
     """Validate break-glass source networks strictly; at least one is required."""
     import ipaddress
 
@@ -195,6 +195,9 @@ def _normalized_cidrs(values: Sequence[str]) -> list[str]:
     if not networks:
         raise VaultUserError("a break-glass key needs at least one --from-cidr source network")
     return networks
+
+
+_normalized_cidrs = normalized_cidrs
 
 
 def _enrollment_error_code(error: BaseException) -> str:
@@ -1235,7 +1238,11 @@ class VaultCommandService:
     ) -> dict[str, Any]:
         item = await self.items.get_item(vault_id, item_id)
         item_type = item.get("type")
-        if item_type == "break_glass" and allow_break_glass:
+        if item_type == "break_glass":
+            if not allow_break_glass:
+                raise VaultUserError(
+                    "only SSH key items are accepted by default; pass --break-glass to delete an emergency break-glass key"
+                )
             vault = await self.vaults.get_vault(vault_id)
             if vault.get("kind") != "team" or vault.get("my_role") not in {"owner", "admin"}:
                 raise VaultUserError("only a team owner or admin can delete a break-glass key")
@@ -1374,9 +1381,10 @@ class VaultCommandService:
 
     async def ssh_key_usage(
         self, *, vault_id: str, item_id: str, servers: Sequence[Mapping[str, Any]],
+        allow_break_glass: bool = False,
     ) -> dict[str, Any]:
         """Team bindings and this computer's own servers using a vault SSH key."""
-        item = await self._ssh_key_record(vault_id, item_id, allow_break_glass=True)
+        item = await self._ssh_key_record(vault_id, item_id, allow_break_glass=allow_break_glass)
         checks = await self._key_checks(vault_id)
         if checks.usage_endpoint:
             usage = _lookup(await self._service_usages(vault_id, [item_id], servers), item_id)
@@ -1386,6 +1394,7 @@ class VaultCommandService:
             usage = await self._ssh_key_usage(vault_id, item_id, item, servers)
         return {
             **usage, "can_unbind": checks.can_unbind,
+            "type": str(item.get("type") or "ssh_key"),
             "name": await self._ssh_key_display_name(vault_id, item),
             "fingerprint": terminal_safe(item.get("public_fingerprint") or ""),
         }
@@ -1631,6 +1640,7 @@ class VaultCommandService:
         self, *, vault_id: str, item_id: str, servers: Sequence[Mapping[str, Any]],
         allow_unchecked: bool = False, unchecked_targets: Sequence[Sequence[str]] | None = None,
         unbind: bool = False, confirmed_usage: Mapping[str, Any] | None = None,
+        allow_break_glass: bool = False,
     ) -> dict[str, Any]:
         """Delete an unassigned, unexposed key, optionally acknowledging unavailable binding reads.
 
@@ -1641,7 +1651,7 @@ class VaultCommandService:
         """
         if unbind and confirmed_usage is None:
             raise ValueError("unbind needs the usage the user confirmed")
-        item = await self._ssh_key_record(vault_id, item_id, allow_break_glass=True)
+        item = await self._ssh_key_record(vault_id, item_id, allow_break_glass=allow_break_glass)
         checks = await self._key_checks(vault_id, fail_closed=True)
         if unbind and not checks.can_unbind:
             raise VaultUserError(UNBIND_NOT_AVAILABLE)
@@ -2241,7 +2251,7 @@ class VaultCommandService:
                 raise VaultUserError("break-glass keys can only be imported into a team vault")
             if vault.get("my_role") not in {"owner", "admin"}:
                 raise VaultUserError("only a team owner or admin can import a break-glass key")
-            break_glass = {"logins": ["root"], "from_cidrs": _normalized_cidrs(break_glass_from_cidrs)}
+            break_glass = {"logins": ["root"], "from_cidrs": normalized_cidrs(break_glass_from_cidrs)}
         if private_key is None:
             if source != "ssh" or not path:
                 raise ValueError("the selected SSH key material must be supplied by the caller")
@@ -3750,7 +3760,7 @@ class VaultCommandService:
                 raise VaultUserError("the break-glass key is not for the root login")
             return {**params, "break_glass": {
                 "item_id": str(item_id), "public_fingerprint": expected, "public_key": public_key,
-                "login": "root", "from_cidrs": _normalized_cidrs(payload.get("from_cidrs") or []),
+                "login": "root", "from_cidrs": normalized_cidrs(payload.get("from_cidrs") or []),
             }}
         raise VaultUserError("the break-glass item was not found in this team's vaults")
 

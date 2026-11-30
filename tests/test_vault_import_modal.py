@@ -1332,7 +1332,8 @@ async def test_team_vault_break_glass_validation_confirm_and_bitwarden_hide(tmp_
 @pytest.mark.parametrize("size", [(100, 30), (160, 50)])
 async def test_team_break_glass_layout_and_demo_masking(tmp_path: Path, size: tuple[int, int]) -> None:
     from textual.app import App
-    from textual.widgets import Button, Checkbox, Input
+    from textual.widgets import Button, Checkbox, Input, Static
+    from servonaut.services.redaction_service import RedactionService
     from servonaut.styles import CSS_FILES
 
     local = [ScannedKey(path=tmp_path / f"id_k{i}", filename=f"id_k{i}", encrypted=False) for i in range(6)]
@@ -1380,3 +1381,82 @@ async def test_team_break_glass_layout_and_demo_masking(tmp_path: Path, size: tu
             modal.refresh_after_demo_toggle()
             await wait_until(lambda: cidr_input.password is True)
             assert cidr_input.value == "10.0.0.0/8"
+
+            app.redaction_service = RedactionService()
+            cidr_input.value = "10.0.0.0/8, 2606:4700::/32"
+            status_widget = modal.query_one("#vault_import_status", Static)
+            await wait_until(lambda: "2001:db8::/32" in status_widget.render().plain)
+            rendered_status = status_widget.render().plain
+            assert "2606:4700" not in rendered_status
+            assert "10.0.0.0" not in rendered_status
+
+
+@pytest.mark.asyncio
+async def test_break_glass_confirm_double_press_does_not_open_two_modals(tmp_path: Path) -> None:
+    from textual.app import App
+    from textual.widgets import Button, Checkbox, Input
+
+    key_path = tmp_path / "id_bg"
+    key_path.write_text("PRIVATE")
+    local = [ScannedKey(path=key_path, filename="id_bg", encrypted=False)]
+    service = _service()
+    service.import_keys = AsyncMock(
+        return_value={"item_id": "bg-1", "name": "Emergency", "type": "break_glass", "public_fingerprint": "SHA256:bg"}
+    )
+
+    gate = asyncio.Event()
+    pushed: list[object] = []
+
+    class _ConfirmHost(App):
+        demo_mode = False
+        redaction_service = None
+
+        async def push_screen_wait(self, screen):
+            pushed.append(screen)
+            await gate.wait()
+            return True
+
+        def on_mount(self) -> None:
+            self.push_screen(
+                VaultImportModal(
+                    service, "team-vault-1", tmp_path,
+                    vault_name="Team Vault", initial_source="ssh", allow_break_glass=True,
+                )
+            )
+
+    app = _ConfirmHost()
+    with (
+        patch("servonaut.screens.vault_import_modal.scan_directory", return_value=local),
+        patch("servonaut.screens.vault_import_modal.read_key_bytes", return_value=b"raw"),
+        patch(
+            "servonaut.screens.vault_import_modal.load_unencrypted_key",
+            return_value=DecryptedKey(
+                private_key="priv", public_key="pub", fingerprint="SHA256:bg", key_type="ed25519"
+            ),
+        ),
+    ):
+        async with app.run_test(size=(120, 36)):
+            await wait_until(lambda: isinstance(app.screen, VaultImportModal) and not app.screen._loading)
+            modal = app.screen
+            dismissed: list[object] = []
+            modal.dismiss = lambda val=None: dismissed.append(val)  # type: ignore[method-assign]
+            modal._picker()._selected.add(0)
+            modal._refresh_confirm()
+            cb = modal.query_one("#vault_import_break_glass", Checkbox)
+            cb.toggle()
+            cidr_input = modal.query_one("#vault_import_cidrs", Input)
+            await wait_until(lambda: cidr_input.display is True)
+            cidr_input.value = "10.0.0.0/8"
+
+            confirm_btn = modal.query_one("#vault_import_confirm", Button)
+            confirm_btn.press()
+            await wait_until(lambda: len(pushed) == 1 and modal._confirming is True)
+            confirm_btn.press()
+            modal.on_button_pressed(Button.Pressed(confirm_btn))
+            modal.action_cancel()
+            assert len(pushed) == 1
+            assert dismissed == []
+
+            gate.set()
+            await wait_until(lambda: len(dismissed) == 1)
+            service.import_keys.assert_awaited_once()

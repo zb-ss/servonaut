@@ -1338,7 +1338,6 @@ _TOGGLE_HOOK_ALLOWLIST = {
     ("screens/login.py", "LoginScreen"): _REOPEN,
     ("screens/main_menu.py", "MainMenuScreen"): _REOPEN,
     ("screens/memory_drift.py", "DriftDiffScreen"): _REOPEN,
-    ("screens/memory_drift.py", "MemoryDriftScreen"): _REOPEN,
     ("screens/memory_export.py", "MemoryExportScreen"): _REOPEN,
     ("screens/object_storage.py", "ObjectStorageScreen"): _REOPEN,
     ("screens/ovh_cloud_create.py", "OVHCloudCreateScreen"): _REOPEN,

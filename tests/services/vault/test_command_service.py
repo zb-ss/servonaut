@@ -1695,19 +1695,32 @@ async def test_break_glass_usage_and_delete_permissions_and_bulk_refusal() -> No
     service.rotation = MagicMock(spec=service.rotation)
     service.rotation.list_exposures = AsyncMock(return_value={"data": []})
 
-    usage = await service.ssh_key_usage(vault_id="v-team", item_id="bg-1", servers=[])
-    assert usage["name"] == "Emergency"
+    # Explicit allow_break_glass=True opt-in is required on usage/delete calls.
+    with pytest.raises(VaultUserError, match="--break-glass"):
+        await service.ssh_key_usage(vault_id="v-team", item_id="bg-1", servers=[])
+    with pytest.raises(VaultUserError, match="--break-glass"):
+        await service.delete_ssh_key(vault_id="v-team", item_id="bg-1", servers=[])
 
-    deleted = await service.delete_ssh_key(vault_id="v-team", item_id="bg-1", servers=[])
+    usage = await service.ssh_key_usage(
+        vault_id="v-team", item_id="bg-1", servers=[], allow_break_glass=True,
+    )
+    assert usage["name"] == "Emergency"
+    assert usage["type"] == "break_glass"
+
+    deleted = await service.delete_ssh_key(
+        vault_id="v-team", item_id="bg-1", servers=[], allow_break_glass=True,
+    )
     assert deleted == {"item_id": "bg-1", "deleted": True}
     service.items.delete_item.assert_awaited_once_with("v-team", "bg-1", 2, unbind=False)
 
-    # Team members and personal vaults cannot delete break_glass items.
+    # Team members and personal vaults cannot delete break_glass items even with allow_break_glass=True.
     service.vaults.get_vault = AsyncMock(
         return_value={"vault_id": "v-team", "kind": "team", "my_role": "member", "capabilities": []}
     )
     with pytest.raises(VaultUserError, match="owner or admin"):
-        await service.delete_ssh_key(vault_id="v-team", item_id="bg-1", servers=[])
+        await service.delete_ssh_key(
+            vault_id="v-team", item_id="bg-1", servers=[], allow_break_glass=True,
+        )
 
     # Rename and bulk delete still reject non-ssh_key break_glass items.
     service.vaults.get_vault = AsyncMock(

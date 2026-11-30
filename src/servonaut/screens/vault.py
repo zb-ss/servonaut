@@ -2276,7 +2276,7 @@ class VaultScreen(WorkspaceScreen):
         if target is None or not callable(target):
             return False
         try:
-            params = inspect.signature(target).parameters
+            params = inspect.signature(target, follow_wrapped=False).parameters
         except (ValueError, TypeError):
             return False
         return kwarg in params or any(
@@ -2518,9 +2518,17 @@ class VaultScreen(WorkspaceScreen):
         servers = await self._deletion_servers(service, self._selected_vault_id)
         if servers is None:
             return
+        is_break_glass = item.get("type") == "break_glass"
+        usage_kwargs: dict[str, Any] = {
+            "vault_id": self._selected_vault_id,
+            "item_id": item_id,
+            "servers": servers,
+        }
+        if is_break_glass:
+            usage_kwargs["allow_break_glass"] = True
         try:
             async with self._busy("Checking where this key is used…"):
-                usage = await _invoke(service, "ssh_key_usage", vault_id=self._selected_vault_id, item_id=item_id, servers=servers)
+                usage = await _invoke(service, "ssh_key_usage", **usage_kwargs)
         except Exception as exc:
             logger.warning("Vault key deletion failed: %s", self._key_deletion_log(exc))
             self.app.notify(f"Could not check key usage ({vault_failure_reason(exc)}).", severity="error", markup=False)
@@ -2532,11 +2540,16 @@ class VaultScreen(WorkspaceScreen):
             return
         if refusal.in_use:
             if await self.app.push_screen_wait(self._unbind_key_confirmation(item, usage)):
-                await self._remove_vault_key(service, item_id, servers, unbind=True, confirmed_usage=usage)
+                await self._remove_vault_key(
+                    service, item_id, servers, unbind=True, confirmed_usage=usage, allow_break_glass=is_break_glass,
+                )
             return
         confirmation = self._delete_key_confirmation(item, usage)
         if await self.app.push_screen_wait(confirmation):
-            await self._remove_vault_key(service, item_id, servers, unchecked_targets=usage.get("unchecked_targets") or ())
+            await self._remove_vault_key(
+                service, item_id, servers, unchecked_targets=usage.get("unchecked_targets") or (),
+                allow_break_glass=is_break_glass,
+            )
 
     async def _deletion_servers(
         self, service: Any, vault_id: str | None, *, notify: bool = True,
@@ -2558,6 +2571,7 @@ class VaultScreen(WorkspaceScreen):
         self, service: Any, item_id: str, servers: list[dict[str, Any]], *,
         unchecked_targets: Sequence[Sequence[str]] = (), unbind: bool = False,
         confirmed_usage: Mapping[str, Any] | None = None,
+        allow_break_glass: bool = False,
     ) -> None:
         servers = await self._deletion_servers(service, self._selected_vault_id)
         if servers is None:
@@ -2571,6 +2585,8 @@ class VaultScreen(WorkspaceScreen):
                 if unbind:
                     options["unbind"] = True
                     options["confirmed_usage"] = confirmed_usage
+                if allow_break_glass:
+                    options["allow_break_glass"] = True
                 await _invoke(service, "delete_ssh_key", vault_id=self._selected_vault_id, item_id=item_id, servers=servers, **options)
         except VaultKeyInUse as exc:
             logger.warning("Vault key deletion failed: %s", self._key_deletion_log(exc))
@@ -2584,7 +2600,10 @@ class VaultScreen(WorkspaceScreen):
             return
         if offer is not None:
             if await self.app.push_screen_wait(self._unbind_key_confirmation(self._item_for_key(item_id), offer)):
-                await self._remove_vault_key(service, item_id, servers, unbind=True, confirmed_usage=offer.usage())
+                await self._remove_vault_key(
+                    service, item_id, servers, unbind=True, confirmed_usage=offer.usage(),
+                    allow_break_glass=allow_break_glass,
+                )
             return
         self.app.notify("Vault key deleted.", markup=False)
         await self._load_items()
