@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import re
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from rich.text import Text
@@ -44,14 +45,33 @@ from servonaut.mcp.audit_query import (
     AuditSummary,
     entry_command_summary,
     entry_target_label,
+    format_duration_ms,
     parse_since,
     parse_timestamp,
 )
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.utils.markup import cell, literal
+from servonaut.utils.theme_text import follow_theme, theme_style
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+
+_ID_SHAPED_RE = re.compile(
+    r"i-[0-9a-f]{8,}|custom-\S+|[0-9a-fA-F]{32}|\d+"
+    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|[0-9a-fA-F]{8,32}/[0-9a-fA-F-]{8,}"
+)
+
+# The full set of table columns, and the subset kept when the content area is
+# narrow (Origin, Via and Type stay in the inspector). Without the cut the
+# command column is squeezed to a single character.
+_FULL_COLUMNS: List[Tuple[str, str]] = [
+    ("time", "Time"), ("origin", "Origin"), ("status", "Status"), ("via", "Via"),
+    ("target", "Target"), ("type", "Type"), ("command", "Command / tool"),
+]
+_COMPACT_COLUMNS: List[Tuple[str, str]] = [
+    ("time", "Time"), ("status", "Status"), ("target", "Target"), ("command", "Command / tool"),
+]
 
 _PAGE_SIZE = 100
 _SELECT_DEBOUNCE_SECONDS = 0.06
@@ -168,6 +188,7 @@ class AgentActivityScreen(WorkspaceScreen):
         self._suppress_filter_events: bool = True
         self._filter_timer: Optional[Timer] = None
         self._query_generation: int = 0
+        self._compact_columns: bool = False
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
@@ -277,16 +298,46 @@ class AgentActivityScreen(WorkspaceScreen):
         self.query_one("#aa_results").border_title = "Activity log (read-only)"
         self.query_one("#aa_detail").border_title = "Selected call"
         table = self.query_one("#aa_table", DataTable)
-        table.add_columns(
-            "Time", "Origin", "Status", "Via", "Target", "Type", "Command / tool",
-        )
+        self._build_columns()
         table.cursor_type = "row"
         # Let mount-time Select.Changed events drain before enabling live filter triggers.
+        follow_theme(self, "#aa_table", self.refresh_after_demo_toggle)
         self.call_after_refresh(self._finish_mount_init)
-        self._schedule_load(reset_page=True)
+
+    def _build_columns(self) -> None:
+        table = self.query_one("#aa_table", DataTable)
+        self._compact_columns = self.has_class("-content-narrow")
+        labels = _COMPACT_COLUMNS if self._compact_columns else _FULL_COLUMNS
+        table.add_columns(*(label for _key, label in labels))
+
+    def sync_workspace_controls(self) -> None:
+        super().sync_workspace_controls()
+        if self.is_being_dismantled() or self._compact_columns == self.has_class("-content-narrow"):
+            return
+        try:
+            table = self.query_one("#aa_table", DataTable)
+        except Exception:  # noqa: BLE001 - not composed yet
+            return
+        table.clear(columns=True)
+        self._build_columns()
+        if self._page_result is not None:
+            self.refresh_after_demo_toggle()
 
     def _finish_mount_init(self) -> None:
+        # The first scan starts only now: ``is_mounted`` stays False until every
+        # mount handler has returned, and a scan that finished earlier would be
+        # discarded, leaving the screen on its loading message.
+        if self.is_being_dismantled():
+            return
         self._suppress_filter_events = False
+        self._schedule_load(reset_page=True)
+
+    def on_unmount(self) -> None:
+        # Stops a running scan: its cancel check compares against this counter.
+        self._query_generation += 1
+        if self._filter_timer is not None:
+            self._filter_timer.stop()
+            self._filter_timer = None
 
     # ------------------------------------------------------------------
     # Query execution (non-blocking worker with mid-scan cancellation)
@@ -351,7 +402,7 @@ class AgentActivityScreen(WorkspaceScreen):
         )
 
     def _set_loading_state(self, loading: bool) -> None:
-        if not self.is_mounted:
+        if self.is_being_dismantled():
             return
         if loading:
             self.query_one("#aa_context", Static).update("Loading activity...")
@@ -377,13 +428,13 @@ class AgentActivityScreen(WorkspaceScreen):
                 cancel_check=lambda: generation != self._query_generation,
             )
         finally:
-            if generation == self._query_generation and self.is_mounted:
+            if generation == self._query_generation and not self.is_being_dismantled():
                 try:
                     self.query_one("#aa_table", DataTable).loading = False
                 except Exception:  # noqa: BLE001
                     pass
 
-        if generation != self._query_generation or result.summary.cancelled or not self.is_mounted:
+        if generation != self._query_generation or result.summary.cancelled or self.is_being_dismantled():
             return
         self._page_result = result
         self._render_page(result)
@@ -408,6 +459,24 @@ class AgentActivityScreen(WorkspaceScreen):
         if callable(scrub_stream):
             return scrub_stream(text)
         return redactor.redact_text(text)
+
+    def _scrub_label(self, label: str) -> str:
+        """Redact a target label taken from call arguments (no ``target`` block).
+
+        Only id-shaped values go through the instance-id map, so names of
+        buckets, zones and servers do not register as instances; the rest is
+        treated as an IP / hostname or as a plain name.
+        """
+        redactor = self._redactor()
+        if redactor is None or not label or label == "-":
+            return label
+        if _ID_SHAPED_RE.fullmatch(label) and hasattr(redactor, "redact_instance_id"):
+            return redactor.redact_instance_id(label)
+        if "." in label and hasattr(redactor, "redact_host"):
+            return redactor.redact_host(label)
+        if hasattr(redactor, "redact_name"):
+            return redactor.redact_name(label)
+        return self.scrub_text(label)
 
     def scrub_target(self, target: Mapping[str, Any]) -> Dict[str, Any]:
         """Redact structured target metadata fields in demo mode."""
@@ -450,9 +519,9 @@ class AgentActivityScreen(WorkspaceScreen):
             if isinstance(val, list):
                 return [_scrub_value(item) for item in val]
             if isinstance(val, str):
-                if key in ("instance_id", "identifier") and hasattr(redactor, "redact_instance_id"):
-                    return redactor.redact_instance_id(val)
-                if key == "host" and hasattr(redactor, "redact_host"):
+                if key in ("instance_id", "identifier", "bucket", "zone", "config_name"):
+                    return self._scrub_label(val)
+                if key in ("host", "ip") and hasattr(redactor, "redact_host"):
                     return redactor.redact_host(val)
                 if key == "account" and hasattr(redactor, "redact_account_label"):
                     return redactor.redact_account_label(val)
@@ -462,18 +531,12 @@ class AgentActivityScreen(WorkspaceScreen):
         return _scrub_value(entry)
 
     def _theme_color(self, token: str, *, bold: bool = False) -> str:
-        """Resolve a Textual theme variable to a Rich style string."""
-        variables = getattr(self.app, "theme_variables", None) or {}
-        color = variables.get(token) or ""
-        if bold and color:
-            return f"bold {color}"
-        if bold:
-            return "bold"
-        return color
+        """Resolve a theme token to a Rich style string."""
+        return theme_style(self.app, f"{'bold ' if bold else ''}${token}")
 
     def refresh_after_demo_toggle(self) -> None:
         """Redraw already-loaded audit rows and inspector after toggling demo mode."""
-        if self._page_result is None or not self.is_mounted:
+        if self._page_result is None or self.is_being_dismantled():
             return
         selected = self._selected_entry
         self._render_page(self._page_result)
@@ -492,17 +555,18 @@ class AgentActivityScreen(WorkspaceScreen):
         table = self.query_one("#aa_table", DataTable)
         table.clear()
 
+        columns = _COMPACT_COLUMNS if self._compact_columns else _FULL_COLUMNS
         for idx, entry in enumerate(result.entries):
-            table.add_row(
-                cell(self._fmt_time(entry)),
-                self._fmt_origin_cell(entry),
-                self._fmt_status_cell(entry),
-                self._fmt_transport_cell(entry),
-                cell(self.scrub_text(self._fmt_short_target(entry))),
-                self._fmt_category_cell(entry),
-                cell(self.scrub_text(self._fmt_command_col(entry))),
-                key=str(idx),
-            )
+            cells = {
+                "time": lambda: cell(self._fmt_time(entry)),
+                "origin": lambda: self._fmt_origin_cell(entry),
+                "status": lambda: self._fmt_status_cell(entry),
+                "via": lambda: self._fmt_transport_cell(entry),
+                "target": lambda: cell(self.scrub_text(self._fmt_short_target(entry))),
+                "type": lambda: self._fmt_category_cell(entry),
+                "command": lambda: cell(self.scrub_text(self._fmt_command_col(entry))),
+            }
+            table.add_row(*(cells[key]() for key, _label in columns), key=str(idx))
 
         self._update_pager(result)
 
@@ -591,12 +655,7 @@ class AgentActivityScreen(WorkspaceScreen):
             scrubbed = self.scrub_target(target)
             label = str(scrubbed.get("name") or scrubbed.get("id") or scrubbed.get("host") or "").strip()
         if not label:
-            raw_lbl = entry_target_label(entry)
-            redactor = self._redactor()
-            if redactor is not None and raw_lbl != "-" and hasattr(redactor, "redact_instance_id"):
-                label = redactor.redact_instance_id(raw_lbl)
-            else:
-                label = raw_lbl
+            label = self._scrub_label(entry_target_label(entry))
         if len(label) > max_len:
             return label[: max_len - 1] + "…"
         return label
@@ -692,8 +751,9 @@ class AgentActivityScreen(WorkspaceScreen):
         _row("Reason", entry.get("reason"))
         if entry.get("tool_reason") and entry.get("tool_reason") != entry.get("reason"):
             _row("Tool reason", entry.get("tool_reason"))
-        if isinstance(entry.get("duration_ms"), (int, float)):
-            _row("Duration", f"{int(entry['duration_ms'])} ms", scrub_val=False)
+        duration = format_duration_ms(entry.get("duration_ms"))
+        if duration != "-":
+            _row("Duration", f"{duration[:-2]} ms", scrub_val=False)
         _row("Result length", f"{entry.get('result_length', 0)} chars", scrub_val=False)
 
         via = entry.get("transport_used")
@@ -711,11 +771,8 @@ class AgentActivityScreen(WorkspaceScreen):
             t_bits = [f"{k}={v}" for k, v in scrubbed_target.items() if v]
             _row("Target", ", ".join(t_bits), scrub_val=False)
         else:
-            lbl = entry_target_label(entry)
+            lbl = self._scrub_label(entry_target_label(entry))
             if lbl != "-":
-                redactor = self._redactor()
-                if redactor is not None and hasattr(redactor, "redact_instance_id"):
-                    lbl = redactor.redact_instance_id(lbl)
                 _row("Target", lbl)
 
         cat = entry.get("command_category") or entry.get("op_class")
