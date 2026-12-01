@@ -86,6 +86,23 @@ class TestPlanLine:
         assert PlanCoverage.from_entitlements({"own_plan": "teams"}).plan_line() == "Teams"
         assert PlanCoverage.from_entitlements({"own_plan": "solo"}).plan_line() == "Solo"
 
+    def test_a_team_owner_without_other_coverage_is_just_teams(self):
+        # The service leaves out the team the user owns and pays for.
+        cov = PlanCoverage.from_entitlements({
+            "own_plan": "teams", "own_plan_source": "subscription",
+            "covered_by_team": None, "coverage_teams": [],
+            "own_subscription_redundant": False,
+        })
+        assert cov.plan_line("teams") == "Teams"
+        assert cov.own_subscription_redundant is False
+
+    def test_a_team_owner_covered_by_another_team_lists_only_that_team(self):
+        cov = PlanCoverage.from_entitlements({
+            "own_plan": "teams", "own_plan_source": "subscription",
+            "covered_by_team": INFRA, "coverage_teams": [INFRA],
+        })
+        assert cov.plan_line("teams") == "Teams, plus Teams through Infra"
+
     def test_override_source_keeps_own_plan(self):
         cov = PlanCoverage.from_entitlements({
             "own_plan": "teams", "own_plan_source": "override",
