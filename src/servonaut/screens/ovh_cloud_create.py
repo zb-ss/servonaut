@@ -39,6 +39,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -160,16 +161,16 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                         Vertical(
                             Static("Compute and image", classes="compute-section-title"),
                             Static("[bold]Select flavor[/bold]", classes="section_header"),
-                            DataTable(id="flavors_table"),
+                            RedrawnTable(id="flavors_table"),
                             Static("[bold]Select image[/bold]", classes="section_header"),
-                            DataTable(id="images_table"),
+                            RedrawnTable(id="images_table"),
                             classes="compute-form-section",
                         ),
                         Vertical(
                             Static("Server access", classes="compute-section-title"),
                             Static("[bold]SSH key (optional)[/bold]", classes="section_header"),
                             Static("", id="keys_hint", classes="note hidden"),
-                            DataTable(id="keys_table"),
+                            RedrawnTable(id="keys_table"),
                             Button(
                                 "Register SSH key",
                                 id="btn_ovh_register_key",

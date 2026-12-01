@@ -19,6 +19,7 @@ from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -109,7 +110,7 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 Horizontal(
                     Vertical(
                         Static("Rules", classes="resource-section-title"),
-                        DataTable(id="rules_table"),
+                        RedrawnTable(id="rules_table"),
                         classes="resource-panel provider-account-inventory",
                     ),
                     Vertical(

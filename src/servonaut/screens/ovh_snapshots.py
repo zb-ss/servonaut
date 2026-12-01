@@ -20,6 +20,7 @@ from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAudit
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ class OVHSnapshotsScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 with Horizontal(classes="provider-lifecycle-body"):
                     with Vertical(classes="resource-panel provider-lifecycle-inventory"):
                         yield Static("Snapshots", classes="resource-section-title")
-                        yield DataTable(id="snapshots_table")
+                        yield RedrawnTable(id="snapshots_table")
                         yield Static(
                             "No snapshots found. Use Create snapshot to add a recovery point.",
                             id="snapshot_empty_state",

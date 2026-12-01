@@ -35,6 +35,7 @@ from servonaut.utils.markup import cell, literal
 from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -167,7 +168,7 @@ class OVHBillingScreen(WorkspaceScreen):
                 Horizontal(
                     Vertical(
                         Static("[bold]Invoices[/bold]", classes="section_header"),
-                        DataTable(id="invoices_table"),
+                        RedrawnTable(id="invoices_table"),
                         Static("", id="invoices_page_info"),
                         Horizontal(
                             Button("Previous", id="btn_prev_page", variant="default"),
@@ -178,7 +179,7 @@ class OVHBillingScreen(WorkspaceScreen):
                     ),
                     Vertical(
                         Static("[bold]Services[/bold]", classes="section_header"),
-                        DataTable(id="services_table"),
+                        RedrawnTable(id="services_table"),
                         classes="resource-panel provider-billing-services",
                     ),
                     classes="provider-billing-ledgers",

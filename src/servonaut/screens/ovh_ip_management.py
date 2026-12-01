@@ -31,6 +31,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -112,7 +113,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
                 Horizontal(
                     Vertical(
                         Static("IP inventory", classes="resource-section-title"),
-                        DataTable(id="ip_table"),
+                        RedrawnTable(id="ip_table"),
                         classes="resource-panel provider-account-inventory",
                     ),
                     Vertical(

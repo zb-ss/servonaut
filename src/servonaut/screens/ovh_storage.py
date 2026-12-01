@@ -34,6 +34,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ class OVHStorageScreen(WorkspaceScreen):
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
                 Static("Volumes", classes="resource-section-title"),
-                DataTable(id="volumes_table"),
+                RedrawnTable(id="volumes_table"),
                 classes="resource-panel provider-aux-inventory",
             )
             actions = Vertical(

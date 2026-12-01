@@ -19,6 +19,7 @@ from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAudit
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 Horizontal(
                     Container(
                         Static("[bold]Available upgrade plans[/bold]", classes="provider_catalog_heading"),
-                        DataTable(id="models_table"),
+                        RedrawnTable(id="models_table"),
                         classes="provider_maintenance_catalog",
                     ),
                     Vertical(

@@ -34,6 +34,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -130,13 +131,13 @@ class OVHDNSScreen(WorkspaceScreen):
                             "[bold]Domains[/bold]", classes="section_header",
                             id="domains_section_header",
                         ),
-                        DataTable(id="domains_table"),
+                        RedrawnTable(id="domains_table"),
                         classes="resource-panel provider-dns-domains",
                     ),
                     Vertical(
                         Static("[bold]DNS records[/bold]", classes="section_header", id="records_section_header"),
                         Static("", id="selected_zone"),
-                        DataTable(id="records_table"),
+                        RedrawnTable(id="records_table"),
                         Horizontal(
                             Button("Add record", variant="primary", id="btn_add"),
                             Button("Edit record", variant="default", id="btn_edit"),
@@ -165,7 +166,7 @@ class OVHDNSScreen(WorkspaceScreen):
                 Vertical(
                     Static("[bold $text-accent]Reverse DNS[/bold $text-accent]", classes="section_header", id="rdns_section_header"),
                     Static("[dim]PTR records for all IPs on this account[/dim]"),
-                    DataTable(id="rdns_table"),
+                    RedrawnTable(id="rdns_table"),
                     Horizontal(
                         Button("Edit rDNS", variant="default", id="btn_rdns_edit"),
                         Button("Delete rDNS", variant="error", id="btn_rdns_delete"),

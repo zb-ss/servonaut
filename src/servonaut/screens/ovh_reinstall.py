@@ -19,6 +19,7 @@ from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAudit
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ class OVHReinstallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 Horizontal(
                     Container(
                         Static("[bold]Available OS images[/bold]", classes="provider_catalog_heading"),
-                        DataTable(id="images_table"),
+                        RedrawnTable(id="images_table"),
                         classes="provider_maintenance_catalog",
                     ),
                     Vertical(
