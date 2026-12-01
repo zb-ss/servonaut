@@ -41,6 +41,7 @@ from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogFrame, DialogNotificationSpace,
 )
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +267,7 @@ class AIConversationsScreen(WorkspaceScreen):
                         with Horizontal(id="convs_workspace"):
                             with Vertical(id="convs_listing"):
                                 with VerticalScroll(id="convs_scroll"):
-                                    yield DataTable(
+                                    yield RedrawnTable(
                                         id="convs_table",
                                         zebra_stripes=True,
                                         cursor_type="row",
@@ -290,7 +291,7 @@ class AIConversationsScreen(WorkspaceScreen):
                         with Horizontal(id="local_workspace"):
                             with Vertical(id="local_listing"):
                                 with VerticalScroll(id="local_scroll"):
-                                    yield DataTable(
+                                    yield RedrawnTable(
                                         id="local_table",
                                         zebra_stripes=True,
                                         cursor_type="row",
