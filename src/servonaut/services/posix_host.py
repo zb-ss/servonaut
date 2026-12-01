@@ -55,9 +55,7 @@ def posix_host(instance: Optional[Mapping[str, Any]], memory_service: Any) -> bo
         return False
     if facts is None:
         return False
-    # The evidence is the kernel name from fresh OS memory: the OS probe runs
-    # no command that tells login shells apart, so none is probed here.
-    # Memory records no server address, so a re-pointed custom name is trusted
-    # only until its OS memory goes stale.
+    # The evidence is the probed OS (its kernel name, from fresh memory); the
+    # login shell itself is not probed.
     kernel = facts.get("kernel")
     return isinstance(kernel, str) and kernel.strip().lower() in _POSIX_KERNEL_NAMES

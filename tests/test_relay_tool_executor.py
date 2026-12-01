@@ -650,16 +650,6 @@ def test_a_config_without_the_key_loads_read_only_and_an_explicit_value_is_kept(
         assert ConfigManager(config_path=path).get().relay.ai_tool_auto_approve == value
 
 
-def test_an_older_config_that_stores_standard_keeps_standard(tmp_path):
-    import json
-
-    from servonaut.config.manager import ConfigManager
-
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({"version": 1, "relay": {"ai_tool_auto_approve": "standard"}}))
-    assert ConfigManager(config_path=path).get().relay.ai_tool_auto_approve == "standard"
-
-
 def test_the_refusal_names_the_setting_and_the_value_to_set():
     confirm = build_headless_confirm(_config_manager("readonly"))
     with pytest.raises(ToolConfirmDenied) as denied:

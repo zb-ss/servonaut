@@ -210,7 +210,7 @@ def parse_mercure_tool_call(raw: Dict[str, Any]) -> Optional[ToolCall]:
 HEADLESS_APPROVAL_TEXT = (
     "This action needs approval; headless runs are {level}. Set "
     'relay.ai_tool_auto_approve to "{tier}" in ~/.servonaut/config.json to '
-    "allow {tool}."
+    "allow {tool!r}."
 )
 
 
@@ -226,7 +226,8 @@ def build_headless_confirm(config_manager: "ConfigManager"):
 
     async def _confirm(call: ToolCall) -> bool:
         cfg = config_manager.get().relay
-        auto_approve = (cfg.ai_tool_auto_approve or "readonly").strip().lower()
+        raw = cfg.ai_tool_auto_approve
+        auto_approve = (raw if isinstance(raw, str) and raw else "readonly").strip().lower()
         if auto_approve not in _VALID_AUTO_APPROVE:
             logger.warning(
                 "Invalid relay.ai_tool_auto_approve=%r — treating as 'readonly'",

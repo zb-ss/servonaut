@@ -87,13 +87,29 @@ def test_readonly_refuses_backend_tools_without_side_effects(readonly_tools, too
 def test_get_logs_quotes_the_path_and_validates_lines():
     tools = make_tools()
     tools._run_command = AsyncMock(return_value="ok")
-    path = "/var/log/app one.log; id"
+    path = "/var/log/app-1/x.log"
 
     asyncio.run(tools.get_logs("i-abc123", log_path=path, lines=25))
 
     command = tools._run_command.call_args.args[1]
     assert command == f"tail -n 25 -- {shlex.quote(path)}"
     assert shlex.split(command)[-1] == path
+
+
+@pytest.mark.parametrize("path", [
+    "/var/log/app one.log; id", "var/log/x", "/dev/tty0", "/var/log/../x",
+    "/proc/kmsg", "-x", "/var/log/*.log",
+])
+def test_get_logs_reads_only_an_absolute_plain_log_path(path):
+    tools = make_tools()
+    tools._run_command = AsyncMock(return_value="ok")
+
+    out = asyncio.run(tools.get_logs("i-abc123", log_path=path, lines=25))
+
+    assert out.startswith("validation:")
+    tools._run_command.assert_not_called()
+    row = tools._audit.log.call_args.args
+    assert row[0] == "get_logs" and row[3] is False and row[4].startswith("validation:")
 
 
 @pytest.mark.parametrize("lines", ["ten", 0, 10001, "5; id"])

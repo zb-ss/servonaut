@@ -512,3 +512,21 @@ class TestLocalToolOutcomeFromAudit:
 
         assert (result.status, result.error) == ("denied", None)
         assert result.result == output
+
+
+def test_every_read_only_tool_with_a_local_handler_is_in_the_client_mirror_as_read_only():
+    from servonaut.config.schema import MCPConfig
+    from servonaut.mcp.guards import CommandGuard
+    from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
+    from servonaut.services.ai_tool_bridge import _LOCAL_TOOL_HANDLERS, AIToolBridge
+    from servonaut.services.chat_tools import confirmation_tier
+
+    guard = CommandGuard(MCPConfig(guard_level="readonly"))
+    read_only = [name for name in TOOL_SCHEMAS if guard.check_tool(name)[0]]
+    assert len(read_only) > 40
+    # aws_call reads or writes by its arguments, so it is judged per call.
+    for name in (n for n in read_only if n != "aws_call"):
+        if name in _LOCAL_TOOL_HANDLERS:
+            assert AIToolBridge.guard_for(name) == "readonly", name
+        if TOOL_SCHEMAS[name].get("chat_exposed"):
+            assert confirmation_tier(name) == "readonly", name

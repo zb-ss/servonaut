@@ -321,6 +321,8 @@ def _is_special_path(path: str) -> bool:
         return True
     if any(part.startswith(".") and _has_glob(part) for part in parts):
         return True  # a pattern that starts with a dot can match ".."
+    if any("**" in part for part in parts):
+        return True  # some shells expand ** through every directory below
     if path.startswith("~") and path != "~" and not path.startswith("~/"):
         return True
     components = [part for part in parts if part not in ("", ".")]
@@ -363,25 +365,33 @@ def _names_special_path(word: str) -> bool:
 _GREP_REFUSED = "recursive reads and device reads are not allowed"
 
 
+_GREP_DIRECTORY_ACTIONS = frozenset({"skip", "read"})
+
+
 def _grep_unasked_reason(args: Sequence[str]) -> str:
-    previous = ""
-    for arg in args:
+    words = list(args)
+    for index, arg in enumerate(words):
         if arg == "--":
             break
+        following = words[index + 1] if index + 1 < len(words) else ""
         if arg.startswith("--"):
+            name, has_value, value = arg.partition("=")
             if any(
-                _long_option_matches(arg, name)
-                for name in ("--recursive", "--dereference-recursive", "--devices")
+                _long_option_matches(name, option)
+                for option in ("--recursive", "--dereference-recursive", "--devices")
             ):
                 return _GREP_REFUSED
-            if _long_option_matches(arg, "--directories") and arg.partition("=")[2] == "recurse":
-                return _GREP_REFUSED
+            if "--directories".startswith(name) and len(name) > 2:
+                if (value if has_value else following) not in _GREP_DIRECTORY_ACTIONS:
+                    return _GREP_REFUSED
         elif arg.startswith("-") and len(arg) > 1:
-            if {"r", "R", "D"} & set(_short_flags(arg)) or arg.startswith("-drecurse"):
+            flags = _short_flags(arg)
+            if {"r", "R", "D"} & set(flags):
                 return _GREP_REFUSED
-        if previous in ("-d", "--directories") and arg == "recurse":
-            return _GREP_REFUSED
-        previous = arg
+            if "d" in flags:
+                attached = flags[flags.index("d") + 1:]
+                if (attached or following) not in _GREP_DIRECTORY_ACTIONS:
+                    return _GREP_REFUSED
     return ""
 
 
@@ -419,7 +429,8 @@ def _free_unasked_reason(args: Sequence[str]) -> str:
 
 def _netstat_unasked_reason(args: Sequence[str]) -> str:
     if any(
-        _long_option_matches(arg, "--continuous") or {"c", "z"} & set(_short_flags(arg))
+        _long_option_matches(arg, "--continuous") or {"c", "z", "w"} & set(_short_flags(arg))
+        or arg.isdigit()
         for arg in args
     ):
         return _UNBOUNDED

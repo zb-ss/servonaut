@@ -728,3 +728,33 @@ def test_log_path_rule(path, ok):
     from servonaut.mcp.guards import log_path_problem
 
     assert (log_path_problem(path) == "") is ok
+
+
+@pytest.mark.parametrize("command", [
+    "grep -d rec x /etc", "grep --dir=rec x /etc", "grep -hd recurse x /etc",
+    "grep --directories=recur x /etc", "grep --directories recur x /etc",
+    "grep -nd x /etc", "grep -d", "grep --dir x /etc", "grep -drec x /etc",
+])
+def test_unasked_grep_directory_actions_are_skip_or_read_only(command):
+    assert _unasked_ok(command) is False
+
+
+@pytest.mark.parametrize("command", [
+    "grep -d skip x /etc/hosts", "grep -d read x /etc/hosts", "grep --directories=skip x f",
+    "grep --directories read x f", "grep -nd skip x f", "grep -dskip x f",
+])
+def test_unasked_grep_directory_actions_skip_and_read_stay_accepted(command):
+    assert _unasked_ok(command) is True
+
+
+@pytest.mark.parametrize("command", [
+    "grep x /var/**/*", "cat /sys/**/*", "ls ~/**/*", "cat /var/log/**", "ls a**b/c",
+    "cat **/x",
+])
+def test_unasked_commands_refuse_a_component_with_a_double_star(command):
+    assert _unasked_ok(command) is False
+
+
+@pytest.mark.parametrize("command", ["netstat -w 1", "netstat 1", "netstat -rn 2"])
+def test_unasked_netstat_without_an_interval(command):
+    assert _unasked_ok(command) is False

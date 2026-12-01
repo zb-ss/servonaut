@@ -160,7 +160,7 @@ class RelayPanel(SettingsPanel):
         tier = (
             relay.ai_tool_auto_approve
             if relay.ai_tool_auto_approve in _VALID_AUTO_APPROVE_TIERS
-            else "standard"
+            else "readonly"
         )
         self.query_one("#relay_ai_tool_auto_approve", Select).value = tier
         self._update_auto_approve_warn(tier)

@@ -9,7 +9,7 @@ from typing import Any, List, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-CONFIG_VERSION = 7
+CONFIG_VERSION = 8
 
 # Known :class:`SecretProviderInterface` implementations the CLI
 # recognises. Any value outside this set, however received (server
@@ -646,8 +646,8 @@ class RelayConfig:
     # "standard", "dangerous". Tools above this tier are refused with
     # status="denied". "dangerous" additionally requires the
     # allow_dangerous_ai_tools entitlement — the config alone never
-    # unlocks it. The default is read-only: a headless run changes nothing
-    # until this is raised.
+    # unlocks it. The default is read-only: a headless run runs the reading
+    # tools until this is raised.
     ai_tool_auto_approve: str = "readonly"
 
 

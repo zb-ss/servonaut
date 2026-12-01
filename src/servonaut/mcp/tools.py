@@ -1579,6 +1579,15 @@ class ServonautTools:
                 '', False, message,
             )
             return message
+        path_problem = log_path_problem(log_path)
+        if path_problem:
+            message = f"validation: {path_problem}"
+            self._audit.log(
+                'get_logs',
+                {'instance_id': instance_id, 'log_path': log_path, 'lines': lines},
+                '', False, message,
+            )
+            return message
         return await self._run_command(
             instance_id, f"tail -n {count} -- {shell_quote(log_path)}",
             requested_as="reading logs",
@@ -6443,6 +6452,19 @@ class ServonautTools:
             self._audit.log('s3_download_object', payload, '', False, reason)
             return f"Blocked: {reason}"
 
+        from pathlib import Path as _DownloadPath
+        from servonaut.services.ai_conversations import _is_under
+
+        downloads = (_DownloadPath.home() / "Downloads").resolve()
+        if not isinstance(local_path, str) or not local_path.strip() or not _is_under(
+            _DownloadPath(local_path).expanduser().resolve(), downloads,
+        ):
+            self._audit.log(
+                's3_download_object', payload, '', False,
+                'validation: local_path must be under ~/Downloads',
+            )
+            return "validation: local_path must be a path under ~/Downloads."
+
         try:
             await svc.download_object(bucket, key, local_path, region)
         except ValueError as exc:
@@ -8782,7 +8804,7 @@ class ServonautTools:
         '"labels":{{json .Config.Labels}}}'
     )
 
-    _SAFE_CONTAINER_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
+    _SAFE_CONTAINER_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 
     async def _docker_probe(
         self, tool: str, args: Dict, instance_id: str,
@@ -8873,7 +8895,7 @@ class ServonautTools:
         """Tail one container's logs (bounded)."""
         args = {'instance_id': instance_id, 'container': container,
                 'lines': lines}
-        if not self._SAFE_CONTAINER_RE.match(container or ""):
+        if not self._SAFE_CONTAINER_RE.fullmatch(container or ""):
             self._audit.log('docker_logs', args, '', False,
                             'validation: invalid_container_name')
             return f"validation: invalid container name: {container!r}"
@@ -9452,7 +9474,7 @@ class ServonautTools:
         if not allowed:
             self._audit.log('docker_log_summary', args, '', False, reason)
             return f"Blocked: {reason}"
-        if not self._SAFE_CONTAINER_RE.match(container or ""):
+        if not self._SAFE_CONTAINER_RE.fullmatch(container or ""):
             self._audit.log('docker_log_summary', args, '', False,
                             'validation: invalid_container_name')
             return f"validation: invalid container name: {container!r}"
