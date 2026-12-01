@@ -65,6 +65,7 @@ from servonaut.services.memory.status import (
     _latest_probed_at,
     _resolve_stale_threshold,
 )
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:  # pragma: no cover
     from servonaut.app import ServonautApp
@@ -505,7 +506,7 @@ class FleetMemoryScreen(WorkspaceScreen):
                         # The table's card also holds the empty state, so the space
                         # the table would take is never left blank.
                         yield Container(
-                            DataTable(id="fleet-memory-table"),
+                            RedrawnTable(id="fleet-memory-table"),
                             self._empty_state(),
                             id="fleet-memory-table-card",
                         )
