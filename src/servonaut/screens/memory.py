@@ -20,6 +20,7 @@ from rich.text import Text
 from textual.content import Content
 from typing import Any, Dict, List, Optional, Tuple
 
+from servonaut.utils.formatting import format_utc_timestamp
 from servonaut.utils.text_fit import cut
 from servonaut.utils.markup import cell, inert_text, literal as literal_text
 from servonaut.utils.theme_text import themed_text
@@ -866,6 +867,11 @@ class MemoryScreen(WorkspaceScreen):
                 probed_at_str[:19].replace("T", " ") if probed_at_str else ""
             )
             age_display = _human_age(probed_at_str)
+            # The detail pane reads as prose; the raw ISO form carries
+            # microseconds and an offset nobody needs there.
+            probed_at_detail = (
+                format_utc_timestamp(probed_at_str) if probed_at_str else "—"
+            )
             is_stale = module_name in stale_names
 
             if is_stale:
@@ -875,7 +881,7 @@ class MemoryScreen(WorkspaceScreen):
                 # Show a placeholder row for modules with no observed keys
                 self._record_details[f"{module_name}::__empty__"] = (
                     f"{module_name}\n\nNo observed keys in this module.\n\n"
-                    f"Last probed\n{probed_at_str or '—'}"
+                    f"Last probed\n{probed_at_detail}"
                 )
                 table.add_row(
                     module_name,
@@ -912,7 +918,7 @@ class MemoryScreen(WorkspaceScreen):
                     f"{module_name} / {key}\n\n"
                     f"Observed\n{inert_text(obs_str)}\n\n"
                     f"Declared\n{inert_text(decl_str)}\n\n"
-                    f"Last probed\n{probed_at_str or '—'}\n\n"
+                    f"Last probed\n{probed_at_detail}\n\n"
                     f"Source\n{source}"
                 )
                 # The table shows one line of each value, ended with an ellipsis
