@@ -909,6 +909,7 @@ class ServonautApp(App):
             from servonaut.services.auth_service import AuthService
             self.auth_service = AuthService()
             self.auth_service.add_sign_in_ended_listener(self._on_sign_in_ended)
+            self.auth_service.on_teams_updated = self._refresh_navigation_and_tab_gates
             if self.auth_service.is_authenticated:
                 self.init_paid_services()
         except ImportError:
@@ -1177,6 +1178,26 @@ class ServonautApp(App):
         previously enrolled device from silently unlocking.
         """
         self._note_saved_team_options()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
+        if (
+            getattr(self, "auth_service", None) is not None
+            and self.auth_service.is_authenticated
+            and not (
+                self.auth_service.has_feature("personal_vault")
+                or self.auth_service.has_feature("team_vault")
+            )
+            and callable(getattr(self, "_refresh_teams_after_login", None))
+            and hasattr(self, "run_worker")
+        ):
+            self.run_worker(
+                self._refresh_teams_after_login(),
+                name="teams_login_refresh",
+                group="teams_refresh",
+                exclusive=True,
+                exit_on_error=False,
+            )
         self._init_relay_manager()
         if self.relay_manager is not None:
             self.run_worker(
@@ -1199,6 +1220,20 @@ class ServonautApp(App):
             exclusive=True,
             exit_on_error=False,
         )
+
+    async def _refresh_teams_after_login(self) -> None:
+        """Fetch team memberships after an in-session sign-in and refresh gates."""
+        auth = getattr(self, "auth_service", None)
+        if auth is None or not getattr(auth, "is_authenticated", False):
+            return
+        try:
+            await auth.list_teams()
+        except Exception as exc:  # noqa: BLE001 — post-login team gate refresh is best-effort
+            logger.debug("Post-login team refresh failed: %s", type(exc).__name__)
+            return
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
 
     async def _start_relay_with_toast(self) -> None:
         """Background worker that starts the relay and surfaces the outcome."""
@@ -1250,9 +1285,13 @@ class ServonautApp(App):
         self._sign_in_ended_notice_at = time.monotonic()
         self.vault_update_required = False
         self.vault_available = False
+        if getattr(self, "vault_command_service", None) is not None:
+            self.vault_command_service.has_existing_identity = False
         self._personal_vault_bound_ids = set()
         clear_cached_teams(self)
-        self._refresh_navigation_and_tab_gates()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
         try:
             self.notify(
                 "Your Servonaut sign-in has ended. Sign in again from Account / login.",
@@ -1277,6 +1316,7 @@ class ServonautApp(App):
                             name="relay_logout_stop", exclusive=True)
         if getattr(self, "vault_command_service", None) is not None:
             self.workers.cancel_group(self, "vault_background")
+            self.vault_command_service.has_existing_identity = False
         from servonaut.screens._team_share import clear_cached_teams
 
         self.vault_update_required = False
@@ -1284,7 +1324,9 @@ class ServonautApp(App):
         self._personal_vault_bound_ids = set()
         self._forget_bw_keys()
         clear_cached_teams(self)
-        self._refresh_navigation_and_tab_gates()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
         # Config-sync session
         if getattr(self, "config_sync_service", None) is not None:
             self.config_sync_service.clear_session()
@@ -1980,7 +2022,7 @@ class ServonautApp(App):
             logger.debug("TeamMemoryService init failed: %s", exc)
 
         # NOTE: Memory cloud is NOT bootstrapped at app start.  The user opts
-        # in via ``FleetMemoryScreen`` (Monitor -> Fleet memory -> Sync), which calls
+        # in via ``MemorySyncSetupScreen`` (Vault & sync -> Memory Sync), which calls
         # :meth:`bootstrap_memory_cloud` once they explicitly hit "Set up".
         # No auto-modals, no auto network calls.
 
@@ -2113,7 +2155,7 @@ class ServonautApp(App):
     ) -> None:
         """Bootstrap the memory cloud sync layer (user-initiated or auto-restart).
 
-        Called from ``FleetMemoryScreen``'s Sync tab when the user clicks "Set up",
+        Called from :class:`~servonaut.screens.memory_sync_setup.MemorySyncSetupScreen` when the user clicks "Set up",
         or from ``_reactivate_memory_sync`` on startup when a local keypair
         cache is present.
 
@@ -3487,7 +3529,7 @@ class ServonautApp(App):
         ("Custom servers", "nav_custom_servers", "Add, edit and remove non-cloud servers"),
         ("Local SSH keys", "nav_keys", "Local ~/.ssh keys, overrides and agent"),
         ("Fleet memory", "nav_memory", "Fleet-wide server memory"),
-        ("Sync config", "nav_sync_config", "Push or pull your config across devices"),
+        ("Config sync", "nav_sync_config", "Push or pull your config across devices"),
         ("Memory Sync", "nav_memory_sync", "Encrypted server-memory backup across devices"),
         ("Secrets", "nav_secrets", "Secrets provider and DB-credential vault"),
         ("Vault", "nav_vault", "Encrypted vault identities, SSH keys and secrets"),
@@ -4129,7 +4171,7 @@ class ServonautApp(App):
             from servonaut.screens.snapshot_manager import SnapshotManagerScreen
             self.switch_screen(SnapshotManagerScreen())
         elif target_id == "nav_memory_sync":
-            self._open_fleet_memory_tab("sync")
+            self.open_memory_sync()
         elif target_id == "nav_secrets":
             from servonaut.screens.secrets import SecretsScreen
             self.switch_screen(SecretsScreen())
@@ -4210,6 +4252,20 @@ class ServonautApp(App):
             self.switch_screen(ObjectStorageScreen(provider=provider))
         elif target_id == "nav_quit":
             self.exit()
+
+    def open_memory_sync(self, *, push: bool = False) -> None:
+        """Open standalone MemorySyncSetupScreen, refreshing if already on it."""
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+
+        screen = getattr(self, "screen", None)
+        if isinstance(screen, MemorySyncSetupScreen):
+            screen.refresh_state()
+            return
+        target = MemorySyncSetupScreen()
+        if push:
+            self.push_screen(target)
+        else:
+            self.switch_screen(target)
 
     def _open_fleet_memory_tab(self, tab: str) -> None:
         """Show FleetMemoryScreen on *tab*, switching tabs in place if already active."""
@@ -4312,9 +4368,23 @@ class ServonautApp(App):
         except Exception as exc:  # noqa: BLE001 — a stale footer must never take the TUI down
             logger.debug("Startup entitlements refresh failed: %s", type(exc).__name__)
             return
+        has_feature = getattr(self.auth_service, "has_feature", None)
+        list_teams = getattr(self.auth_service, "list_teams", None)
+        if (
+            getattr(self.auth_service, "is_authenticated", False)
+            and callable(has_feature)
+            and callable(list_teams)
+            and not (has_feature("personal_vault") or has_feature("team_vault"))
+        ):
+            try:
+                await list_teams()
+            except Exception as exc:  # noqa: BLE001 — startup gate refresh is best-effort
+                logger.debug("Startup team refresh failed: %s", type(exc).__name__)
         from servonaut.widgets.chat_panel import ChatPanel
 
-        self._refresh_navigation_and_tab_gates()
+        refresh_gates = getattr(self, "_refresh_navigation_and_tab_gates", None)
+        if callable(refresh_gates):
+            refresh_gates()
         for screen in list(self.screen_stack):
             for panel in screen.query(ChatPanel):
                 panel._update_quota_footer()

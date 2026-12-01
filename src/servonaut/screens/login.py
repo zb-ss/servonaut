@@ -14,7 +14,13 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
-from servonaut.services.plan_labels import FEATURE_LABELS, plan_label
+from servonaut.screens._browser import open_browser_url
+from servonaut.services.plan_coverage import (
+    OPEN_BILLING_LABEL,
+    REDUNDANT_OFFER_TEXT,
+    PlanCoverage,
+)
+from servonaut.services.plan_labels import FEATURE_LABELS, billing_url
 from servonaut.utils.markup import web_link
 from servonaut.utils.endpoints import API_URL_ENV, EndpointOverrideError, endpoint_override_errors
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -175,8 +181,8 @@ class LoginScreen(WorkspaceScreen):
 
         Args:
             return_to: Optional screen slug to switch to after a successful
-                login. Currently ``"memory_sync"`` (back to the Sync tab in
-                FleetMemoryScreen) and ``"sync_config"`` (forward to
+                login. Currently ``"memory_sync"`` (to
+                MemorySyncSetupScreen) and ``"sync_config"`` (forward to
                 SnapshotManagerScreen) are recognised. None (default)
                 parks the user on the logged-in view.
         """
@@ -267,6 +273,13 @@ class LoginScreen(WorkspaceScreen):
                             Static("[bold]Signed-in account[/bold]", classes="account_section_heading"),
                             Static("", id="account_info"),
                             Static("", id="plan_info"),
+                            Static(REDUNDANT_OFFER_TEXT, id="plan_offer"),
+                            ActionButton(
+                                OPEN_BILLING_LABEL,
+                                id="btn_open_billing",
+                                tooltip="Opens your billing page in the browser",
+                                compact=True,
+                            ),
                             Horizontal(
                                 ActionButton(
                                     "Manage config snapshots",
@@ -334,8 +347,12 @@ class LoginScreen(WorkspaceScreen):
         the existing UX (sidebar nav, account info) is unchanged.
         """
         if self._return_to == "memory_sync":
-            from servonaut.screens.fleet_memory import FleetMemoryScreen
-            self.app.switch_screen(FleetMemoryScreen(initial_tab="sync"))
+            open_sync = getattr(self.app, "open_memory_sync", None)
+            if callable(open_sync):
+                open_sync()
+                return
+            from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+            self.app.switch_screen(MemorySyncSetupScreen())
         elif self._return_to == "sync_config":
             # Same entitlement check the sidebar nav applies — a logged-in
             # Free user shouldn't bounce into a screen that immediately
@@ -427,8 +444,7 @@ class LoginScreen(WorkspaceScreen):
         if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None):
             email = self.app.redaction_service.scrub_stream(email)
         self.query_one("#account_info", Static).update(f"[bold]Logged in as:[/bold] {escape(str(email))}")
-        shown_plan = plan_label(plan)
-        self.query_one("#plan_info", Static).update(f"[bold]Plan:[/bold] {shown_plan}")
+        self._show_plan(auth, plan)
         self.query_one("#entitlements_info", Static).update(
             "[bold]Features:[/bold]\n" + "\n".join(feature_lines)
         )
@@ -444,6 +460,21 @@ class LoginScreen(WorkspaceScreen):
         self.query_one("#btn_logout").display = True
         self.query_one("#btn_logout_local").display = True
         self.query_one("#btn_back").display = True
+
+    def _show_plan(self, auth, plan: str) -> None:
+        """Own plan, the teams covering it, and the cancel offer when redundant."""
+        coverage = getattr(auth, "plan_coverage", None)
+        if not isinstance(coverage, PlanCoverage):
+            coverage = PlanCoverage()
+        redact = None
+        redactor = getattr(self.app, "redaction_service", None)
+        if getattr(self.app, "demo_mode", False) and redactor is not None:
+            redact = redactor.redact_name
+        line = coverage.plan_line(plan, redact=redact)
+        self.query_one("#plan_info", Static).update(f"[bold]Plan:[/bold] {escape(line)}")
+        offer = coverage.own_subscription_redundant
+        self.query_one("#plan_offer", Static).display = offer
+        self.query_one("#btn_open_billing").display = offer
 
     async def _validate_session(self) -> None:
         """Validate the token server-side; update UI accordingly.
@@ -496,6 +527,8 @@ class LoginScreen(WorkspaceScreen):
             self.run_worker(self._do_logout(), exclusive=True, name="logout")
         elif button_id == "btn_logout_local":
             self._confirm_local_sign_out()
+        elif button_id == "btn_open_billing":
+            open_browser_url(self.notify, billing_url())
         elif button_id == "btn_login_sync_config":
             from servonaut.screens.snapshot_manager import SnapshotManagerScreen
             self.app.push_screen(SnapshotManagerScreen())

@@ -621,8 +621,8 @@ passphrase (see [Memory Sync](memory.md#memory-sync)).
 ### Config sync
 
 Config sync stores encrypted snapshots of your `config.json` on your Servonaut
-account (**Account → Manage config snapshots**, **Settings → Backups**, or the
-command palette; sign in with `servonaut login` first). Tokens, keys and
+account (**Vault & sync → Config sync**, **Account → Manage config snapshots**, or the
+command palette `Go to Config sync`; sign in with `servonaut login` first). Tokens, keys and
 client secrets are removed before a snapshot is uploaded, and the service only
 holds ciphertext. The key that encrypts snapshots is kept one of two ways:
 
@@ -719,6 +719,7 @@ These environment variables configure service endpoints and local runtime behavi
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SERVONAUT_API_URL` | `https://api.servonaut.dev` | Base URL for the Servonaut API (auth, config sync, teams, entitlements) |
+| `SERVONAUT_SITE_URL` | `https://servonaut.dev` | Website base used for the billing and pricing links (opened in your browser; an unacceptable value is ignored) |
 | `SERVONAUT_MCP_URL` | `https://mcp.servonaut.dev` | Base URL for the hosted MCP server (premium tools) |
 | `SERVONAUT_VAULT_DEVICE_KEY` | — | Device-key material for opening the vault on a computer without an OS keychain (servers, containers, unattended runners). Also lets the standalone MCP server and the relay read a vault-held Memory Sync key. Keep it secret; see [Vault](#vault) |
 | `SERVONAUT_RELAY_TOKEN` | — | Legacy/CI override: auth token for `servonaut connect` (the stored `servonaut login` session is used when unset) |

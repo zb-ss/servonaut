@@ -485,9 +485,13 @@ class MemoryPanel(SettingsPanel):
 
     def _open_device_auto_unlock_management(self) -> None:
         """Push the sole setup screen that can enable or forget auto-unlock."""
-        from servonaut.screens.fleet_memory import FleetMemoryScreen
+        open_sync = getattr(self.app, "open_memory_sync", None)
+        if callable(open_sync):
+            open_sync(push=True)
+            return
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
-        self.app.push_screen(FleetMemoryScreen(initial_tab="sync"))
+        self.app.push_screen(MemorySyncSetupScreen())
 
     def refresh_external_state(self) -> None:
         """Refresh remembered-unlock status after the setup screen closes."""

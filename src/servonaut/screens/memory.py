@@ -480,6 +480,22 @@ class MemoryScreen(WorkspaceScreen):
         row: its notes, findings and probes are the own row's, so nothing
         new lands on the copy.
         """
+        if (
+            isinstance(self._instance, dict)
+            and self._instance.get("memory_only") is True
+            and self._instance.get("real_id")
+            and self._instance.get("is_shared") is not True
+        ):
+            return {
+                **self._instance,
+                "id": str(self._instance["real_id"]),
+                "name": str(self._instance.get("real_name") or self._instance["real_id"]),
+                "provider": str(
+                    self._instance.get("real_provider")
+                    or self._instance.get("provider")
+                    or "custom"
+                ),
+            }
         try:
             app = self.app
         except RuntimeError:  # no running app: nothing was redacted either
@@ -2163,9 +2179,13 @@ class MemoryScreen(WorkspaceScreen):
             pass
 
     def action_open_memory_sync_setup(self) -> None:
-        from servonaut.screens.fleet_memory import FleetMemoryScreen
+        open_sync = getattr(self.app, "open_memory_sync", None)
+        if callable(open_sync):
+            open_sync(push=True)
+            return
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
-        self.app.switch_screen(FleetMemoryScreen(initial_tab="sync"))
+        self.app.push_screen(MemorySyncSetupScreen())
 
     def action_sync_now(self) -> None:
         """Queue this server's local memory and sync it in the background."""
@@ -2193,6 +2213,7 @@ class MemoryScreen(WorkspaceScreen):
             group="memory_sync_manual",
             name="memory_sync_manual",
             exclusive=False,
+            exit_on_error=False,
         )
 
     def refresh_memory_sync_progress(self, message: Optional[str]) -> None:
@@ -2223,19 +2244,24 @@ class MemoryScreen(WorkspaceScreen):
         self._refresh_visible_sync_screen(None)
 
     def _refresh_visible_sync_screen(self, message: Optional[str]) -> None:
-        try:
-            screen = self.app.screen
-        except Exception:
-            return
-        callback = getattr(screen, "refresh_memory_sync_progress", None)
-        if callable(callback):
-            callback(message)
+        from servonaut.screens.memory_sync_setup import refresh_visible_sync_screen
+
+        refresh_visible_sync_screen(self.app, message)
 
     async def _run_sync_now_background(self, sync_service: Any) -> None:
+        from servonaut.screens.memory_sync_setup import report_manual_sync_error
+
         try:
             await self._do_sync_now(sync_service)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            report_manual_sync_error(self.app, exc)
         finally:
-            self._finish_manual_sync()
+            try:
+                self._finish_manual_sync()
+            except Exception:
+                logger.exception("Manual Memory Sync cleanup failed")
 
     @staticmethod
     def _pending_for_instance(sync_service: Any, instance_id: str) -> int:

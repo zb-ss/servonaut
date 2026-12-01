@@ -621,7 +621,7 @@ async def test_command_palette_gates_teams_and_sync_config_with_sidebar(
         # Signed out
         titles_signed_out = {c.title for c in app.get_system_commands(app.screen)}
         assert "Go to Teams" not in titles_signed_out
-        assert "Go to Sync config" not in titles_signed_out
+        assert "Go to Config sync" not in titles_signed_out
 
         # Free user (authenticated, no paid features)
         app.auth_service = SimpleNamespace(
@@ -630,7 +630,7 @@ async def test_command_palette_gates_teams_and_sync_config_with_sidebar(
         app.config_sync_service = object()
         titles_free = {c.title for c in app.get_system_commands(app.screen)}
         assert "Go to Teams" not in titles_free
-        assert "Go to Sync config" not in titles_free
+        assert "Go to Config sync" not in titles_free
 
         # Entitled user
         app.auth_service = SimpleNamespace(
@@ -638,7 +638,7 @@ async def test_command_palette_gates_teams_and_sync_config_with_sidebar(
         )
         titles_entitled = {c.title for c in app.get_system_commands(app.screen)}
         assert "Go to Teams" in titles_entitled
-        assert "Go to Sync config" in titles_entitled
+        assert "Go to Config sync" in titles_entitled
 
 
 @pytest.mark.asyncio

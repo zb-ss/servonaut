@@ -22,6 +22,7 @@ from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_until
+from tests._native_actions import enter_navigation, press_inert_workspace_keys
 from tests._workspace_reflow_conformance import (
     BoundarySample, ReflowCase,
     assert_essential_targets,
@@ -436,9 +437,7 @@ async def test_cloud_navigation_crossing_modal_keeps_native_origin_and_draft(
         assert content(screen).display
         origin = screen.query_one(case.primary_focus_selector)
         await tab_to(pilot, origin)
-        await pilot.press("shift+f6")
-        sidebar = screen.query_one(Sidebar)
-        await wait_until(lambda: sidebar.navigation_mode and sidebar.has_focus_within)
+        sidebar = await enter_navigation(pilot, screen)
         assert not content(screen).display
         modal = ConfirmActionScreen(
             "Review action", "No cloud operation is connected.",
@@ -448,8 +447,7 @@ async def test_cloud_navigation_crossing_modal_keeps_native_origin_and_draft(
         await wait_until(lambda: app.focused is modal.query_one("#confirm_input"))
         assert not sidebar.navigation_mode and not sidebar.display
         assert content(screen).display and screen.focused is origin
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is modal.query_one("#confirm_input")
+        await press_inert_workspace_keys(pilot, modal, modal.query_one("#confirm_input"))
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen and app.focused is origin)
         assert editor.document is document and editor.text == "Keep the cloud draft"

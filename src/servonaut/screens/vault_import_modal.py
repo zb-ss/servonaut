@@ -27,13 +27,14 @@ from servonaut.widgets.filterable_selection import (
     PICKER_BINDINGS, FilterableSelection, PickerActions, SelectionRow, SortOrder,
     without_digest_prefix,
 )
-from textual.widgets import Button, Static
+from textual.widgets import Button, Checkbox, Input, Static
 
 from servonaut.utils.markup import literal
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
+from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_key_import import (
     DecryptedKey,
@@ -47,7 +48,13 @@ from servonaut.services.bw_key_import import (
 )
 from servonaut.services.bw_resolver import BwResolver
 from servonaut.services.bw_session_service import BwItemSummary, BwSessionService
-from servonaut.services.vault.errors import VaultDuplicateKey, loggable_failure, vault_failure_reason
+from servonaut.services.vault.command_service import normalized_cidrs
+from servonaut.services.vault.errors import (
+    VaultDuplicateKey,
+    VaultUserError,
+    loggable_failure,
+    vault_failure_reason,
+)
 from servonaut.services.vault.display import markup_literal, terminal_safe
 from servonaut.widgets.busy_indicator import BusyIndicator
 
@@ -58,7 +65,7 @@ ImportSummary = dict[str, Any]
 
 # Loading a source holds both source buttons back; an import also holds Import.
 _SOURCE_BUTTONS = ("#vault_import_local", "#vault_import_bitwarden")
-_IMPORT_HOLDS = (*_SOURCE_BUTTONS, "#vault_import_confirm")
+_IMPORT_HOLDS = (*_SOURCE_BUTTONS, "#vault_import_confirm", "#vault_import_break_glass", "#vault_import_cidrs")
 
 
 def _which_key(position: int, total: int) -> str:
@@ -82,6 +89,24 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
     DEFAULT_CSS = """
     VaultImportModal { align: center middle; }
     VaultImportModal #vault_import_choices { height: auto; margin-top: 1; }
+    VaultImportModal #vault_import_break_glass { height: auto; margin-top: 1; padding: 0; }
+    VaultImportModal #vault_import_cidrs {
+        width: 100%;
+        height: 3;
+        margin: 0;
+        background: transparent;
+        border: round $border-blurred;
+        display: none;
+    }
+    VaultImportModal #vault_import_cidrs:focus { border: round $accent; }
+    VaultImportModal.-dialog-tight #vault_import_choices,
+    VaultImportModal.-dialog-tight #vault_import_break_glass,
+    VaultImportModal.-dialog-tight DialogContent,
+    VaultImportModal.-dialog-tight #vault_import_status,
+    VaultImportModal.-dialog-minimal #vault_import_choices,
+    VaultImportModal.-dialog-minimal #vault_import_break_glass,
+    VaultImportModal.-dialog-minimal DialogContent,
+    VaultImportModal.-dialog-minimal #vault_import_status { margin-top: 0; }
     VaultImportModal #vault_import_title { color: $accent; text-style: bold; }
     VaultImportModal #vault_import_intro { color: $text-muted; }
     VaultImportModal #vault_import_local,
@@ -102,6 +127,7 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         vault_name: str = "",
         initial_source: str | None = None,
         preselect_bw_item_id: str | None = None,
+        allow_break_glass: bool = False,
     ) -> None:
         super().__init__()
         self._service = service
@@ -112,6 +138,7 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         self._resolver = resolver
         self._initial_source = initial_source
         self._preselect_bw_item_id = preselect_bw_item_id
+        self._allow_break_glass = bool(allow_break_glass)
         self._source: str | None = None
         self._local_keys: list[ScannedKey] = []
         self._bw_items: list[BwItemSummary] = []
@@ -119,11 +146,50 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         self._existing_ok = False
         self._existing_failure = ""
         self._loading = False
+        self._confirming = False
         self._importing = False
+        self._fallback_redactor: Any = None
         self._status_raw = "Choose a source to begin."
         self._busy = BusyWork(self, "#vault_import_busy", display=self._display)
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "picker_focus_filter" and isinstance(self.focused, Input):
+            return False
+        return super().check_action(action, parameters)
+
+    def _redactor(self) -> Any:
+        redactor = getattr(self.app, "redaction_service", None)
+        if redactor is not None:
+            return redactor
+        if self._fallback_redactor is None:
+            from servonaut.services.redaction_service import RedactionService
+
+            self._fallback_redactor = RedactionService()
+        return self._fallback_redactor
+
+    def _sync_demo_cidr_mask(self) -> None:
+        inputs = self.query("#vault_import_cidrs")
+        if inputs:
+            cidr_input = inputs.first(Input)
+            cidr_input.password = bool(getattr(self.app, "demo_mode", False))
+
+    def _sync_break_glass_controls(self) -> None:
+        boxes = self.query("#vault_import_break_glass")
+        cidr_inputs = self.query("#vault_import_cidrs")
+        show_box = self._allow_break_glass and self._source != "bitwarden"
+        if boxes:
+            box = boxes.first(Checkbox)
+            box.display = show_box
+            if not show_box and box.value:
+                box.value = False
+        if cidr_inputs:
+            cidr_input = cidr_inputs.first(Input)
+            checked = bool(boxes and boxes.first(Checkbox).value)
+            cidr_input.display = bool(show_box and checked)
+
     def on_mount(self) -> None:
+        self._sync_demo_cidr_mask()
+        self._sync_break_glass_controls()
         if self._initial_source in {"bitwarden", "ssh"}:
             self.call_after_refresh(self._start_initial_source)
 
@@ -131,16 +197,19 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         if (
             not self.is_mounted
             or self._loading
+            or self._confirming
             or self._importing
             or not self.query(FilterableSelection)
         ):
             return
         if self._initial_source == "bitwarden":
             self._source = "bitwarden"
+            self._sync_break_glass_controls()
             self._picker().clear_search()
             self.run_worker(self._load_bitwarden(), group="vault_import", exclusive=True)
         elif self._initial_source == "ssh":
             self._source = "ssh"
+            self._sync_break_glass_controls()
             self._picker().clear_search()
             self.run_worker(self._load_local(), group="vault_import", exclusive=True)
 
@@ -149,15 +218,14 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
 
     def _display(self, value: str) -> str:
         value = terminal_safe(value)
-        redactor = getattr(self.app, "redaction_service", None)
-        if getattr(self.app, "demo_mode", False) and redactor is not None:
-            return str(redactor.scrub_stream(value))
+        if getattr(self.app, "demo_mode", False):
+            return str(self._redactor().scrub_stream(value))
         return value
 
     def _set_status(self, value: str) -> None:
         self._status_raw = value
-        if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None) is not None:
-            value = str(self.app.redaction_service.scrub_stream(value))
+        if getattr(self.app, "demo_mode", False):
+            value = str(self._redactor().scrub_stream(value))
         self.query_one("#vault_import_status", Static).update(markup_literal(terminal_safe(value)))
 
     def refresh_after_demo_toggle(self) -> None:
@@ -167,6 +235,7 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
             self._show_local_options(keep_selection=True)
         elif self._source == "bitwarden" and not self._loading:
             self._show_bitwarden_options(keep_selection=True)
+        self._sync_demo_cidr_mask()
         self._set_status(self._status_raw)
         self._busy.redraw()
 
@@ -179,19 +248,32 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
 
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
-        yield DialogFrame(
-            heading=Vertical(
-                Static(self._title_content(), id="vault_import_title"),
-                Static(
-                    "Choose a source. Existing files and Bitwarden items are never deleted.",
-                    id="vault_import_intro",
-                ),
-                Horizontal(
-                    Button("Local SSH files", id="vault_import_local"),
-                    Button("Bitwarden", id="vault_import_bitwarden"),
-                    id="vault_import_choices",
-                ),
+        heading_widgets: list[Any] = [
+            Static(self._title_content(), id="vault_import_title"),
+            Static(
+                "Choose a source. Existing files and Bitwarden items are never deleted.",
+                id="vault_import_intro",
             ),
+            Horizontal(
+                Button("Local SSH files", id="vault_import_local"),
+                Button("Bitwarden", id="vault_import_bitwarden"),
+                id="vault_import_choices",
+            ),
+        ]
+        if self._allow_break_glass:
+            heading_widgets.extend([
+                Checkbox(
+                    "Import as emergency break-glass key (team CA)",
+                    compact=True,
+                    id="vault_import_break_glass",
+                ),
+                Input(
+                    placeholder="Allowed source CIDRs, e.g. 10.0.0.0/8, 192.0.2.0/24",
+                    id="vault_import_cidrs",
+                ),
+            ])
+        yield DialogFrame(
+            heading=Vertical(*heading_widgets),
             body=DialogContent(
                 FilterableSelection(
                     prefix="vault_import",
@@ -211,6 +293,41 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
             id="vault_import_modal",
         )
 
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id != "vault_import_break_glass":
+            return
+        event.stop()
+        cidr_inputs = self.query("#vault_import_cidrs")
+        if not cidr_inputs:
+            return
+        cidr_input = cidr_inputs.first(Input)
+        show_input = bool(event.value and self._source != "bitwarden")
+        cidr_input.display = show_input
+        if show_input:
+            self.call_after_refresh(cidr_input.focus)
+        elif not event.value:
+            self._set_status("Break-glass mode disabled; selected key(s) will import as regular SSH keys.")
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "vault_import_cidrs":
+            return
+        event.stop()
+        if not self._allow_break_glass or self._source == "bitwarden":
+            return
+        boxes = self.query("#vault_import_break_glass")
+        if not boxes or not boxes.first(Checkbox).value:
+            return
+        parts = [part.strip() for part in event.value.split(",") if part.strip()]
+        if not parts:
+            self._set_status("Enter comma-separated IPv4/IPv6 CIDRs (e.g. 10.0.0.0/8).")
+            return
+        try:
+            normalized = normalized_cidrs(parts)
+        except VaultUserError as exc:
+            self._set_status(str(exc))
+            return
+        self._set_status("Break-glass source networks: " + ", ".join(normalized))
+
     def _confirm(self) -> Button:
         return self.query_one("#vault_import_confirm", Button)
 
@@ -227,7 +344,12 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         button = self._confirm()
         self._label_confirm(f"Import selected ({count})")
         # A running import holds Import back and gives its state back when it ends.
-        if not self._busy.holds("#vault_import_confirm") and not self._loading and not self._importing:
+        if (
+            not self._busy.holds("#vault_import_confirm")
+            and not self._loading
+            and not self._confirming
+            and not self._importing
+        ):
             button.disabled = not count or not self._existing_ok
 
     def _show_options(self, rows: list[SelectionRow], message: str, *, keep_selection: bool = False) -> None:
@@ -431,7 +553,13 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
                 self.app.notify(exc.message, severity="warning", markup=False)
                 return None
 
-    async def _import_local(self, index: int, summary: ImportSummary) -> None:
+    async def _import_local(
+        self,
+        index: int,
+        summary: ImportSummary,
+        *,
+        break_glass_from_cidrs: list[str] | None = None,
+    ) -> None:
         if not 0 <= index < len(self._local_keys):
             return
         key = self._local_keys[index]
@@ -439,11 +567,17 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         if private is None:
             summary["skipped"] += 1
             return
+        kwargs: dict[str, Any] = {
+            "source": "ssh",
+            "vault_id": self._vault_id,
+            "path": str(key.path),
+            "private_key": private,
+            "known_keys": self._existing,
+        }
+        if break_glass_from_cidrs is not None:
+            kwargs["break_glass_from_cidrs"] = break_glass_from_cidrs
         try:
-            result = await self._service.import_keys(
-                source="ssh", vault_id=self._vault_id, path=str(key.path), private_key=private,
-                known_keys=self._existing,
-            )
+            result = await self._service.import_keys(**kwargs)
         except VaultDuplicateKey as exc:
             self._note_duplicate(summary, key.filename, exc)
             return
@@ -459,7 +593,7 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
 
     async def _import_bitwarden(
         self, index: int, summary: ImportSummary, say: Callable[[str], None] = lambda _message: None,
-        which: str = "the key",
+        which: str = "the key", *, break_glass_from_cidrs: list[str] | None = None,
     ) -> None:
         if not 0 <= index < len(self._bw_items):
             return
@@ -484,11 +618,18 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
             self.app.notify("Could not read the selected Bitwarden SSH key.", severity="error", markup=False)
             return
         say(f"Importing {which}…")
+        kwargs: dict[str, Any] = {
+            "source": "bitwarden",
+            "vault_id": self._vault_id,
+            "private_key": private,
+            "source_ref": item.id,
+            "name": item.name,
+            "known_keys": self._existing,
+        }
+        if break_glass_from_cidrs is not None:
+            kwargs["break_glass_from_cidrs"] = break_glass_from_cidrs
         try:
-            result = await self._service.import_keys(
-                source="bitwarden", vault_id=self._vault_id, private_key=private, source_ref=item.id,
-                name=item.name, known_keys=self._existing,
-            )
+            result = await self._service.import_keys(**kwargs)
         except VaultDuplicateKey as exc:
             self._note_duplicate(summary, item.name or "Bitwarden SSH key", exc)
             return
@@ -530,6 +671,9 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         summary["imported"] += 1
         summary["imported_ids"].append(item_id)
         reference = {"vault_item_id": item_id, "source": source, "source_ref": source_ref}
+        item_type = result.get("type")
+        if isinstance(item_type, str) and item_type:
+            reference["type"] = item_type
         name = result.get("name")
         if isinstance(name, str) and name:
             reference["name"] = name
@@ -538,7 +682,37 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
             reference["fingerprint"] = fingerprint
         summary["references"].append(reference)
 
+    def _selected_break_glass_label(self, index: int) -> str:
+        if self._source == "ssh" and 0 <= index < len(self._local_keys):
+            return self._local_keys[index].filename
+        return "the selected SSH key"
+
+    def _validated_break_glass_cidrs(self) -> tuple[bool, list[str] | None]:
+        """Validate optional break-glass source CIDRs before starting an import."""
+        if not self._allow_break_glass or self._source == "bitwarden":
+            return True, None
+        boxes = self.query("#vault_import_break_glass")
+        if not boxes or not boxes.first(Checkbox).value:
+            return True, None
+        cidr_inputs = self.query("#vault_import_cidrs")
+        raw = cidr_inputs.first(Input).value if cidr_inputs else ""
+        parts = [part.strip() for part in raw.split(",") if part.strip()]
+        try:
+            return True, normalized_cidrs(parts)
+        except (VaultUserError, ValueError) as exc:
+            msg = str(exc) or (
+                "Enter valid comma-separated IPv4/IPv6 CIDRs (for example 10.0.0.0/8), "
+                "or uncheck break-glass import."
+            )
+            self._set_status(msg)
+            self.app.notify(self._display(msg), severity="warning", markup=False)
+            if cidr_inputs:
+                self.call_after_refresh(cidr_inputs.first(Input).focus)
+            return False, None
+
     async def _import_selected(self) -> None:
+        if self._confirming or self._importing:
+            return
         if self._source is None:
             self.app.notify("Choose an import source first.", severity="warning", markup=False)
             return
@@ -553,6 +727,46 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         if not selected:
             self.app.notify("Select at least one SSH key.", severity="warning", markup=False)
             return
+        cidrs_ok, cidrs = self._validated_break_glass_cidrs()
+        if not cidrs_ok:
+            return
+        if cidrs is not None:
+            if len(selected) != 1:
+                msg = "Select exactly one SSH key when importing a break-glass key."
+                self._set_status(msg)
+                self.app.notify(msg, severity="warning", markup=False)
+                return
+            key_label = self._selected_break_glass_label(selected[0])
+            shown_cidrs = self._display(", ".join(cidrs))
+            self._confirming = True
+            if self.is_mounted:
+                self._refresh_confirm()
+            try:
+                confirmed = await self.app.push_screen_wait(
+                    ConfirmActionScreen(
+                        "Confirm break-glass import",
+                        Content.assemble(
+                            "Import ",
+                            literal(self._display(key_label), "bold"),
+                            " as an emergency root break-glass key for source network(s) ",
+                            literal(shown_cidrs, "bold"),
+                            "?",
+                        ),
+                        [
+                            "grant emergency root access when enrolled into hosts by the team CA",
+                            f"restrict key use to source network(s): {markup_literal(shown_cidrs)}",
+                        ],
+                        "BREAK-GLASS",
+                        "Import break-glass key",
+                        severity="danger",
+                    )
+                )
+            finally:
+                self._confirming = False
+                if self.is_mounted and not self._importing:
+                    self._refresh_confirm()
+            if not confirmed:
+                return
         self._importing = True
         summary: ImportSummary = {"imported": 0, "skipped": 0, "failed": 0, "duplicates": 0, "imported_ids": [], "references": []}
         total = len(selected)
@@ -562,9 +776,12 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
                     which = _which_key(position, total)
                     if self._source == "ssh":
                         self._busy.say(job, f"Importing {which}…")
-                        await self._import_local(index, summary)
+                        await self._import_local(index, summary, break_glass_from_cidrs=cidrs)
                     else:
-                        await self._import_bitwarden(index, summary, partial(self._busy.say, job), which)
+                        await self._import_bitwarden(
+                            index, summary, partial(self._busy.say, job), which,
+                            break_glass_from_cidrs=cidrs,
+                        )
             logger.info(
                 "Vault key import (%s) into vault %s: %d imported, %d already in the vault, %d failed",
                 self._source, self._vault_id, summary["imported"], summary["duplicates"], summary["failed"],
@@ -577,19 +794,23 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
         button_id = event.button.id
         if button_id == "vault_import_cancel":
             self.action_cancel()
-        elif button_id == "vault_import_local" and not self._loading and not self._importing:
+        elif button_id == "vault_import_local" and not self._loading and not self._confirming and not self._importing:
             self._source = "ssh"
+            self._sync_break_glass_controls()
             self._picker().clear_search()
             self.run_worker(self._load_local(), group="vault_import", exclusive=True)
-        elif button_id == "vault_import_bitwarden" and not self._loading and not self._importing:
+        elif button_id == "vault_import_bitwarden" and not self._loading and not self._confirming and not self._importing:
             self._source = "bitwarden"
+            self._sync_break_glass_controls()
             self._picker().clear_search()
             self.run_worker(self._load_bitwarden(), group="vault_import", exclusive=True)
-        elif button_id == "vault_import_confirm" and not self._loading and not self._importing:
+        elif button_id == "vault_import_confirm" and not self._loading and not self._confirming and not self._importing:
             self.run_worker(self._import_selected(), group="vault_import", exclusive=True)
 
     def action_cancel(self) -> None:
         # Closing the dialog cancels its work: an import stopped midway is half done.
+        if self._confirming:
+            return
         if self._importing:
             self._set_status("The import is still running: wait for it to finish before closing.")
         elif self._loading:
