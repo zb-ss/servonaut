@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from textual.containers import Horizontal
+from textual.widget import Widget
 from textual.widgets import Button
 
 
 class DialogActions(Horizontal):
-    """Lay out existing buttons without changing their state or handling events."""
+    """Lay out existing buttons without changing their state or handling events.
+
+    A leading plain widget (a short hint) may precede the buttons.
+    """
 
     DEFAULT_CSS = """
     DialogActions {
@@ -19,7 +23,7 @@ class DialogActions(Horizontal):
 
     def __init__(
         self,
-        *buttons: Button,
+        *buttons: Button | Widget,
         id: str | None = None,
         classes: str | None = None,
     ) -> None:

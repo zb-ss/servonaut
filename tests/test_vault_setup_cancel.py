@@ -276,3 +276,64 @@ async def test_valid_fixture_recovery_proof_keeps_true_modal_result(
         assert facade.store.events == []
         facade.identity.enroll.assert_not_awaited()
         assert app._exception is None
+
+
+@pytest.mark.asyncio
+async def test_setup_recovery_modal_says_cancel_sets_up_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _StyledVaultHost(_Service(_facade(monkeypatch)))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "first_user")
+        setup = screen.query_one("#vault_setup", Button)
+        await wait_until(lambda: not setup.disabled and bool(setup.region))
+        assert await pilot.click(setup)
+        await wait_until(lambda: isinstance(app.screen, VaultRecoveryConfirmModal))
+        hint = app.screen.query_one("#vault_recovery_cancel_hint")
+        assert str(hint.render()) == "Cancel to set up later."
+        await pilot.click(app.screen.query_one("#vault_recovery_cancel", Button))
+        await wait_until(lambda: app.screen is screen)
+
+
+class _IdentityActionService(_VaultStatusService):
+    async def rotate_recovery_key(self, *, recovery_confirmation):
+        await recovery_confirmation("fixture-key-one")
+
+    async def reset_identity(self, *, reason, recovery_confirmation):
+        await recovery_confirmation("fixture-key-one")
+        return "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action,expected", [
+    ("recovery_rotate", "Cancel keeps your current recovery key."),
+    ("reset", "Cancel keeps your current vault identity."),
+])
+async def test_rotation_and_reset_pass_their_cancel_hint(
+    monkeypatch: pytest.MonkeyPatch, action: str, expected: str,
+) -> None:
+    from servonaut.screens import vault as vault_module
+
+    hints: list[str] = []
+
+    class _Spy(VaultRecoveryConfirmModal):
+        def __init__(self, recovery_key: str, *, cancel_hint: str = "") -> None:
+            hints.append(cancel_hint)
+            super().__init__(recovery_key, cancel_hint=cancel_hint)
+
+    monkeypatch.setattr(vault_module, "VaultRecoveryConfirmModal", _Spy)
+    app = _StyledVaultHost(_IdentityActionService(remote_identity=None))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "first_user")
+        monkeypatch.setattr(screen, "_allows_identity_action", lambda state: True)
+        real_push = app.push_screen
+        app.push_screen = lambda target, callback=None, **kw: (
+            callback(True) if callback and not isinstance(target, VaultRecoveryConfirmModal)
+            and type(target).__name__ == "ConfirmActionScreen" else real_push(target, callback, **kw)
+        )
+        monkeypatch.setattr(app, "push_screen_wait", AsyncMock(return_value=True))
+        getattr(screen, f"action_{action}")()
+        await wait_until(lambda: bool(hints))
+        assert hints == [expected]

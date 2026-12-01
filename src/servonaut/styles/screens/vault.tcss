@@ -472,8 +472,16 @@ VaultBindingModal Container#vault_bind_modal,
     margin-top: 1;
 }
 
-#vault_recovery_hint {
+#vault_recovery_hint,
+#vault_recovery_cancel_hint {
     color: $text-muted;
+}
+
+/* Beside the buttons, taking the row's spare width and wrapping if short. */
+#vault_recovery_cancel_hint {
+    width: 1fr;
+    height: 3;
+    content-align: left middle;
 }
 
 #vault_recovery_key,

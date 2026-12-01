@@ -910,7 +910,6 @@ async def test_pressing_setup_twice_keeps_one_setup_and_one_recovery_dialog() ->
 async def test_recovery_key_breaks_only_between_groups(size) -> None:
     from servonaut.screens.vault import VaultRecoveryConfirmModal
     from servonaut.services.vault.crypto import format_recovery_key
-
     key = format_recovery_key(bytes(range(32)))
 
     class Host(App):
@@ -1087,3 +1086,97 @@ async def test_bound_vault_actions_show_their_key_and_headings_are_sentence_case
         for heading in screen.query(".vault_group_heading"):
             text = heading.render().plain
             assert text[0].isupper() and text[1:] == text[1:].lower(), text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30), (80, 24)])
+async def test_recovery_modal_shows_cancel_hint_and_stays_blocking(size) -> None:
+    from servonaut.screens.vault import VaultRecoveryConfirmModal
+    from servonaut.services.vault.crypto import format_recovery_key
+    from servonaut.widgets.dialogs.frame import DialogBody
+
+    key = format_recovery_key(bytes(range(32)))
+    hint = "Cancel to set up later."
+
+    class Host(App):
+        CSS_PATH = CSS_FILES
+
+        def on_mount(self) -> None:
+            self.push_screen(VaultRecoveryConfirmModal(key, cancel_hint=hint))
+
+    app = Host()
+    async with app.run_test(size=size) as pilot:
+        await wait_until(lambda: isinstance(app.screen, VaultRecoveryConfirmModal))
+        await pilot.pause()
+        modal = app.screen
+        shown = modal.query_one("#vault_recovery_cancel_hint", Static)
+        assert str(shown.render()) == hint
+        # The hint says how to leave, so it must not sit in the scrolling body
+        # where a short terminal hides it.
+        assert not any(isinstance(node, DialogBody) for node in shown.ancestors)
+        assert shown.region.height and app.screen.region.contains_region(shown.region)
+        buttons = modal.query_one("#vault_recovery_cancel").region
+        assert shown.region.y < buttons.bottom and shown.region.bottom > buttons.y
+        frame = modal.query_one("#vault_recovery_confirm_modal").region
+        for button_id in ("#vault_recovery_cancel", "#vault_recovery_confirm"):
+            region = modal.query_one(button_id).region
+            assert region.width and app.screen.region.contains_region(region)
+            # At 24 rows the frame's own height clips its footer; that is not
+            # part of this test.
+            if size[1] >= 30:
+                assert frame.contains_region(region)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.screen is modal
+
+
+@pytest.mark.asyncio
+async def test_recovery_modal_does_not_quit_while_the_vault_screen_holds_navigation() -> None:
+    """Ctrl+Q goes through the app's navigation-hold guard, not Textual's bare quit."""
+    from servonaut.app import ServonautApp
+    from servonaut.screens.vault import VaultRecoveryConfirmModal
+    from textual.screen import Screen
+
+    class HeldScreen(Screen):
+        def navigation_hold_reason(self) -> str:
+            return "Wait for the vault changes to finish before leaving."
+
+    class Host(App):
+        _navigation_hold_reason = ServonautApp._navigation_hold_reason
+        _refuse_navigation = ServonautApp._refuse_navigation
+
+        def check_action(self, action, parameters):
+            if action == "quit" and self._navigation_hold_reason():
+                return False
+            return super().check_action(action, parameters)
+
+        async def action_quit(self) -> None:
+            if self._refuse_navigation():
+                return
+            await super().action_quit()
+
+        def on_mount(self) -> None:
+            self.push_screen(HeldScreen())
+            self.push_screen(VaultRecoveryConfirmModal("SVRK1-AAAA-BBBB-CCCC"))
+
+    app = Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, VaultRecoveryConfirmModal))
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+        assert not app._exit
+        assert isinstance(app.screen, VaultRecoveryConfirmModal)
+
+
+@pytest.mark.asyncio
+async def test_recovery_modal_without_hint_adds_no_hint_line() -> None:
+    from servonaut.screens.vault import VaultRecoveryConfirmModal
+
+    class Host(App):
+        def on_mount(self) -> None:
+            self.push_screen(VaultRecoveryConfirmModal("SVRK1-AAAA-BBBB-CCCC"))
+
+    app = Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, VaultRecoveryConfirmModal))
+        assert not app.screen.query("#vault_recovery_cancel_hint")
