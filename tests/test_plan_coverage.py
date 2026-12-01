@@ -164,11 +164,16 @@ class TestAuthServiceFeatures:
         for feature in ("memory_team_share", "team_vault", "ssh_ca"):
             assert auth.has_feature(feature) is True
 
-    def test_flags_are_not_topped_up_from_the_plan(self, tmp_path, monkeypatch):
+    def test_a_sent_flag_wins_and_the_plan_fills_only_missing_keys(self, tmp_path, monkeypatch):
         auth = _service(tmp_path, monkeypatch, plan="teams", own_plan="teams", config_sync=True, team_vault=False)
+        # Sent as off: off, whatever the plan table says.
         assert auth.has_feature("team_vault") is False
-        # The plan table says Teams has this; the payload sent flags without it.
-        assert auth.has_feature("ssh_ca") is False
+        # Not sent: the plan table fills it in.
+        assert auth.has_feature("ssh_ca") is True
+
+    def test_a_sent_flag_turns_a_feature_on_beyond_the_plan(self, tmp_path, monkeypatch):
+        auth = _service(tmp_path, monkeypatch, plan="free", own_plan="free", memory_team_share=True)
+        assert auth.has_feature("memory_team_share") is True
 
     def test_older_server_flags_still_fill_gaps_from_the_plan(self, tmp_path, monkeypatch):
         auth = _service(tmp_path, monkeypatch, plan="solo", config_sync=True)

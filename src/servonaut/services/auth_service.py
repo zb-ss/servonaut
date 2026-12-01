@@ -801,15 +801,10 @@ class AuthService(AuthServiceInterface):
                     self._known_bool_features_from_mapping(nested_features)
                 )
             flags.update(self._features_from_top_level(ents))
-        # A server that reports coverage (``own_plan``) sends flags already
-        # merged over every covering source (own plan, override, teams), so
-        # they are the whole truth and ``plan`` must not add features. The plan
-        # table only fills gaps for payloads that carry no flags at all or come
-        # from a server older than the coverage fields. Flags always win over
-        # the table, so it can never turn a merged flag off.
-        merges_coverage = bool(ents) and "own_plan" in ents
-        use_plan_table = not flags or not merges_coverage
-        merged = dict(self._PLAN_FEATURES.get(plan, {})) if use_plan_table else {}
+        # The plan table only fills keys the service did not send. The flags
+        # it sends (merged over the user's own plan, overrides and covering
+        # teams) always win, so the table can never turn a reported flag off.
+        merged = dict(self._PLAN_FEATURES.get(plan, {}))
         merged.update(flags)
         if ents:
             custom_limits = ents.get("custom_limits")
