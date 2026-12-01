@@ -52,6 +52,8 @@ def _tool_result(status="ok", result="42 facts", error=None):
 def make_listener(*, probe_bridge=None, ai_tool_executor=None):
     executors = MagicMock()
     executors.execute = AsyncMock()
+    # The non-probe events these tests send model an operator who allows them.
+    executors._config_manager.get.return_value.relay.ai_tool_auto_approve = "dangerous"
     listener = RelayListener(
         executors=executors,
         base_url="https://app.example.com",

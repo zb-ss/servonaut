@@ -1019,10 +1019,11 @@ class RelayListener:
             # conversations from the chat-stream SSE ``tool_call`` event,
             # and executing the Mercure copy too would double-run the tool.
             #
-            # Web-console verb events (no ``tool_call_id``) are not gated by
-            # ``relay.ai_tool_auto_approve``: each one is an action a person
-            # chose in the web console, not a model's tool call, and only
-            # the blocklist and the team rules apply to it.
+            # A verb event with no ``tool_call_id`` is classified by its
+            # ``source``: ``proactive`` and ``proactive_remediation`` were
+            # handled above; any other value, or none, is a call from an AI
+            # agent connected to the hosted MCP, so it follows the headless
+            # policy (``relay.ai_tool_auto_approve``) like an AI chat tool call.
             if self._carries_tool_call_id(raw):
                 if self._ai_tool_executor is not None:
                     await self._handle_ai_tool_call(raw)
@@ -1052,6 +1053,21 @@ class RelayListener:
                     "(handled by ai_tool_bridge): id=%s",
                     raw_type, raw.get("id"),
                 )
+                return
+
+            from servonaut.services.relay_tool_executor import agent_verb_refusal
+
+            config_manager = getattr(self._executors, "_config_manager", None)
+            refusal = (
+                agent_verb_refusal(config_manager, command_type.value)
+                if config_manager is not None
+                else "This action needs approval; no settings are available here."
+            )
+            if refusal is not None:
+                logger.info("Relay command refused: %s", refusal)
+                await self._post_result(CommandResponse(
+                    request_id=raw["id"], status="rejected", error_message=refusal,
+                ))
                 return
 
             request = CommandRequest(

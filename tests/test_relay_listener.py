@@ -31,6 +31,8 @@ def make_listener(user_id="user-123", executors=None):
         executors.execute = AsyncMock(
             return_value=CommandResponse(request_id="req-1", status="success", output="ok")
         )
+    # These tests model an operator who allows agent commands to run.
+    executors._config_manager.get.return_value.relay.ai_tool_auto_approve = "dangerous"
     listener = RelayListener(
         executors=executors,
         base_url="https://app.example.com",
@@ -1328,3 +1330,81 @@ class TestHeartbeatRejectionOnValidSession:
         listener = _hub_listener(heartbeat_rejection_alert_after=configured)
 
         assert listener._rejection_alert_after >= 1
+
+
+# ---------------------------------------------------------------------------
+# Verb events are classified by their source
+# ---------------------------------------------------------------------------
+
+
+def _event(source=None, cmd_type="run_command", req_id="req-9"):
+    import json
+
+    raw = json.loads(make_event_payload(req_id=req_id, cmd_type=cmd_type))
+    if source is not None:
+        raw["source"] = source
+    return json.dumps(raw)
+
+
+def _posted(listener):
+    return [c.kwargs.get("json") or c.args for c in listener._client.post.call_args_list]
+
+
+def _with_policy(policy):
+    listener = make_listener()
+    listener._executors._config_manager.get.return_value.relay.ai_tool_auto_approve = policy
+    return listener
+
+
+@pytest.mark.parametrize("source", [None, "", "console", "something-else", 7])
+def test_a_verb_event_without_a_known_source_follows_the_headless_policy(source):
+    listener = _with_policy("readonly")
+    event = _event(source)
+    run(listener._handle_event(event))
+    listener._executors.execute.assert_not_called()
+    [body] = [b for b in _posted(listener) if isinstance(b, dict)]
+    assert body["status"] == "rejected"
+    assert "headless runs are read-only" in body["error_message"]
+    assert 'relay.ai_tool_auto_approve to "dangerous"' in body["error_message"]
+
+
+@pytest.mark.parametrize("policy", ["readonly", "standard", "bogus", ""])
+def test_a_verb_event_above_the_policy_is_refused_and_below_it_runs(policy):
+    listener = _with_policy(policy)
+    run(listener._handle_event(_event(None, "run_command")))
+    listener._executors.execute.assert_not_called()
+
+
+def test_a_verb_event_runs_when_the_policy_allows_its_tier():
+    listener = _with_policy("dangerous")
+    run(listener._handle_event(_event(None, "run_command")))
+    listener._executors.execute.assert_awaited_once()
+
+    reader = _with_policy("readonly")
+    run(reader._handle_event(_event(None, "cost_report", req_id="req-10")))
+    reader._executors.execute.assert_awaited_once()
+
+
+def test_a_remediation_event_keeps_its_own_path():
+    listener = _with_policy("readonly")
+    listener._handle_proactive_remediation = AsyncMock()
+    run(listener._handle_event(_event("proactive_remediation")))
+    listener._handle_proactive_remediation.assert_awaited_once()
+    listener._executors.execute.assert_not_called()
+
+
+def test_a_probe_event_keeps_the_probe_path():
+    listener = _with_policy("readonly")
+    listener._handle_proactive_probe = AsyncMock()
+    run(listener._handle_event(_event("proactive", "fleet_health_snapshot")))
+    listener._handle_proactive_probe.assert_awaited_once()
+    listener._executors.execute.assert_not_called()
+
+
+def test_a_standard_tier_verb_without_a_source_is_refused_at_the_read_only_default():
+    listener = _with_policy("readonly")
+    run(listener._handle_event(_event(None, "get_logs")))
+    listener._executors.execute.assert_not_called()
+    standard = _with_policy("standard")
+    run(standard._handle_event(_event(None, "get_logs", req_id="req-11")))
+    standard._executors.execute.assert_awaited_once()

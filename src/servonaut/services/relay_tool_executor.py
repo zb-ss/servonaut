@@ -214,6 +214,35 @@ HEADLESS_APPROVAL_TEXT = (
 )
 
 
+def _policy_tier(raw: Any) -> str:
+    """The tier ``relay.ai_tool_auto_approve`` allows; unset or invalid is read-only."""
+    value = raw.strip().lower() if isinstance(raw, str) else ""
+    return value if value in _VALID_AUTO_APPROVE else "readonly"
+
+
+def agent_verb_refusal(config_manager: "ConfigManager", verb: str) -> Optional[str]:
+    """Why an agent's relay verb may not run now, or ``None`` when it may.
+
+    A relay verb event with no ``tool_call_id`` and no ``source`` comes from an
+    AI agent connected to the hosted MCP, so it follows the headless policy
+    like a tool call of the AI chat: the verb's tier (the client mirror, raised
+    by the dangerous floor) must not be above ``relay.ai_tool_auto_approve``.
+    """
+    from servonaut.services.chat_tools import confirmation_tier
+
+    tier = confirmation_tier(verb)
+    try:
+        allowed = _policy_tier(config_manager.get().relay.ai_tool_auto_approve)
+    except Exception:  # noqa: BLE001 — unsure means read-only
+        allowed = "readonly"
+    if _GUARD_RANK[tier] <= _GUARD_RANK[allowed]:
+        return None
+    return HEADLESS_APPROVAL_TEXT.format(
+        tool=verb, tier=tier,
+        level="read-only" if allowed == "readonly" else f"limited to {allowed}",
+    ) + (" The account must also allow dangerous AI tools." if tier == "dangerous" else "")
+
+
 def build_headless_confirm(config_manager: "ConfigManager"):
     """Confirm callback for headless sessions — policy, not a prompt.
 
