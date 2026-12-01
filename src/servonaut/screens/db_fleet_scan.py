@@ -26,6 +26,7 @@ from servonaut.services.db_fleet_scan_service import (
 )
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ class DbFleetScanScreen(WorkspaceScreen):
                     ),
                     Container(
                         Static("Scanning…", id="fleet_db_empty"),
-                        DataTable(id="fleet_db_table", cursor_type="row", zebra_stripes=True),
+                        RedrawnTable(id="fleet_db_table", cursor_type="row", zebra_stripes=True),
                         id="fleet_db_body",
                         classes="db-records",
                     ),

@@ -35,6 +35,7 @@ from servonaut.widgets.dialogs import (
 )
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,7 @@ class DbCoverageScreen(WorkspaceScreen):
                     ),
                     Container(
                         Static("Loading credential coverage…", id="db_cov_empty"),
-                        DataTable(id="db_cov_table", cursor_type="row", zebra_stripes=True),
+                        RedrawnTable(id="db_cov_table", cursor_type="row", zebra_stripes=True),
                         id="db_cov_body",
                         classes="db-records",
                     ),
