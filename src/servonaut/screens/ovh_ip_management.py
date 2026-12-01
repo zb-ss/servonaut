@@ -16,6 +16,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._demo_resolve import fleet_server_name
 from servonaut.utils.markup import cell, literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_accounts import (
@@ -346,6 +347,15 @@ class OVHIPManagementScreen(WorkspaceScreen):
                 return redactor.redact_host(value)
             return x
 
+        def _routed_label(routed_to: str) -> str:
+            name = fleet_server_name(self.app, routed_to)
+            if not name or name == routed_to:
+                return _h(routed_to, is_service=True)
+            if self.app.demo_mode:
+                redactor = self.app.redaction_service
+                return redactor.redact_name(name) if redactor else "Hidden"
+            return name
+
         for ip in self._ips:
             ip_addr = str(ip.get("ip") or ip.get("routedTo") or "—")
             ip_type = str(ip.get("type") or "—")
@@ -356,7 +366,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
             )
             reverse = str(ip.get("reverse") or "—")
             table.add_row(
-                cell(_h(ip_addr)), cell(ip_type), cell(_h(routed_to, is_service=True)), cell(_h(reverse)),
+                cell(_h(ip_addr)), cell(ip_type), cell(_routed_label(routed_to)), cell(_h(reverse)),
             )
 
     # ------------------------------------------------------------------

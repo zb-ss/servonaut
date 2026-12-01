@@ -35,6 +35,19 @@ def connection_instance(app: Any, instance: Optional[Dict[str, Any]]) -> Optiona
     return resolved if isinstance(resolved, dict) else instance
 
 
+def fleet_server_name(app: Any, instance_id: str) -> str:
+    """The real name of the fleet server with *instance_id*, or ''.
+
+    Reads the pre-redaction rows first: ``app.instances`` is redacted in demo
+    mode, so callers redact the returned name themselves.
+    """
+    rows = getattr(app, "_instances_pristine", None) or getattr(app, "instances", None) or []
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("id") or "") == instance_id:
+            return str(row.get("name") or "")
+    return ""
+
+
 def team_rows(app: Any) -> List[Dict[str, Any]]:
     """The team shared servers of the fleet, as their real records.
 
