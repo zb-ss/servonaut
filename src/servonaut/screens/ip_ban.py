@@ -36,13 +36,14 @@ from servonaut.screens._provider_accounts import (
     provider_accounts,
     shown_label,
 )
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 
 class AmbiguousAddress(ValueError):
     """A shown stand-in address that stands for more than one real address."""
 
 
-class BannedTable(DataTable):
+class BannedTable(RedrawnTable):
     """The banned addresses; Enter uses the selected one.
 
     The table consumes Enter for its own select binding, so the screen's
