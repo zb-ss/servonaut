@@ -405,6 +405,8 @@ from servonaut.services.relay_listener import RelayListener  # noqa: E402
 def _listener(ai_tool_executor=None, user_id="7"):
     executors = MagicMock()
     executors.execute = AsyncMock()
+    # An operator who lets agent commands run.
+    executors._config_manager.get.return_value.relay.ai_tool_auto_approve = "dangerous"
     listener = RelayListener(
         executors=executors,
         base_url="https://app.example.com",

@@ -103,16 +103,8 @@ def allow_all_covers(tool_name: str, tier: str) -> bool:
 #: Tools that only read and are not in the Servonaut AI chat's tool table. Named
 #: one by one: a tool that is neither here nor in that table asks first.
 _LOCAL_READ_TOOLS = frozenset({
-    "aws_list_amis",
-    "aws_list_instance_types",
-    "aws_list_key_pairs",
-    "aws_list_regions",
-    "aws_list_security_groups",
-    "aws_list_subnets",
     "check_status",
     "get_server_info",
-    "s3_list_buckets",
-    "s3_list_objects",
     "whoami",
 })
 
