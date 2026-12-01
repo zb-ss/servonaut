@@ -453,8 +453,37 @@ def _handle_status(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print(json.dumps(_status_fields(s), indent=2))
     else:
-        print("\n".join(_status_lines(s)))
+        lines = _status_lines(s)
+        if s.authenticated:
+            coverage = _coverage_lines(auth)
+            if coverage and coverage[0].startswith("Plan: "):
+                # The plan line names the user's own plan and every covering
+                # team; the opening line would name only one of them.
+                lines[0] = "Signed in."
+            lines[1:1] = coverage
+        print("\n".join(lines))
     return _EXIT_SUCCESS
+
+
+def _coverage_lines(auth) -> List[str]:
+    """Team coverage and the cancel offer; nothing when the plan stands alone."""
+    from servonaut.services.plan_coverage import (
+        REDUNDANT_OFFER_TEXT,
+        PlanCoverage,
+    )
+
+    from servonaut.services.plan_labels import billing_url
+
+    coverage = getattr(auth, "plan_coverage", None)
+    lines: List[str] = []
+    if not isinstance(coverage, PlanCoverage):
+        return lines
+    if coverage.team_names():
+        lines.append(f"Plan: {coverage.plan_line(auth.plan)}.")
+    if coverage.own_subscription_redundant:
+        lines.append(REDUNDANT_OFFER_TEXT)
+        lines.append(f"Billing: {billing_url()}")
+    return lines
 
 
 def _status_fields(s) -> dict:
