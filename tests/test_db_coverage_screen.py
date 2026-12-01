@@ -14,6 +14,7 @@ from textual.widgets import DataTable, Input, Static
 
 from servonaut.config.schema import AppConfig, DBProfile
 from servonaut.screens.db_coverage_view import DbCoverageScreen
+from servonaut.styles import CSS_FILES
 
 
 class _WrapperApp(App):
@@ -30,6 +31,11 @@ class _WrapperApp(App):
 
     def on_mount(self) -> None:
         self.push_screen(DbCoverageScreen())
+
+
+class _StyledApp(_WrapperApp):
+    # Layout assertions need the real stylesheet; the plain wrapper has none.
+    CSS_PATH = CSS_FILES
 
 
 def _cm(profiles):
@@ -65,12 +71,77 @@ async def test_coverage_table_and_summary():
             assert table.row_count == 3
             # New per-site "Site" column is present.
             assert [str(c.label) for c in table.columns.values()] == [
-                "Server", "Site", "Profile", "Secret", "In store", "Status",
+                "Server", "Status", "Site", "Profile", "Secret", "In store",
             ]
             summary = _summary_text(app)
     assert "1" in summary  # 1 covered
     # Values were never requested.
     provider.get_secret = AsyncMock(side_effect=AssertionError("values must not be read"))
+
+
+@pytest.mark.asyncio
+async def test_status_is_fully_visible_on_a_narrow_terminal():
+    provider = MagicMock()
+    provider.provider_name = "local"
+    provider.list_secrets = AsyncMock(return_value=["db/shop.example.com"])
+    # A labelled site with a secret makes the Site and Secret columns wide,
+    # which pushed a trailing Status column off a 100-column terminal.
+    cm = _cm([
+        DBProfile(
+            instance="web-1", label="shop.example.com",
+            password_secret="db/shop.example.com",
+        ),
+    ])
+    instances = [{"id": n, "name": n} for n in ("web-1", "web-3")]
+    app = _StyledApp(
+        auth=MagicMock(), guard=MagicMock(), config_manager=cm,
+        instances=instances,
+    )
+    with _patch_resolver(provider):
+        async with app.run_test(headless=True, size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.pause(0.05)
+            table = app.screen.query_one("#db_cov_table", DataTable)
+            assert table.row_count == 2
+            drawn = "\n".join(
+                table.render_line(y).text for y in range(table.size.height)
+            )
+    assert "no database set up" in drawn
+    assert "credentials stored" in drawn
+
+
+@pytest.mark.asyncio
+async def test_coverage_screen_uses_plain_wording():
+    provider = MagicMock()
+    provider.provider_name = "local"
+    provider.list_secrets = AsyncMock(return_value=["db/web-1"])
+    cm = _cm([
+        DBProfile(instance="web-1", password_secret="db/web-1"),
+        DBProfile(instance="web-2", password_secret="db/web-2"),
+    ])
+    instances = [{"id": n, "name": n} for n in ("web-1", "web-2", "web-3")]
+    app = _WrapperApp(
+        auth=MagicMock(), guard=MagicMock(), config_manager=cm, instances=instances,
+    )
+    with _patch_resolver(provider):
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.pause(0.05)
+            table = app.screen.query_one("#db_cov_table", DataTable)
+            statuses = {
+                str(table.get_row_at(i)[0]): str(table.get_row_at(i)[1])
+                for i in range(table.row_count)
+            }
+            summary = _summary_text(app)
+    assert statuses == {
+        "web-1": "credentials stored",
+        "web-2": "credentials missing",
+        "web-3": "no database set up",
+    }
+    assert summary.strip() == "1 with stored credentials · 2 missing · 3 total"
+    for jargon in ("covered", "gap", "no profile", "secret missing"):
+        assert jargon not in summary
+        assert all(jargon not in s for s in statuses.values())
 
 
 @pytest.mark.asyncio
