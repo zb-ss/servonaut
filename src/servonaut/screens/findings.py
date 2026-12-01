@@ -116,6 +116,16 @@ def redact_demo_instance(app, value: str) -> str:
     return value
 
 
+def _instance_label(app, instance_id: str) -> str:
+    """Best-effort server name for an instance id from the shared list."""
+    for inst in getattr(app, "instances", None) or []:
+        if inst.get("id") == instance_id:
+            name = display_name(inst)
+            if name:
+                return name
+    return instance_id
+
+
 def evidence_lines(evidence: Any) -> List[str]:
     """Flatten a finding's evidence payload into display lines.
 
@@ -350,12 +360,7 @@ class FindingsScreen(WorkspaceScreen):
 
     def _instance_label(self, instance_id: str) -> str:
         """Best-effort name for an instance id from the shared list."""
-        for inst in getattr(self.app, "instances", None) or []:
-            if inst.get("id") == instance_id:
-                name = display_name(inst)
-                if name:
-                    return name
-        return instance_id
+        return _instance_label(self.app, instance_id)
 
     def _card(
         self,
@@ -1018,10 +1023,12 @@ class FindingDetailScreen(WorkspaceScreen):
             literal(scope, "dim"),
         ))
 
+        instance_id = str(f.get("instance_id") or "")
+        instance_text = (
+            _instance_label(self.app, instance_id) if instance_id else "—"
+        )
         rows = [
-            ("Instance", literal(redact_demo_instance(
-                self.app, str(f.get("instance_id") or "—"),
-            ))),
+            ("Instance", literal(redact_demo_instance(self.app, instance_text))),
             ("Detector", literal(str(f.get("detector") or "—"))),
             ("Rule", literal(str(f.get("rule") or "—"))),
             ("Detected", literal(str(f.get("detected_at") or "—"))),
