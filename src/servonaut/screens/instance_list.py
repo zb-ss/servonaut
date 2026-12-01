@@ -961,6 +961,11 @@ class InstanceListScreen(WorkspaceScreen):
             # report "no instances" before the new results arrive.
             self._release_team_memory_hold()
             return
+        if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
+            # PENDING and RUNNING events are queued per transition; a fast
+            # worker is already finished when they are handled, so reading
+            # the live worker would repeat the result once per event.
+            return
 
         if event.worker.name == "shared_refresh" and event.worker.is_finished:
             self._shared_servers_loaded(event.worker)
