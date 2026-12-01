@@ -19,6 +19,7 @@ from textual.content import Content
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, literal, with_bold_values
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import keep_cursor
 from servonaut.screens._provider_accounts import (
@@ -314,7 +315,7 @@ class OVHDNSScreen(WorkspaceScreen):
         """Provider diagnostics may contain identifiers outside the current row."""
         if self.app.demo_mode:
             return "Provider request failed. See logs for details."
-        return str(error)
+        return describe_provider_error(error)
 
     def _show_add_form(self) -> None:
         self._edit_record_id = None

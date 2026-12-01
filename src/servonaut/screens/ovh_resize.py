@@ -11,6 +11,7 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import with_bold_values
 from servonaut.screens._demo_resolve import real_instance_id
@@ -139,7 +140,7 @@ class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 self._models = await ovh_vps_service.list_upgrade_models(vps_name)
         except Exception as e:
             logger.error("Error loading VPS upgrade models: %s", e)
-            self.notify(f"Failed to load upgrade models: {e}", severity="error", markup=False)
+            self.notify(f"Failed to load upgrade models: {describe_provider_error(e)}", severity="error", markup=False)
             return
 
         table = self.query_one("#models_table", DataTable)
@@ -235,7 +236,7 @@ class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
             )
         except Exception as e:
             logger.error("VPS upgrade failed: %s", e)
-            self.notify(f"Upgrade failed: {e}", severity="error", markup=False)
+            self.notify(f"Upgrade failed: {describe_provider_error(e)}", severity="error", markup=False)
 
     def action_back(self) -> None:
         """Navigate back."""

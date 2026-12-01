@@ -32,6 +32,7 @@ from textual.widgets import (
     Button, DataTable, Footer, Input, Label, Select, Static,
 )
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._ssh_key_sources import (
     VaultPublicKeyPickerModal,
@@ -680,5 +681,5 @@ class OVHSSHKeysScreen(WorkspaceScreen):
     def _short_err(self, exc: Exception) -> str:
         if self.app.demo_mode:
             return "OVH request failed"
-        msg = str(exc)
+        msg = describe_provider_error(exc)
         return msg if len(msg) <= 200 else msg[:197] + "…"

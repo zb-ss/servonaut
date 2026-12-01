@@ -18,6 +18,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Label, Static
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._demo_resolve import fleet_server_name
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.utils.markup import cell, inert_text, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_accounts import (
@@ -280,7 +281,7 @@ class OVHStorageScreen(WorkspaceScreen):
         return f"{shown_name} ({shown_id})" if with_id else shown_name
 
     def _provider_error(self, error: Exception) -> str:
-        return "Provider request failed. See logs for details." if self.app.demo_mode else str(error)
+        return "Provider request failed. See logs for details." if self.app.demo_mode else describe_provider_error(error)
 
     @staticmethod
     def _attachment_instance_ids(volume: dict) -> List[str]:

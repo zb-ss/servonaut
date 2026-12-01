@@ -17,6 +17,7 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Static
 
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -270,7 +271,7 @@ class OVHBillingScreen(WorkspaceScreen):
         """Keep arbitrary provider diagnostics out of public demo displays."""
         if self.app.demo_mode:
             return "Unable to load billing data. See logs for details."
-        return str(error)
+        return describe_provider_error(error)
 
     # ------------------------------------------------------------------
     # Table setup

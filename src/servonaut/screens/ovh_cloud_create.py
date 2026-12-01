@@ -19,6 +19,7 @@ from textual.widgets import (
     Button, DataTable, Footer, Input, Select, Static,
 )
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
@@ -314,7 +315,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to load regions: %s", exc)
             self.notify(
-                f"Error loading regions: {exc}",
+                f"Error loading regions: {describe_provider_error(exc)}",
                 severity="error", markup=False,
             )
             return
@@ -410,7 +411,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                 tbl.move_cursor(row=0)
         except Exception as exc:
             logger.error("Failed to load flavors: %s", exc)
-            self.notify(f"Error loading flavors: {exc}", severity="error", markup=False)
+            self.notify(f"Error loading flavors: {describe_provider_error(exc)}", severity="error", markup=False)
 
     async def _load_images(self, region: str) -> None:
         svc = self._cloud_service()
@@ -443,7 +444,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                 tbl.move_cursor(row=0)
         except Exception as exc:
             logger.error("Failed to load images: %s", exc)
-            self.notify(f"Error loading images: {exc}", severity="error", markup=False)
+            self.notify(f"Error loading images: {describe_provider_error(exc)}", severity="error", markup=False)
 
     async def _load_keys(self, *, preferred_key: str = "") -> None:
         svc = self._cloud_service()
@@ -496,7 +497,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                             break
         except Exception as exc:
             logger.error("Failed to load SSH keys: %s", exc)
-            self.notify(f"Error loading SSH keys: {exc}", severity="error", markup=False)
+            self.notify(f"Error loading SSH keys: {describe_provider_error(exc)}", severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Region change → reload flavors + images filtered for that region.
@@ -747,7 +748,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Cloud instance creation failed: %s", exc)
             error = "Provider request failed. See logs for details." if self.app.demo_mode else str(exc)
-            self.notify(f"Creation failed: {error}", severity="error", markup=False)
+            self.notify(f"Creation failed: {describe_provider_error(error)}", severity="error", markup=False)
             return
 
         # List the new instance without the user having to refresh.
