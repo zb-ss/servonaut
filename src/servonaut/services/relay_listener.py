@@ -1018,6 +1018,11 @@ class RelayListener:
             # listener), it's skipped — the chat panel executes its own
             # conversations from the chat-stream SSE ``tool_call`` event,
             # and executing the Mercure copy too would double-run the tool.
+            #
+            # Web-console verb events (no ``tool_call_id``) are not gated by
+            # ``relay.ai_tool_auto_approve``: each one is an action a person
+            # chose in the web console, not a model's tool call, and only
+            # the blocklist and the team rules apply to it.
             if self._carries_tool_call_id(raw):
                 if self._ai_tool_executor is not None:
                     await self._handle_ai_tool_call(raw)

@@ -646,8 +646,9 @@ class RelayConfig:
     # "standard", "dangerous". Tools above this tier are refused with
     # status="denied". "dangerous" additionally requires the
     # allow_dangerous_ai_tools entitlement — the config alone never
-    # unlocks it.
-    ai_tool_auto_approve: str = "standard"
+    # unlocks it. The default is read-only: a headless run changes nothing
+    # until this is raised.
+    ai_tool_auto_approve: str = "readonly"
 
 
 # Defaults of the ``ssh.bw_*`` config keys (Bitwarden SSH key and ref timings).

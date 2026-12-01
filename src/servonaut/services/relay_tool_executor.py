@@ -206,6 +206,14 @@ def parse_mercure_tool_call(raw: Dict[str, Any]) -> Optional[ToolCall]:
     )
 
 
+#: What the model is told when the headless approval policy refuses a call.
+HEADLESS_APPROVAL_TEXT = (
+    "This action needs approval; headless runs are {level}. Set "
+    'relay.ai_tool_auto_approve to "{tier}" in ~/.servonaut/config.json to '
+    "allow {tool}."
+)
+
+
 def build_headless_confirm(config_manager: "ConfigManager"):
     """Confirm callback for headless sessions — policy, not a prompt.
 
@@ -218,7 +226,7 @@ def build_headless_confirm(config_manager: "ConfigManager"):
 
     async def _confirm(call: ToolCall) -> bool:
         cfg = config_manager.get().relay
-        auto_approve = (cfg.ai_tool_auto_approve or "standard").strip().lower()
+        auto_approve = (cfg.ai_tool_auto_approve or "readonly").strip().lower()
         if auto_approve not in _VALID_AUTO_APPROVE:
             logger.warning(
                 "Invalid relay.ai_tool_auto_approve=%r — treating as 'readonly'",
@@ -238,11 +246,14 @@ def build_headless_confirm(config_manager: "ConfigManager"):
                 reason="readonly_command_headless_denied",
             )
         raise ToolConfirmDenied(
-            f"Tool {call.tool!r} requires {call.guard_level!r} approval, but "
-            f"this headless relay listener auto-approves up to "
-            f"{auto_approve!r} only. Run the tool from the Servonaut TUI "
-            f"chat (interactive confirmation), or raise "
-            f"relay.ai_tool_auto_approve in ~/.servonaut/config.json.",
+            HEADLESS_APPROVAL_TEXT.format(
+                tool=call.tool,
+                tier=call.guard_level if call.guard_level in _GUARD_RANK else "standard",
+                level="read-only" if auto_approve == "readonly" else f"limited to {auto_approve}",
+            ) + (
+                " The account must also allow dangerous AI tools."
+                if call.guard_level == "dangerous" else ""
+            ),
             reason="headless_policy_denied",
         )
 

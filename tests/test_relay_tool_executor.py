@@ -614,3 +614,82 @@ def test_headless_dangerous_policy_runs_it_like_run_command():
     result = run(bridge.handle_tool_call(_readonly_call("ls; id")))
     assert result.status == "ok"
     assert relay.execute.await_args.args[0].payload["command"] == "ls; id"
+
+
+# ---------------------------------------------------------------------------
+# Headless runs are read-only by default
+# ---------------------------------------------------------------------------
+
+
+def test_the_default_headless_policy_is_read_only():
+    from servonaut.config.schema import AppConfig, RelayConfig
+
+    assert RelayConfig().ai_tool_auto_approve == "readonly"
+    assert AppConfig().relay.ai_tool_auto_approve == "readonly"
+
+
+def test_a_config_without_the_key_loads_read_only_and_an_explicit_value_is_kept(tmp_path):
+    import json
+
+    from servonaut.config.manager import ConfigManager
+    from servonaut.config.schema import CONFIG_VERSION
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"version": CONFIG_VERSION, "relay": {"heartbeat_interval": 45}}))
+    manager = ConfigManager(config_path=path)
+    assert manager.get().relay.ai_tool_auto_approve == "readonly"
+
+    for value in ("standard", "dangerous"):
+        path.write_text(json.dumps({
+            "version": CONFIG_VERSION, "relay": {"ai_tool_auto_approve": value},
+        }))
+        manager = ConfigManager(config_path=path)
+        assert manager.get().relay.ai_tool_auto_approve == value
+        manager.save(manager.get())
+        assert json.loads(path.read_text())["relay"]["ai_tool_auto_approve"] == value
+        assert ConfigManager(config_path=path).get().relay.ai_tool_auto_approve == value
+
+
+def test_an_older_config_that_stores_standard_keeps_standard(tmp_path):
+    import json
+
+    from servonaut.config.manager import ConfigManager
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"version": 1, "relay": {"ai_tool_auto_approve": "standard"}}))
+    assert ConfigManager(config_path=path).get().relay.ai_tool_auto_approve == "standard"
+
+
+def test_the_refusal_names_the_setting_and_the_value_to_set():
+    confirm = build_headless_confirm(_config_manager("readonly"))
+    with pytest.raises(ToolConfirmDenied) as denied:
+        run(confirm(_call("standard")))
+    text = str(denied.value)
+    assert text.startswith("This action needs approval; headless runs are read-only.")
+    assert 'relay.ai_tool_auto_approve to "standard"' in text
+    with pytest.raises(ToolConfirmDenied) as denied:
+        run(confirm(_call("dangerous")))
+    assert 'to "dangerous"' in str(denied.value) and "dangerous AI tools" in str(denied.value)
+
+
+def test_an_unset_policy_value_counts_as_read_only():
+    confirm = build_headless_confirm(_config_manager(""))
+    with pytest.raises(ToolConfirmDenied):
+        run(confirm(_call("standard")))
+
+
+@pytest.mark.parametrize("tool", [
+    "aws_stop_instance", "aws_reboot_instance", "hetzner_power_off", "hetzner_shutdown",
+    "db_setup_remove", "get_logs", "some_tool_missing_from_the_mirror",
+])
+def test_standard_tools_are_refused_headless_at_the_default(tool):
+    bridge, relay, audit = _readonly_bridge("readonly")
+    call = ToolCall(
+        tool_call_id="tc-9", tool=tool, args={"instance_id": "web-1"},
+        guard_level="readonly", conversation_id="conv-1",
+    )
+    result = run(bridge.handle_tool_call(call))
+    assert result.status == "denied"
+    assert "headless runs are read-only" in result.result
+    relay.execute.assert_not_called()
+    assert audit.log.call_args_list[-1].args[4] == "headless_policy_denied"
