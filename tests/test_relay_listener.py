@@ -1463,7 +1463,7 @@ def test_a_listed_command_runs_at_the_default_on_a_known_posix_host():
 
 
 @pytest.mark.parametrize("command", ["systemctl restart app", "df -h; id", "ls /dev/tty0", "cat x"])
-def test_an_unlisted_or_unsafe_command_is_refused_at_the_default(command):
+def test_a_command_the_read_only_rules_do_not_allow_is_refused_at_the_default(command):
     listener = _posix_listener(True)
     run(listener._handle_event(_command_event(command)))
     listener._executors.execute.assert_not_called()
