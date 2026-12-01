@@ -1285,6 +1285,49 @@ class TestFindingRevertGating:
             {"last_remediation": {"revert": {"executable": True}}}) is True
 
 
+class TestFindingRevertCardAfterUndo:
+    @staticmethod
+    async def _run_undo(outcome: str, executable: bool) -> tuple[bool, bool]:
+        remediation = _revertible_finding()["last_remediation"]
+        remediation["revert"]["executable"] = executable
+        svc = _mock_findings_service()
+        svc.await_revert_outcome = AsyncMock(return_value={
+            "id": "fnd_01abc", "status": "resolved",
+            "last_revert": {"status": outcome},
+            "last_remediation": remediation,
+        })
+        svc.revert = AsyncMock(return_value={
+            "accepted": True, "finding_id": "fnd_01abc",
+            "status": "remediating", "dry_run": False, "action": "unblock_ip",
+        })
+        app = _WrapperApp(
+            screen=FindingDetailScreen(_revertible_finding()),
+            auth=_mock_auth(),
+            findings_service=svc,
+        )
+        async with app.run_test(headless=True) as pilot:
+            screen = await _wait_for_screen(app, FindingDetailScreen)
+            await screen._revert_execute_worker(
+                "fnd_01abc", "tok-revert", dry_run=False)
+            await pilot.pause()
+            return (
+                len(screen.query("#btn_finding_revert")) == 1,
+                FindingDetailScreen._can_undo(screen._finding),
+            )
+
+    @pytest.mark.asyncio
+    async def test_undo_card_dropped_after_succeeded_undo(self):
+        has_button, can_undo = await self._run_undo("succeeded", False)
+        assert has_button is False
+        assert can_undo is False
+
+    @pytest.mark.asyncio
+    async def test_undo_card_stays_after_dry_run_passed(self):
+        has_button, can_undo = await self._run_undo("dry_run_passed", True)
+        assert has_button is True
+        assert can_undo is True
+
+
 class TestFindingRevertFlow:
     @pytest.mark.asyncio
     async def test_undo_button_opens_confirm_and_executes_after_typed_phrase(self):

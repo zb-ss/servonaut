@@ -1863,11 +1863,16 @@ class FindingDetailScreen(WorkspaceScreen):
         # dry_run_failed | revert_dispatch_error. slug carries the detail.
         outcome = str(last.get("status") or "")
         slug = str(last.get("slug") or "")
-        # last_remediation is deliberately left untouched by a revert; only
-        # the additive last_revert block moves.
+        # A revert leaves last_remediation untouched except after a
+        # successful undo, where the server reports revert.executable=false
+        # and the Undo card must go. Every other outcome only moves the
+        # additive last_revert block.
         self._finding["last_revert"] = last or None
 
         if outcome == "succeeded":
+            fresh = finding.get("last_remediation")
+            if isinstance(fresh, dict):
+                self._finding["last_remediation"] = fresh
             message = "Undo succeeded — the IP is no longer blocked."
             severity = "information"
             self._changed = True  # inbox should re-fetch the updated finding
