@@ -37,6 +37,7 @@ from servonaut.services.bw_session_service import (
     BwSessionService,
 )
 from servonaut.services.plan_labels import PRICING_URL
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +219,7 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
     def _render_list_shell(self) -> None:
         """Mount the search box, folder toggle, table, and action row once."""
         body = self._body()
-        table = DataTable(id="bw_picker_table", cursor_type="row", zebra_stripes=True)
+        table = RedrawnTable(id="bw_picker_table", cursor_type="row", zebra_stripes=True)
         table.add_columns("Name", "Type", "Username")
         body.mount(
             Input(placeholder="Search vault items…", id="bw_picker_search"),

@@ -60,6 +60,7 @@ from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogContent, DialogFrame, DialogNotificationSpace,
 )
 from servonaut.widgets.secret_input import SecretInput
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -1246,7 +1247,7 @@ class VaultScreen(WorkspaceScreen):
                                 id="vault_records_hint",
                             )
                             yield Static("", id="vault_records_empty", markup=False)
-                            yield DataTable(id="vault_table", cursor_type="row", zebra_stripes=True)
+                            yield RedrawnTable(id="vault_table", cursor_type="row", zebra_stripes=True)
                         with VerticalScroll(id="vault_action_scroll"):
                             with Vertical(id="vault_inspector", classes="vault_action_group"):
                                 yield Static("Selected vault", id="vault_inspector_heading", classes="vault_group_heading")

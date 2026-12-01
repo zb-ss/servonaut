@@ -50,6 +50,7 @@ from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.utils.instance_resolver import display_name
 from servonaut.utils.theme_text import follow_theme, themed_text
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -313,7 +314,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
                     with Vertical(id="bw_vault_mgr_catalog"):
                         with Vertical(id="bw_vault_mgr_records"):
                             yield Static("SSH keys & server references", classes="secrets_section_title")
-                            yield DataTable(id="bw_vault_mgr_table", zebra_stripes=True, cursor_type="row")
+                            yield RedrawnTable(id="bw_vault_mgr_table", zebra_stripes=True, cursor_type="row")
                         yield TextArea(
                             "Select an SSH-key item to inspect its complete reference details.",
                             read_only=True,
