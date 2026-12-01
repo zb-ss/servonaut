@@ -358,6 +358,18 @@ class OVHSSHKeysScreen(WorkspaceScreen):
         if self._keys:
             self._render_keys()
 
+    def _fingerprint_cells(self, names: List[str], room: int) -> List[str]:
+        """Fingerprints whole when the table has room, else cut with an ellipsis."""
+        if self.app.demo_mode:
+            return ["Hidden"] * len(self._keys)
+        full = [str(key.get("fingerprint", "") or "") for key in self._keys]
+        if room <= 0:
+            return full
+        name_width = max([cell_len("Name")] + [cell_len(n) for n in names])
+        # Leave the key column its 12-cell minimum plus column padding.
+        cap = max(20, room - name_width - 12 - 8)
+        return [cut(text, cap) for text in full]
+
     def _render_keys(self) -> None:
         """Draw the fetched keys; labels, fingerprints and keys hidden in demo mode."""
         def _s(x: str) -> str:
@@ -374,14 +386,11 @@ class OVHSSHKeysScreen(WorkspaceScreen):
             table.clear(columns=True)
             table.add_columns("Name", "Fingerprint", "Public key")
             names = [_s(str(key.get("name", ""))) for key in self._keys]
-            prints = [
-                "Hidden" if self.app.demo_mode else str(key.get("fingerprint", "") or "")[:32]
-                for key in self._keys
-            ]
-            # The key column takes what the name and fingerprint leave of the
-            # table's own room: up to 40 characters, at least 12.
             width = plannable_width(table)
             room = width if isinstance(width, int) else 0
+            prints = self._fingerprint_cells(names, room)
+            # The key column takes what the name and fingerprint leave of the
+            # table's own room: up to 40 characters, at least 12.
             fixed = (
                 max([cell_len("Name")] + [cell_len(n) for n in names])
                 + max([cell_len("Fingerprint")] + [cell_len(p) for p in prints]) + 6
