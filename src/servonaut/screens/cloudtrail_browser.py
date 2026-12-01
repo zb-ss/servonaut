@@ -34,6 +34,7 @@ from servonaut.screens._provider_accounts import (
     show_account_labels,
 )
 from servonaut.widgets.account_picker import AccountPicker
+from servonaut.widgets.redrawn_table import RedrawnTable
 import re
 
 _EC2_ID_RE = re.compile(r"i-[0-9a-f]{8,17}")
@@ -276,7 +277,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
                 )
                 with Horizontal(id="cloudtrail_workspace"):
                     yield Vertical(
-                        DataTable(id="cloudtrail_table"),
+                        RedrawnTable(id="cloudtrail_table"),
                         Horizontal(
                             ActionButton("Previous", "p", short="Prev", compact=True, id="ct_btn_prev"),
                             Static("", id="ct_page_info"),
