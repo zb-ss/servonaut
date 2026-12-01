@@ -120,7 +120,7 @@ async def test_dangerous_selection_paints_an_adjacent_warning_and_reverts_cleanl
         assert not warning.render().plain
         save_region = _assert_save_exposed(app, panel_id).region
         await _tab_to(pilot, control)
-        await pilot.press("enter", "down", "enter")
+        await pilot.press("enter", "end", "enter")
         await wait_until(lambda: control.value == "dangerous")
         await pilot.pause()
         message = warning.render().plain
