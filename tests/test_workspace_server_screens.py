@@ -25,6 +25,7 @@ from servonaut.widgets.instance_table import InstanceTable
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_for_click_target, wait_for_screen_ready, wait_until
+from tests._native_actions import enter_navigation, leave_navigation, press_inert_workspace_keys
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -195,17 +196,23 @@ async def test_navigation_letters_are_muted_and_escape_returns_without_popping(
         screen = screen_type(_server("web-1"))
         await app.push_screen(screen)
         origin = screen.query_one(screen.AUTO_FOCUS)
-        await pilot.press("shift+f6", key)
-        assert app.screen is screen and screen.query_one(Sidebar).navigation_mode
+        await wait_until(lambda: app.focused is origin)
+        sidebar = await enter_navigation(pilot, screen)
+        await pilot.press(key)
+        await pilot.pause()
+        assert app.screen is screen and sidebar.navigation_mode
         app.scan_service.scan_server.assert_not_awaited()
         if screen_type is FileBrowserScreen:
             screen._remote_tree._cache["sentinel"] = []
             await pilot.press("r")
+            await pilot.pause()
             assert "sentinel" in screen._remote_tree._cache
-        await pilot.press("escape")
-        assert app.screen is screen
-        assert app.focused is origin
-        assert not screen.query_one(Sidebar).display
+        await leave_navigation(pilot, screen)
+        await wait_until(
+            lambda: app.screen is screen
+            and app.focused is origin
+            and not sidebar.display
+        )
         await pilot.press(key)
         if screen_type is FileBrowserScreen:
             assert screen._remote_tree._cache == {}
@@ -229,7 +236,8 @@ async def test_worker_confirmation_keeps_modal_focus_and_restores_hidden_workspa
         table = screen.query_one(f"#{table_id}", DataTable)
         await wait_until(lambda: table.row_count == 1)
         table.focus()
-        await pilot.press("shift+f6")
+        await wait_until(lambda: app.focused is table)
+        await enter_navigation(pilot, screen)
         screen.query_one(f"#{action_id}", Button).press()
         await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
         modal = app.screen
@@ -237,7 +245,7 @@ async def test_worker_confirmation_keeps_modal_focus_and_restores_hidden_workspa
         origin = modal.query_one("#confirm_input", Input)
         assert app.focused is origin
         assert not screen.query_one(Sidebar).navigation_mode
-        await pilot.press("shift+f6", "f2", "ctrl+g")
+        await press_inert_workspace_keys(pilot, modal, origin)
         assert app.screen is modal and app.focused is origin
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen)

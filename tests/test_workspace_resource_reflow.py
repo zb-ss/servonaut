@@ -28,6 +28,7 @@ from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_until
+from tests._native_actions import enter_navigation, press_inert_workspace_keys
 from tests._workspace_reflow_conformance import (
     BoundarySample, ReflowCase,
     assert_button_label_painted,
@@ -482,9 +483,7 @@ async def test_resource_navigation_crossing_modal_restores_visible_origin(
         origin = screen.query_one(case.primary_focus_selector)
         assert content(screen).display
         await tab_to(pilot, origin)
-        await pilot.press("shift+f6")
-        sidebar = screen.query_one(Sidebar)
-        await wait_until(lambda: sidebar.navigation_mode and sidebar.has_focus_within)
+        sidebar = await enter_navigation(pilot, screen)
         assert not content(screen).display
         modal = ConfirmActionScreen(
             "Review", "No write is connected.", [], "YES", "Confirm",
@@ -493,8 +492,7 @@ async def test_resource_navigation_crossing_modal_restores_visible_origin(
         await wait_until(lambda: app.focused is modal.query_one("#confirm_input"))
         assert not sidebar.navigation_mode and not sidebar.display
         assert content(screen).display and screen.focused is origin
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is modal.query_one("#confirm_input")
+        await press_inert_workspace_keys(pilot, modal, modal.query_one("#confirm_input"))
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen and app.focused is origin)
 
@@ -620,8 +618,7 @@ async def test_mixed_screen_native_confirmation_resume_applies_preference_once(
         app.workspace_state.navigation_visible = True
         with patch.object(screen, "apply_workspace_state",
                           wraps=screen.apply_workspace_state) as apply_state:
-            await pilot.press("shift+f6", "f2", "ctrl+g")
-            assert app.screen is modal and app.focused is focused
+            await press_inert_workspace_keys(pilot, modal, focused)
             await pilot.press("escape")
             await wait_until(lambda: app.screen is screen)
             await pilot.pause()

@@ -45,9 +45,8 @@ async def test_memory_sync_is_set_up_in_the_vault_from_the_desktop_window(
         page = await open_session(browser, app)
         tui = app.tui
         await tui.wait_until(lambda: app.app.auth_service.is_authenticated, desc="signed in")
-        await nav(page, app, "nav_memory")
-        await tui.wait_for_screen("FleetMemoryScreen")
-        await click_widget(page, app, tui.on_screen("#--content-tab-mem_tab_sync"))
+        await nav(page, app, "nav_memory_sync")
+        await tui.wait_for_screen("MemorySyncSetupScreen")
         await page.wait_for_text("Your key will be kept in your vault")
 
         await tui.wait_until(

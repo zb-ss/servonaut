@@ -44,7 +44,7 @@ _SCREEN_TO_NAV: dict[str, str] = {
     "CloudTrailBrowserScreen": "nav_cloudtrail",
     "SettingsScreen": "nav_settings",
     "FleetMemoryScreen": "nav_memory",
-    "MemorySyncSetupScreen": "nav_memory",
+    "MemorySyncSetupScreen": "nav_memory_sync",
     "SecretsScreen": "nav_secrets",
     "VaultScreen": "nav_vault",
     "CaScreen": "nav_ca",
@@ -53,7 +53,7 @@ _SCREEN_TO_NAV: dict[str, str] = {
     "FindingDetailScreen": "nav_findings",
     "MemoryDriftScreen": "nav_memory",
     "MemoryExportScreen": "nav_memory",
-    "SnapshotManagerScreen": "nav_login",
+    "SnapshotManagerScreen": "nav_sync_config",
     "OVHDNSScreen": "nav_ovh_dns",
     "OVHIPManagementScreen": "nav_ovh_ips",
     "OVHStorageScreen": "nav_ovh_storage",
@@ -101,6 +101,26 @@ def provider_ready(app, provider: str) -> bool:
     return _provider_available(app, provider)
 
 
+def _has_vault_entitlement(auth, vault_service=None) -> bool:
+    """Whether *auth* carries personal/team vault access, team membership, or an existing vault."""
+    if auth is None:
+        return True
+    if not getattr(auth, "is_authenticated", True):
+        return False
+    if getattr(vault_service, "has_existing_identity", None) is True:
+        return True
+    has_feature = getattr(auth, "has_feature", None)
+    if callable(has_feature) and (
+        has_feature("personal_vault") or has_feature("team_vault")
+    ):
+        return True
+    for attr in ("teams", "cached_teams"):
+        teams_val = getattr(auth, attr, None)
+        if isinstance(teams_val, (list, tuple, set, frozenset)) and len(teams_val) > 0:
+            return True
+    return False
+
+
 def is_nav_route_visible(app, target_id: str) -> bool:
     """Single source of truth for Sidebar and Command Palette route visibility."""
     auth = getattr(app, "auth_service", None)
@@ -123,9 +143,14 @@ def is_nav_route_visible(app, target_id: str) -> bool:
         return _provider_available(app, "hetzner")
     if target_id == "nav_vault":
         return bool(
-            getattr(app, "vault_available", False)
-            or getattr(app, "vault_update_required", False)
+            (
+                getattr(app, "vault_available", False)
+                or getattr(app, "vault_update_required", False)
+            )
+            and _has_vault_entitlement(auth, getattr(app, "vault_command_service", None))
         )
+    if target_id == "nav_memory_sync":
+        return bool(is_auth and auth.has_feature("memory_sync"))
     if target_id == "nav_ca":
         return bool(
             getattr(app, "vault_available", False)
@@ -139,11 +164,9 @@ def is_nav_route_visible(app, target_id: str) -> bool:
     if target_id == "nav_bw_vault":
         return bool(is_auth and auth.has_feature("secrets_management"))
     if target_id == "nav_drift":
-        return bool(auth and auth.has_feature("memory_drift") and sync_configured)
+        return bool(auth and auth.has_feature("memory_drift"))
     if target_id == "nav_memory_export":
-        return bool(
-            auth and auth.has_feature("memory_compliance_export") and sync_configured
-        )
+        return bool(auth and auth.has_feature("memory_compliance_export"))
     return True
 
 
@@ -209,9 +232,18 @@ class Sidebar(Widget):
                 section_id="section_fleet",
             )
             yield SidebarSection(
-                "Access & secrets",
+                "Vault & sync",
                 self._nav("Vault", "nav_vault",
                           tooltip="Encrypted vault identities, SSH keys and secrets"),
+                self._nav("Memory Sync", "nav_memory_sync",
+                          tooltip="End-to-end-encrypted server memory backup across devices"),
+                self._nav("Config sync", "nav_sync_config",
+                          tooltip="Push or pull encrypted config snapshots across devices"),
+                section_id="section_vault_sync",
+                collapsed=True,
+            )
+            yield SidebarSection(
+                "Access",
                 self._nav("Local SSH keys", "nav_keys",
                           tooltip="Configure local ~/.ssh keys, overrides, and SSH agent"),
                 self._nav("SSH certificates", "nav_ca",
@@ -227,7 +259,7 @@ class Sidebar(Widget):
                           tooltip="Proactive monitoring findings across your fleet — "
                                   "scan, review, and triage server-detected issues"),
                 self._nav("Fleet memory", "nav_memory",
-                          tooltip="Fleet-wide server memory, Memory Sync, drift events, and exports"),
+                          tooltip="Fleet-wide server memory, drift events, and compliance exports"),
                 self._nav("Agent activity", "nav_agent_activity",
                           tooltip="Read-only audit log of MCP, UI chat, relay, and "
                                   "proactive agent activity"),
@@ -517,8 +549,13 @@ class Sidebar(Widget):
             pass
 
     def _show_vault_navigation(self, _changed: object) -> None:
-        visibility = {
+        vault_sync_visibility = {
             "nav_vault": is_nav_route_visible(self.app, "nav_vault"),
+            "nav_memory_sync": is_nav_route_visible(self.app, "nav_memory_sync"),
+            "nav_sync_config": is_nav_route_visible(self.app, "nav_sync_config"),
+        }
+        visibility = {
+            **vault_sync_visibility,
             "nav_ca": is_nav_route_visible(self.app, "nav_ca"),
         }
         for button_id, visible in visibility.items():
@@ -526,6 +563,12 @@ class Sidebar(Widget):
                 self.query_one(f"#{button_id}", Button).display = visible
             except NoMatches:
                 pass
+        try:
+            self.query_one("#section_vault_sync", SidebarSection).display = any(
+                vault_sync_visibility.values()
+            )
+        except NoMatches:
+            pass
         self.call_after_refresh(self._sync_navigation_focusable)
 
     def _hide_button(self, button_id: str) -> None:

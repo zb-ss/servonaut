@@ -114,6 +114,33 @@ def compose_sync_container(*, extra_classes: str = "") -> ComposeResult:
     )
 
 
+def refresh_visible_sync_screen(app: Any, message: Optional[str]) -> None:
+    """Forward manual-sync progress to the active screen if it is live and not dismantling."""
+    if getattr(app, "is_running", True) is False:
+        return
+    try:
+        screen = app.screen
+    except Exception:
+        return
+    is_dismantling = getattr(screen, "is_being_dismantled", None)
+    if callable(is_dismantling) and is_dismantling():
+        return
+    callback = getattr(screen, "refresh_memory_sync_progress", None)
+    if callable(callback):
+        callback(message)
+
+
+def report_manual_sync_error(app: Any, exc: BaseException) -> None:
+    """Log and surface an unexpected manual-sync failure without crashing the app."""
+    logger.exception("Manual Memory Sync failed", exc_info=exc)
+    if getattr(app, "is_running", True) is False:
+        return
+    from servonaut.services.memory.sync_errors import describe_sync_error
+
+    label = describe_sync_error(exc, failure_prefix="Sync failed")
+    app.notify(label, severity="error", markup=False)
+
+
 class _MemorySyncContentMixin:
     """Shared Memory Sync setup/status card logic for screen and tabbed pane."""
 
@@ -615,13 +642,7 @@ class _MemorySyncContentMixin:
         self._refresh_visible_sync_screen(None)
 
     def _refresh_visible_sync_screen(self, message: Optional[str]) -> None:
-        try:
-            screen = self.app.screen
-        except Exception:
-            return
-        callback = getattr(screen, "refresh_memory_sync_progress", None)
-        if callable(callback):
-            callback(message)
+        refresh_visible_sync_screen(self.app, message)
 
     def _start_sync_now(self) -> None:
         if getattr(self.app, "_memory_manual_sync_in_progress", False):
@@ -636,14 +657,22 @@ class _MemorySyncContentMixin:
             group="memory_sync_manual",
             name="memory_sync_manual",
             exclusive=False,
+            exit_on_error=False,
         )
 
     async def _run_sync_now_background(self) -> None:
         try:
             await self._do_sync_now()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            report_manual_sync_error(self.app, exc)
         finally:
             self._sync_busy = False
-            self._finish_manual_sync()
+            try:
+                self._finish_manual_sync()
+            except Exception:
+                logger.exception("Manual Memory Sync cleanup failed")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
@@ -1396,6 +1425,66 @@ class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
         if self.is_being_dismantled():
             return
         self._render_state()
+        prompt_unlock = getattr(self.app, "prompt_memory_sync_unlock", None)
+        if prompt_unlock is not None:
+            async def _unlock_then_refresh() -> None:
+                sync_svc = getattr(self.app, "memory_sync_service", None)
+                was_configured = bool(sync_svc and getattr(sync_svc, "is_configured", False))
+                await prompt_unlock()
+                if not self.is_attached:
+                    return
+                now_configured = bool(sync_svc and getattr(sync_svc, "is_configured", False))
+                if now_configured != was_configured:
+                    self.refresh_state()
+                if not was_configured and now_configured:
+                    refresh = getattr(self.app, "_refresh_navigation_and_tab_gates", None)
+                    if callable(refresh):
+                        refresh()
+
+            self.app.run_worker(
+                _unlock_then_refresh(),
+                name="memory_sync_unlock_prompt",
+                group="memory_reactivate",
+                exclusive=True,
+                exit_on_error=False,
+            )
+
+    _suspended: bool = False
+
+    def _is_busy(self) -> bool:
+        return bool(
+            self._custody_busy
+            or self._sync_busy
+            or any(
+                w.node is self
+                and w.group in ("memory_sync", "memory_custody")
+                and w.name != "msync_resolve"
+                and w.is_running
+                for w in self.workers
+            )
+        )
+
+    def refresh_state(self) -> None:
+        """Rebuild Memory Sync cards unless dismantling, detached, or busy."""
+        if (
+            self.is_being_dismantled()
+            or not self.is_attached
+            or not self.query("#msync_body")
+            or self._is_busy()
+        ):
+            return
+        self._render_state()
+
+    def on_screen_suspend(self) -> None:
+        super().on_screen_suspend()
+        self._suspended = True
+
+    def on_screen_resume(self) -> None:
+        super().on_screen_resume()
+        if not self._suspended:
+            return
+        self._suspended = False
+        self.refresh_state()
 
     def action_back(self) -> None:
         self.app.pop_screen()

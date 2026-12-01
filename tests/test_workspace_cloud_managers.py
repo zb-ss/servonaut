@@ -24,6 +24,7 @@ from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_for_screen_ready, wait_until
+from tests._native_actions import enter_navigation, leave_navigation
 from tests._workspace_reflow_conformance import assert_button_label_painted
 from tests.test_workspace_ovh_lifecycle import ROWS as OVH_ROWS, _OvhHost
 from tests.test_workspace_reflow import _painted
@@ -207,7 +208,8 @@ async def test_provider_workspace_controls_preserve_content_and_keyboard_reachab
         assert screen.query_one("#workspace_context", Static).render().plain == label
         for selector in ("#workspace_navigation", "#workspace_chat"):
             await _wait_exposed(app, selector)
-        await pilot.press("shift+f6", "escape")
+        await enter_navigation(pilot, screen)
+        await leave_navigation(pilot, screen)
         await wait_until(lambda: app.screen is screen and app.focused is origin)
         assert screen.query_one(Sidebar).display is visible
         for selector in (f"#{table_id}", f"#{action_id}"):
@@ -242,11 +244,12 @@ async def test_navigation_disabled_none_is_final_and_content_shortcuts_still_wor
             action()
 
         monkeypatch.setattr(screen, method, record_action)
-        await pilot.press("shift+f6")
+        sidebar = await enter_navigation(pilot, screen)
         assert screen.check_action(method.removeprefix("action_"), ()) is None
         await pilot.press(key)
         action.assert_not_called()
-        await pilot.press("escape", key)
+        await leave_navigation(pilot, screen)
+        await pilot.press(key)
         assert app.screen is screen
         action.assert_called_once_with()
 
@@ -297,8 +300,10 @@ async def test_wizard_input_editing_and_bottom_action_survive_navigation(
         field = screen.query_one(f"#{input_id}", Input)
         field.focus()
         await pilot.press(*"web-nsdr")
-        await pilot.press("shift+f6", "escape")
-        assert field.value == "web-nsdr" and app.focused is field
+        await enter_navigation(pilot, screen)
+        await leave_navigation(pilot, screen)
+        await wait_until(lambda: app.focused is field)
+        assert field.value == "web-nsdr"
         await _tab_to(app, pilot, f"#{back_id}")
         await pilot.pause()
         _assert_exposed(app, f"#{back_id}")

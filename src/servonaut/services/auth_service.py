@@ -26,6 +26,7 @@ from servonaut.services.version_policy import (
 from servonaut.utils.endpoints import API_URL_ENV, EndpointOverrideError, endpoint_or_default
 from servonaut.utils.platform_utils import describe_platform
 
+from .plan_coverage import PlanCoverage
 from .interfaces import AuthServiceInterface
 from .relay_lock import try_lock_exclusive, unlock
 
@@ -324,6 +325,8 @@ class AuthService(AuthServiceInterface):
         self._sending_refreshes: Set[asyncio.Task] = set()
         # Called once when the API refuses this process's sign-in for good.
         self._sign_in_ended_listeners: List[Callable[[], None]] = []
+        # Optional callback notified when team memberships finish loading.
+        self.on_teams_updated: Optional[Callable[[], None]] = None
         # Size, mtime and inode of auth.json when it was last checked after a
         # refused sign-in, so a new sign-in is noticed without re-reading the
         # file on every is_authenticated check.
@@ -567,6 +570,16 @@ class AuthService(AuthServiceInterface):
                 return slug
         return None
 
+    @property
+    def cached_teams(self) -> List[dict]:
+        """Return currently cached team dicts when authenticated, without network."""
+        if not self.is_authenticated or self._token is None:
+            return []
+        return [
+            dict(t) if isinstance(t, dict) else t
+            for t in (self._token.teams_cached or [])
+        ]
+
     async def list_teams(self, *, force_refresh: bool = False) -> List[dict]:
         """The user's teams; ``[]`` also when they could not be read.
 
@@ -629,13 +642,16 @@ class AuthService(AuthServiceInterface):
         """
         if not self.is_authenticated or not HAS_HTTPX:
             return []
+        token = self._token
+        if token is None:
+            return []
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 response = await client.get(
                     f"{_api_base()}/api/v1/teams",
                     headers={
                         **client_request_headers(),
-                        "Authorization": f"Bearer {self._token.access_token}",
+                        "Authorization": f"Bearer {token.access_token}",
                     },
                 )
         except Exception as e:
@@ -693,12 +709,21 @@ class AuthService(AuthServiceInterface):
             logger.warning("list_teams: unexpected answer shape (%s)", type(data).__name__)
             return None
         teams = data
+        result = [dict(t) if isinstance(t, dict) else t for t in teams]
+        if self._token is not token:
+            return result
         # Persist to cache + disk so re-loads across a
         # restart still see the cached list within the TTL.
-        self._token.teams_cached = list(teams)
-        self._token.teams_fetched_at = time.time()
+        token.teams_cached = list(teams)
+        token.teams_fetched_at = time.time()
         self._save_token()
-        return [dict(t) if isinstance(t, dict) else t for t in teams]
+        on_teams = getattr(self, "on_teams_updated", None)
+        if callable(on_teams):
+            try:
+                on_teams()
+            except Exception as exc:  # noqa: BLE001 — listener failure must not abort list_teams
+                logger.debug("on_teams_updated listener failed: %s", type(exc).__name__)
+        return result
 
     # Plan → feature mapping (fallback when /api/entitlements is unavailable)
     _PLAN_FEATURES: dict = {
@@ -767,21 +792,34 @@ class AuthService(AuthServiceInterface):
         would silently strip it from a Solo user's feature set.
         """
         plan = self._token.plan if self._token else "free"
-        merged = dict(self._PLAN_FEATURES.get(plan, {}))
         ents = self._get_cached_entitlements()
+        flags: dict = {}
         if ents:
             nested_features = ents.get("features")
             if isinstance(nested_features, dict):
-                merged.update(
+                flags.update(
                     self._known_bool_features_from_mapping(nested_features)
                 )
-            merged.update(self._features_from_top_level(ents))
+            flags.update(self._features_from_top_level(ents))
+        # The plan table only fills keys the service did not send. The flags
+        # it sends (merged over the user's own plan, overrides and covering
+        # teams) always win, so the table can never turn a reported flag off.
+        merged = dict(self._PLAN_FEATURES.get(plan, {}))
+        merged.update(flags)
+        if ents:
             custom_limits = ents.get("custom_limits")
             if isinstance(custom_limits, dict):
                 merged.update(
                     self._known_bool_features_from_mapping(custom_limits)
                 )
         return merged
+
+    @property
+    def plan_coverage(self) -> PlanCoverage:
+        """Own plan and team coverage; defaults when the payload has none."""
+        if not self.is_authenticated:
+            return PlanCoverage()
+        return PlanCoverage.from_entitlements(self._get_cached_entitlements())
 
     # Explicit allowlist of keys the backend exposes as boolean feature flags.
     # Anything outside this set — including 0/1-valued quotas like

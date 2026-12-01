@@ -75,9 +75,9 @@ async def _enrol(t) -> None:
 async def _enrol_then_share(tui, fake_cloud) -> None:
     """Enrol in one app session, then let the teammate share, ready for the next.
 
-    The Memory Sync tab sits next to the fleet list, which asks each team what it
-    shares and keeps the answer for a while: shares added in the same session
-    would not be seen.
+    The fleet list asks each team what it shares and keeps the answer for a while:
+    shares added in the same session would not be seen (Memory Sync lives on
+    its own screen).
     """
     async with tui() as t:
         await _enrol(t)

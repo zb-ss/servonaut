@@ -177,9 +177,14 @@ class KeyManagementScreen(WorkspaceScreen):
         key_input.focus()
 
     def _sync_vault_hint(self) -> None:
+        from servonaut.widgets.sidebar import is_nav_route_visible
+
         hint = self.query_one("#keys_vault_hint")
-        vault_ready = bool(getattr(self.app, "vault_available", False))
-        hint.display = vault_ready
+        hint.display = is_nav_route_visible(self.app, "nav_vault")
+
+    def on_screen_resume(self) -> None:
+        super().on_screen_resume()
+        self._sync_vault_hint()
 
     def _load_mapping_servers(self) -> None:
         try:
@@ -400,7 +405,10 @@ class KeyManagementScreen(WorkspaceScreen):
             self._add_key_to_agent()
         elif button_id == "btn_keys_open_vault":
             from servonaut.screens.vault import VaultScreen
+            from servonaut.widgets.sidebar import is_nav_route_visible
 
+            if not is_nav_route_visible(self.app, "nav_vault"):
+                return
             self.app.switch_screen(VaultScreen())
         elif button_id == "btn_list_agent":
             self._list_agent_keys()

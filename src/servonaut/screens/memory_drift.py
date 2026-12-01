@@ -13,11 +13,14 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.content import Content
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Static
 from textual.widgets.data_table import CellDoesNotExist
 
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._demo_resolve import connection_instance, refuse_unresolved
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.utils.markup import literal
@@ -34,6 +37,179 @@ _SEVERITY_STYLE: Dict[str, str] = {
     "medium": "$text-warning",
     "low": "dim",
 }
+
+
+def _instance_real_row(app: Any, inst: dict) -> dict:
+    """Resolve the underlying pre-redaction dict for an inventory row."""
+    resolved = connection_instance(app, inst)
+    if resolved is not inst:
+        return resolved
+    demo = bool(getattr(app, "demo_mode", False))
+    real_lookup = getattr(app, "real_instance_id", None)
+    if demo and callable(real_lookup):
+        inst_id = str(inst.get("id") or "")
+        real_id = str(real_lookup(inst_id) or "")
+        if real_id and real_id != inst_id:
+            return {**inst, "id": real_id}
+    return inst
+
+
+def _build_memory_only_drift_row(
+    app: Any,
+    instance_id: str,
+    *,
+    real_name: str,
+    real_provider: str,
+) -> dict:
+    """Create a read-only, demo-safe memory row for a drift event outside inventory."""
+    from servonaut.services.memory.shared_view import apply_display_names
+
+    row: Dict[str, Any] = {
+        "memory_only": True,
+        "state": "unknown",
+        "real_id": instance_id,
+        "real_name": real_name or instance_id,
+        "real_provider": real_provider,
+        "instance_id": instance_id,
+    }
+    apply_display_names(row, app)
+    return row
+
+
+def resolve_drift_target_detail(
+    app: Any, instance_id: str,
+) -> tuple[Optional[dict], Optional[dict], str]:
+    """Resolve *(inventory_instance, memory_instance, reason)* for a drift *instance_id*.
+
+    Never invents SSH connection metadata for unpaired records, refuses
+    ambiguous ID/name matches, refuses cross-device ``custom-*`` IDs for
+    ``Open server``, and returns a read-only ``memory_only`` record with
+    ``apply_display_names`` when only local memory exists.
+    """
+    from servonaut.services.memory.provider import index_entry_provider
+
+    if not instance_id:
+        return None, None, "missing"
+
+    is_custom_id = instance_id.lower().startswith("custom-")
+    instances = [inst for inst in (getattr(app, "instances", None) or ()) if isinstance(inst, dict)]
+
+    if not is_custom_id:
+        id_matches = [
+            inst for inst in instances
+            if str(_instance_real_row(app, inst).get("id") or "") == instance_id
+        ]
+        if len(id_matches) > 1:
+            return None, None, "ambiguous"
+        if len(id_matches) == 1:
+            return id_matches[0], id_matches[0], "ok"
+
+    memory_service = getattr(app, "memory_service", None)
+    exact_mem: Optional[dict] = None
+    mem_entries: list[dict] = []
+    if memory_service is not None:
+        list_all = getattr(memory_service, "list_all", None)
+        if callable(list_all):
+            try:
+                for entry in list_all() or ():
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_id = str(entry.get("instance_id") or entry.get("id") or "")
+                    if entry_id == instance_id:
+                        mem_entries.append(entry)
+            except Exception:
+                logger.debug("Drift target lookup via list_all failed", exc_info=True)
+        if len(mem_entries) > 1:
+            return None, None, "ambiguous"
+        if len(mem_entries) == 1:
+            entry = mem_entries[0]
+            exact_mem = _build_memory_only_drift_row(
+                app,
+                instance_id,
+                real_name=str(entry.get("name") or instance_id),
+                real_provider=index_entry_provider(entry),
+            )
+        else:
+            get_all = getattr(memory_service, "get_all_modules", None)
+            if callable(get_all):
+                provider_hits: list[tuple[str, dict]] = []
+                for provider in ("aws", "ovh", "hetzner", "custom"):
+                    try:
+                        modules = get_all(instance_id, provider)
+                    except Exception:
+                        continue
+                    if isinstance(modules, dict) and modules:
+                        provider_hits.append((provider, modules))
+                if len(provider_hits) > 1:
+                    import json
+
+                    canonical_payloads = {
+                        json.dumps(mods, sort_keys=True, default=str)
+                        for _, mods in provider_hits
+                    }
+                    if len(canonical_payloads) > 1:
+                        return None, None, "ambiguous"
+                    real_provider = index_entry_provider(
+                        {"instance_id": instance_id, "provider": "custom"}
+                    )
+                    exact_mem = _build_memory_only_drift_row(
+                        app, instance_id, real_name=instance_id, real_provider=real_provider,
+                    )
+                elif len(provider_hits) == 1:
+                    real_provider = index_entry_provider(
+                        {"instance_id": instance_id, "provider": provider_hits[0][0]}
+                    )
+                    exact_mem = _build_memory_only_drift_row(
+                        app, instance_id, real_name=instance_id, real_provider=real_provider,
+                    )
+
+    if not is_custom_id:
+        candidate_name = (
+            str(mem_entries[0].get("name") or "").strip() if len(mem_entries) == 1 else ""
+        ) or instance_id
+        name_matches = [
+            inst for inst in instances
+            if not inst.get("is_shared")
+            and str(_instance_real_row(app, inst).get("name") or "").strip() == candidate_name
+        ]
+        if len(name_matches) > 1:
+            return None, exact_mem, "ambiguous"
+        if len(name_matches) == 1:
+            return (
+                name_matches[0],
+                exact_mem,
+                ("ok" if exact_mem is not None else "not_found"),
+            )
+
+    if exact_mem is not None:
+        return None, exact_mem, ("custom_id" if is_custom_id else "memory_only")
+
+    return None, None, ("custom_id" if is_custom_id else "not_found")
+
+
+def resolve_drift_target(app: Any, instance_id: str) -> tuple[Optional[dict], Optional[dict]]:
+    """Resolve *(inventory_instance, memory_instance)* for a drift *instance_id*."""
+    inv, mem, _reason = resolve_drift_target_detail(app, instance_id)
+    return inv, mem
+
+
+def _drift_unresolved_message(target_kind: str, reason: str) -> str:
+    """Return a clear, safe explanation when a drift target cannot open directly."""
+    if reason == "ambiguous":
+        return (
+            "Multiple local servers match this drift event's ID or name; "
+            "open it from Fleet Inventory or Fleet Memory."
+        )
+    if reason == "custom_id":
+        if target_kind == "server":
+            return (
+                "Synced custom server IDs are name-based and cannot be matched safely "
+                "across devices; open the custom server directly from Fleet Inventory."
+            )
+        return "No local memory entry found for this custom server ID on this device."
+    if target_kind == "server":
+        return "Server is not in local inventory on this device."
+    return "No local memory or inventory entry found for this server on this device."
 
 
 class DriftDiffScreen(ModalScreen[None]):
@@ -53,7 +229,7 @@ class DriftDiffScreen(ModalScreen[None]):
         width: 90%;
         height: 80%;
         border: round $primary;
-        background: $surface;
+        background: transparent;
         padding: 1 2;
     }
 
@@ -78,6 +254,8 @@ class DriftDiffScreen(ModalScreen[None]):
 
     BINDINGS = [
         Binding("escape", "close", "Close", show=True),
+        Binding("o", "open_server", "Open server", show=True),
+        Binding("m", "open_memory", "Open memory", show=True),
     ]
 
     def __init__(self, drift_event: Any, retrieval_service: Any = None) -> None:
@@ -85,8 +263,24 @@ class DriftDiffScreen(ModalScreen[None]):
         self._event = drift_event
         self._retrieval_service = retrieval_service
 
+    def _raw_instance_id(self) -> str:
+        return str(getattr(self._event, "instance_id", "") or "")
+
+    def _resolved_targets(self) -> tuple[Optional[dict], Optional[dict], str]:
+        return resolve_drift_target_detail(self.app, self._raw_instance_id())
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action in ("open_server", "open_memory"):
+            inv, mem, _reason = self._resolved_targets()
+            if action == "open_server":
+                return inv is not None
+            return mem is not None
+        return super().check_action(action, parameters)
+
     def compose(self) -> ComposeResult:
-        instance_id = str(getattr(self._event, "instance_id", "?"))
+        raw_instance_id = self._raw_instance_id()
+        inventory_inst, memory_inst = resolve_drift_target(self.app, raw_instance_id)
+        instance_id = raw_instance_id or "?"
         if self.app.demo_mode and self.app.redaction_service:
             instance_id = self.app.redaction_service.redact_instance_id(instance_id)
         module = str(getattr(self._event, "module", "?"))
@@ -97,6 +291,12 @@ class DriftDiffScreen(ModalScreen[None]):
             "\n",
             literal(f"old: {old_hash} → new: {new_hash}", "dim"),
         )
+        action_buttons: list[Button] = []
+        if inventory_inst is not None:
+            action_buttons.append(Button("Open server", variant="default", id="drift-diff-open-server"))
+        if memory_inst is not None:
+            action_buttons.append(Button("Open memory", variant="default", id="drift-diff-open-memory"))
+        action_buttons.append(Button("Close", variant="default", id="drift-diff-close"))
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(header, id="drift-diff-title"),
@@ -105,7 +305,7 @@ class DriftDiffScreen(ModalScreen[None]):
                 id="drift-diff-body",
             ),
             actions=DialogActions(
-                Button("Close", variant="default", id="drift-diff-close"),
+                *action_buttons,
                 id="drift-diff-close-row",
             ),
             id="drift-diff-container",
@@ -175,7 +375,50 @@ class DriftDiffScreen(ModalScreen[None]):
                 parts.append(literal(line))
         return Content("\n").join(parts)
 
+    def action_open_server(self) -> None:
+        inventory_inst, _, reason = self._resolved_targets()
+        if inventory_inst is None:
+            self.app.notify(
+                _drift_unresolved_message("server", reason),
+                severity="warning",
+                markup=False,
+            )
+            return
+        if refuse_unresolved(self.app, inventory_inst):
+            return
+        from servonaut.screens.server_actions import ServerActionsScreen
+
+        app = self.app
+        target = ServerActionsScreen(inventory_inst)
+        self.dismiss(None)
+        app.call_later(app.push_screen, target)
+
+    def action_open_memory(self) -> None:
+        _, memory_inst, reason = self._resolved_targets()
+        if memory_inst is None:
+            self.app.notify(
+                _drift_unresolved_message("memory", reason),
+                severity="warning",
+                markup=False,
+            )
+            return
+        if not memory_inst.get("memory_only") and refuse_unresolved(self.app, memory_inst):
+            return
+        from servonaut.screens.memory import MemoryScreen
+
+        app = self.app
+        target = MemoryScreen(memory_inst)
+        self.dismiss(None)
+        app.call_later(app.push_screen, target)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id
+        if bid == "drift-diff-open-server":
+            self.action_open_server()
+            return
+        if bid == "drift-diff-open-memory":
+            self.action_open_memory()
+            return
         self.dismiss()
 
     def action_close(self) -> None:
@@ -205,6 +448,9 @@ def compose_drift_container(*, include_busy: bool = True, extra_classes: str = "
                     ActionButton("View diff", "enter", id="btn-drift-diff"),
                     ActionButton("Acknowledge", "a", short="Ack", id="btn-drift-ack"),
                     ActionButton("Unacknowledged only", "u", short="Unack only", id="btn-drift-unack"),
+                    ActionButton("Open server", "o", short="Server", id="btn-drift-open-server"),
+                    ActionButton("Open memory", "m", short="Memory", id="btn-drift-open-memory"),
+                    ActionButton("Open Memory Sync", short="Memory Sync", id="btn-drift-open-sync"),
                     id="drift-actions",
                 ),
                 id="drift-tools",
@@ -226,6 +472,31 @@ class _MemoryDriftContentMixin:
 
     _drift_load_gen: int = 0
     _loading_drift: bool = False
+    _drift_target_cache: Optional[
+        Dict[tuple[str, bool], tuple[Optional[dict], Optional[dict], str]]
+    ] = None
+
+    def invalidate_target_cache(self) -> None:
+        """Drop cached drift target resolutions (called on fleet/drift/mode updates)."""
+        cache = getattr(self, "_drift_target_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+
+    def _resolve_cached_target_detail(
+        self, instance_id: str,
+    ) -> tuple[Optional[dict], Optional[dict], str]:
+        if not instance_id:
+            return None, None, "no_selection"
+        cache = getattr(self, "_drift_target_cache", None)
+        if cache is None:
+            cache = {}
+            self._drift_target_cache = cache
+        key = (instance_id, bool(getattr(self.app, "demo_mode", False)))
+        cached = cache.get(key)
+        if cached is None:
+            cached = resolve_drift_target_detail(self.app, instance_id)
+            cache[key] = cached
+        return cached
 
     def _is_loading_drift(self) -> bool:
         return bool(
@@ -249,9 +520,23 @@ class _MemoryDriftContentMixin:
 
     async def _do_load(self, gen: Optional[int] = None) -> None:
         try:
+            sync_svc = getattr(self.app, "memory_sync_service", None)
+            sync_unconfigured = (
+                sync_svc is not None and not getattr(sync_svc, "is_configured", False)
+            )
             drift_service = getattr(self.app, "drift_service", None)
             if drift_service is None:
-                self.app.notify("Drift service not available.", severity="warning")
+                if sync_unconfigured:
+                    self._events = []
+                    self._loaded_once = False
+                    self._render_table()
+                else:
+                    self.app.notify("Drift service not available.", severity="warning")
+                return
+            if sync_unconfigured:
+                self._events = []
+                self._loaded_once = False
+                self._render_table()
                 return
             with self._read_loading.running('Loading drift events…'):
                 try:
@@ -260,6 +545,7 @@ class _MemoryDriftContentMixin:
                     logger.error("Failed to load drift events: %s", exc)
                     self.app.notify(f"Drift load failed: {exc}", severity="error", markup=False)
                     return
+                self.invalidate_target_cache()
                 self._events = events
                 self._loaded_once = True
                 self._render_table()
@@ -305,12 +591,23 @@ class _MemoryDriftContentMixin:
             )
 
         empty = self.query_one("#drift-empty-state", Static)
-        empty.update(
-            "No unacknowledged drift events."
-            if self._show_unack_only
-            else "No drift events captured yet. Refresh to check for changes."
+        sync_svc = getattr(self.app, "memory_sync_service", None)
+        sync_unconfigured = (
+            sync_svc is not None and not getattr(sync_svc, "is_configured", False)
         )
+        if sync_unconfigured and not self._events:
+            empty.update(
+                "Memory Sync is not set up on this device yet. "
+                "Click Open Memory Sync above to configure it and inspect drift events."
+            )
+        else:
+            empty.update(
+                "No unacknowledged drift events."
+                if self._show_unack_only
+                else "No drift events captured yet. Refresh to check for changes."
+            )
         empty.set_class(table.row_count > 0, "hidden")
+        self._sync_target_buttons()
 
     def action_refresh(self) -> None:
         self._load_drift_events()
@@ -383,9 +680,126 @@ class _MemoryDriftContentMixin:
         if evt is not None:
             self._open_diff(evt)
 
+    def _cursor_drift_target_detail(self) -> tuple[Optional[dict], Optional[dict], str]:
+        evt = self._event_at_cursor()
+        if evt is None:
+            return None, None, "no_selection"
+        instance_id = str(getattr(evt, "instance_id", "") or "")
+        return self._resolve_cached_target_detail(instance_id)
+
+    def _cursor_drift_targets(self) -> tuple[Optional[dict], Optional[dict]]:
+        inv, mem, _reason = self._cursor_drift_target_detail()
+        return inv, mem
+
+    def _sync_target_buttons(self) -> None:
+        inv, mem = self._cursor_drift_targets()
+        has_selection = self._event_at_cursor() is not None
+        try:
+            self.query_one("#btn-drift-open-server", ActionButton).disabled = not (
+                has_selection and inv is not None
+            )
+        except NoMatches:
+            pass
+        try:
+            self.query_one("#btn-drift-open-memory", ActionButton).disabled = not (
+                has_selection and mem is not None
+            )
+        except NoMatches:
+            pass
+        if getattr(self, "is_mounted", False):
+            try:
+                refresh_bindings = getattr(self.screen, "refresh_bindings", None)
+                if callable(refresh_bindings):
+                    refresh_bindings()
+            except Exception:
+                pass
+
+    def on_data_table_row_highlighted(self, _event: DataTable.RowHighlighted) -> None:
+        self._sync_target_buttons()
+
+    def _sync_open_sync_button(self) -> None:
+        sync_svc = getattr(self.app, "memory_sync_service", None)
+        configured = bool(sync_svc and getattr(sync_svc, "is_configured", False))
+        try:
+            btn = self.query_one("#btn-drift-open-sync", ActionButton)
+            btn.display = not configured
+            set_role = getattr(btn, "set_role", None)
+            if callable(set_role):
+                set_role("primary" if not configured else "default")
+        except NoMatches:
+            return
+        try:
+            self.query_one("#drift-actions", ActionRow).fit()
+        except NoMatches:
+            pass
+
     def _open_diff(self, evt: Any) -> None:
         retrieval = getattr(self.app, "memory_retrieval_service", None)
         self.app.push_screen(DriftDiffScreen(evt, retrieval_service=retrieval))
+
+    def action_open_server(self) -> None:
+        evt = self._event_at_cursor()
+        if evt is None:
+            self.app.notify("Select an event row first.", severity="warning")
+            return
+        instance_id = str(getattr(evt, "instance_id", "") or "")
+        inventory_inst, _, reason = resolve_drift_target_detail(self.app, instance_id)
+        if inventory_inst is None:
+            self.app.notify(
+                _drift_unresolved_message("server", reason),
+                severity="warning",
+                markup=False,
+            )
+            return
+        if refuse_unresolved(self.app, inventory_inst):
+            return
+        from servonaut.screens.server_actions import ServerActionsScreen
+
+        self.app.push_screen(ServerActionsScreen(inventory_inst))
+
+    def action_open_memory(self) -> None:
+        evt = self._event_at_cursor()
+        if evt is None:
+            self.app.notify("Select an event row first.", severity="warning")
+            return
+        instance_id = str(getattr(evt, "instance_id", "") or "")
+        _, memory_inst, reason = resolve_drift_target_detail(self.app, instance_id)
+        if memory_inst is None:
+            self.app.notify(
+                _drift_unresolved_message("memory", reason),
+                severity="warning",
+                markup=False,
+            )
+            return
+        if not memory_inst.get("memory_only") and refuse_unresolved(self.app, memory_inst):
+            return
+        from servonaut.screens.memory import MemoryScreen
+
+        self.app.push_screen(MemoryScreen(memory_inst))
+
+    def action_open_memory_sync(self) -> None:
+        open_sync = getattr(self.app, "open_memory_sync", None)
+        if callable(open_sync):
+            open_sync(push=True)
+            return
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+
+        self.app.push_screen(MemorySyncSetupScreen())
+
+    def _handle_drift_button(self, button_id: Optional[str]) -> bool:
+        handler = {
+            "btn-drift-refresh": self.action_refresh,
+            "btn-drift-diff": self.action_view_diff,
+            "btn-drift-ack": self.action_ack_selected,
+            "btn-drift-unack": self.action_toggle_unack,
+            "btn-drift-open-server": self.action_open_server,
+            "btn-drift-open-memory": self.action_open_memory,
+            "btn-drift-open-sync": self.action_open_memory_sync,
+        }.get(button_id or "")
+        if handler is None:
+            return False
+        handler()
+        return True
 
 
 class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
@@ -417,9 +831,17 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
         Binding("a", "ack_selected", "Ack", show=True),
         Binding("u", "toggle_unack", "Unacknowledged only", show=True),
         Binding("enter", "view_diff", "Diff", show=True),
+        Binding("o", "open_server", "Open server", show=True),
+        Binding("m", "open_memory", "Open memory", show=True),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action in ("open_server", "open_memory"):
+            inv, mem = self._cursor_drift_targets()
+            if action == "open_server" and inv is None:
+                return False
+            if action == "open_memory" and mem is None:
+                return False
         if self.navigation_focused:
             return super().check_action(action, parameters)
         return check_action_passthrough(self, action)
@@ -430,6 +852,7 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
         self._show_unack_only: bool = False
         self._events: List[Any] = []
         self._loaded_once: bool = False
+        self._drift_target_cache = {}
 
     # ------------------------------------------------------------------
     # Compose
@@ -455,8 +878,18 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
             self._render_table,
         )
 
+    def sync_workspace_controls(self) -> None:
+        if self.is_being_dismantled():
+            return
+        super().sync_workspace_controls()
+        sync_compact_buttons(self)
+
     def on_mount(self) -> None:
         self.app.theme_changed_signal.subscribe(self, self._restyle_rows)
+        self._sync_open_sync_button()
+        self._sync_target_buttons()
+        sync_compact_buttons(self)
+        self.call_after_refresh(lambda: sync_compact_buttons(self))
         auth = getattr(self.app, "auth_service", None)
         if auth and not auth.has_feature("memory_drift"):
             from servonaut.widgets.upsell_modal import UpsellModal
@@ -471,6 +904,33 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
         table.add_column("Status", key="status")
         self._load_drift_events()
 
+    def on_screen_resume(self) -> None:
+        super().on_screen_resume()
+        self.invalidate_target_cache()
+        self._sync_open_sync_button()
+        self._sync_target_buttons()
+        sync_compact_buttons(self)
+        sync_svc = getattr(self.app, "memory_sync_service", None)
+        if (
+            sync_svc is not None
+            and getattr(sync_svc, "is_configured", False)
+            and not self._loaded_once
+            and not self._is_loading_drift()
+        ):
+            self._load_drift_events()
+
+    def refresh_after_demo_toggle(self) -> None:
+        """Invalidate cached target lookups and rebuild rows under the current mode."""
+        self.invalidate_target_cache()
+        if self._events and self.is_attached:
+            try:
+                table = self.query_one("#drift-table", DataTable)
+            except NoMatches:
+                return
+            rebuild_keeping_cursor(table, self._render_table)
+        else:
+            self._sync_target_buttons()
+
     # ------------------------------------------------------------------
     # Navigation & buttons
     # ------------------------------------------------------------------
@@ -479,12 +939,5 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
         self.app.pop_screen()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        btn_map = {
-            "btn-drift-refresh": self.action_refresh,
-            "btn-drift-diff": self.action_view_diff,
-            "btn-drift-ack": self.action_ack_selected,
-            "btn-drift-unack": self.action_toggle_unack,
-        }
-        handler = btn_map.get(event.button.id)
-        if handler:
-            handler()
+        if self._handle_drift_button(event.button.id):
+            event.stop()

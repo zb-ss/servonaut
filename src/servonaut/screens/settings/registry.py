@@ -79,7 +79,7 @@ PANELS: List[PanelSpec] = [
         id="backups",
         title="Backups",
         group="General",
-        keywords=["backups", "snapshots", "restore", "config", "sync"],
+        keywords=["backups", "local", "restore"],
         factory=_panel("backups", "BackupsPanel"),
     ),
     PanelSpec(

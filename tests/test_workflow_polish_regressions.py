@@ -139,39 +139,21 @@ async def test_secrets_screen_gates_bw_vault_action_and_binding() -> None:
 
 
 @pytest.mark.asyncio
-async def test_backups_panel_hides_snapshots_only_when_auth_disallows() -> None:
-    # Signed-out auth hides the launcher and warns on direct trigger.
-    panel_signed_out = BackupsPanel()
-    app_out = _PanelHost(panel_signed_out, authenticated=False, features=set(), with_auth=True)
-    app_out.config_sync_service = object()
+async def test_backups_panel_has_no_snapshots_launcher_only_local_restore() -> None:
+    panel_out = BackupsPanel()
+    app_out = _PanelHost(panel_out, authenticated=False, features=set(), with_auth=True)
     async with app_out.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        assert panel_signed_out.query_one("#backups_open_snapshots", Button).display is False
-        with patch.object(app_out, "notify") as notify_mock:
-            panel_signed_out._open_snapshot_manager()
-        assert "Sign in to manage config snapshots." in str(notify_mock.call_args.args[0])
+        assert not panel_out.query("#backups_open_snapshots")
+        assert panel_out.query_one("#backups_open_restore", Button).display is True
 
-    # Auth-less host hides snapshots (both auth_service and config_sync_service absent).
-    panel_no_auth = BackupsPanel()
-    app_none = _PanelHost(panel_no_auth, with_auth=False)
-    async with app_none.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        assert panel_no_auth.query_one("#backups_open_snapshots", Button).display is False
-
-    # Entitled signed-in account with config_sync_service unset still hides snapshots.
-    panel_no_sync = BackupsPanel()
-    app_no_sync = _PanelHost(panel_no_sync, authenticated=True, features={"config_sync"}, with_auth=True)
-    async with app_no_sync.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
-        assert panel_no_sync.query_one("#backups_open_snapshots", Button).display is False
-
-    # Entitled signed-in account with config_sync_service present shows the launcher.
     panel_ok = BackupsPanel()
     app_ok = _PanelHost(panel_ok, authenticated=True, features={"config_sync"}, with_auth=True)
     app_ok.config_sync_service = object()
     async with app_ok.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        assert panel_ok.query_one("#backups_open_snapshots", Button).display is True
+        assert not panel_ok.query("#backups_open_snapshots")
+        assert panel_ok.query_one("#backups_open_restore", Button).display is True
 
 
 @pytest.mark.asyncio
@@ -894,9 +876,8 @@ async def test_inspector_key_badges_and_vault_settings_keywords(tmp_path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_memory_sync_pane_caps_manual_drain_at_max_drain_batches(tmp_path, monkeypatch) -> None:
-    from servonaut.screens.fleet_memory import FleetMemoryScreen
-    from servonaut.widgets.memory_panes import MemorySyncPane
+async def test_memory_sync_setup_caps_manual_drain_at_max_drain_batches(tmp_path, monkeypatch) -> None:
+    from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
     drain_mock = AsyncMock(return_value=SimpleNamespace(accepted=["env-1"], rejected=[]))
     app = _make_offline_app(
@@ -911,16 +892,15 @@ async def test_memory_sync_pane_caps_manual_drain_at_max_drain_batches(tmp_path,
             drain_now=drain_mock,
         ),
     )
-    monkeypatch.setattr(MemorySyncPane, "_MAX_DRAIN_BATCHES", 3)
+    monkeypatch.setattr(MemorySyncSetupScreen, "_MAX_DRAIN_BATCHES", 3)
 
     async with app.run_test(size=(160, 50)) as pilot:
         app.memory_service = SimpleNamespace(list_all=lambda: [])
-        screen = FleetMemoryScreen(initial_tab="sync")
+        screen = MemorySyncSetupScreen()
         await app.switch_screen(screen)
-        pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
-        await wait_until(lambda: pane._rendered is True)
+        await wait_until(lambda: bool(screen.query("#msync_btn_sync_now")))
         with patch.object(app, "notify") as notify_mock:
-            await pane._do_sync_now()
+            await screen._do_sync_now()
         assert drain_mock.await_count == 3
         assert any("Synced 3 envelope(s)." in str(c.args[0]) for c in notify_mock.call_args_list)
 
@@ -1471,7 +1451,7 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
     from textual.widgets import TabbedContent
     from textual.widgets._tabbed_content import ContentTabs
     from servonaut.screens.fleet_memory import FleetMemoryScreen
-    from servonaut.widgets.memory_panes import MemoryDriftPane, MemorySyncPane
+    from servonaut.widgets.memory_panes import MemoryDriftPane
 
     async def _slow_drift() -> list:
         await asyncio.sleep(0)
@@ -1507,13 +1487,13 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
         tabs = screen.query_one("#memory_tabs", TabbedContent)
         await wait_until(lambda: fleet_table.row_count == 1 and screen.focused is fleet_table)
 
-        # Marking rows survives switching between Fleet and Sync tabs.
+        # Marking rows survives switching between Fleet and Export tabs.
         fleet_table.move_cursor(row=0)
         screen.action_toggle_mark()
         marked_before = set(screen._marked)
         assert marked_before
-        screen.activate_tab("sync")
-        await wait_until(lambda: screen._active_tab_key == "sync" and tabs.active == "mem_tab_sync")
+        screen.activate_tab("export")
+        await wait_until(lambda: screen._active_tab_key == "export" and tabs.active == "mem_tab_export")
         screen.activate_tab("fleet")
         await wait_until(lambda: screen._active_tab_key == "fleet" and tabs.active == "mem_tab_fleet")
         assert set(screen._marked) == marked_before
@@ -1555,7 +1535,7 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
         strip.focus()
         await wait_until(lambda: screen.focused is strip)
         await pilot.press("left")
-        await wait_until(lambda: screen._active_tab_key == "sync" and tabs.active == "mem_tab_sync")
+        await wait_until(lambda: screen._active_tab_key == "fleet" and tabs.active == "mem_tab_fleet")
         focused = screen.focused
         assert focused is strip or (focused is not None and strip in focused.ancestors)
 
@@ -1563,19 +1543,14 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
         await pilot.click("#--content-tab-mem_tab_drift")
         await wait_until(lambda: screen.focused is screen.query_one("#drift-table"))
 
-        # Single merged on_screen_resume refreshes both tab gates and MemorySyncPane state.
-        sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
-        with (
-            patch.object(screen, "refresh_tab_gates") as gates_mock,
-            patch.object(sync_pane, "refresh_state") as sync_mock,
-        ):
+        # on_screen_resume refreshes tab gates.
+        with patch.object(screen, "refresh_tab_gates") as gates_mock:
             screen.on_screen_resume()
         gates_mock.assert_called_once()
-        sync_mock.assert_called_once()
 
-        # Returning from Sync tab to Fleet tab via nav_memory re-populates fleet rows.
-        screen.activate_tab("sync")
-        await wait_until(lambda: screen._active_tab_key == "sync" and tabs.active == "mem_tab_sync")
+        # Returning from Export tab to Fleet tab via nav_memory re-populates fleet rows.
+        screen.activate_tab("export")
+        await wait_until(lambda: screen._active_tab_key == "export" and tabs.active == "mem_tab_export")
         app.instances.append({"id": "i-2", "name": "edge-1", "provider": "aws", "public_ip": "198.51.100.2"})
         with patch.object(screen, "_launch_populate", wraps=screen._launch_populate) as pop_mock:
             app.on_sidebar_navigation_requested(Sidebar.NavigationRequested("nav_memory"))
@@ -1586,10 +1561,9 @@ async def test_fleet_memory_tab_activation_drift_gate_resume_and_reload(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_memory_sync_pane_preserves_busy_state_across_modal_resume(tmp_path) -> None:
+async def test_memory_sync_setup_preserves_busy_state_across_modal_resume(tmp_path) -> None:
     from textual.screen import ModalScreen
-    from servonaut.screens.fleet_memory import FleetMemoryScreen
-    from servonaut.widgets.memory_panes import MemorySyncPane
+    from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
     modal_shown = asyncio.Event()
     finish_bootstrap = asyncio.Event()
@@ -1627,12 +1601,11 @@ async def test_memory_sync_pane_preserves_busy_state_across_modal_resume(tmp_pat
 
     async with app.run_test(size=(160, 50)) as pilot:
         app.bootstrap_memory_cloud = _bootstrap  # type: ignore[method-assign]
-        screen = FleetMemoryScreen(initial_tab="sync")
+        screen = MemorySyncSetupScreen()
         await app.switch_screen(screen)
-        sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
         await wait_until(
             lambda: bool(
-                (btns := sync_pane.query("#msync_btn_setup"))
+                (btns := screen.query("#msync_btn_setup"))
                 and btns[0].region.height > 0
             )
         )
@@ -1647,28 +1620,27 @@ async def test_memory_sync_pane_preserves_busy_state_across_modal_resume(tmp_pat
             )
         )
 
-        with patch.object(sync_pane, "refresh_state", wraps=sync_pane.refresh_state) as refresh_spy:
+        with patch.object(screen, "refresh_state", wraps=screen.refresh_state) as refresh_spy:
             await pilot.click("#btn-continue")
             await wait_until(lambda: app.screen is screen and refresh_spy.call_count >= 1)
         await pilot.pause()
 
         # Enrolment is still awaiting finish_bootstrap after on_screen_resume fired.
-        status_text = str(sync_pane.query_one("#msync_status", Static).render())
+        status_text = str(screen.query_one("#msync_status", Static).render())
         assert "Setting up Memory Sync" in status_text
-        assert sync_pane.query_one("#msync_btn_setup", Button).disabled is True
+        assert screen.query_one("#msync_btn_setup", Button).disabled is True
 
         finish_bootstrap.set()
-        await wait_until(lambda: bool(sync_pane.query("#msync_btn_sync_now")))
-        assert "Active" in str(sync_pane.query_one("#msync_status", Static).render())
+        await wait_until(lambda: bool(screen.query("#msync_btn_sync_now")))
+        assert "Active" in str(screen.query_one("#msync_status", Static).render())
 
 
 @pytest.mark.asyncio
-async def test_memory_sync_pane_manual_sync_finishing_under_pushed_screen_recovers_on_resume(
+async def test_memory_sync_setup_manual_sync_finishing_under_pushed_screen_recovers_on_resume(
     tmp_path,
 ) -> None:
-    from servonaut.screens.fleet_memory import FleetMemoryScreen
     from servonaut.screens.memory import MemoryScreen
-    from servonaut.widgets.memory_panes import MemorySyncPane
+    from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
     drain_started = asyncio.Event()
     release_drain = asyncio.Event()
@@ -1720,12 +1692,11 @@ async def test_memory_sync_pane_manual_sync_finishing_under_pushed_screen_recove
                 get_all_modules=lambda *_a, **_kw: {},
                 is_opted_out=lambda *_a, **_kw: False,
             )
-            screen = FleetMemoryScreen(initial_tab="sync")
+            screen = MemorySyncSetupScreen()
             await app.switch_screen(screen)
-            sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
             await wait_until(
                 lambda: bool(
-                    (btns := sync_pane.query("#msync_btn_sync_now"))
+                    (btns := screen.query("#msync_btn_sync_now"))
                     and btns[0].region.height > 0
                 )
             )
@@ -1733,17 +1704,11 @@ async def test_memory_sync_pane_manual_sync_finishing_under_pushed_screen_recove
             await pilot.click("#msync_btn_sync_now")
             await wait_until(
                 lambda: drain_started.is_set()
-                and sync_pane.query_one("#msync_btn_sync_now", Button).disabled is True
+                and screen.query_one("#msync_btn_sync_now", Button).disabled is True
             )
 
-            # Switch to Fleet and push MemoryScreen before the manual sync finishes.
-            screen.activate_tab("fleet")
-            fleet_table = screen.query_one("#fleet-memory-table", DataTable)
-            await wait_until(
-                lambda: screen._active_tab_key == "fleet" and fleet_table.row_count == 1
-            )
-            fleet_table.move_cursor(row=0)
-            screen.action_open_selected()
+            # Push MemoryScreen over MemorySyncSetupScreen before the manual sync finishes.
+            await app.push_screen(MemoryScreen(inst))
             await wait_until(lambda: isinstance(app.screen, MemoryScreen))
 
             # Complete the manual sync while MemoryScreen is on top of the stack.
@@ -1753,52 +1718,35 @@ async def test_memory_sync_pane_manual_sync_finishing_under_pushed_screen_recove
             )
             await pilot.pause()
 
-            with patch.object(sync_pane, "refresh_state", wraps=sync_pane.refresh_state) as refresh_spy:
+            with patch.object(screen, "refresh_state", wraps=screen.refresh_state) as refresh_spy:
                 await pilot.press("escape")
                 await wait_until(lambda: app.screen is screen and refresh_spy.call_count >= 1)
 
-            screen.activate_tab("sync")
             await wait_until(
-                lambda: screen._active_tab_key == "sync"
-                and "Active" in str(sync_pane.query_one("#msync_status", Static).render())
+                lambda: "Active" in str(screen.query_one("#msync_status", Static).render())
             )
-            assert sync_pane.query_one("#msync_btn_sync_now", Button).disabled is False
+            assert screen.query_one("#msync_btn_sync_now", Button).disabled is False
 
-            # Opening a fresh screen on Fleet during an in-progress sync still renders Sync when switched.
-            from textual.widgets import TabbedContent
-
+            # Opening a fresh MemorySyncSetupScreen during an in-progress sync still renders progress.
             app._memory_manual_sync_in_progress = True
             app._memory_manual_sync_message = "Uploading 1 envelope(s)…"
-            fresh = FleetMemoryScreen()
+            fresh = MemorySyncSetupScreen()
             await app.switch_screen(fresh)
-            await wait_until(
-                lambda: app.screen is fresh
-                and bool(fresh.query("#fleet-memory-table"))
-                and fresh.query_one("#fleet-memory-table", DataTable).row_count == 1
-                and fresh.query_one("#memory_tabs", TabbedContent).active == "mem_tab_fleet"
-            )
-            fresh_pane = fresh.query_one("#memory_sync_pane", MemorySyncPane)
-            fresh.refresh_memory_sync_progress("Uploading 1 envelope(s)…")
-            fresh.activate_tab("sync")
-            await wait_until(
-                lambda: fresh._active_tab_key == "sync"
-                and bool(fresh_pane.query("#msync_btn_sync_now"))
-            )
-            assert fresh_pane.query_one("#msync_btn_sync_now", Button).disabled is True
+            await wait_until(lambda: app.screen is fresh and bool(fresh.query("#msync_btn_sync_now")))
+            assert fresh.query_one("#msync_btn_sync_now", Button).disabled is True
             app._memory_manual_sync_in_progress = False
             app._memory_manual_sync_message = ""
             fresh.refresh_memory_sync_progress(None)
             await wait_until(
-                lambda: fresh_pane.query_one("#msync_btn_sync_now", Button).disabled is False
-                and "Active" in str(fresh_pane.query_one("#msync_status", Static).render())
+                lambda: fresh.query_one("#msync_btn_sync_now", Button).disabled is False
+                and "Active" in str(fresh.query_one("#msync_status", Static).render())
             )
 
 
 @pytest.mark.asyncio
-async def test_memory_sync_pane_is_busy_ignores_resolve_and_other_node_workers(tmp_path) -> None:
-    from servonaut.screens.fleet_memory import FleetMemoryScreen
+async def test_memory_sync_setup_is_busy_ignores_resolve_and_other_node_workers(tmp_path) -> None:
+    from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
     from servonaut.services.memory.key_custody import ResolutionKind
-    from servonaut.widgets.memory_panes import MemorySyncPane
 
     resolve_started = asyncio.Event()
     release_resolve = asyncio.Event()
@@ -1832,32 +1780,33 @@ async def test_memory_sync_pane_is_busy_ignores_resolve_and_other_node_workers(t
     with patch("servonaut.services.memory.passphrase_store.keyring_available", return_value=False):
         async with app.run_test(size=(160, 50)) as pilot:
             app.memory_key_custody = custody
-            screen = FleetMemoryScreen(initial_tab="sync")
+            screen = MemorySyncSetupScreen()
             await app.switch_screen(screen)
-            sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
 
-            await wait_until(lambda: resolve_started.is_set() and bool(sync_pane.query("#msync_loading")))
-            assert sync_pane._is_busy() is False
+            await wait_until(lambda: resolve_started.is_set() and bool(screen.query("#msync_loading")))
+            assert screen._is_busy() is False
 
-            # A worker with matching group on another node (e.g. the parent Screen) does not mark pane busy.
+            # A worker with matching group on another node (e.g. a sibling widget) does not mark screen busy.
             gate = asyncio.Event()
-            screen.run_worker(gate.wait(), group="memory_sync", name="other_node_worker", exclusive=False)
+            screen.query_one("#msync_body").run_worker(
+                gate.wait(), group="memory_sync", name="other_node_worker", exclusive=False
+            )
             await pilot.pause()
-            assert sync_pane._is_busy() is False
+            assert screen._is_busy() is False
             gate.set()
 
             # Mount-time unlock finishes before msync_resolve returns: refresh_state must apply cleanly.
             sync.is_configured = True
             sync.key_source = "vault"
-            sync_pane.refresh_state()
-            await wait_until(lambda: bool(sync_pane.query("#msync_key_value")))
-            assert sync_pane.query_one("#msync_key_value", Static).render().plain == "kept in your vault"
+            screen.refresh_state()
+            await wait_until(lambda: bool(screen.query("#msync_key_value")))
+            assert screen.query_one("#msync_key_value", Static).render().plain == "kept in your vault"
 
             # Releasing stale resolve must not overwrite Active with STATE_VAULT_RETRY.
             release_resolve.set()
             await pilot.pause()
-            assert bool(sync_pane.query("#msync_key_value"))
-            assert not sync_pane.query("#msync_btn_unlock_vault")
+            assert bool(screen.query("#msync_key_value"))
+            assert not screen.query("#msync_btn_unlock_vault")
 
 
 @pytest.mark.asyncio
@@ -1919,9 +1868,9 @@ async def test_memory_drift_pane_forced_refresh_keeps_inflight_guard(tmp_path) -
 
 
 @pytest.mark.asyncio
-async def test_memory_sync_pane_unlock_reloads_fleet_rows(tmp_path) -> None:
+async def test_memory_sync_setup_unlock_reloads_fleet_rows_on_navigation(tmp_path) -> None:
     from servonaut.screens.fleet_memory import FleetMemoryScreen
-    from servonaut.widgets.memory_panes import MemorySyncPane
+    from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
     sync = SimpleNamespace(
         is_configured=False,
@@ -1970,25 +1919,24 @@ async def test_memory_sync_pane_unlock_reloads_fleet_rows(tmp_path) -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         app.fleet_service = SimpleNamespace(get_merged_fleet=AsyncMock(side_effect=_merged_fleet))
         app.bootstrap_memory_cloud = _bootstrap  # type: ignore[method-assign]
-        screen = FleetMemoryScreen()
+        screen = MemorySyncSetupScreen()
         await app.switch_screen(screen)
-        fleet_table = screen.query_one("#fleet-memory-table", DataTable)
-        sync_pane = screen.query_one("#memory_sync_pane", MemorySyncPane)
-        await wait_until(lambda: fleet_table.row_count == 1)
-
-        screen.activate_tab("sync")
         await wait_until(
-            lambda: screen._active_tab_key == "sync"
-            and bool(
-                (btns := sync_pane.query("#msync_btn_setup"))
+            lambda: bool(
+                (btns := screen.query("#msync_btn_setup"))
                 and btns[0].region.height > 0
             )
         )
         await pilot.click("#msync_btn_setup")
-        await wait_until(lambda: bool(sync_pane.query("#msync_btn_sync_now")))
+        await wait_until(lambda: bool(screen.query("#msync_btn_sync_now")))
 
-        screen.activate_tab("fleet")
-        await wait_until(lambda: screen._active_tab_key == "fleet" and fleet_table.row_count == 2)
+        app.on_sidebar_navigation_requested(Sidebar.NavigationRequested("nav_memory"))
+        await wait_until(
+            lambda: isinstance(app.screen, FleetMemoryScreen)
+            and bool(app.screen.query("#fleet-memory-table"))
+        )
+        fleet_table = app.screen.query_one("#fleet-memory-table", DataTable)
+        await wait_until(lambda: fleet_table.row_count == 2)
         names = [str(fleet_table.get_row_at(r)[0]) for r in range(fleet_table.row_count)]
         assert "remote-1" in names
 

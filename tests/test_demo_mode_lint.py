@@ -686,6 +686,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/memory_export.py", "action_start_export", "update",
                    "Writes '[red]Export service not available.[/red]' — "
                    "hard-coded error string, no user data."),
+    AllowlistEntry("screens/memory_export.py", "_sync_open_sync_button", "update",
+                   "Writes hard-coded export prompt constants — "
+                   "static UI guidance, no user or host data."),
 
     # memory_keys.py — _update_validation shows local rules and validation results.
     AllowlistEntry("screens/memory_keys.py", "_update_validation", "update",
@@ -1335,7 +1338,6 @@ _TOGGLE_HOOK_ALLOWLIST = {
     ("screens/login.py", "LoginScreen"): _REOPEN,
     ("screens/main_menu.py", "MainMenuScreen"): _REOPEN,
     ("screens/memory_drift.py", "DriftDiffScreen"): _REOPEN,
-    ("screens/memory_drift.py", "MemoryDriftScreen"): _REOPEN,
     ("screens/memory_export.py", "MemoryExportScreen"): _REOPEN,
     ("screens/object_storage.py", "ObjectStorageScreen"): _REOPEN,
     ("screens/ovh_cloud_create.py", "OVHCloudCreateScreen"): _REOPEN,
