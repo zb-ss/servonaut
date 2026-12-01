@@ -150,8 +150,9 @@ async def test_tool_modal_shows_tool_and_arguments_as_sent(modal_cls: Any, sampl
         title = app.screen.query_one(f"#{prefix}_confirm_title", Static)
         shown_args = app.screen.query_one(f"#{prefix}_confirm_args", Static)
         assert sample in _visible_plain(title)
-        assert f"command: uptime{sample}; id" in _visible_plain(shown_args)
-        assert "instance_id: i-0abc" in _visible_plain(shown_args)
+        shown_sample = sample.replace("\\", "\\\\")
+        assert f'command: "uptime{shown_sample}; id"' in _visible_plain(shown_args)
+        assert 'instance_id: "i-0abc"' in _visible_plain(shown_args)
 
 
 @pytest.mark.asyncio

@@ -90,11 +90,15 @@ def account_home(journey: Any, fake_cloud: Any) -> Callable[..., Sandbox]:
         *,
         signed_in: bool = True,
         heartbeat_interval: Optional[int] = None,
+        ai_tool_auto_approve: Optional[str] = None,
         **config: Any,
     ) -> Sandbox:
         sandbox = journey.new_sandbox(name)
         seeder = HomeSeeder(sandbox.home, api_url=fake_cloud.url)
-        seed_relay_config(seeder, heartbeat_interval=heartbeat_interval, **config)
+        seed_relay_config(
+            seeder, heartbeat_interval=heartbeat_interval,
+            ai_tool_auto_approve=ai_tool_auto_approve, **config,
+        )
         seeder.cache(fleet.cache_rows(), fresh=True)
         if signed_in:
             seed_session(sandbox.home, fake_cloud)

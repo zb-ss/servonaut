@@ -50,6 +50,12 @@ def _tools():
     tools._audit = MagicMock(spec=AuditTrail)
     tools.config_manager.get.return_value = SimpleNamespace(mcp=MCPConfig())
     tools.refusal = MagicMock(return_value=None)
+    # web-1 is known to use a POSIX shell (its OS memory says so).
+    tools._memory_service = MagicMock()
+    tools._memory_service.is_memory_disabled.return_value = False
+    tools._memory_service.stale_modules.return_value = []
+    tools._memory_service.get_all_modules.return_value = {"os": {"observed": {"kernel": "Linux"}}}
+    tools._find_instance = AsyncMock(return_value={"id": "web-1", "name": "web-1"})
     for name in ("list_instances", "run_command", "hetzner_power_off",
                  "remember_server_finding", "block_ip", "ip_ban_set"):
         setattr(tools, name, AsyncMock(return_value=f"{name} ran"))
@@ -97,6 +103,25 @@ def test_a_command_on_the_read_only_list_runs_without_asking():
     assert _run(executor, "run_command", {"instance_id": "web-1", "command": "uptime"}, asker) \
         == "run_command ran"
     assert asker.calls == []
+
+
+def test_a_listed_command_asks_when_the_shell_of_the_server_is_not_known():
+    executor, tools = _executor()
+    tools._memory_service.get_all_modules.return_value = {}
+    asker = _Asker(False)
+    _run(executor, "run_command", {"instance_id": "web-1", "command": "uptime"}, asker)
+    [call] = asker.calls
+    assert "does not know this server's shell" in call.confirm_note
+    tools.run_command.assert_not_awaited()
+
+
+def test_a_listed_command_asks_when_the_server_cannot_be_resolved():
+    executor, tools = _executor()
+    tools._find_instance = AsyncMock(side_effect=RuntimeError("ambiguous"))
+    asker = _Asker(False)
+    _run(executor, "run_command", {"instance_id": "web-1", "command": "uptime"}, asker)
+    assert len(asker.calls) == 1
+    tools.run_command.assert_not_awaited()
 
 
 def test_any_other_command_asks_with_the_read_only_note():

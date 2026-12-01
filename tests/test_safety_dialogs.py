@@ -272,7 +272,7 @@ async def test_long_safety_details_scroll_without_moving_pinned_controls(
             prefix = "dangerous" if kind == "dangerous" else "tool"
             assert "example [red]tool[/red]" in screen.query_one(f"#{prefix}_confirm_title", Static).render().plain
             args = screen.query_one(f"#{prefix}_confirm_args", Static).render().plain
-            assert "option 1 [red]literal[/red]: value [blue]literal[/blue]" in args
+            assert 'option 1 [red]literal[/red]: "value [blue]literal[/blue]"' in args
         await pilot.press("escape")
 
 

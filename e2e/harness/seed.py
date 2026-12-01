@@ -196,17 +196,16 @@ class HomeSeeder:
         The document is produced from a real ``AppConfig`` and then rewound
         one schema step, so it holds exactly what the previous release saved.
         """
-        if CONFIG_VERSION != 7:
+        if CONFIG_VERSION != 8:
             raise NotImplementedError(
                 f"add the rewind step for schema v{CONFIG_VERSION - 1}"
             )
         self.config(**overrides)
         data = self.read_config()
         data["version"] = CONFIG_VERSION - 1
-        # Schema v7 introduced native Vault policy.  A v6 release never
-        # wrote this section, so remove it rather than merely lowering the
-        # version marker.
-        data.pop("vault", None)
+        # A v7 release saved every relay setting, with headless AI tool runs
+        # at its default of "standard"; the v8 schema moves them to read-only.
+        data.setdefault("relay", {})["ai_tool_auto_approve"] = "standard"
         self.config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         self.config_path.chmod(0o600)
         backups = self.data_dir / "backups"

@@ -42,6 +42,7 @@ import json
 import logging
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
+from servonaut.models.relay_messages import CommandType
 from servonaut.services.ai_tool_bridge import (
     AIToolBridge,
     ToolCall,
@@ -206,6 +207,66 @@ def parse_mercure_tool_call(raw: Dict[str, Any]) -> Optional[ToolCall]:
     )
 
 
+#: What the model is told when the headless approval policy refuses a call.
+HEADLESS_APPROVAL_TEXT = (
+    "This action needs approval; headless runs are {level}. Set "
+    'relay.ai_tool_auto_approve to "{tier}" in ~/.servonaut/config.json to '
+    "allow {tool!r}."
+)
+
+
+def _policy_tier(raw: Any) -> str:
+    """The tier ``relay.ai_tool_auto_approve`` allows; unset or invalid is read-only."""
+    value = raw.strip().lower() if isinstance(raw, str) else ""
+    return value if value in _VALID_AUTO_APPROVE else "readonly"
+
+
+async def agent_verb_gate(
+    executors: Any, config_manager: "ConfigManager", verb: CommandType,
+    payload: Dict[str, Any], target: str,
+) -> "tuple[Optional[str], Optional[str]]":
+    """``(refusal, command)`` for a relay verb from an AI agent.
+
+    The tier is the one of what the verb executes (see
+    :func:`~servonaut.services.relay_executors.executing_tool`): ``run_command``
+    for every verb that runs the command in its payload. It must not be above
+    ``relay.ai_tool_auto_approve``, like a tool call of the AI chat. At a lower
+    tier a ``run_command`` still runs when its command passes the read-only
+    check on a server known to use a POSIX shell, as in the chat; *command*
+    is then the form rebuilt from the checked words. ``refusal`` is the text to
+    return, or ``None`` when the verb may run.
+    """
+    from servonaut.mcp.guards import render_standard_command
+    from servonaut.services.ai_tool_bridge import check_readonly_command
+    from servonaut.services.chat_tools import confirmation_tier
+    from servonaut.services.relay_executors import executing_tool
+
+    tool = executing_tool(verb)
+    tier = confirmation_tier(tool)
+    try:
+        config = config_manager.get()
+        allowed = _policy_tier(config.relay.ai_tool_auto_approve)
+    except Exception:  # noqa: BLE001 — unsure means read-only
+        config, allowed = None, "readonly"
+    if _GUARD_RANK[tier] <= _GUARD_RANK[allowed]:
+        return None, None
+    command = payload.get("command") if isinstance(payload, dict) else None
+    if verb == CommandType.RUN_COMMAND and config is not None and isinstance(command, str):
+        try:
+            allowlist = config.ai_provider.readonly_command_allowlist
+            posix = await executors.is_posix_host(target)
+            if check_readonly_command(command, allowlist, posix_host=posix)[0]:
+                rebuilt = render_standard_command(command)
+                if check_readonly_command(rebuilt, allowlist, posix_host=posix)[0]:
+                    return None, rebuilt
+        except Exception:  # noqa: BLE001 — unsure means "refuse"
+            pass
+    return HEADLESS_APPROVAL_TEXT.format(
+        tool=verb.value, tier=tier,
+        level="read-only" if allowed == "readonly" else f"limited to {allowed}",
+    ), None
+
+
 def build_headless_confirm(config_manager: "ConfigManager"):
     """Confirm callback for headless sessions — policy, not a prompt.
 
@@ -218,7 +279,8 @@ def build_headless_confirm(config_manager: "ConfigManager"):
 
     async def _confirm(call: ToolCall) -> bool:
         cfg = config_manager.get().relay
-        auto_approve = (cfg.ai_tool_auto_approve or "standard").strip().lower()
+        raw = cfg.ai_tool_auto_approve
+        auto_approve = (raw if isinstance(raw, str) and raw else "readonly").strip().lower()
         if auto_approve not in _VALID_AUTO_APPROVE:
             logger.warning(
                 "Invalid relay.ai_tool_auto_approve=%r — treating as 'readonly'",
@@ -238,11 +300,14 @@ def build_headless_confirm(config_manager: "ConfigManager"):
                 reason="readonly_command_headless_denied",
             )
         raise ToolConfirmDenied(
-            f"Tool {call.tool!r} requires {call.guard_level!r} approval, but "
-            f"this headless relay listener auto-approves up to "
-            f"{auto_approve!r} only. Run the tool from the Servonaut TUI "
-            f"chat (interactive confirmation), or raise "
-            f"relay.ai_tool_auto_approve in ~/.servonaut/config.json.",
+            HEADLESS_APPROVAL_TEXT.format(
+                tool=call.tool,
+                tier=call.guard_level if call.guard_level in _GUARD_RANK else "standard",
+                level="read-only" if auto_approve == "readonly" else f"limited to {auto_approve}",
+            ) + (
+                " The account must also allow dangerous AI tools."
+                if call.guard_level == "dangerous" else ""
+            ),
             reason="headless_policy_denied",
         )
 

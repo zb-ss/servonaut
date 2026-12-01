@@ -706,6 +706,12 @@ async def _run_relay(listener, vault_runtime, team_policy) -> None:
         await run_relay_with_vault(listener, vault_runtime)
 
 
+def _effective_auto_approve(value) -> str:
+    """The tier a headless listener applies: an unset or invalid value is read-only."""
+    tier = value.strip().lower() if isinstance(value, str) else ""
+    return tier if tier in ("readonly", "standard", "dangerous") else "readonly"
+
+
 def _relay_run_foreground() -> None:
     """Run the relay listener in the foreground.
 
@@ -908,6 +914,7 @@ def _relay_run_foreground() -> None:
             )
             team_policy = headless_tools.team_policy
             executors.set_team_policy(team_policy)
+            executors.set_memory_service(getattr(headless_tools, "_memory_service", None))
             ip_ban_service = IPBanService(config_manager, accounts=accounts)
 
             bridge = AIToolBridge(
@@ -942,7 +949,7 @@ def _relay_run_foreground() -> None:
             )
             ai_tool_note = (
                 f"enabled (auto-approve up to: "
-                f"{config.relay.ai_tool_auto_approve})"
+                f"{_effective_auto_approve(config.relay.ai_tool_auto_approve)})"
             )
         except ImportError as exc:
             ai_tool_note = f"disabled (missing dependency: {exc})"
