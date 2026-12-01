@@ -10,6 +10,7 @@ import asyncio
 import getpass
 import hashlib
 import inspect
+import json
 import logging
 import os
 import subprocess
@@ -20,7 +21,7 @@ from textual.content import Content
 from typing import Any, Dict, List, Optional, Tuple
 
 from servonaut.utils.text_fit import cut
-from servonaut.utils.markup import cell, literal as literal_text
+from servonaut.utils.markup import cell, inert_text, literal as literal_text
 from servonaut.utils.theme_text import themed_text
 from servonaut.styles import CSS_FILES as _APP_CSS_FILES
 
@@ -200,6 +201,32 @@ def _memory_scan_status_label(instance: Dict[str, Any], memory_service: Any) -> 
 
 # Cells of an observed or declared value in the memory table.
 _VALUE_CELL_WIDTH = 48
+
+
+def _value_text(value: Any) -> str:
+    """Render a probe value as readable text (no Python repr for containers)."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple, set, frozenset, dict)):
+        if not value:
+            return "(none)"
+        if not isinstance(value, dict) and all(
+            item is None or isinstance(item, (str, int, float, bool)) for item in value
+        ):
+            items = sorted(value, key=str) if isinstance(value, (set, frozenset)) else value
+            return ", ".join(str(item) for item in items)
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return str(value)
+
+
+def _observed_value_text(data: Optional[Dict[str, Any]], key: str) -> str:
+    """The observed value of *key* as the table shows it ("" when missing)."""
+    if not data:
+        return ""
+    return _value_text(data.get("observed", {}).get(key, ""))
+
 
 class PinKeyModal(ModalScreen[Optional[str]]):
     """Modal for pinning a declared value for a memory field.
@@ -866,8 +893,8 @@ class MemoryScreen(WorkspaceScreen):
                 decl_value = (
                     decl_entry.get("value", "") if isinstance(decl_entry, dict) else ""
                 )
-                obs_str = str(obs_value) if obs_value is not None else ""
-                decl_str = str(decl_value) if decl_value is not None else ""
+                obs_str = _value_text(obs_value)
+                decl_str = _value_text(decl_value)
                 # Scrub observed and declared values (highest-value memory wire).
                 # module_name and key are taxonomy — do NOT scrub.
                 if (
@@ -883,8 +910,8 @@ class MemoryScreen(WorkspaceScreen):
                     source += " (the declared value is your own pin)"
                 self._record_details[f"{module_name}::{key}"] = (
                     f"{module_name} / {key}\n\n"
-                    f"Observed\n{obs_str}\n\n"
-                    f"Declared\n{decl_str}\n\n"
+                    f"Observed\n{inert_text(obs_str)}\n\n"
+                    f"Declared\n{inert_text(decl_str)}\n\n"
                     f"Last probed\n{probed_at_str or '—'}\n\n"
                     f"Source\n{source}"
                 )
@@ -1446,7 +1473,7 @@ class MemoryScreen(WorkspaceScreen):
         provider = instance_provider(self._target)
         try:
             data = memory_service.get(instance_id, module_name, provider)
-            current_value = str(data.get("observed", {}).get(key, "")) if data else ""
+            current_value = _observed_value_text(data, key)
         except Exception as exc:  # noqa: BLE001
             logger.debug(
                 "Could not read current value for %s.%s: %s", module_name, key, exc
