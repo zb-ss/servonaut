@@ -568,7 +568,10 @@ def version_gate_vault(journey, fake_cloud, account_home, cli, servonaut_cmd):
 
     fake_cloud.configure(plan="teams")
     _configure_test_custody(journey)
-    home = account_home("gate-vault", custom_servers=[SERVER], heartbeat_interval=1)
+    home = account_home(
+        "gate-vault", custom_servers=[SERVER], heartbeat_interval=1,
+        ai_tool_auto_approve="dangerous",
+    )
     setup, _ = _setup_with_recovery_confirmation(journey, home, servonaut_cmd)
     assert setup.returncode == 0, setup.text
     _assert_only_getpass_tty_access(journey)

@@ -51,7 +51,7 @@ def _web_1():
 
 
 def test_listener_answers_every_event_kind(journey, fake_cloud, account_home, relay):
-    home = account_home(custom_servers=[_web_1()])
+    home = account_home(custom_servers=[_web_1()], ai_tool_auto_approve="dangerous")
     journey.shims.when("ssh", r"deploy@10\.0\.0\.11 .*uptime", stdout=" 10:00:00 up 3 days\n")
     journey.shims.when("ssh", r"tail -n 5 /var/log/syslog", stdout="line one\nline two\n")
     # disk_usage on a server whose df prints nothing: the tool reports a failure.
@@ -189,7 +189,7 @@ def test_listener_answers_every_event_kind(journey, fake_cloud, account_home, re
 
 
 def test_foreign_and_duplicate_events_are_not_executed(journey, fake_cloud, account_home, relay):
-    home = account_home(custom_servers=[_web_1()])
+    home = account_home(custom_servers=[_web_1()], ai_tool_auto_approve="dangerous")
     journey.shims.when("ssh", r"echo", stdout="ran\n")
     listener = relay(home).start()
     user_id = wait_until_connected(fake_cloud, listener)
