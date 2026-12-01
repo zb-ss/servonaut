@@ -184,7 +184,12 @@ async def _merge_team_copies(memory_service: Any) -> Any:
     _team_rows, fleet_rows = await memory_service.connection_rows()
     if not fleet_rows:
         return None
-    return await HeadlessTeamMerge(memory_service).run(fleet_rows)
+    from servonaut.config.manager import ConfigManager  # noqa: PLC0415
+
+    manager = ConfigManager()
+    return await HeadlessTeamMerge(
+        memory_service, answers=lambda: manager.read_saved_memory().team_server_answer_list(),
+    ).run(fleet_rows)
 
 
 def _merge_team_copies_first(memory_service: Any) -> None:
@@ -509,7 +514,7 @@ def _headless_lookup(memory_service: Any) -> Any:
             memory_service.is_memory_disabled,
             timeouts,
             # As saved now; this process never writes the answers.
-            answers=lambda: config_manager.read_saved_memory().team_server_answer_map(),
+            answers=lambda: config_manager.read_saved_memory().team_server_answer_list(),
         )
     except Exception as exc:  # noqa: BLE001 - team memory is an extra, never a failure
         logger.debug("Team-shared memory not available (%s)", type(exc).__name__)

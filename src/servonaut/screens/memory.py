@@ -1092,10 +1092,14 @@ class MemoryScreen(WorkspaceScreen):
         extra = [*self._grant_candidates, *(self._instance.get("grant_candidates") or [])]
         # The saved "same server?" answers decide which teams count (one
         # place, shared with every other reader of team memory).
+        answers, readable = self._saved_answers()
         self._matches = resolve_shares(
-            self._target, real_fleet_rows(self.app) or [], self._saved_answers(), extra,
+            self._target, real_fleet_rows(self.app) or [], answers, extra, readable,
         )
         self._show_same_server()
+        # An earlier read may still be running for teams that no longer
+        # count (an answer was just saved): it must not draw them.
+        self.workers.cancel_group(self, "memory_shared_read")
         if not self._matches.candidates:
             return
         self.run_worker(
@@ -1105,11 +1109,12 @@ class MemoryScreen(WorkspaceScreen):
             exclusive=True,
         )
 
-    def _saved_answers(self) -> Dict[Tuple[str, str], bool]:
+    def _saved_answers(self) -> Tuple[List[Any], bool]:
+        """The saved answers, and whether they could be read."""
         try:
-            return self.app.config_manager.get().memory.team_server_answer_map()
-        except Exception:  # noqa: BLE001 — no readable config: nothing answered
-            return {}
+            return self.app.config_manager.get().memory.team_server_answer_list(), True
+        except Exception:  # noqa: BLE001 — what may say "different" is not guessed open
+            return [], False
 
     def _show_same_server(self) -> None:
         """Draw the notice and the "different server" lines of this server's teams."""
@@ -1135,34 +1140,41 @@ class MemoryScreen(WorkspaceScreen):
             ) if memory_service is not None else {}
         except Exception:  # noqa: BLE001 — the summary is optional
             own_modules = {}
-        team_modules = self._shared.modules if self._shared is not None else {}
+        team_modules = self._modules_of_team(match.team_slug)
         ask_same_server(
             self.app, match, own_modules, team_modules,
-            lambda answer, match=match: self._answered(match.own_id, match.team_slug, answer),
+            lambda answer, match=match: self._answered(match, answer),
         )
+
+    def _modules_of_team(self, team_slug: str) -> Dict[str, Any]:
+        """The probed modules of the combined team memory that came from *team_slug*."""
+        shared = self._shared
+        if shared is None:
+            return {}
+        names = {match.team_name for match in self._matches.private if match.team_slug == team_slug}
+        return {
+            name: module for name, module in shared.modules.items()
+            if shared.sources.get(name, shared.team_name) in names
+        }
 
     def on_same_server_notices_undo(self, message: SameServerNotices.Undo) -> None:
         """Take back "different server": the team's memory is used again."""
         message.stop()
         team: WithheldTeam = message.team
-        self._answered(team.own_id, team.team_slug, None, undo=True)
+        self._answered(team, None, undo=True)
 
-    def _answered(
-        self, own_id: str, team_slug: str, answer: Optional[str], undo: bool = False,
-    ) -> None:
+    def _answered(self, subject: Any, answer: Optional[str], undo: bool = False) -> None:
         """Save the answer (``None`` and not *undo*: decide later, nothing saved) and redraw."""
         if answer is None and not undo:
             return
         try:
-            save_answer(
-                self.app.config_manager, own_id, team_slug,
-                None if undo else answer == SAME,
-            )
+            save_answer(self.app.config_manager, subject, None if undo else answer == SAME)
         except Exception as exc:  # noqa: BLE001 — say it, keep the screen
             logger.warning("Same-server answer not saved: %s", type(exc).__name__)
             self.notify("Could not save your answer.", severity="error", markup=False)
             return
         # Read again with the new answer: the teams that count may change.
+        self.workers.cancel_group(self, "memory_shared_read")
         self._shared = None
         self._shared_requested = False
         self._request_shared()
@@ -1177,6 +1189,8 @@ class MemoryScreen(WorkspaceScreen):
                 ))
             except Exception as exc:  # noqa: BLE001 — a fallback must never break the screen
                 logger.warning("Could not read shared memory: %s", exc)
+        if [c for c in candidates] != list(self._matches.candidates):
+            return  # the answers changed while reading: this result is stale
         combined = combine_shared(found)
         if combined is not None:
             self._shared = combined

@@ -541,9 +541,24 @@ def unreadable_notice(module: str) -> str:
 _UNREADABLE_NOTICES = frozenset(unreadable_notice(m) for m in ("annotations", "findings"))
 
 
+#: How the notice for a team's server matched by a private address only ends
+#: (see ``private_address.private_match_notice``). It is about the server, so
+#: it is shown with the team's probed modules too.
+PRIVATE_MATCH_NOTICE_ENDING = (
+    "shares a server at the same private address or local name as this one; "
+    "it may be a different server (not confirmed by the user)."
+)
+
+
 def unreadable_notices(notices: Iterable[str]) -> Tuple[str, ...]:
-    """The "could not be read" notices among *notices*."""
-    return tuple(n for n in notices if n in _UNREADABLE_NOTICES)
+    """The notices among *notices* that hold whatever else is shown.
+
+    The "could not be read" ones and the one about a server matched by a
+    private address only.
+    """
+    return tuple(
+        n for n in notices if n in _UNREADABLE_NOTICES or n.endswith(PRIVATE_MATCH_NOTICE_ENDING)
+    )
 
 
 def _custom_server_notices(instance_id: str, authored: Iterable[AuthoredCopy]) -> Tuple[str, ...]:

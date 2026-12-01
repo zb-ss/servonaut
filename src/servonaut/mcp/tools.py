@@ -609,7 +609,7 @@ class ServonautTools:
             )
         return self._shared_memory_lookup
 
-    def _same_server_answers(self) -> Dict[Tuple[str, str], bool]:
+    def _same_server_answers(self) -> List[Any]:
         """The saved "is it the same server?" answers, read from the file as saved now.
 
         The app writes them, this process only reads (nothing is migrated or
@@ -618,7 +618,7 @@ class ServonautTools:
         manager = self._config_manager
         reader = getattr(manager, "read_saved_memory", None)
         memory = reader() if callable(reader) else manager.get().memory
-        return memory.team_server_answer_map()
+        return memory.team_server_answer_list()
 
     def set_secret_provider(self, provider) -> None:
         """Bind/rebind the active secret store used by the DB tools.
@@ -3386,11 +3386,10 @@ class ServonautTools:
             return entries, SharedState.UNAVAILABLE
         twins = {id(row): own_server_for(row, own) for row in rows}
         answers = self._saved_answers_or_none()
-        rows = [
-            row for row in rows
-            if not self._share_opted_out(config, row, twins[id(row)])
-            and not self._answered_different(answers, row, twins[id(row)])
-        ]
+        rows = [row for row in rows if not self._share_opted_out(config, row, twins[id(row)])]
+        # A team server the user said is another server is still listed, as
+        # its own entry: it is just never folded into the own server's.
+        different = {id(row) for row in rows if self._answered_different(answers, row, twins[id(row)])}
         lookup = self.shared_memory_lookup
         listings = await lookup.team_listings(rows, timeout=lookup.read_timeout, grants=True)
         if not listings.listings:
@@ -3407,7 +3406,7 @@ class ServonautTools:
                 continue
             team = safe_label(row.get('team_name') or row.get('team_slug')) or 'unnamed team'
             modules = [m for m in listing.modules if isinstance(m, str) and _MODULE_NAME_RE.match(m)]
-            twin = twins[id(row)]
+            twin = None if id(row) in different else twins[id(row)]
             # The record of the user's own server; with no own server, an
             # entry already filed under the share's own id is the one.
             mine = by_id.get(str(twin.get('id') or '')) if twin is not None else None
@@ -3436,26 +3435,26 @@ class ServonautTools:
         self._mark_granted_entries(result, listings.listings, answers)
         return result + added, listings.state
 
-    def _saved_answers_or_none(self) -> Dict[Tuple[str, str], bool]:
+    def _saved_answers_or_none(self) -> List[Any]:
         try:
             return self._same_server_answers()
         except Exception as exc:  # noqa: BLE001 — an unreadable answer is "not answered"
             logger.debug("Same-server answers not read (%s)", type(exc).__name__)
-            return {}
+            return []
 
     @staticmethod
     def _answered_different(
-        answers: Dict[Tuple[str, str], bool], row: Dict[str, Any], twin: Optional[Dict[str, Any]],
+        answers: List[Any], row: Dict[str, Any], twin: Optional[Dict[str, Any]],
     ) -> bool:
         """Whether the user said the team's *row* is not their server *twin*."""
-        if twin is None:
-            return False
-        return answers.get((str(twin.get('id') or ''), str(row.get('team_slug') or ''))) is False
+        from servonaut.services.memory.team_merge import answered_different
+
+        return answered_different(twin, row, answers)
 
     @staticmethod
     def _mark_granted_entries(
         entries: List[Dict[str, Any]], listings: Dict[Tuple[str, str], Any],
-        answers: Optional[Dict[Tuple[str, str], bool]] = None,
+        answers: Optional[List[Any]] = None,
     ) -> None:
         """Mark own entries a team grants memory for, by provider-assigned id.
 
@@ -3463,6 +3462,7 @@ class ServonautTools:
         under a provider id counts: never a custom server (its id is its
         name) nor a record a team's copy was filed under.
         """
+        from servonaut.services.memory.private_address import answer_for
         from servonaut.services.memory.shared_authored import safe_label
 
         for entry in entries:
@@ -3476,7 +3476,7 @@ class ServonautTools:
             for (slug, listed_id), listing in sorted(listings.items()):
                 if listed_id != instance_id:
                     continue
-                if (answers or {}).get((instance_id, slug)) is False:
+                if answer_for(answers, instance_id, slug, listed_id) is False:
                     # The user said it is another server: not that team's.
                     continue
                 team = safe_label(listing.team_name or slug) or 'unnamed team'
@@ -5819,6 +5819,10 @@ class ServonautTools:
             logger.warning("Could not list servers to find the own row (%s)", type(exc).__name__)
             return instance
         twin = own_server_for(instance, own)
+        if twin is not None and self._answered_different(self._saved_answers_or_none(), instance, twin):
+            # The user said it is another server: a note or finding for the
+            # team's server must not land on the own record.
+            return instance
         return dict(twin) if twin is not None else instance
 
     async def _find_shared(self, reference: str) -> Optional[Dict]:

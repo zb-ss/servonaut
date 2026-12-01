@@ -2,10 +2,12 @@
 
 A server a team shares counts as one of the user's own when the team recorded
 the user's server id, or when both use the same address and port (see
-``shared_servers.is_same_server``). A private address (``10.0.0.5``) exists in
-many networks, so a match that rests on one alone may be another machine.
+``shared_servers.is_same_server``). A private address (``10.0.0.5``) or a
+local name (``db.internal``) exists in many networks, so a match that rests on
+one alone may be another machine. The same goes for the id of a custom server:
+it is made from its name, so two servers of one name share it.
 
-The user is asked once per own server and team (see ``TeamServerAnswer``).
+The user is asked once per own server and team server (see ``TeamServerAnswer``).
 This module is the one place that
 
 * decides whether a match rests on a private address only,
@@ -21,7 +23,13 @@ import ipaddress
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from servonaut.services.memory.shared_view import ShareCandidate, share_rows
+from servonaut.config.schema import TeamServerAnswer
+from servonaut.services.memory.shared_view import (
+    PRIVATE_MATCH_NOTICE_ENDING,
+    ShareCandidate,
+    grant_instance_id,
+    share_rows,
+)
 from servonaut.services.shared_servers import (
     is_same_server,
     is_shared_row,
@@ -29,8 +37,11 @@ from servonaut.services.shared_servers import (
     server_address,
 )
 
-#: ``{(own server id, team slug): same_server}`` (see ``MemoryConfig.team_server_answer_map``).
-Answers = Mapping[Tuple[str, str], bool]
+#: The saved answers (see ``MemoryConfig.team_server_answer_list``).
+Answers = Sequence[TeamServerAnswer]
+
+#: Name endings that repeat across networks, like a private address.
+_LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa")
 
 
 @dataclass(frozen=True)
@@ -52,6 +63,8 @@ class PrivateMatch:
     shared_host: str
     shared_port: int
     shared_kind: str
+    team_id: str = ""
+    shared_instance_id: str = ""
 
     @property
     def own_address(self) -> str:
@@ -70,6 +83,10 @@ class WithheldTeam:
     team_name: str
     own_id: str
     own_name: str
+    team_id: str = ""
+    shared_instance_id: str = ""
+    shared_host: str = ""
+    shared_port: int = 0
 
 
 @dataclass(frozen=True)
@@ -89,33 +106,47 @@ class ShareMatches:
 
 
 def is_private_host(host: Any) -> bool:
-    """Whether *host* is an IP address that is not globally routable.
+    """Whether *host* is not tied to one place: a non-global IP address or a local name.
 
-    Private (RFC 1918), loopback, link-local and similar. A host name is not:
-    names resolve through DNS to one address in one place.
+    Private (RFC 1918), loopback, link-local and similar addresses, and names
+    that only resolve inside a network: ``localhost``, a single label
+    (``db-1``) and ``.local``, ``.internal``, ``.lan`` or ``.home.arpa``
+    names. A public host name resolves through DNS to one address in one
+    place, so it is not.
     """
     text = str(host or "").strip().strip("[]")
     if "%" in text:  # an IPv6 zone id
         text = text.split("%", 1)[0]
+    if not text:
+        return False
     try:
         return not ipaddress.ip_address(text).is_global
     except ValueError:
-        return False
+        pass
+    name = text.lower().rstrip(".")
+    return bool(name) and ("." not in name or name.endswith(_LOCAL_SUFFIXES))
 
 
 def matched_by_private_address_only(shared: Mapping[str, Any], own: Mapping[str, Any]) -> bool:
     """Whether the team's *shared* row is the user's *own* row by a private address alone.
 
-    The same match ``shared_servers.is_same_server`` makes, minus an id match:
-    the team recorded another id (or none), and the address both share is
-    private.
+    The same match ``shared_servers.is_same_server`` makes, minus an id match
+    that proves anything: the team recorded another id (or none), or the id
+    is one a name makes (a custom server's ``custom-<name>``), and the
+    address both share is private.
     """
     if not is_same_server(shared, own):
         return False
     recorded = str(shared.get("instance_id") or "")
-    if recorded and recorded == str(own.get("id") or ""):
+    if recorded and recorded == str(own.get("id") or "") and grant_instance_id(own):
         return False
-    return is_private_host(server_address(shared)[0])
+    own_host, own_port = server_address(own)
+    return bool(own_host) and server_address(shared) == (own_host, own_port) and is_private_host(own_host)
+
+
+def private_match_notice(match: PrivateMatch) -> str:
+    """One neutral line for readers without a screen: this team's copy may be another server."""
+    return f"Team {match.team_name} {PRIVATE_MATCH_NOTICE_ENDING}"
 
 
 def server_kind(row: Mapping[str, Any]) -> str:
@@ -138,11 +169,44 @@ def own_row_for(target: Mapping[str, Any], fleet_rows: Optional[Iterable[Any]]) 
     return own_twin(target, rows)
 
 
-def answer_for(answers: Optional[Answers], own_id: str, team_slug: str) -> Optional[bool]:
-    """The saved answer for the pair, or ``None``."""
-    if not answers or not own_id:
+def answer_for(
+    answers: Optional[Answers], own_id: str, team_slug: str, instance_id: str,
+    team_id: str = "", host: str = "", port: int = 0,
+) -> Optional[bool]:
+    """The saved answer for this own server and team server, or ``None``.
+
+    An answer applies to the team server it was given for: the same recorded
+    server id, the same team (by id when both are known) and, when the caller
+    knows them, the same host and port. Anything else is unanswered.
+    """
+    if not answers or not own_id or not instance_id:
         return None
-    return answers.get((own_id, team_slug))
+    for answer in answers:
+        if (
+            answer.server_id != own_id or answer.team_slug != team_slug
+            or answer.shared_instance_id != instance_id
+        ):
+            continue
+        if answer.team_id and team_id and answer.team_id != team_id:
+            continue
+        if host and answer.shared_host and (answer.shared_host, answer.shared_port) != (host, port):
+            continue
+        return answer.same_server
+    return None
+
+
+def _answer_of_row(
+    answers: Optional[Answers], own_id: str, candidate: ShareCandidate,
+    row: Optional[Mapping[str, Any]],
+) -> Optional[bool]:
+    """The saved answer for a found team server (*row*), or for a grant's candidate (no row)."""
+    if row is None:
+        return answer_for(answers, own_id, candidate.team_slug, candidate.instance_id)
+    host, port = server_address(row)
+    return answer_for(
+        answers, own_id, candidate.team_slug, candidate.instance_id,
+        str(row.get("team_id") or ""), host, port,
+    )
 
 
 def resolve_shares(
@@ -150,15 +214,18 @@ def resolve_shares(
     fleet_rows: Optional[Sequence[Any]],
     answers: Optional[Answers] = None,
     extra: Iterable[ShareCandidate] = (),
+    answers_readable: bool = True,
 ) -> ShareMatches:
     """The teams that may share *target*, with the saved answers applied.
 
     *fleet_rows* are the rows the user lists (``None``: the list could not be
     read, so no row matches); *extra* are candidates found another way (a
-    team's memory grant for the server's own id). A team the user answered
-    "different server" for is dropped from every source. A team whose rows
-    all match by a private address only, with no answer yet, is reported in
-    ``private``.
+    team's memory grant for the server's own id). A team server the user
+    answered "different server" for is dropped from every source. Each team
+    server matched by a private address only, with no answer yet, is
+    reported in ``private``. With *answers_readable* false (the saved
+    answers could not be read) such a server is dropped silently instead: an
+    answer that may exist must not be guessed open.
     """
     from servonaut.services.memory.team_merge import share_identity
 
@@ -173,24 +240,25 @@ def resolve_shares(
         if slug and instance_id:
             found.append((ShareCandidate(slug, str(row.get("team_name") or slug), instance_id), row))
 
-    withheld: Dict[str, WithheldTeam] = {}
+    withheld: Dict[Tuple[str, str], WithheldTeam] = {}
     candidates: List[ShareCandidate] = []
     seen = set()
-    for candidate, _row in found:
-        if _drop(candidate, own, own_id, answers, withheld):
+    kept: List[Tuple[ShareCandidate, Mapping[str, Any]]] = []
+    for candidate, row in found:
+        if _drop(candidate, row, own, own_id, answers, answers_readable, withheld):
             continue
         candidates.append(candidate)
+        kept.append((candidate, row))
         seen.add((candidate.team_slug, candidate.instance_id))
     for candidate in extra:
         key = (candidate.team_slug, candidate.instance_id)
-        if key in seen or _drop(candidate, own, own_id, answers, withheld):
+        if key in seen or _drop(candidate, None, own, own_id, answers, answers_readable, withheld):
             continue
         candidates.append(candidate)
         seen.add(key)
 
-    return ShareMatches(
-        tuple(candidates), _private_matches(found, own, own_id, answers), tuple(withheld.values()),
-    )
+    private = _private_matches(kept, own, own_id, answers) if answers_readable else ()
+    return ShareMatches(tuple(candidates), private, tuple(withheld.values()))
 
 
 def _team(name: Any) -> str:
@@ -208,14 +276,26 @@ def _server(name: Any) -> str:
 
 
 def _drop(
-    candidate: ShareCandidate, own: Optional[Mapping[str, Any]], own_id: str,
-    answers: Optional[Answers], withheld: Dict[str, WithheldTeam],
+    candidate: ShareCandidate, row: Optional[Mapping[str, Any]], own: Optional[Mapping[str, Any]],
+    own_id: str, answers: Optional[Answers], answers_readable: bool,
+    withheld: Dict[Tuple[str, str], WithheldTeam],
 ) -> bool:
-    if answer_for(answers, own_id, candidate.team_slug) is not False:
+    answer = _answer_of_row(answers, own_id, candidate, row)
+    if answer is None:
+        # Answers that cannot be read may say "different": stay out of a
+        # server matched by a private address only.
+        return bool(
+            not answers_readable and row is not None and own is not None
+            and matched_by_private_address_only(row, own)
+        )
+    if answer:
         return False
-    withheld.setdefault(candidate.team_slug, WithheldTeam(
+    host, port = server_address(row) if row is not None else ("", 0)
+    withheld.setdefault((candidate.team_slug, candidate.instance_id), WithheldTeam(
         candidate.team_slug, _team(candidate.team_name or candidate.team_slug), own_id,
         _server(str((own or {}).get("name") or own_id)),
+        team_id=str((row or {}).get("team_id") or ""),
+        shared_instance_id=candidate.instance_id, shared_host=host, shared_port=port,
     ))
     return True
 
@@ -226,30 +306,30 @@ def _private_matches(
     own_id: str,
     answers: Optional[Answers],
 ) -> Tuple[PrivateMatch, ...]:
+    """One match per team server that rests on a private address only and has no answer."""
     if own is None or not own_id:
         return ()
-    by_team: Dict[str, List[Mapping[str, Any]]] = {}
+    own_host, own_port = server_address(own)
+    matches: Dict[Tuple[str, str], PrivateMatch] = {}
     for candidate, row in found:
-        by_team.setdefault(candidate.team_slug, []).append(row)
-    matches: List[PrivateMatch] = []
-    for slug, rows in by_team.items():
-        if answer_for(answers, own_id, slug) is not None:
+        key = (candidate.team_slug, candidate.instance_id)
+        if key in matches or _answer_of_row(answers, own_id, candidate, row) is not None:
             continue
-        if not all(matched_by_private_address_only(row, own) for row in rows):
+        if not matched_by_private_address_only(row, own):
             continue
-        shared = rows[0]
-        own_host, own_port = server_address(own)
-        shared_host, shared_port = server_address(shared)
-        matches.append(PrivateMatch(
-            team_slug=slug,
-            team_name=_team(shared.get("team_name") or slug),
+        shared_host, shared_port = server_address(row)
+        matches[key] = PrivateMatch(
+            team_slug=candidate.team_slug,
+            team_name=_team(row.get("team_name") or candidate.team_slug),
             own_id=own_id,
             own_name=_server(own.get("name") or own_id),
             own_host=own_host, own_port=own_port, own_kind=server_kind(own),
-            shared_name=_server(shared.get("name") or ""),
-            shared_host=shared_host, shared_port=shared_port, shared_kind=server_kind(shared),
-        ))
-    return tuple(matches)
+            shared_name=_server(row.get("name") or ""),
+            shared_host=shared_host, shared_port=shared_port, shared_kind=server_kind(row),
+            team_id=str(row.get("team_id") or ""),
+            shared_instance_id=candidate.instance_id,
+        )
+    return tuple(matches.values())
 
 
 def probed_summary(modules: Optional[Mapping[str, Any]]) -> str:
@@ -287,12 +367,27 @@ def _distro(modules: Mapping[str, Any]) -> str:
 
 
 def save_answer(
-    config_manager: Any, own_id: str, team_slug: str, same_server: Optional[bool],
+    config_manager: Any, subject: Any, same_server: Optional[bool],
 ) -> None:
-    """Save the user's answer for the pair, or forget it (``None``). Only the app calls this."""
+    """Save the user's answer for the team server *subject* names, or forget it (``None``).
+
+    *subject* is the :class:`PrivateMatch` that was asked about or the
+    :class:`WithheldTeam` being taken back. Only the app calls this. The
+    answers in memory change only when they were saved.
+    """
     config = config_manager.get()
-    if same_server is None:
-        config.memory.clear_team_server_answer(own_id, team_slug)
-    else:
-        config.memory.set_team_server_answer(own_id, team_slug, same_server)
-    config_manager.save(config)
+    memory = config.memory
+    previous = list(memory.team_server_answers)
+    answer = TeamServerAnswer(
+        subject.own_id, subject.team_slug, bool(same_server), subject.team_id,
+        subject.shared_instance_id, subject.shared_host, subject.shared_port,
+    )
+    try:
+        if same_server is None:
+            memory.clear_team_server_answer(answer)
+        else:
+            memory.set_team_server_answer(answer)
+        config_manager.save(config)
+    except BaseException:
+        memory.team_server_answers = previous
+        raise

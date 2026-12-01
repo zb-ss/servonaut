@@ -68,9 +68,9 @@ def notice_content(shown: Shown, match: PrivateMatch) -> Content:
     return Content.assemble(
         literal(shown.name(match.team_name), "bold $text-warning"),
         f" shares a server at {address_text(shown, match.shared_host, match.shared_port)}"
-        ", the same private address as ",
+        ", the same private address or local name as ",
         literal(shown.name(match.own_name), "bold $text-warning"),
-        ". It is treated as the same server; private addresses can repeat across networks.",
+        ". It is treated as the same server; these can repeat across networks.",
     )
 
 
@@ -117,8 +117,8 @@ class SameServerModal(ModalScreen[Optional[str]]):
                 Static(
                     Content.assemble(
                         literal(team, "bold"),
-                        " shares memory for a server at the same private address as one of "
-                        "yours. Private addresses repeat across networks, so it could be a "
+                        " shares memory for a server at the same private address or local name "
+                        "as one of yours. These repeat across networks, so it could be a "
                         "different machine.",
                     ),
                     id="same_server_intro",
@@ -184,6 +184,14 @@ class SameServerModal(ModalScreen[Optional[str]]):
         wide = self.size.width >= 120
         frame = self.query_one("#same_server_frame", DialogFrame)
         frame.styles.width = 100 if wide else 76
+        team = Shown(self.app).name(self._match.team_name)
+        self.query_one("#same_server_note", Static).update(Content.assemble(
+            "" if wide else "Different server stops using ",
+            "" if wide else literal(team),
+            "" if wide else "'s memory here. ",
+            "Only memory follows this answer. Team SSH keys, agent rules and vault "
+            "bindings stay as they are.",
+        ))
         button = self.query_one("#btn_same_different", Button)
         button.styles.max_width = "100%"
         button.label = (

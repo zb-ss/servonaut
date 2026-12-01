@@ -31,6 +31,7 @@ from servonaut.services.memory.private_address import (
     PrivateMatch,
     ShareMatches,
     WithheldTeam,
+    private_match_notice,
     resolve_shares,
 )
 from servonaut.services.memory.shared_view import (
@@ -154,8 +155,7 @@ class SharedMemoryLookup:
             automatic AI request and an explicit read may wait.
         clock: Monotonic clock, replaceable in tests.
         answers: Returns the saved "is it the same server?" answers, as
-            ``{(own server id, team slug): same_server}``, read fresh on every
-            lookup (a headless process reads the file, never writes it).
+            a list of ``TeamServerAnswer``, read fresh on every lookup (a headless process reads the file, never writes it).
     """
 
     def __init__(
@@ -166,7 +166,7 @@ class SharedMemoryLookup:
         is_disabled: Callable[[str, str], bool],
         timeouts: Callable[[], Tuple[float, float]],
         clock: Callable[[], float] = time.monotonic,
-        answers: Optional[Callable[[], Mapping[Tuple[str, str], bool]]] = None,
+        answers: Optional[Callable[[], Sequence[Any]]] = None,
     ) -> None:
         self._answers = answers
         self._reader_provider = reader_provider
@@ -386,15 +386,15 @@ class SharedMemoryLookup:
             logger.debug("Shared memory not read (%s)", type(exc).__name__)
             return _with_facts(results, facts)
 
-    def _saved_answers(self) -> Mapping[Tuple[str, str], bool]:
-        """The saved same-server answers, as of now (none when unreadable)."""
+    def _saved_answers(self) -> Tuple[List[Any], bool]:
+        """The saved same-server answers as of now, and whether they could be read."""
         if self._answers is None:
-            return {}
+            return [], True
         try:
-            return dict(self._answers())
-        except Exception as exc:  # noqa: BLE001 — an unreadable answer is "not answered"
+            return list(self._answers()), True
+        except Exception as exc:  # noqa: BLE001 — what may say "different" is not guessed open
             logger.debug("Same-server answers not read (%s)", type(exc).__name__)
-            return {}
+            return [], False
 
     async def _resolve(
         self,
@@ -427,16 +427,16 @@ class SharedMemoryLookup:
             reader, items, live, deadline, window, wait_for_grants,
         )
         pending: List[_Pending] = []
-        answers = self._saved_answers()
+        answers, readable = self._saved_answers()
         for index in live:
             target, requested = items[index]
             matched: list = []
             base = target
             fleet = rows if rows_read else None
-            found = resolve_shares(base, fleet, answers)
+            found = resolve_shares(base, fleet, answers, (), readable)
             if requested and not found.candidates and not found.withheld:
                 base = requested
-                found = resolve_shares(base, fleet, answers)
+                found = resolve_shares(base, fleet, answers, (), readable)
             if rows_read:
                 matched = share_rows(base, rows)
             # A team's grant for the server's own id counts too, and is held
@@ -444,7 +444,7 @@ class SharedMemoryLookup:
             found = resolve_shares(base, fleet, answers, [
                 *grant_candidates(target, grants),
                 *(grant_candidates(requested, grants) if requested else ()),
-            ])
+            ], readable)
             candidates = list(found.candidates)
             facts[index] = found
             if candidates and not self._candidates_opted_out(target, candidates, matched):
@@ -717,10 +717,25 @@ def _with_facts(results: List[SharedLookup], facts: Dict[int, ShareMatches]) -> 
     out = list(results)
     for index, found in facts.items():
         if index < len(out) and (found.private or found.withheld):
-            out[index] = replace(
-                out[index], private_matches=found.private, withheld=found.withheld,
-            )
+            current = replace(out[index], private_matches=found.private, withheld=found.withheld)
+            out[index] = _with_private_notices(current)
     return out
+
+
+def _with_private_notices(found: SharedLookup) -> SharedLookup:
+    """*found* whose shared memory says, for every unanswered private match, that it may be another server.
+
+    Every reader (AI context, MCP tools, the CLI) shows the notices of the
+    shared memory, so the caveat reaches them without a field of its own.
+    """
+    if found.shared is None or not found.private_matches:
+        return found
+    notices = list(found.shared.notices)
+    for match in found.private_matches:
+        notice = private_match_notice(match)
+        if notice not in notices:
+            notices.append(notice)
+    return replace(found, shared=replace(found.shared, notices=tuple(notices)))
 
 
 #: Sentinel: Memory Sync is unlocked and the reads may go ahead.

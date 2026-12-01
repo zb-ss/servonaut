@@ -1044,7 +1044,7 @@ class ChatPanel(Widget):
                 self._same_server_match = lookup.private_matches[0]
                 lines.append(
                     "[$text-warning][@click=action_same_server][u]"
-                    "Matched by private address only · same server?[/u][/][/$text-warning]"
+                    "Matched by private address or local name only · same server?[/u][/][/$text-warning]"
                 )
         else:
             text = SharedMemoryLookup.notice(lookup, "app")
@@ -1084,23 +1084,35 @@ class ChatPanel(Widget):
         """Save the answer and show it in the banner at once (the next turn follows it)."""
         if answer is None:
             return
-        from servonaut.services.memory.private_address import WithheldTeam, save_answer
+        from dataclasses import replace
+
+        from servonaut.services.memory.private_address import (
+            WithheldTeam,
+            private_match_notice,
+            save_answer,
+        )
         from servonaut.services.memory.shared_lookup import SharedLookup, SharedState
 
         try:
-            save_answer(self.app.config_manager, match.own_id, match.team_slug, answer == "same")
+            save_answer(self.app.config_manager, match, answer == "same")
         except Exception as exc:  # noqa: BLE001 — say it, keep the chat
             logger.warning("Same-server answer not saved: %s", type(exc).__name__)
             self.app.notify("Could not save your answer.", severity="error", markup=False)
             return
         stored = getattr(self, "_team_lookups", None) or {}
         for key, lookup in list(stored.items()):
-            if lookup is None:
+            # Only the lookups this answer is about (another server's lookup
+            # keeps its own question).
+            if lookup is None or match not in lookup.private_matches:
                 continue
-            kept = tuple(m for m in lookup.private_matches if m.team_slug != match.team_slug)
+            kept = tuple(m for m in lookup.private_matches if m != match)
             if answer == "same":
+                shared = lookup.shared
+                if shared is not None:
+                    notice = private_match_notice(match)
+                    shared = replace(shared, notices=tuple(n for n in shared.notices if n != notice))
                 stored[key] = SharedLookup(
-                    lookup.shared, lookup.state, lookup.lock_reason, lookup.teams, kept,
+                    shared, lookup.state, lookup.lock_reason, lookup.teams, kept,
                     lookup.withheld,
                 )
                 continue
@@ -1108,6 +1120,7 @@ class ChatPanel(Widget):
             teams = tuple(t for t in lookup.teams if t != match.team_name)
             withheld = (*lookup.withheld, WithheldTeam(
                 match.team_slug, match.team_name, match.own_id, match.own_name,
+                match.team_id, match.shared_instance_id, match.shared_host, match.shared_port,
             ))
             state = lookup.state if teams else SharedState.NONE
             stored[key] = SharedLookup(
