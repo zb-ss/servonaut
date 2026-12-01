@@ -355,7 +355,7 @@ async def test_relay_demo_url_masks_preserve_raw_values_and_save_payload(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stored", ["", "bogus", "STANDARD "])
+@pytest.mark.parametrize("stored", ["", "bogus"])
 async def test_the_relay_panel_shows_an_unset_or_invalid_tier_as_read_only(
     manager: ConfigManager, stored: str,
 ) -> None:
@@ -368,3 +368,17 @@ async def test_the_relay_panel_shows_an_unset_or_invalid_tier_as_read_only(
         panel = await _ready(app, pilot)
         control = panel.query_one("#relay_ai_tool_auto_approve", Select)
         assert control.value == "readonly"
+
+
+@pytest.mark.asyncio
+async def test_the_relay_panel_matches_the_tier_the_way_enforcement_does(
+    manager: ConfigManager,
+) -> None:
+    config = manager.get()
+    config.relay.ai_tool_auto_approve = "STANDARD "
+    manager.save(config)
+    manager.load()
+    app = _Host(manager, "relay", navigation_visible=False)
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _ready(app, pilot)
+        assert panel.query_one("#relay_ai_tool_auto_approve", Select).value == "standard"

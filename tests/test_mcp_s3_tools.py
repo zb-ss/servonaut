@@ -437,7 +437,7 @@ class TestS3DownloadObject:
         assert tools._audit.log.call_args[0][4].startswith("validation:")
 
     @pytest.mark.parametrize("local_path", [
-        "~/.profile", "~/Downloads/../.profile", "/tmp/x", "~/notes/x", "", "~/Downloads/..",
+        "~/.profile", "~/Downloads/a\x00b", "~/Downloads/../.profile", "/tmp/x", "~/notes/x", "", "~/Downloads/..",
     ])
     def test_a_download_outside_downloads_is_refused_before_the_service(self, local_path):
         svc = _make_s3_svc()

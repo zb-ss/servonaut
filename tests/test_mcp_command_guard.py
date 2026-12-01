@@ -748,8 +748,7 @@ def test_unasked_grep_directory_actions_skip_and_read_stay_accepted(command):
 
 
 @pytest.mark.parametrize("command", [
-    "grep x /var/**/*", "cat /sys/**/*", "ls ~/**/*", "cat /var/log/**", "ls a**b/c",
-    "cat **/x",
+    "ls a**b/c", "cat **/x", "cat /srv/a**", "head ~/a**/b", "wc x/**/y",
 ])
 def test_unasked_commands_refuse_a_component_with_a_double_star(command):
     assert _unasked_ok(command) is False

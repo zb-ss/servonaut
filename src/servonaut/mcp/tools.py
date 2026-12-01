@@ -6456,7 +6456,7 @@ class ServonautTools:
         from servonaut.services.ai_conversations import _is_under
 
         downloads = (_DownloadPath.home() / "Downloads").resolve()
-        if not isinstance(local_path, str) or not local_path.strip() or not _is_under(
+        if not isinstance(local_path, str) or not local_path.strip() or "\x00" in local_path or not _is_under(
             _DownloadPath(local_path).expanduser().resolve(), downloads,
         ):
             self._audit.log(

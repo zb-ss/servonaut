@@ -157,11 +157,9 @@ class RelayPanel(SettingsPanel):
         self._show_field("relay_mercure_url", relay.mercure_url)
         self.query_one("#relay_heartbeat_interval", Input).value = str(relay.heartbeat_interval)
 
-        tier = (
-            relay.ai_tool_auto_approve
-            if relay.ai_tool_auto_approve in _VALID_AUTO_APPROVE_TIERS
-            else "readonly"
-        )
+        stored = relay.ai_tool_auto_approve
+        stored = stored.strip().lower() if isinstance(stored, str) else ""
+        tier = stored if stored in _VALID_AUTO_APPROVE_TIERS else "readonly"
         self.query_one("#relay_ai_tool_auto_approve", Select).value = tier
         self._update_auto_approve_warn(tier)
 
