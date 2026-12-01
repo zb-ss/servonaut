@@ -181,8 +181,8 @@ class LoginScreen(WorkspaceScreen):
 
         Args:
             return_to: Optional screen slug to switch to after a successful
-                login. Currently ``"memory_sync"`` (back to the Sync tab in
-                FleetMemoryScreen) and ``"sync_config"`` (forward to
+                login. Currently ``"memory_sync"`` (to
+                MemorySyncSetupScreen) and ``"sync_config"`` (forward to
                 SnapshotManagerScreen) are recognised. None (default)
                 parks the user on the logged-in view.
         """
@@ -347,8 +347,12 @@ class LoginScreen(WorkspaceScreen):
         the existing UX (sidebar nav, account info) is unchanged.
         """
         if self._return_to == "memory_sync":
-            from servonaut.screens.fleet_memory import FleetMemoryScreen
-            self.app.switch_screen(FleetMemoryScreen(initial_tab="sync"))
+            open_sync = getattr(self.app, "open_memory_sync", None)
+            if callable(open_sync):
+                open_sync()
+                return
+            from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
+            self.app.switch_screen(MemorySyncSetupScreen())
         elif self._return_to == "sync_config":
             # Same entitlement check the sidebar nav applies — a logged-in
             # Free user shouldn't bounce into a screen that immediately

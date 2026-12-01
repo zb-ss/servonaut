@@ -155,7 +155,7 @@ async def test_usage_filters_shared_rows_and_keeps_failed_reads_separate(service
     assert usage == {"team_servers": ["team-web"], "team_server_ids": ["shared"], "own_targets": [["aws", "", "own"]],
                      "own_servers": ["web-1"], "unchecked": ["db-1"],
                      "unchecked_targets": [["aws", "", "down"]], "checked": 2, "can_unbind": False, "other_members": {"members": 0, "servers": 0},
-                     "name": "web-1", "fingerprint": "SHA256:key"}
+                     "type": "ssh_key", "name": "web-1", "fingerprint": "SHA256:key"}
     assert service.personal_binding.await_count == 3
 
 

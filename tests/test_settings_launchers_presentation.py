@@ -17,7 +17,6 @@ from servonaut.screens.backup_restore import BackupRestoreScreen
 from servonaut.screens.custom_servers import CustomServersScreen
 from servonaut.screens.key_management import KeyManagementScreen
 from servonaut.screens.settings.shell import SettingsScreen
-from servonaut.screens.snapshot_manager import SnapshotManagerScreen
 from tests._async_bounds import wait_until
 from tests.test_settings_presentation import _Host, _ready
 
@@ -27,7 +26,6 @@ pytestmark = pytest.mark.usefixtures("navigation_open")
 ROUTES = [
     ("custom_servers", "open_custom_servers", CustomServersScreen),
     ("ssh_keys", "ssh_keys_open", KeyManagementScreen),
-    ("backups", "backups_open_snapshots", SnapshotManagerScreen),
     ("backups", "backups_open_restore", BackupRestoreScreen),
 ]
 
@@ -114,9 +112,6 @@ async def test_launcher_pointer_opens_real_route_and_returns_to_clean_cached_pan
             # only the launcher's real dismissal callback must repaint count.
             changed = replace(manager.get(), instance_keys={"example-1": "first", "example-2": "second"})
             monkeypatch.setattr(manager, "get", lambda: changed)
-        elif destination is SnapshotManagerScreen:
-            await wait_until(lambda: not app.screen._loading)
-            app.config_sync_service.list_snapshots.assert_awaited_once()
         await pilot.press("escape")
         await wait_until(lambda: app.screen is settings)
         assert isinstance(app.screen, SettingsScreen)
@@ -130,20 +125,13 @@ async def test_launcher_pointer_opens_real_route_and_returns_to_clean_cached_pan
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 @pytest.mark.parametrize("navigation", [True, False])
-@pytest.mark.parametrize("snapshots,entitled", [(False, True), (True, False)])
-async def test_snapshot_launcher_hidden_without_entitlement_or_service_and_direct_guard_warns(
-    manager, size, navigation, snapshots, entitled,
+async def test_backups_panel_keeps_local_backups_launcher_only(
+    manager, size, navigation,
 ) -> None:
-    app = _LauncherHost(manager, "backups", navigation, snapshots=snapshots, entitled=entitled)
-    before = manager._config_path.read_bytes()
+    app = _LauncherHost(manager, "backups", navigation, snapshots=False, entitled=False)
     async with app.run_test(size=size) as pilot:
         panel = await _ready(app, pilot)
-        settings = app.screen
-        assert panel.query_one("#backups_open_snapshots", Button).display is False
+        assert not panel.query("#backups_open_snapshots")
         assert panel.query_one("#backups_open_restore", Button).display is True
-        panel._open_snapshot_manager()
-        await wait_until(lambda: "Config sync is not available on this plan." in app.notes)
-        assert app.screen is settings
         assert not panel.is_dirty()
         assert not panel.query_one("#panel_save_dock_backups").display
-        assert manager._config_path.read_bytes() == before

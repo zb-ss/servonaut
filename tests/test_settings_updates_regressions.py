@@ -32,16 +32,69 @@ def text(panel, widget):
 
 
 async def test_channel_save_contention_keeps_ui_responsive_and_dirty(tmp_path, pipx_env, monkeypatch):
-    directory = _seed_pipx_files(pipx_env, preferences={"channel": "stable", "admission_timeout": 0.18})
-    waits = []
+    directory = _seed_pipx_files(pipx_env, preferences={"channel": "stable", "admission_timeout": 5.0})
+    waits: list[tuple[int, float]] = []
     ui_thread = threading.get_ident()
+    gate_held = threading.Event()
+    release_gate = threading.Event()
 
-    def observe_sleep(seconds):
+    def observe_sleep(seconds: float) -> None:
         waits.append((threading.get_ident(), seconds))
-        time.sleep(seconds)
+        time.sleep(min(seconds, 0.01))
 
     monkeypatch.setattr(status, "time", SimpleNamespace(
         time=time.time, monotonic=time.monotonic, sleep=observe_sleep,
+    ))
+
+    def hold_gate() -> None:
+        with status.update_gate(directory, 5.0):
+            gate_held.set()
+            release_gate.wait(timeout=10.0)
+
+    holder = threading.Thread(target=hold_gate, daemon=True)
+    app = _UpdatesHost(tmp_path)
+    try:
+        async with app.run_test(size=(160, 50)) as pilot:
+            panel = await _wait_updates_panel(app, pilot)
+            assert await pilot.click("#updates_channel_rc")
+            await wait_until(panel.is_dirty)
+            holder.start()
+            assert await asyncio.to_thread(gate_held.wait, 5.0)
+            assert await pilot.click("#save_updates")
+            await wait_until(lambda: len(waits) >= 1)
+            assert not release_gate.is_set()
+            observed = list(waits)
+            assert all(tid != ui_thread for tid, _ in observed)
+            assert panel._saving_channel
+            assert panel.is_dirty()
+            await pilot.pause(0)
+            assert "Release channel saved." not in [msg for msg, _ in app.notifications]
+            release_gate.set()
+            await asyncio.to_thread(holder.join, 5.0)
+            await wait_until(lambda: not panel._saving_channel and not panel.is_dirty())
+            assert any(
+                msg == "Release channel saved." and settings["markup"] is False
+                for msg, settings in app.notifications
+            )
+            assert status.read_json(directory / "preferences.json")["channel"] == "rc"
+    finally:
+        release_gate.set()
+        if holder.is_alive():
+            holder.join(timeout=5.0)
+
+
+async def test_channel_save_contention_timeout_surfaces_error_and_stays_dirty(tmp_path, pipx_env, monkeypatch):
+    directory = _seed_pipx_files(pipx_env, preferences={"channel": "stable", "admission_timeout": 0.10})
+    waits: list[tuple[int, float]] = []
+    ui_thread = threading.get_ident()
+    clock = [100.0]
+
+    def fake_sleep(seconds: float) -> None:
+        waits.append((threading.get_ident(), seconds))
+        clock[0] += seconds
+
+    monkeypatch.setattr(status, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0], sleep=fake_sleep,
     ))
     app = _UpdatesHost(tmp_path)
     async with app.run_test(size=(160, 50)) as pilot:
@@ -51,8 +104,8 @@ async def test_channel_save_contention_keeps_ui_responsive_and_dirty(tmp_path, p
         with status.update_gate(directory, 1.0):
             assert await pilot.click("#save_updates")
             await wait_until(lambda: any("Couldn't save" in msg for msg, _ in app.notifications))
-        assert waits and all(tid != ui_thread for tid, _ in waits)
-        assert sum(duration for _, duration in waits) >= 0.14
+        observed = list(waits)
+        assert observed and all(tid != ui_thread for tid, _ in observed)
         assert "Couldn't save the update channel right now. Try again." in text(panel, "#status_updates")
         assert any(
             msg == "Couldn't save the update channel right now. Try again." and settings["markup"] is False

@@ -21,6 +21,7 @@ from textual.widgets import Button, Input, Select, Static, Switch
 
 from servonaut.styles import CSS_FILES
 
+from tests._async_bounds import wait_for_screen_ready, wait_until
 from tests._native_actions import click_action
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
@@ -33,7 +34,9 @@ pytestmark = pytest.mark.usefixtures("navigation_open")
 
 def _auth_with_feature(features: dict[str, bool]) -> MagicMock:
     """Return a mock AuthService whose has_feature() uses *features* mapping."""
-    auth = MagicMock()
+    from servonaut.services.auth_service import AuthService
+
+    auth = MagicMock(spec=AuthService)
     auth.has_feature = MagicMock(side_effect=lambda slug: features.get(slug, False))
     auth.list_teams = AsyncMock(return_value=[])
     auth.is_authenticated = True
@@ -52,7 +55,9 @@ def _make_settings_service(
     in the screen — a MagicMock would happily resolve any attribute access.
     """
     from servonaut.services.memory.interfaces import MemorySettings
-    svc = MagicMock()
+    from servonaut.services.memory.settings_service import MemorySettingsService
+
+    svc = MagicMock(spec=MemorySettingsService)
     settings = MemorySettings(
         digest_frequency=digest,
         mercure_push_enabled=mercure,
@@ -67,7 +72,9 @@ def _make_settings_service(
 
 
 def _make_drift_service(events: list | None = None) -> MagicMock:
-    svc = MagicMock()
+    from servonaut.services.memory.drift_service import DriftService
+
+    svc = MagicMock(spec=DriftService)
     events = events or []
     svc.list_drift = AsyncMock(return_value=events)
     svc.acknowledge_drift = AsyncMock(return_value=None)
@@ -639,6 +646,409 @@ class TestMemoryDriftEnterOpensDiff:
             assert app.diff_pushes[0]._event is events[1]
 
 
+class TestMemoryDriftNavigationBridges:
+    """Open server, Open memory, Open Memory Sync, and DriftDiffScreen bridges."""
+
+    def test_resolve_drift_target_inventory_memory_only_and_unknown(self):
+        from servonaut.screens.memory import MemoryScreen
+        from servonaut.screens.memory_drift import resolve_drift_target, resolve_drift_target_detail
+        from servonaut.services.redaction_service import RedactionService
+
+        web_inst = {"id": "web-1", "name": "web-1", "provider": "aws", "public_ip": "1.1.1.1"}
+        app = SimpleNamespace(
+            demo_mode=False,
+            redaction_service=RedactionService(),
+            instances=[web_inst],
+            memory_service=SimpleNamespace(
+                list_all=lambda: [
+                    {"instance_id": "mem-only", "name": "cache-1", "provider": "aws"},
+                    {"instance_id": "custom-db-01", "name": "custom-db-01", "provider": "custom"},
+                ],
+                get_all_modules=lambda _iid, _prov="": {},
+            ),
+        )
+        assert resolve_drift_target(app, "web-1") == (web_inst, web_inst)
+
+        # Memory-only preserves provider (never relabels aws as custom) and sets real_* + memory_only=True.
+        inv, mem, reason = resolve_drift_target_detail(app, "mem-only")
+        assert inv is None
+        assert reason == "memory_only"
+        assert mem is not None and mem["memory_only"] is True
+        assert mem["real_id"] == "mem-only" and mem["real_name"] == "cache-1" and mem["real_provider"] == "aws"
+        assert "public_ip" not in mem and "host" not in mem
+        mem_screen = object.__new__(MemoryScreen)
+        mem_screen._instance = mem
+        assert mem_screen._read_only is True
+
+        # Demo mode redacts rendered identity fields and re-derives cleanly when toggled.
+        app.demo_mode = True
+        _inv_d, mem_demo, _ = resolve_drift_target_detail(app, "mem-only")
+        assert mem_demo is not None
+        assert mem_demo["real_name"] == "cache-1"
+        assert mem_demo["name"] != "cache-1"
+        app.demo_mode = False
+
+        # custom-* IDs refuse cross-device local inventory matching and report custom_id.
+        c_inv, c_mem, c_reason = resolve_drift_target_detail(app, "custom-db-01")
+        assert c_inv is None and c_mem is not None and c_reason == "custom_id"
+        u_inv, u_mem, u_reason = resolve_drift_target_detail(app, "custom-elsewhere")
+        assert u_inv is None and u_mem is None and u_reason == "custom_id"
+
+        # Ambiguous inventory IDs or duplicate server names refuse to guess.
+        dup_app = SimpleNamespace(
+            demo_mode=False,
+            instances=[
+                {"id": "dup-id", "name": "alpha", "provider": "aws"},
+                {"id": "dup-id", "name": "alpha", "provider": "aws"},
+                {"id": "other-1", "name": "shared-name", "provider": "aws"},
+                {"id": "other-2", "name": "shared-name", "provider": "ovh"},
+            ],
+            memory_service=SimpleNamespace(
+                list_all=lambda: [{"instance_id": "remote-x", "name": "shared-name", "provider": "aws"}],
+                get_all_modules=lambda _iid, _prov="": {},
+            ),
+        )
+        assert resolve_drift_target_detail(dup_app, "dup-id") == (None, None, "ambiguous")
+        inv_amb, mem_amb, reason_amb = resolve_drift_target_detail(dup_app, "remote-x")
+        assert inv_amb is None and reason_amb == "ambiguous"
+        assert mem_amb is not None and mem_amb["real_id"] == "remote-x" and mem_amb["memory_only"] is True
+
+        # Replaced EC2 instance uses name fallback for inventory only, keeping exact-id local memory.
+        replaced_app = SimpleNamespace(
+            demo_mode=False,
+            instances=[{"id": "i-new", "name": "web-1", "provider": "aws"}],
+            memory_service=SimpleNamespace(
+                list_all=lambda: [{"instance_id": "i-old", "name": "web-1", "provider": "aws"}],
+                get_all_modules=lambda _iid, _prov="": {},
+            ),
+        )
+        rep_inv, rep_mem, rep_reason = resolve_drift_target_detail(replaced_app, "i-old")
+        assert rep_inv is not None and rep_inv["id"] == "i-new"
+        assert rep_mem is not None and rep_mem["real_id"] == "i-old" and rep_mem["memory_only"] is True
+        assert rep_reason == "ok"
+
+        replaced_no_mem = SimpleNamespace(
+            demo_mode=False,
+            instances=[{"id": "i-new", "name": "web-1", "provider": "aws"}],
+            memory_service=SimpleNamespace(list_all=lambda: [], get_all_modules=lambda _iid, _prov="": {}),
+        )
+        rep2_inv, rep2_mem, rep2_reason = resolve_drift_target_detail(replaced_no_mem, "web-1")
+        assert rep2_inv is not None and rep2_inv["id"] == "i-new"
+        assert rep2_mem is None and rep2_reason == "not_found"
+
+        from servonaut.screens.memory_drift import _drift_unresolved_message
+        assert "device where it is configured" not in _drift_unresolved_message("server", "custom_id")
+
+        assert resolve_drift_target(app, "synced-unknown") == (None, None)
+
+        # Lightweight hosts that only implement get_all_modules (no list_all) also resolve cleanly.
+        mods_only_app = SimpleNamespace(
+            demo_mode=False,
+            instances=[],
+            memory_service=SimpleNamespace(get_all_modules=lambda iid, _p="": {"os": {}} if iid == "mem-only" else {}),
+        )
+        inv2, mem2 = resolve_drift_target(mods_only_app, "mem-only")
+        assert inv2 is None and mem2 is not None and mem2["id"] == "mem-only" and mem2["memory_only"] is True
+
+    @pytest.mark.asyncio
+    async def test_drift_screen_open_server_memory_sync_and_missing_target_guards(self):
+        from servonaut.app import ServonautApp
+        from servonaut.screens.memory import MemoryScreen
+        from servonaut.screens.memory_drift import DriftDiffScreen
+        from servonaut.screens.server_actions import ServerActionsScreen
+
+        class _StyledDriftHost(_DriftDiffApp):
+            CSS_PATH = CSS_FILES
+            vault_available = False
+            vault_update_required = False
+            connection_service = SimpleNamespace(resolve_profile=lambda _inst: None)
+            memory_service = None
+
+        ev_inv = _drift_event("e1", "os")
+        ev_missing = SimpleNamespace(
+            id="e2", instance_id="remote-only", module="os", severity="medium",
+            detected_at="2026-01-01T00:00:00Z", acknowledged_at=None,
+            old_hash="a" * 12, new_hash="b" * 12, old_envelope_id=None, new_envelope_id="env-e2",
+        )
+        app = _StyledDriftHost([ev_inv, ev_missing])
+        app.instances = [{"id": "web-1", "name": "web-1", "provider": "aws", "state": "running", "public_ip": "1.1.1.1"}]
+        app.memory_sync_service = SimpleNamespace(is_configured=True)
+        app.open_memory_sync = MagicMock(spec=lambda *, push=False: None)
+        notifications: list[str] = []
+        app.notify = lambda msg, **kw: notifications.append(str(msg))  # type: ignore[method-assign]
+
+        async with app.run_test(size=(100, 30)) as pilot:
+            await wait_until(lambda: app.screen.query_one("#drift-table").row_count == 2)
+            app.memory_sync_service.is_configured = False
+            app.screen._sync_open_sync_button()
+
+            assert app.screen.query_one("#btn-drift-open-server").display is True
+            assert app.screen.query_one("#btn-drift-open-sync").display is True
+            assert app.screen.check_action("open_server", ()) is True
+            assert app.screen.check_action("open_memory", ()) is True
+
+            # Open Memory Sync button delegates with push=True
+            await click_action(pilot, "#btn-drift-open-sync")
+            app.open_memory_sync.assert_called_once_with(push=True)
+
+            # Row 0 (in local inventory) -> pressing 'o' opens ServerActionsScreen
+            table = app.screen.query_one("#drift-table")
+            table.focus()
+            table.move_cursor(row=0)
+            await wait_until(lambda: app.screen.query_one("#btn-drift-open-server").disabled is False)
+            await pilot.press("o")
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen))
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen.query("#drift-table") and isinstance(app.screen.check_action("open_server", ()), bool))
+
+            # DriftDiffScreen offers o/m bindings and re-resolves on button/key press
+            app.screen.action_view_diff()
+            diff_screen = await wait_for_screen_ready(
+                app,
+                DriftDiffScreen,
+                required=("#drift-diff-content", "#drift-diff-open-server", "#drift-diff-open-memory"),
+            )
+            assert diff_screen.check_action("open_server", ()) is True
+            assert diff_screen.check_action("open_memory", ()) is True
+            await pilot.click("#drift-diff-open-memory")
+            await wait_until(lambda: isinstance(app.screen, MemoryScreen))
+            assert not any(isinstance(s, DriftDiffScreen) for s in app.screen_stack)
+            await pilot.press("escape")
+            await wait_until(lambda: bool(app.screen.query("#drift-table")))
+
+            # Row 1 (remote-only) dynamically disables o/m buttons and bindings; direct call warns safely
+            table.move_cursor(row=1)
+            await wait_until(lambda: app.screen.query_one("#btn-drift-open-server").disabled is True)
+            assert app.screen.query_one("#btn-drift-open-memory").disabled is True
+            assert app.screen.check_action("open_server", ()) is False
+            assert app.screen.check_action("open_memory", ()) is False
+            app.screen.action_open_server()
+            app.screen.action_open_memory()
+            assert any("not in local inventory" in m for m in notifications)
+            assert any("No local memory or inventory entry" in m for m in notifications)
+
+    @pytest.mark.asyncio
+    async def test_fleet_memory_drift_tab_gates_open_actions_to_drift_tab(self, tmp_path):
+        from servonaut.config.manager import ConfigManager
+        from servonaut.config.schema import AppConfig
+        from servonaut.screens.fleet_memory import FleetMemoryScreen
+        from servonaut.screens.memory import MemoryScreen
+        from servonaut.screens.server_actions import ServerActionsScreen
+        from servonaut.services.custom_server_service import CustomServerService
+
+        class _FleetDriftApp(App):
+            CSS_PATH = CSS_FILES
+            demo_mode = False
+            redaction_service = None
+            vault_available = False
+            vault_update_required = False
+            memory_service = None
+            fleet_service = None
+            fleet_scan_service = None
+            shared_memory_reader = None
+            export_service = None
+            connection_service = SimpleNamespace(resolve_profile=lambda _inst: None)
+
+            def __init__(self) -> None:
+                super().__init__()
+                cm = ConfigManager(config_path=str(tmp_path / "config.json"))
+                cm.save(AppConfig())
+                self.config_manager = cm
+                self.custom_server_service = CustomServerService(cm)
+                self.instances = [
+                    {"id": "web-1", "name": "web-1", "provider": "aws", "state": "running", "public_ip": "1.1.1.1"},
+                ]
+                self.auth_service = _auth_with_feature({"memory_sync": True, "memory_drift": True})
+                self.memory_sync_service = SimpleNamespace(is_configured=True, is_enrolled_locally=lambda: True)
+                self.drift_service = _make_drift_service([
+                    _drift_event("e1", "os"),
+                    SimpleNamespace(
+                        id="e2", instance_id="remote-only", module="os", severity="low",
+                        detected_at="2026-01-01T00:00:00Z", acknowledged_at=None,
+                        old_hash="a" * 12, new_hash="b" * 12, old_envelope_id=None, new_envelope_id="env-e2",
+                    ),
+                ])
+
+        app = _FleetDriftApp()
+        async with app.run_test(size=(160, 50)) as pilot:
+            screen = FleetMemoryScreen()
+            await app.push_screen(screen)
+            await wait_until(lambda: bool(screen.query("#memory_tabs")))
+            assert screen.check_action("drift_open_server", ()) is False
+            assert screen.check_action("drift_open_memory", ()) is False
+
+            screen.activate_tab("drift")
+            table = screen.query_one("#drift-table")
+            await wait_until(lambda: table.row_count == 2 and screen.check_action("drift_open_server", ()) is True)
+            assert screen.check_action("drift_open_memory", ()) is True
+
+            # Pressing o / m on paired Row 0 navigates directly to ServerActionsScreen / MemoryScreen
+            table.focus()
+            await pilot.press("o")
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen))
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is screen)
+
+            table.focus()
+            await pilot.press("m")
+            await wait_until(lambda: isinstance(app.screen, MemoryScreen))
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is screen)
+
+            # Unresolved Row 1 dynamically disables both actions
+            table.move_cursor(row=1)
+            await wait_until(lambda: screen.check_action("drift_open_server", ()) is False)
+            assert screen.check_action("drift_open_memory", ()) is False
+
+    @pytest.mark.asyncio
+    async def test_demo_mode_memory_only_opens_from_drift_and_diff(self):
+        from servonaut.screens.memory import MemoryScreen
+        from servonaut.screens.memory_drift import DriftDiffScreen
+        from servonaut.services.redaction_service import RedactionService
+
+        ev_mem = SimpleNamespace(
+            id="e-mem", instance_id="mem-only", module="os", severity="medium",
+            detected_at="2026-01-01T00:00:00Z", acknowledged_at=None,
+            old_hash="a" * 12, new_hash="b" * 12, old_envelope_id=None, new_envelope_id="env-mem",
+        )
+
+        class _DemoDriftHost(_DriftDiffApp):
+            CSS_PATH = CSS_FILES
+            demo_mode = True
+            redaction_service = RedactionService()
+            vault_available = False
+            vault_update_required = False
+            memory_service = SimpleNamespace(
+                list_all=lambda: [{"instance_id": "mem-only", "name": "cache-1", "provider": "aws"}],
+                get_all_modules=lambda _iid, _prov="": {},
+            )
+
+        app = _DemoDriftHost([ev_mem])
+        app.instances = []
+        app.memory_sync_service = SimpleNamespace(is_configured=True)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await wait_until(lambda: app.screen.query_one("#drift-table").row_count == 1)
+            table = app.screen.query_one("#drift-table")
+            table.focus()
+            await wait_until(lambda: app.screen.check_action("open_memory", ()) is True)
+            assert app.screen.check_action("open_server", ()) is False
+
+            await pilot.press("m")
+            await wait_until(lambda: isinstance(app.screen, MemoryScreen))
+            assert app.screen._instance["real_id"] == "mem-only"
+            await pilot.press("escape")
+            await wait_until(lambda: bool(app.screen.query("#drift-table")))
+
+            app.screen.action_view_diff()
+            diff_screen = await wait_for_screen_ready(
+                app, DriftDiffScreen, required=("#drift-diff-open-memory",),
+            )
+            await pilot.press("m")
+            await wait_until(lambda: isinstance(app.screen, MemoryScreen))
+
+    @pytest.mark.asyncio
+    async def test_fleet_memory_drift_cursor_preserved_and_target_lookup_cached(self, tmp_path):
+        from servonaut.config.manager import ConfigManager
+        from servonaut.config.schema import AppConfig
+        from servonaut.screens.fleet_memory import FleetMemoryScreen
+        from servonaut.services.custom_server_service import CustomServerService
+        from servonaut.widgets.upsell_modal import UpsellModal
+        from textual.screen import ModalScreen
+
+        list_all_calls = 0
+
+        def _count_list_all():
+            nonlocal list_all_calls
+            list_all_calls += 1
+            return [{"instance_id": "mem-only", "name": "cache-1", "provider": "aws"}]
+
+        class _CountingHost(App):
+            CSS_PATH = CSS_FILES
+            demo_mode = False
+            redaction_service = None
+            vault_available = False
+            vault_update_required = False
+            fleet_service = None
+            fleet_scan_service = None
+            shared_memory_reader = None
+            export_service = None
+            connection_service = SimpleNamespace(resolve_profile=lambda _inst: None)
+
+            def __init__(self) -> None:
+                super().__init__()
+                cm = ConfigManager(config_path=str(tmp_path / "config.json"))
+                cm.save(AppConfig())
+                self.config_manager = cm
+                self.custom_server_service = CustomServerService(cm)
+                self.instances = [{"id": "web-1", "name": "web-1", "provider": "aws", "state": "running"}]
+                self.auth_service = _auth_with_feature({"memory_sync": True, "memory_drift": True})
+                self.memory_sync_service = SimpleNamespace(is_configured=True, is_enrolled_locally=lambda: True)
+                self.memory_service = SimpleNamespace(
+                    list_all=_count_list_all,
+                    get_all_modules=lambda _iid, _prov="": {},
+                )
+                self.drift_service = _make_drift_service([
+                    _drift_event("e1", "os"),
+                    SimpleNamespace(
+                        id="e2", instance_id="mem-only", module="os", severity="low",
+                        detected_at="2026-01-01T00:00:00Z", acknowledged_at=None,
+                        old_hash="a" * 12, new_hash="b" * 12, old_envelope_id=None, new_envelope_id="env-e2",
+                    ),
+                    SimpleNamespace(
+                        id="e3", instance_id="remote-only", module="os", severity="low",
+                        detected_at="2026-01-01T00:00:00Z", acknowledged_at=None,
+                        old_hash="a" * 12, new_hash="b" * 12, old_envelope_id=None, new_envelope_id="env-e3",
+                    ),
+                ])
+
+        class _DummyModal(ModalScreen[None]):
+            def compose(self):
+                from textual.widgets import Static
+                yield Static("ok")
+
+        app = _CountingHost()
+        async with app.run_test(size=(160, 50)) as pilot:
+            screen = FleetMemoryScreen()
+            await app.push_screen(screen)
+            await wait_until(lambda: bool(screen.query("#memory_tabs")))
+            screen.activate_tab("drift")
+            table = screen.query_one("#drift-table")
+            await wait_until(lambda: table.row_count == 3 and table.has_focus)
+
+            table.move_cursor(row=1)
+            await wait_until(lambda: table.cursor_row == 1 and screen.check_action("drift_open_memory", ()) is True)
+            calls_after_row1 = list_all_calls
+            for _ in range(5):
+                screen.check_action("drift_open_server", ())
+                screen.check_action("drift_open_memory", ())
+            table.move_cursor(row=0)
+            await wait_until(lambda: table.cursor_row == 0)
+            table.move_cursor(row=1)
+            await wait_until(lambda: table.cursor_row == 1)
+            assert list_all_calls == calls_after_row1
+
+            modal = _DummyModal()
+            await app.push_screen(modal)
+            await wait_until(lambda: app.screen is modal)
+            modal.dismiss(None)
+            await wait_until(lambda: app.screen is screen)
+            assert table.cursor_row == 1
+
+            screen._populate_table()
+            screen.query_one("#memory_drift_pane")._cursor_drift_target_detail()
+            assert list_all_calls == calls_after_row1 + 1
+
+            # Dismantling screen skips activate_tab / UpsellModal push.
+            app.auth_service = _auth_with_feature({})
+            with (
+                patch.object(screen, "is_being_dismantled", return_value=True),
+                patch.object(app, "push_screen") as push_spy,
+            ):
+                screen.activate_tab("export")
+                push_spy.assert_not_called()
+                assert not isinstance(app.screen, UpsellModal)
+
+
 # ---------------------------------------------------------------------------
 # MemoryExportScreen
 # ---------------------------------------------------------------------------
@@ -672,25 +1082,145 @@ class TestMemoryExportScreen:
     @pytest.mark.asyncio
     async def test_renders_with_entitlement(self):
         app = _ExportApp(has_export_feature=True)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            container = app.screen.query("#export-container")
-            assert len(container) == 1
+        async with app.run_test(size=(100, 30)):
+            await wait_until(lambda: len(app.screen.query("#export-container")) == 1)
 
     @pytest.mark.asyncio
     async def test_tier_gate_pushes_upsell_when_no_feature(self):
         app = _ExportApp(has_export_feature=False)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            assert len(app.upsell_pushes) == 1
+        async with app.run_test(size=(100, 30)):
+            await wait_until(lambda: len(app.upsell_pushes) == 1)
 
     @pytest.mark.asyncio
     async def test_start_export_button_present(self):
         app = _ExportApp(has_export_feature=True)
+        async with app.run_test(size=(100, 30)):
+            await wait_until(lambda: len(app.screen.query("#btn-export-start")) == 1)
+
+    @pytest.mark.asyncio
+    async def test_export_presets_sync_bridge_and_preflight_validation(self, tmp_path):
+        from datetime import datetime, timedelta, timezone
+        from servonaut.app import ServonautApp
+        from servonaut.services.api_client import APIClient
+        from servonaut.services.memory.export_service import MemoryExportService
+        from servonaut.services.memory.rate_limiter import RateLimiter
+
+        class _StyledExportApp(_ExportApp):
+            CSS_PATH = CSS_FILES
+            demo_mode = False
+            redaction_service = None
+            vault_available = False
+            vault_update_required = False
+
+            def __init__(self, *, sync_configured: bool = False, sync_state: str = "idle") -> None:
+                super().__init__(has_export_feature=True)
+                self.memory_sync_service = SimpleNamespace(
+                    is_configured=sync_configured,
+                    status=SimpleNamespace(state=sync_state),
+                )
+                self.open_memory_sync = MagicMock(spec=lambda *, push=False: None)
+
+        # Unconfigured sync -> Open Memory Sync button visible, status explains setup, routes with push=True
+        app = _StyledExportApp(sync_configured=False)
+        api = MagicMock(spec=APIClient)
+        api.get_bytes = AsyncMock(return_value=(b"tarbytes", {"content-disposition": 'attachment; filename="ok.tar.gz"'}))
+        limiter = MagicMock(spec=RateLimiter)
+        limiter.acquire = AsyncMock()
+        real_export = MemoryExportService(api_client=api, rate_limiter=limiter, auth_service=app.auth_service)
+        real_export.EXPORT_DIR = tmp_path / "exports"
+        real_export.SIGNING_KEY_CACHE = tmp_path / "keys.json"
+        real_export.verify_export = AsyncMock(return_value=True)
+        app.export_service = real_export
+
         async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            btn = app.screen.query("#btn-export-start")
-            assert len(btn) == 1
+            await wait_until(lambda: bool(app.screen.query("#btn-export-open-sync")))
+            sync_btn = app.screen.query_one("#btn-export-open-sync")
+            status = app.screen.query_one("#export-status")
+            assert sync_btn.display is True
+            assert "Memory Sync is not set up" in str(status.content)
+            await click_action(pilot, "#btn-export-open-sync")
+            app.open_memory_sync.assert_called_once_with(push=True)
+
+            # Presets populate UTC YYYY-MM-DD bounds; All time clears both
+            today = datetime.now(timezone.utc).date()
+            from_in = app.screen.query_one("#export-from-input")
+            to_in = app.screen.query_one("#export-to-input")
+            for bid, days in (
+                ("#btn-export-preset-7d", 7),
+                ("#btn-export-preset-30d", 30),
+                ("#btn-export-preset-90d", 90),
+            ):
+                await click_action(pilot, bid)
+                expected_from = (today - timedelta(days=days)).isoformat()
+                expected_to = today.isoformat()
+                await wait_until(lambda ef=expected_from, et=expected_to: from_in.value == ef and to_in.value == et)
+            await click_action(pilot, "#btn-export-preset-all")
+            await wait_until(lambda: from_in.value == "" and to_in.value == "")
+
+            # Invalid date & inverted range fail pre-flight without touching rate limiter or API
+            start_btn = app.screen.query_one("#btn-export-start")
+            from_in.value = "not-a-date"
+            to_in.value = ""
+            await click_action(pilot, "#btn-export-start")
+            await wait_until(lambda: "Invalid ISO-8601 date" in str(status.content))
+            limiter.acquire.assert_not_awaited()
+            api.get_bytes.assert_not_awaited()
+
+            await wait_until(lambda: not start_btn.has_class("-active"))
+            from_in.value = "2026-05-10"
+            to_in.value = "2026-05-01"
+            await click_action(pilot, "#btn-export-start")
+            await wait_until(lambda: "From date must not be after To date" in str(status.content))
+            limiter.acquire.assert_not_awaited()
+            api.get_bytes.assert_not_awaited()
+
+            # Valid naive + Z timestamps normalize to canonical UTC Z bounds
+            await wait_until(lambda: not start_btn.has_class("-active"))
+            from_in.value = "2026-05-01T00:00:00"
+            to_in.value = "2026-05-01T23:59:59Z"
+            await click_action(pilot, "#btn-export-start")
+            await wait_until(lambda: api.get_bytes.await_count == 1)
+            assert limiter.acquire.await_count == 1
+            api.get_bytes.assert_awaited_once_with(
+                "/api/v1/memory/export",
+                params={"from": "2026-05-01T00:00:00Z", "to": "2026-05-01T23:59:59Z"},
+            )
+
+            # Date-only bounds normalize to midnight UTC start and 23:59:59Z end of day
+            await wait_until(lambda: not start_btn.has_class("-active"))
+            from_in.value = "2026-05-02"
+            to_in.value = "2026-05-02"
+            await click_action(pilot, "#btn-export-start")
+            await wait_until(lambda: api.get_bytes.await_count == 2)
+            assert limiter.acquire.await_count == 2
+            api.get_bytes.assert_awaited_with(
+                "/api/v1/memory/export",
+                params={"from": "2026-05-02T00:00:00Z", "to": "2026-05-02T23:59:59Z"},
+            )
+
+        # Configured & healthy hides button; configured & locked/error shows it
+        healthy = _StyledExportApp(sync_configured=True, sync_state="idle")
+        async with healthy.run_test(size=(160, 50)):
+            await wait_until(lambda: bool(healthy.screen.query("#btn-export-open-sync")))
+            assert healthy.screen.query_one("#btn-export-open-sync").display is False
+
+        locked = _StyledExportApp(sync_configured=True, sync_state="locked")
+        async with locked.run_test(size=(160, 50)):
+            await wait_until(lambda: bool(locked.screen.query("#btn-export-open-sync")))
+            assert locked.screen.query_one("#btn-export-open-sync").display is True
+
+    @pytest.mark.asyncio
+    async def test_export_worker_is_exclusive(self):
+        app = _ExportApp(has_export_feature=True)
+        async with app.run_test(size=(100, 30)):
+            await wait_until(lambda: len(app.screen.query("#export-container")) == 1)
+            with patch.object(app.screen, "run_worker") as run_worker:
+                app.screen.action_start_export()
+                assert len(run_worker.call_args_list) == 1
+                coro = run_worker.call_args_list[0].args[0]
+                coro.close()
+                assert run_worker.call_args_list[0].kwargs.get("exclusive") is True
+                assert run_worker.call_args_list[0].kwargs.get("group") == "memory_export"
 
 
 # ---------------------------------------------------------------------------
@@ -903,7 +1433,7 @@ class TestSettingsScreenMemorySync:
         from dataclasses import replace
         from types import SimpleNamespace
 
-        from servonaut.screens.fleet_memory import FleetMemoryScreen
+        from servonaut.screens.memory_sync_setup import MemorySyncSetupScreen
 
         with patch(
             "servonaut.services.memory.passphrase_store.keyring_available",
@@ -931,8 +1461,7 @@ class TestSettingsScreenMemorySync:
 
                 await pilot.click("#memory_manage_device_auto_unlock")
                 await pilot.pause()
-                assert isinstance(app.screen, FleetMemoryScreen)
-                assert app.screen._initial_tab == "sync"
+                assert isinstance(app.screen, MemorySyncSetupScreen)
 
                 app._config.memory = replace(
                     app._config.memory,

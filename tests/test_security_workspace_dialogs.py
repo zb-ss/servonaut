@@ -19,6 +19,7 @@ from servonaut.services.redaction_service import RedactionService
 from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from tests._async_bounds import wait_for_click_target, wait_for_screen_ready, wait_until
+from tests._native_actions import press_inert_workspace_keys
 from tests._workspace_reflow_conformance import ReflowCase, assert_essential_targets, assert_layout, collapse_chat, open_case, open_chat
 from tests.test_findings_screen import _revertible_finding, _revert_preview
 from tests.test_workspace_security_reflow import (
@@ -78,8 +79,7 @@ async def test_real_cloudtrail_typed_filter_callback_preserves_exact_query(cance
         ))
         field = app.screen.query_one("#ct_value_input", Input)
         await wait_until(lambda: app.focused is field)
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert isinstance(app.screen, FilterValueModal) and app.focused is field
+        await press_inert_workspace_keys(pilot, app.screen, field)
         if cancel:
             await pilot.press("escape")
         else:
@@ -108,8 +108,7 @@ async def test_security_modal_barrier_and_workspace_preference_resume(case: Refl
         field = modal.query_one("#ct_value_input", Input)
         await wait_until(lambda: app.focused is field)
         app.workspace_state.navigation_visible = False
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is field
+        await press_inert_workspace_keys(pilot, modal, field)
         assert screen.query_one(ChatPanel) is panel
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen)
@@ -182,8 +181,7 @@ async def test_remediation_cancel_after_reflow_never_executes_signed_preview() -
         await wait_until(lambda: app.focused is field)
         assert modal.query_one("#remediation_confirm_run", Button).disabled
         assert preview["command"]["human"] in modal.query_one("#remediation_confirm_command", Static).render().plain
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is field
+        await press_inert_workspace_keys(pilot, modal, field)
         await _click(pilot, "#remediation_confirm_cancel")
         await wait_until(lambda: app.screen is screen)
         app.findings_service.remediate.assert_not_awaited()
@@ -416,8 +414,7 @@ async def test_workspace_undo_preview_cancel_never_executes_reversal(
         assert preview["command"]["human"] in command.render().plain
         app.findings_service.revert_preview.assert_awaited_once_with("fnd_01abc", dry_run=False)
         app.findings_service.revert.assert_not_awaited()
-        await pilot.press("shift+f6", "f2", "ctrl+g")
-        assert app.screen is modal and app.focused is field
+        await press_inert_workspace_keys(pilot, modal, field)
         if cancel == "pointer":
             await _click(pilot, "#remediation_confirm_cancel")
         else:

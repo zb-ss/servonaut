@@ -195,7 +195,7 @@ All screenshots and the launch video were recorded with `--demo` active, which r
 ### Memory & secrets
 
 - **Server memory** — persistent per-server cache of OS / runtime / service / web-stack / log / database / container / git / disk facts; optional background fleet auto-scan. → [docs](docs/memory.md)
-- **Memory Sync** *(Solo+)* — end-to-end-encrypted backup of fleet memory to servonaut.dev (X25519 + AES-256-GCM; the key is kept in your vault, so there is no passphrase when you have one), with drift detection, cross-device history, and optional auto-sync. Open **Fleet memory** → **Sync** tab.
+- **Memory Sync** *(Solo+)* — end-to-end-encrypted backup of fleet memory to servonaut.dev (X25519 + AES-256-GCM; the key is kept in your vault, so there is no passphrase when you have one), with drift detection, cross-device history, and optional auto-sync. Open **Vault & sync → Memory Sync**.
 - **Database credential vault** *(Solo+)* — scan a server for the DB credentials its apps already use, store the password in your secret vault under a per-site label, and let the `db_*` tools resolve it by name — no password in config or agent context. → [docs](docs/db-credential-vault.md)
 
 ### Agents & automation (MCP)
@@ -301,15 +301,20 @@ The TUI opens to a unified instance list (AWS + OVH + Hetzner + custom servers i
 - **💻 Custom servers** — add / edit / remove non-cloud SSH hosts
 - **🛡 Teams** — shared server inventory, team configs, and team vault key binding (Teams)
 
+**Vault & sync** *(entitled accounts)*
+- **🔒 Vault** — native encrypted SSH key vaults and auto-bind (vault-entitled / team members)
+- **🔄 Memory Sync** — end-to-end-encrypted server-memory backup *(Solo+)*
+- **☁ Config sync** — encrypted configuration snapshots across machines *(Solo+)*
+
 **Access**
 - **🔑 Local SSH keys** — configure default and per-instance local SSH keys
-- **🔒 Vault** — native encrypted SSH key vaults and auto-bind (signed-in)
 - **📜 SSH certificates** — team SSH CA certificates (Vault + Teams SSH CA)
 - **🗝 Secrets** — Bitwarden secret provider, DB credential vault, and BW SSH vault (`b`)
 
-**Monitoring**
-- **🧠 Fleet memory** — workspace with **Fleet**, **Sync** *(Solo+)*, **Drift** *(Teams)*, and **Export** *(Teams)* tabs
+**Monitor**
 - **🛡 Findings** — proactive-monitoring inbox across your fleet *(Solo+)*
+- **🧠 Fleet memory** — workspace with **Fleet**, **Drift** *(Teams)*, and **Export** *(Teams)* tabs
+- **📜 Agent activity** — read-only audit log of MCP, UI chat, relay, and proactive agent calls
 - **☁ CloudWatch** — browse AWS log groups with Top IPs and IP geolocation
 - **🔒 IP ban manager** — ban IPs via AWS WAF, Security Groups, or NACLs
 
@@ -320,7 +325,7 @@ The TUI opens to a unified instance list (AWS + OVH + Hetzner + custom servers i
 - **AWS / OVH / Hetzner** — instance lifecycle, provider SSH keys, DNS zones, IP management, block storage, billing, and object storage
 
 **Account & Settings**
-- Account / Login (with encrypted **Config snapshots** for Solo+), Bug reports, and pinned **⚙ Settings** (including **Backups** & **Bitwarden SSH**)
+- Account / Login (with encrypted **Config snapshots** for Solo+), Bug reports, and pinned **⚙ Settings** (including local **Backups** & **Bitwarden SSH**)
 
 **Server Actions** — clicking any instance row opens a per-instance dashboard: the detail pane shows the server's identity, a memory snapshot, and an opt-in live resource monitor (`W`), and the action rail covers:
 
@@ -516,15 +521,15 @@ credentials. Signing in at [servonaut.dev](https://servonaut.dev) unlocks:
 - **Config sync** — push/pull an encrypted snapshot of your
   `config.json` between machines. The key (kept in your vault, or a
   passphrase you choose) never leaves your client; the server only sees
-  ciphertext. Open **Account → Manage config snapshots**, **Settings →
-  Backups**, or **Go to Sync config** in the command palette for Pull
+  ciphertext. Open **Vault & sync → Config sync**, **Account → Manage
+  config snapshots**, or **Go to Config sync** in the command palette for Pull
   Latest / Push New / Restore / Rename / Delete.
 - **MCP relay** — a Mercure SSE channel that lets AI agents and
   team-mates dispatch MCP tool calls to this machine. While the relay
   is connected, `https://servonaut.dev/account` reports your CLI as
   online, and hosted agents can reach it.
 - **Memory Sync (Solo+)** — encrypted fleet memory backup with drift
-  detection. Open **Fleet memory → Sync** tab, click *Set up
+  detection. Open **Vault & sync → Memory Sync**, click *Set up
   Memory Sync* (or *Unlock Memory Sync*). With a vault, the key is kept
   there: no passphrase, and unlocking the vault unlocks Memory Sync. Without
   one, you enter a passphrase and your private key is wrapped with it

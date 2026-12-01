@@ -28,6 +28,7 @@ from servonaut.widgets.instance_table import InstanceTable
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_until
+from tests._native_actions import enter_navigation, press_inert_workspace_keys
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -343,13 +344,14 @@ async def test_server_resource_confirmation_returns_to_same_workspace(
         resource_table = screen.query_one(DataTable)
         await wait_until(lambda: resource_table.row_count == 1)
         resource_table.focus()
-        await pilot.press("shift+f6")
+        await wait_until(lambda: app.focused is resource_table)
+        await enter_navigation(pilot, screen)
         screen.query_one(f"#{action_id}", Button).press()
         await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
         modal = app.screen
         await wait_until(lambda: modal.focused is not None)
         focused = app.focused
-        await pilot.press("shift+f6", "f2", "ctrl+g")
+        await press_inert_workspace_keys(pilot, modal, focused)
         assert app.screen is modal and app.focused is focused
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen)

@@ -364,13 +364,16 @@ class TestPaletteNavigation:
         assert isinstance(posted[0], Sidebar.NavigationRequested)
         assert posted[0].target_id == "nav_custom_servers"
 
-    @pytest.mark.parametrize(("available", "update_required", "ssh_ca"), [
-        (False, False, False),
-        (False, True, False),
-        (True, False, False),
-        (True, False, True),
+    @pytest.mark.parametrize(("available", "update_required", "personal_vault", "ssh_ca"), [
+        (False, False, True, False),
+        (False, True, True, False),
+        (True, False, True, False),
+        (True, False, True, True),
+        (True, False, False, False),
     ])
-    def test_vault_commands_follow_discovered_availability(self, available, update_required, ssh_ca) -> None:
+    def test_vault_commands_follow_discovered_availability(
+        self, available, update_required, personal_vault, ssh_ca,
+    ) -> None:
         app = ServonautApp()
         app.ovh_service = None
         app.hetzner_service = None
@@ -378,12 +381,15 @@ class TestPaletteNavigation:
         app.vault_update_required = update_required
         app.auth_service = SimpleNamespace(
             is_authenticated=True,
-            has_feature=lambda feature: feature == "ssh_ca" and ssh_ca,
+            has_feature=lambda feature: (
+                (feature == "personal_vault" and personal_vault)
+                or (feature == "ssh_ca" and ssh_ca)
+            ),
         )
         app.post_message = MagicMock()
         with patch("textual.app.App.get_system_commands", return_value=iter(())):
             titles = [command.title for command in ServonautApp.get_system_commands(app, Screen())]
-        assert ("Go to Vault" in titles) is (available or update_required)
+        assert ("Go to Vault" in titles) is ((available or update_required) and personal_vault)
         assert ("Go to SSH certificates" in titles) is (available and ssh_ca)
 
 
