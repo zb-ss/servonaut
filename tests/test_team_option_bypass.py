@@ -14,6 +14,7 @@ from textual.app import App
 from textual.widgets import Button, DataTable, Static
 
 from servonaut.config.manager import ConfigManager
+from servonaut.config.schema import CONFIG_VERSION
 from servonaut.config.schema import AppConfig, ConnectionProfile, CustomServer
 from servonaut.services import auth_service
 from servonaut.services.connection_service import ConnectionService
@@ -266,7 +267,7 @@ def home(tmp_path, monkeypatch):
 def _old_config(home: Path) -> Path:
     path = home / "config.json"
     path.write_text(json.dumps({
-        "version": 7,
+        "version": CONFIG_VERSION,
         "connection_profiles": [{"name": "jump", "proxy_command": "ssh -W %h:%p jump"}],
     }))
     return path
@@ -324,7 +325,7 @@ def test_a_deleted_sign_in_file_does_not_hide_an_earlier_pull(home):
     # A pull wrote the option to the list; the session was revoked and the file removed.
     path = home / "config.json"
     path.write_text(json.dumps({
-        "version": 7,
+        "version": CONFIG_VERSION,
         "connection_profiles": [{"name": "jump", "proxy_command": "ssh -W %h:%p jump"}],
         "ssh": {"team_options": [{"option": "proxycommand=ssh -W %h:%p jump", "team": "7",
                                   "team_name": "Acme", "allowed": False}]},

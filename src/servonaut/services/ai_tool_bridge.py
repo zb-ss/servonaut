@@ -32,6 +32,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -55,7 +56,10 @@ from servonaut.models.relay_messages import (
 )
 from servonaut.config.schema import DEFAULT_CHAT_READONLY_COMMANDS
 from servonaut.mcp.audit import AuditOutcome, audit_call_context, record_outcomes
-from servonaut.mcp.guards import check_standard_command, render_standard_command
+from servonaut.mcp.guards import (
+    UNKNOWN_SHELL_REASON, check_standard_command, log_path_problem,
+    render_standard_command,
+)
 from servonaut.services.ai_split_turns import prompt_deadline
 from servonaut.services.memory.ai_origin import servonaut_ai_call
 from servonaut.services.team_rules import TEAM_RULE_REASON, is_team_refusal
@@ -88,6 +92,22 @@ _TOOL_GUARDS: Dict[str, Literal["readonly", "standard", "dangerous"]] = {
     "cost_report": "readonly",
     "ip_ban_status": "readonly",
     "ssh_exec_readonly": "readonly",
+    "s3_download_object": "standard",
+    "aws_list_regions": "readonly",
+    "aws_list_amis": "readonly",
+    "aws_list_instance_types": "readonly",
+    "aws_list_key_pairs": "readonly",
+    "aws_list_subnets": "readonly",
+    "aws_list_security_groups": "readonly",
+    "s3_list_buckets": "readonly",
+    "s3_list_objects": "readonly",
+    "ovh_list_ips": "readonly",
+    "ovh_firewall_rules": "readonly",
+    "ovh_ssh_keys": "readonly",
+    "ovh_snapshots": "readonly",
+    "ovh_dns_records": "readonly",
+    "ovh_billing": "readonly",
+    "ovh_invoices": "readonly",
     "run_command": "standard",
     "transfer_file": "standard",
     "deploy": "dangerous",
@@ -553,25 +573,33 @@ def _compact_for_post(
 
 # Tools whose ``command`` argument is model-written text run on a server.
 _READONLY_COMMAND_TOOLS = frozenset({"ssh_exec_readonly"})
+# Tools that read a log with a command the CLI builds from their arguments;
+# they run without asking only when that command passes the read-only check.
+_LOG_READ_TOOLS = frozenset({"tail_log"})
 
 READONLY_NOTE_TEXT = (
-    "This command is not on the read-only command list, "
-    "so Servonaut asks before running it."
+    "This command is not on the read-only command list, or it uses an option "
+    "or a path that needs your approval, so Servonaut asks before running it."
+)
+SHELL_UNKNOWN_NOTE_TEXT = (
+    "Servonaut does not know this server's shell yet, so it asks before "
+    "running commands. Build its memory to let read-only commands run "
+    "without asking."
 )
 READONLY_NO_ENTITLEMENT_TEXT = (
-    "Not run: this command is not on the read-only command list "
-    "({check_reason}). It needs the same approval as run_command, and "
+    "Not run: this command needs approval ({check_reason}). It needs the "
+    "same approval as run_command, and "
     "dangerous tools are not enabled for this account. Use a command from "
     "the read-only list or one of the read-only tools."
 )
 READONLY_HEADLESS_TEXT = (
-    "Not run: this command is not on the read-only command list "
-    "({check_reason}), and nobody is at this computer to approve it. Run it "
+    "Not run: this command needs approval ({check_reason}), and nobody is "
+    "at this computer to approve it. Run it "
     "from the chat in the Servonaut app, or use a command from the "
     "read-only list."
 )
 READONLY_REFUSED_TEXT = (
-    "Not run: this command is not on the read-only command list ({check_reason})."
+    "Not run: this command needs approval ({check_reason})."
 )
 READONLY_MISSING_TEXT = "ssh_exec_readonly needs a command."
 
@@ -600,15 +628,22 @@ def command_to_send(call: "ToolCall") -> Optional[str]:
     return None
 
 
-def check_readonly_command(command: Any, allowlist: Any) -> Tuple[bool, str]:
+def check_readonly_command(
+    command: Any, allowlist: Any, *, posix_host: bool = False,
+) -> Tuple[bool, str]:
     """Is *command* a read-only command on *allowlist*? ``(ok, reason)``.
 
+    A command runs without asking only on a server known to use a POSIX shell
+    (*posix_host*, see :func:`servonaut.services.posix_host.posix_host`); for
+    any other server the answer is no, with ``UNKNOWN_SHELL_REASON``.
     ``sudo`` is never accepted: a privileged read is not clearly read-only.
     """
     if not isinstance(command, str) or not command.strip():
         return False, "No command was given"
+    if not posix_host:
+        return False, UNKNOWN_SHELL_REASON
     return check_standard_command(
-        command, readonly_command_names(allowlist), allow_sudo=False,
+        command, readonly_command_names(allowlist), allow_sudo=False, unasked=True,
     )
 
 
@@ -828,11 +863,17 @@ class AIToolBridge(_FloorDangerousMixin):
         # Each escalation writes its own audit row.
         self._resolve_guard_level(call)
 
+        # 0a. The arguments must fit the tool's declared schema (a value of the
+        # wrong type is refused), so what is shown for approval is what runs.
+        invalid = self._check_argument_types(call)
+        if invalid is not None:
+            return invalid
+
         # 0b. ``ssh_exec_readonly`` runs model-written text on a server: it is
         # only read-only when the command is on the read-only list. Anything
         # else takes the ``run_command`` path.
-        if call.tool in _READONLY_COMMAND_TOOLS:
-            missing = self._gate_readonly_command(call)
+        if call.tool in _READONLY_COMMAND_TOOLS or call.tool in _LOG_READ_TOOLS:
+            missing = await self._gate_readonly_command(call)
             if missing is not None:
                 return missing
 
@@ -914,6 +955,27 @@ class AIToolBridge(_FloorDangerousMixin):
             error_message=hint,
         )
 
+    def _check_argument_types(self, call: ToolCall) -> Optional[ToolResult]:
+        """Tidy the arguments, then refuse any that do not fit the tool's schema.
+
+        Uses the checks of the chat with the user's own provider. Arguments
+        the schema does not declare are left to the handler: the service's
+        catalog can be ahead of this version.
+        """
+        from servonaut.services.chat_tools import (
+            INVALID_ARGUMENTS_TEXT, argument_problem, tidy_arguments,
+        )
+
+        call.args = tidy_arguments(call.tool, call.args)
+        problem = argument_problem(call.tool, call.args, allow_unknown=True)
+        if problem is None:
+            return None
+        return self._error_with_audit(
+            call,
+            reason="invalid_arguments",
+            error_message=INVALID_ARGUMENTS_TEXT.format(tool=call.tool, problem=problem),
+        )
+
     def _readonly_allowlist(self) -> List[str]:
         """The commands that may run without asking, read live from config."""
         if self._readonly_commands is None:
@@ -924,25 +986,73 @@ class AIToolBridge(_FloorDangerousMixin):
             logger.exception("Could not read the read-only command list")
             return []
 
-    def _gate_readonly_command(self, call: ToolCall) -> Optional[ToolResult]:
-        """Check an ``ssh_exec_readonly`` command; escalate it when not allowlisted.
+    def _target_of(self, call: ToolCall) -> str:
+        """The server a call names (the real id when demo mode renamed it)."""
+        target = (
+            call.args.get("instance_id")
+            or call.args.get("server_id")
+            or call.args.get("target_server_id")
+            or ""
+        )
+        resolver = getattr(self, "instance_id_resolver", None)
+        if callable(resolver) and target:
+            target = resolver(str(target))
+        return str(target)
+
+    async def _target_is_posix(self, call: ToolCall) -> bool:
+        """Is the call's server known to use a POSIX shell? Unsure is no."""
+        target = self._target_of(call)
+        if not target:
+            return False
+        try:
+            return bool(await self._executors.is_posix_host(target))
+        except Exception:  # noqa: BLE001 — unsure means "ask"
+            return False
+
+    @staticmethod
+    def _log_read_command(call: ToolCall) -> Tuple[str, str]:
+        """``(command, problem)``: the ``tail`` command a log-read call runs,
+        or why its arguments do not name a readable path and line count."""
+        path = call.args.get("log_path", "/var/log/syslog")
+        lines = call.args.get("lines", 100)
+        problem = log_path_problem(path)
+        if problem:
+            return "", problem
+        if isinstance(lines, bool) or not isinstance(lines, int) or not 1 <= lines <= 10000:
+            return "", "the line count must be a whole number from 1 to 10000"
+        return f"tail -n {lines} {path}", ""
+
+    async def _gate_readonly_command(self, call: ToolCall) -> Optional[ToolResult]:
+        """Check an ``ssh_exec_readonly`` command (or the command a log read
+        builds); escalate it when it is not allowlisted.
 
         Returns an error result when there is no command, else ``None``.
         """
         call.checked_command = None
         call.readonly_check = ""
-        command = call.args.get("command")
-        if not isinstance(command, str) or not command.strip():
+        log_problem = ""
+        if call.tool in _LOG_READ_TOOLS:
+            command, log_problem = self._log_read_command(call)
+        else:
+            command = call.args.get("command")
+        if call.tool not in _LOG_READ_TOOLS and (
+            not isinstance(command, str) or not command.strip()
+        ):
             return self._error_with_audit(
                 call,
                 reason="readonly_command_missing",
                 error_message=READONLY_MISSING_TEXT,
             )
-        allowed, reason = check_readonly_command(command, self._readonly_allowlist())
+        allowlist = self._readonly_allowlist()
+        posix = await self._target_is_posix(call)
+        allowed, reason = check_readonly_command(command, allowlist, posix_host=posix)
         if allowed:
-            call.checked_command = render_standard_command(command)
+            if call.tool in _READONLY_COMMAND_TOOLS:
+                call.checked_command = render_standard_command(command)
             call.readonly_check = "allowlisted"
             return None
+        if log_problem:
+            reason = log_problem
         server_tier = (
             call.server_guard_level
             if call.server_guard_level is not None
@@ -954,7 +1064,14 @@ class AIToolBridge(_FloorDangerousMixin):
         effective = _escalate_guard(call.guard_level, effective)
         call.guard_level = effective  # type: ignore[assignment]
         call.readonly_check = "needs_approval"
-        call.confirm_note = READONLY_NOTE_TEXT
+        call.confirm_note = (
+            SHELL_UNKNOWN_NOTE_TEXT if reason == UNKNOWN_SHELL_REASON
+            or (
+                command
+                and check_readonly_command(command, allowlist, posix_host=True)[0]
+            )
+            else READONLY_NOTE_TEXT
+        )
         call.check_reason = reason
         self._audit_guard_change(
             call, "readonly_command_not_allowlisted", server_tier, effective,

@@ -110,7 +110,7 @@ async def test_config_from_the_previous_release_is_upgraded(tui, seed):
         ],
     )
     assert written["version"] == CONFIG_VERSION - 1
-    assert "vault" not in written
+    assert written["relay"]["ai_tool_auto_approve"] == "standard"
 
     async with tui() as t:
         await t.wait_until(
@@ -122,6 +122,7 @@ async def test_config_from_the_previous_release_is_upgraded(tui, seed):
 
     upgraded = seed.read_config()
     assert upgraded["version"] == CONFIG_VERSION
+    assert upgraded["relay"]["ai_tool_auto_approve"] == "readonly"
     assert upgraded["cloudtrail_max_events"] == 500  # the old default is raised
     assert [(s["name"], s["host"], s["port"]) for s in upgraded["custom_servers"]] == [
         (web_1.name, web_1.host, web_1.port)

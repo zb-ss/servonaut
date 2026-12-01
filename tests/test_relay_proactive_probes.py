@@ -52,6 +52,8 @@ def _tool_result(status="ok", result="42 facts", error=None):
 def make_listener(*, probe_bridge=None, ai_tool_executor=None):
     executors = MagicMock()
     executors.execute = AsyncMock()
+    # The non-probe events these tests send model an operator who allows them.
+    executors._config_manager.get.return_value.relay.ai_tool_auto_approve = "dangerous"
     listener = RelayListener(
         executors=executors,
         base_url="https://app.example.com",
@@ -105,6 +107,17 @@ class TestProbePolicy:
         call.tool = "deploy"
         with pytest.raises(ToolConfirmDenied):
             run(confirm(call))
+
+    def test_probe_confirm_denies_a_call_that_needs_approval(self):
+        from servonaut.services.ai_tool_bridge import ToolConfirmDenied
+
+        confirm = build_probe_confirm()
+        call = MagicMock()
+        call.tool = "tail_log"
+        call.readonly_check = "needs_approval"
+        with pytest.raises(ToolConfirmDenied) as denied:
+            run(confirm(call))
+        assert denied.value.reason == "probe_needs_approval"
 
     def test_probe_confirm_approves_allowed(self):
         confirm = build_probe_confirm()

@@ -149,6 +149,26 @@ class TestSensitiveFields:
         assert "access_key" not in stripped.get("ovh", {}).get("object_storage", {})
         assert "secret_key" not in stripped.get("ovh", {}).get("object_storage", {})
 
+    def test_a_snapshot_from_an_older_version_restores_the_read_only_headless_tier(self, mock_api):
+        from servonaut.config.schema import CONFIG_VERSION
+
+        cm = MagicMock()
+        cm.get.return_value = AppConfig()
+        cm._deserialize.side_effect = lambda d: d
+        service = ConfigSyncService(mock_api, cm)
+
+        old = asdict(AppConfig())
+        old["version"] = CONFIG_VERSION - 1
+        old["relay"]["ai_tool_auto_approve"] = "standard"
+        service.apply_remote_config(old)
+        assert cm.save.call_args[0][0]["relay"]["ai_tool_auto_approve"] == "readonly"
+        assert cm.save.call_args[0][0]["version"] == CONFIG_VERSION
+
+        current = asdict(AppConfig())
+        current["relay"]["ai_tool_auto_approve"] = "standard"
+        service.apply_remote_config(current)
+        assert cm.save.call_args[0][0]["relay"]["ai_tool_auto_approve"] == "standard"
+
     def test_apply_remote_preserves_aws_s3_secrets_when_remote_empty(self, mock_api):
         """Pull with empty remote must not wipe local AWS S3 credentials."""
         cm = MagicMock()

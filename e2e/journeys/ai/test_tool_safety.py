@@ -29,6 +29,7 @@ from typing import Optional
 import pytest
 
 from e2e.harness import fleet
+from e2e.harness.memory_seed import seed_posix_os
 from e2e.harness.ai_chat import (
     audit_rows,
     open_chat,
@@ -60,6 +61,8 @@ def _turn(tool_call_id: str, tool: str, args: dict, guard_level: Optional[str]) 
 
 def _seed(seed, fake_cloud, journey, **kwargs):
     seed_hosted(seed, fake_cloud, custom_servers=[web_1_server()], **kwargs)
+    # web-1's OS memory shows a POSIX shell, so listed commands run unasked.
+    seed_posix_os(seed.home, f"custom-{WEB_1.name}", WEB_1.provider)
     journey.shims.when("ssh", rf"{WEB_1.username}@{WEB_1.host} .*uptime", stdout=UPTIME)
 
 
@@ -103,7 +106,7 @@ async def test_standard_tool_waits_for_yes_or_no(tui, seed, fake_cloud, journey)
         await send(t, "Remember that the disk is nearly full")
         prompt = await t.wait_for_screen("ToolConfirmModal")
         assert plain(prompt.query_one("#tool_confirm_title")) == "remember_server_finding"
-        assert "title: Disk nearly full" in plain(prompt.query_one("#tool_confirm_args"))
+        assert 'title: "Disk nearly full"' in plain(prompt.query_one("#tool_confirm_args"))
         # The service is still waiting on the answer.
         assert fake_cloud.ai.tool_results() == []
         await t.press("y")

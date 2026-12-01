@@ -179,6 +179,13 @@ def build_probe_confirm():
     from servonaut.services.ai_tool_bridge import ToolConfirmDenied
 
     async def _confirm(call) -> bool:
+        # A call that needs a person's approval is not a probe.
+        if getattr(call, "readonly_check", "") == "needs_approval":
+            raise ToolConfirmDenied(
+                f"Tool {call.tool!r} needs approval and no one is present "
+                f"for an unattended monitoring probe.",
+                reason="probe_needs_approval",
+            )
         if probe_tool_allowed(call.tool):
             return True
         raise ToolConfirmDenied(
@@ -1011,6 +1018,12 @@ class RelayListener:
             # listener), it's skipped — the chat panel executes its own
             # conversations from the chat-stream SSE ``tool_call`` event,
             # and executing the Mercure copy too would double-run the tool.
+            #
+            # A verb event with no ``tool_call_id`` is classified by its
+            # ``source``: ``proactive`` and ``proactive_remediation`` were
+            # handled above; any other value, or none, is a call from an AI
+            # agent connected to the hosted MCP, so it follows the headless
+            # policy (``relay.ai_tool_auto_approve``) like an AI chat tool call.
             if self._carries_tool_call_id(raw):
                 if self._ai_tool_executor is not None:
                     await self._handle_ai_tool_call(raw)
@@ -1042,6 +1055,8 @@ class RelayListener:
                 )
                 return
 
+            from servonaut.services.relay_tool_executor import agent_verb_gate
+
             request = CommandRequest(
                 id=raw["id"],
                 user_id=event_user_id,
@@ -1049,7 +1064,34 @@ class RelayListener:
                 target_server_id=raw["target_server_id"],
                 payload=raw.get("payload", {}),
                 ttl_seconds=ttl,
+                # An AI agent's call: the team's rules and the guard apply.
+                from_agent=True,
             )
+            config_manager = getattr(self._executors, "_config_manager", None)
+            if config_manager is None:
+                refusal, command = (
+                    "This action needs approval; no settings are available here.", None,
+                )
+            else:
+                refusal, command = await agent_verb_gate(
+                    self._executors, config_manager, command_type,
+                    request.payload, request.target_server_id,
+                )
+            if refusal is not None:
+                logger.info("Relay command refused: %s", refusal)
+                audit = getattr(self._executors, "_audit_refusal", None)
+                if callable(audit):
+                    audit(
+                        request, command_type.value, request.target_server_id,
+                        request.payload.get("command") if isinstance(request.payload, dict) else None,
+                        "headless_policy_denied",
+                    )
+                await self._post_result(CommandResponse(
+                    request_id=raw["id"], status="rejected", error_message=refusal,
+                ))
+                return
+            if command is not None:
+                request.payload = {**request.payload, "command": command}
             start = time.monotonic()
             response = await self._executors.execute(request)
             elapsed_ms = int((time.monotonic() - start) * 1000)
