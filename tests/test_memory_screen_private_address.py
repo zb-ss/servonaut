@@ -65,14 +65,15 @@ class _Config:
         self.config = config
 
 
-def _host(tmp_path: Path, shared: SharedMemory, *, answers=(), demo=False, team="Ops"):
+def _host(tmp_path: Path, shared: SharedMemory, *, answers=(), demo=False, team="Ops", own=None):
     from servonaut.screens.memory import MemoryScreen
 
     store = MemoryStore(root=tmp_path, redactor=noop_redactor)
     reader = MagicMock()
     reader.read = AsyncMock(return_value=shared)
     config = _Config(answers)
-    rows = [dict(OWN), _row(team)]
+    own = dict(own or OWN)
+    rows = [dict(own), _row(team)]
 
     class Host(App):
         CSS = ""
@@ -93,18 +94,24 @@ def _host(tmp_path: Path, shared: SharedMemory, *, answers=(), demo=False, team=
                 self.redaction_service.redact_name = lambda n: "stand-in"
                 self.redaction_service.redact_host = lambda n: "192.0.2.1"
                 self.redaction_service.scrub_stream = lambda t: t
-            self.push_screen(MemoryScreen(dict(OWN)))
+            self.push_screen(MemoryScreen(dict(own)))
 
     app = Host()
     app.reader, app.config = reader, config  # type: ignore[attr-defined]
     return app
 
 
-async def _settle(app, pilot, until) -> None:
-    for _ in range(200):
+async def _settle(app, pilot, until, what: str = "the screen to show the expected state") -> None:
+    """Wait until *until()* holds; fail loudly when it never does (no silent return)."""
+    for _ in range(400):
         await pilot.pause(0.05)
         if until():
             return
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def _answer(same: bool) -> TeamServerAnswer:
+    return TeamServerAnswer("own-db-1", "ops", same, "", "their-db", "10.0.0.5", 22)
 
 
 def _notices(app) -> str:
@@ -127,19 +134,28 @@ async def test_marker_notice_and_suffixes_show_for_a_private_address_match(tmp_p
     async with app.run_test(headless=True, size=(160, 50)) as pilot:
         await _settle(app, pilot, lambda: "Backups" in _notes(app))
         text = _notices(app)
-        assert "Ops shares a server at 10.0.0.5:22, the same private address as db-1." in text
-        assert "private addresses can repeat across networks" in text
+        assert "Ops shares a server at 10.0.0.5:22, the same private address or local name as db-1." in text
+        assert "these can repeat across networks" in text
         assert "matched by private address" in _notes(app)
         table = app.screen.query_one("#memory-findings-table", DataTable)
         assert "private address" in str(table.get_row_at(0)[1])
         assert [b.label.plain for b in app.screen.query(Button) if "Same server?" in b.label.plain]
 
 
-async def test_no_marker_for_an_id_match(tmp_path):
+async def test_a_name_made_id_match_still_asks(tmp_path):
     app = _host(tmp_path, _shared())
     app.instances[1]["instance_id"] = "own-db-1"
     async with app.run_test(headless=True, size=(160, 50)) as pilot:
         await _settle(app, pilot, lambda: "Backups" in _notes(app))
+        assert "Ops shares a server" in _notices(app)
+
+
+async def test_no_marker_for_an_id_match(tmp_path):
+    cloud = {"id": "i-0abc123", "name": "db-1", "provider": "aws", "public_ip": "10.0.0.5", "port": 22}
+    app = _host(tmp_path, _shared(), own=cloud)
+    app.instances[1]["instance_id"] = "i-0abc123"
+    async with app.run_test(headless=True, size=(160, 50)) as pilot:
+        await _settle(app, pilot, lambda: "Backups" in _notes(app), "the team's notes")
         assert _notices(app) == ""
         assert "matched by private address" not in _notes(app)
 
@@ -153,7 +169,7 @@ async def test_same_server_saves_the_answer_and_removes_the_marker(tmp_path):
         app.screen.query_one("#btn_same_yes", Button).press()
         await _settle(app, pilot, lambda: not _notices(app))
         assert _notices(app) == ""
-        assert app.config.config.memory.team_server_answer_map() == {("own-db-1", "ops"): True}
+        assert app.config.config.memory.team_server_answer_list() == [_answer(True)]
         assert "Backups" in _notes(app) and "matched by private address" not in _notes(app)
 
 
@@ -164,7 +180,7 @@ async def test_decide_later_saves_nothing(tmp_path):
         next(b for b in app.screen.query(Button) if "Same server?" in b.label.plain).press()
         await _settle(app, pilot, lambda: app.screen.query("#btn_same_later"))
         app.screen.query_one("#btn_same_later", Button).press()
-        await pilot.pause(0.2)
+        await _settle(app, pilot, lambda: not app.screen.query("#btn_same_later"), "the question to close")
         assert app.config.saves == 0 and app.config.config.memory.team_server_answers == []
         assert "Ops shares a server" in _notices(app)
 
@@ -185,8 +201,13 @@ async def test_different_server_hides_the_team_and_undo_brings_it_back(tmp_path)
         assert "Probed: Ubuntu 24.04" in team_card
         assert "Only memory follows this answer" in str(modal.query_one("#same_server_note").render())
         modal.query_one("#btn_same_different", Button).press()
-        await _settle(app, pilot, lambda: "Backups" not in _notes(app) and not _rows(app))
-        assert app.config.config.memory.team_server_answer_map() == {("own-db-1", "ops"): False}
+        await _settle(
+            app, pilot,
+            lambda: "Not using Ops's memory for this server" in _notices(app)
+            and "Backups" not in _notes(app) and not _rows(app),
+            "the team to be withheld",
+        )
+        assert app.config.config.memory.team_server_answer_list() == [_answer(False)]
         assert _rows(app) == 0 and "Backups" not in _notes(app)
         assert "Not using Ops's memory for this server" in _notices(app)
         assert "Same server?" not in _notices(app)
@@ -198,11 +219,33 @@ async def test_different_server_hides_the_team_and_undo_brings_it_back(tmp_path)
         assert "Backups" in _notes(app) and "Ops shares a server" in _notices(app)
 
 
-async def test_a_saved_different_answer_reads_nothing_from_the_team(tmp_path):
-    app = _host(tmp_path, _shared(), answers=[TeamServerAnswer("own-db-1", "ops", False)])
+async def test_a_read_in_flight_does_not_draw_a_team_answered_different(tmp_path):
+    import asyncio
+
+    app = _host(tmp_path, _shared())
+    release = asyncio.Event()
+    shared = _shared()
+
+    async def slow_read(*_args):
+        await release.wait()
+        return shared
+
+    app.reader.read = AsyncMock(side_effect=slow_read)
     async with app.run_test(headless=True, size=(160, 50)) as pilot:
-        await _settle(app, pilot, lambda: "Not using" in _notices(app))
-        await pilot.pause(0.3)
+        await _settle(app, pilot, lambda: app.reader.read.await_count == 1, "the read to start")
+        screen = app.screen
+        screen._answered(screen._matches.private[0], "different")
+        release.set()
+        await _settle(app, pilot, lambda: not any(w.is_running for w in app.workers), "the read to end")
+        await _settle(app, pilot, lambda: "Not using Ops" in _notices(app), "the withheld line")
+        assert _rows(app) == 0 and "Backups" not in _notes(app)
+
+
+async def test_a_saved_different_answer_reads_nothing_from_the_team(tmp_path):
+    app = _host(tmp_path, _shared(), answers=[_answer(False)])
+    async with app.run_test(headless=True, size=(160, 50)) as pilot:
+        await _settle(app, pilot, lambda: "Not using" in _notices(app), "the withheld line")
+        await _settle(app, pilot, lambda: not any(w.is_running for w in app.workers), "the workers to end")
         app.reader.read.assert_not_awaited()
         assert _rows(app) == 0 and "Backups" not in _notes(app)
         assert "Not using Ops's memory for this server" in _notices(app)
@@ -216,7 +259,12 @@ async def test_demo_mode_redacts_team_server_and_address(tmp_path):
         assert "Real Team" not in text and "10.0.0.5" not in text and "stand-in" in text
         assert "192.0.2.1:22" in text
         next(b for b in app.screen.query(Button) if "Same server?" in b.label.plain).press()
-        await _settle(app, pilot, lambda: app.screen.query("#btn_same_yes"))
+        await _settle(
+            app, pilot,
+            lambda: app.screen.query("#btn_same_different")
+            and "stand-in" in app.screen.query_one("#btn_same_different", Button).label.plain,
+            "the redacted answer label",
+        )
         shown = " ".join(str(s.render()) for s in app.screen.query(Static))
         buttons = " ".join(b.label.plain for b in app.screen.query(Button))
         assert "Real Team" not in shown + buttons and "10.0.0.5" not in shown
