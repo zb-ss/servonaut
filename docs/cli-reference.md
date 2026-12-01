@@ -374,9 +374,9 @@ dangerous-AI-tools entitlement). Read-only runs the reading tools;
 standard adds power-state changes, removing a database profile, reading a
 log by any path and the other standard tools; dangerous adds the rest.
 Tools above the tier return a denial that names the setting, which the
-model can relay to the user. Commands that arrive from an AI agent
-connected to the hosted MCP follow the same setting. Monitoring probes only
-read, and a remediation you approve yourself is not governed by it. Every execution is written to
+model can relay to the user. Actions from AI agents connected to the hosted
+MCP follow the same setting. Monitoring probes only read, and a remediation
+you approve yourself is not governed by it. Every execution is written to
 `~/.servonaut/mcp_audit.jsonl` with `source="ai_chat"`.
 
 ---

@@ -42,6 +42,7 @@ import json
 import logging
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
+from servonaut.models.relay_messages import CommandType
 from servonaut.services.ai_tool_bridge import (
     AIToolBridge,
     ToolCall,
@@ -220,27 +221,50 @@ def _policy_tier(raw: Any) -> str:
     return value if value in _VALID_AUTO_APPROVE else "readonly"
 
 
-def agent_verb_refusal(config_manager: "ConfigManager", verb: str) -> Optional[str]:
-    """Why an agent's relay verb may not run now, or ``None`` when it may.
+async def agent_verb_gate(
+    executors: Any, config_manager: "ConfigManager", verb: CommandType,
+    payload: Dict[str, Any], target: str,
+) -> "tuple[Optional[str], Optional[str]]":
+    """``(refusal, command)`` for a relay verb from an AI agent.
 
-    A relay verb event with no ``tool_call_id`` and no ``source`` comes from an
-    AI agent connected to the hosted MCP, so it follows the headless policy
-    like a tool call of the AI chat: the verb's tier (the client mirror, raised
-    by the dangerous floor) must not be above ``relay.ai_tool_auto_approve``.
+    The tier is the one of what the verb executes (see
+    :func:`~servonaut.services.relay_executors.executing_tool`): ``run_command``
+    for every verb that runs the command in its payload. It must not be above
+    ``relay.ai_tool_auto_approve``, like a tool call of the AI chat. At a lower
+    tier a ``run_command`` still runs when its command passes the read-only
+    check on a server known to use a POSIX shell, as in the chat; *command*
+    is then the form rebuilt from the checked words. ``refusal`` is the text to
+    return, or ``None`` when the verb may run.
     """
+    from servonaut.mcp.guards import render_standard_command
+    from servonaut.services.ai_tool_bridge import check_readonly_command
     from servonaut.services.chat_tools import confirmation_tier
+    from servonaut.services.relay_executors import executing_tool
 
-    tier = confirmation_tier(verb)
+    tool = executing_tool(verb)
+    tier = confirmation_tier(tool)
     try:
-        allowed = _policy_tier(config_manager.get().relay.ai_tool_auto_approve)
+        config = config_manager.get()
+        allowed = _policy_tier(config.relay.ai_tool_auto_approve)
     except Exception:  # noqa: BLE001 — unsure means read-only
-        allowed = "readonly"
+        config, allowed = None, "readonly"
     if _GUARD_RANK[tier] <= _GUARD_RANK[allowed]:
-        return None
+        return None, None
+    command = payload.get("command") if isinstance(payload, dict) else None
+    if verb == CommandType.RUN_COMMAND and config is not None and isinstance(command, str):
+        try:
+            allowlist = config.ai_provider.readonly_command_allowlist
+            posix = await executors.is_posix_host(target)
+            if check_readonly_command(command, allowlist, posix_host=posix)[0]:
+                rebuilt = render_standard_command(command)
+                if check_readonly_command(rebuilt, allowlist, posix_host=posix)[0]:
+                    return None, rebuilt
+        except Exception:  # noqa: BLE001 — unsure means "refuse"
+            pass
     return HEADLESS_APPROVAL_TEXT.format(
-        tool=verb, tier=tier,
+        tool=verb.value, tier=tier,
         level="read-only" if allowed == "readonly" else f"limited to {allowed}",
-    ) + (" The account must also allow dangerous AI tools." if tier == "dangerous" else "")
+    ), None
 
 
 def build_headless_confirm(config_manager: "ConfigManager"):

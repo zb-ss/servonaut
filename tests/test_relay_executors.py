@@ -1194,6 +1194,19 @@ class TestTeamRulesOnRelay:
         executor._find_instance = AsyncMock(side_effect=RuntimeError("ambiguous"))
         assert run(executor.is_posix_host("srv-1")) is False
 
+    @pytest.mark.parametrize("path", [
+        "/etc/../dev/tty0", "/dev/tty0", "var/log/x", "/proc/kmsg", "/var/log/*.log", "/a b",
+    ])
+    def test_a_log_read_follows_the_shared_log_path_rule(self, path):
+        executor = self._executor()
+        response = run(executor.execute(make_request(
+            from_agent=True, cmd_type=CommandType.GET_LOGS, target="srv-1",
+            payload={"log_path": path, "lines": 5},
+        )))
+        assert response.status == "rejected"
+        assert "Invalid log path" in response.error_message
+        executor._ssh_service.build_ssh_command.assert_not_called()
+
     def test_a_local_blocklist_addition_made_after_start_applies(self):
         # The executor compiled its own blocklist when it was built, so only
         # the team guard (which reads the settings per call) can refuse this.

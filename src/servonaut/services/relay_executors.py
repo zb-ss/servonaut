@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, TYPE_CHECKING
 
+from servonaut.mcp.guards import log_path_problem
 from servonaut.models.relay_messages import CommandRequest, CommandResponse, CommandType
 from servonaut.services.accounts.headless import InstanceDirectory
 from servonaut.services.accounts.registry import UnknownAccountError
@@ -75,6 +76,21 @@ _COMMAND_BLOCKLIST = [
 
 # Safe path pattern for log file paths
 _SAFE_PATH_RE = re.compile(r'^[a-zA-Z0-9_./\-]+$')
+
+
+def executing_tool(command_type: CommandType) -> str:
+    """The tool whose rules apply to what *command_type* runs.
+
+    Mirrors :meth:`RelayExecutors.execute`: a log read and a file transfer
+    have their own executors; every other verb (``run_command``, ``deploy``,
+    ``provision_*``, ``cost_report``, ``security_scan``) runs the command in
+    its payload, so it counts as ``run_command``.
+    """
+    if command_type == CommandType.GET_LOGS:
+        return "get_logs"
+    if command_type == CommandType.TRANSFER_FILE:
+        return "transfer_file"
+    return "run_command"
 
 
 class RelayExecutors:
@@ -1003,12 +1019,14 @@ class RelayExecutors:
                 error_message=f"Invalid 'lines' value: {request.payload.get('lines')}",
             )
 
-        # Validate log_path against safe pattern (no shell metacharacters)
-        if not _SAFE_PATH_RE.fullmatch(log_path):
+        # The log path rule every log read shares: an absolute path of plain
+        # characters that the read-only list reads without asking.
+        path_problem = log_path_problem(log_path)
+        if path_problem:
             return CommandResponse(
                 request_id=request.id,
                 status="rejected",
-                error_message=f"Invalid log path: contains unsafe characters",
+                error_message=f"Invalid log path: {path_problem}",
             )
 
         # Build a synthetic run_command request using the validated logs payload

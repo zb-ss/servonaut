@@ -1055,20 +1055,7 @@ class RelayListener:
                 )
                 return
 
-            from servonaut.services.relay_tool_executor import agent_verb_refusal
-
-            config_manager = getattr(self._executors, "_config_manager", None)
-            refusal = (
-                agent_verb_refusal(config_manager, command_type.value)
-                if config_manager is not None
-                else "This action needs approval; no settings are available here."
-            )
-            if refusal is not None:
-                logger.info("Relay command refused: %s", refusal)
-                await self._post_result(CommandResponse(
-                    request_id=raw["id"], status="rejected", error_message=refusal,
-                ))
-                return
+            from servonaut.services.relay_tool_executor import agent_verb_gate
 
             request = CommandRequest(
                 id=raw["id"],
@@ -1077,7 +1064,34 @@ class RelayListener:
                 target_server_id=raw["target_server_id"],
                 payload=raw.get("payload", {}),
                 ttl_seconds=ttl,
+                # An AI agent's call: the team's rules and the guard apply.
+                from_agent=True,
             )
+            config_manager = getattr(self._executors, "_config_manager", None)
+            if config_manager is None:
+                refusal, command = (
+                    "This action needs approval; no settings are available here.", None,
+                )
+            else:
+                refusal, command = await agent_verb_gate(
+                    self._executors, config_manager, command_type,
+                    request.payload, request.target_server_id,
+                )
+            if refusal is not None:
+                logger.info("Relay command refused: %s", refusal)
+                audit = getattr(self._executors, "_audit_refusal", None)
+                if callable(audit):
+                    audit(
+                        request, command_type.value, request.target_server_id,
+                        request.payload.get("command") if isinstance(request.payload, dict) else None,
+                        "headless_policy_denied",
+                    )
+                await self._post_result(CommandResponse(
+                    request_id=raw["id"], status="rejected", error_message=refusal,
+                ))
+                return
+            if command is not None:
+                request.payload = {**request.payload, "command": command}
             start = time.monotonic()
             response = await self._executors.execute(request)
             elapsed_ms = int((time.monotonic() - start) * 1000)
