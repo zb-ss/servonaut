@@ -219,6 +219,7 @@ class TestStatusCommand:
             "own_subscription_redundant": True,
         })
         lines = _status(capsys, cov)
+        assert lines[0] == "Signed in."
         assert lines[1:4] == [
             "Plan: Solo, plus Teams through Ops and Infra.",
             REDUNDANT_OFFER_TEXT,
@@ -228,5 +229,6 @@ class TestStatusCommand:
     def test_covered_but_not_redundant_has_no_offer(self, capsys):
         cov = PlanCoverage.from_entitlements({"own_plan": "free", "coverage_teams": [OPS]})
         lines = _status(capsys, cov)
-        assert "Plan: Free, plus Teams through Ops." in lines
+        # One statement of the plan, not "Teams" and then "Free, plus Teams".
+        assert lines[:2] == ["Signed in.", "Plan: Free, plus Teams through Ops."]
         assert REDUNDANT_OFFER_TEXT not in lines

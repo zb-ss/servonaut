@@ -455,7 +455,12 @@ def _handle_status(args: argparse.Namespace) -> int:
     else:
         lines = _status_lines(s)
         if s.authenticated:
-            lines[1:1] = _coverage_lines(auth)
+            coverage = _coverage_lines(auth)
+            if coverage and coverage[0].startswith("Plan: "):
+                # The plan line names the user's own plan and every covering
+                # team; the opening line would name only one of them.
+                lines[0] = "Signed in."
+            lines[1:1] = coverage
         print("\n".join(lines))
     return _EXIT_SUCCESS
 
