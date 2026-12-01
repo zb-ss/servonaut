@@ -26,6 +26,7 @@ from servonaut.services.version_policy import (
 from servonaut.utils.endpoints import API_URL_ENV, EndpointOverrideError, endpoint_or_default
 from servonaut.utils.platform_utils import describe_platform
 
+from .plan_coverage import PlanCoverage
 from .interfaces import AuthServiceInterface
 from .relay_lock import try_lock_exclusive, unlock
 
@@ -791,21 +792,34 @@ class AuthService(AuthServiceInterface):
         would silently strip it from a Solo user's feature set.
         """
         plan = self._token.plan if self._token else "free"
-        merged = dict(self._PLAN_FEATURES.get(plan, {}))
         ents = self._get_cached_entitlements()
+        flags: dict = {}
         if ents:
             nested_features = ents.get("features")
             if isinstance(nested_features, dict):
-                merged.update(
+                flags.update(
                     self._known_bool_features_from_mapping(nested_features)
                 )
-            merged.update(self._features_from_top_level(ents))
+            flags.update(self._features_from_top_level(ents))
+        # The plan table only fills keys the service did not send. The flags
+        # it sends (merged over the user's own plan, overrides and covering
+        # teams) always win, so the table can never turn a reported flag off.
+        merged = dict(self._PLAN_FEATURES.get(plan, {}))
+        merged.update(flags)
+        if ents:
             custom_limits = ents.get("custom_limits")
             if isinstance(custom_limits, dict):
                 merged.update(
                     self._known_bool_features_from_mapping(custom_limits)
                 )
         return merged
+
+    @property
+    def plan_coverage(self) -> PlanCoverage:
+        """Own plan and team coverage; defaults when the payload has none."""
+        if not self.is_authenticated:
+            return PlanCoverage()
+        return PlanCoverage.from_entitlements(self._get_cached_entitlements())
 
     # Explicit allowlist of keys the backend exposes as boolean feature flags.
     # Anything outside this set — including 0/1-valued quotas like

@@ -574,6 +574,11 @@ Tokens are stored at `~/.servonaut/auth.json` with mode `0600`, written
 atomically via tmp + `os.replace()`. If an older build left the file
 world-readable, the next run auto-fixes it.
 
+**Plans and team coverage.** A team on the Teams plan covers its members
+whatever their own plan is. The Account screen shows it, for example
+"Solo, plus Teams through Ops", and offers **Open billing** when your team
+already covers everything in your own Solo plan.
+
 ## Proactive monitoring — Findings (Solo+)
 
 Server-side detectors scan your fleet for problems and post each one as a
