@@ -8,11 +8,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from rich.cells import cell_len
 from rich.text import Text
 from textual.color import Color, ColorParseError
-from textual.widgets import DataTable
 
 from servonaut.utils.instance_resolver import display_name, row_identity
 from servonaut.services.shared_servers import fold_shared
 from servonaut.widgets._layout_refit import LayoutRefitMixin
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 # What an empty cell shows.
 _EMPTY = "-"
@@ -134,7 +134,7 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
     return [str(value).lower() for value in fields if value]
 
 
-class InstanceTable(LayoutRefitMixin, DataTable):
+class InstanceTable(LayoutRefitMixin, RedrawnTable):
     """DataTable subclass for displaying EC2 instances."""
 
     ALLOW_SELECT = True
@@ -258,30 +258,12 @@ class InstanceTable(LayoutRefitMixin, DataTable):
         self.border_subtitle = SCROLL_HINT if hidden else ""
 
     def _update_dimensions(self, *args: Any, **kwargs: Any) -> None:
-        """Size the columns for new rows, then redraw rows drawn too early.
+        """Size the columns and redraw stale rows (``RedrawnTable``), then re-check the scroll hint.
 
-        DataTable measures new rows for its auto-width columns on its idle
-        pass, not when they are added, and it keeps the lines it rendered
-        before that pass. A frame drawn in between (a busy event loop, a slow
-        terminal) would leave a long server name cut to the old column width
-        until the next repopulate, so drop those lines once a width changes.
-
-        Both hooks are DataTable internals. Arguments pass through untouched,
-        and a missing cache-clearing method only costs the redraw, never the
-        screen; the unit tests fail when either internal changes upstream.
+        The hint is synced on every call, also when no width changed.
         """
-        widths_before = self._render_widths()
         super()._update_dimensions(*args, **kwargs)
         self._sync_scroll_hint()
-        if self._render_widths() == widths_before:
-            return
-        clear_caches = getattr(self, "_clear_caches", None)
-        if callable(clear_caches):
-            clear_caches()
-            self.refresh()
-
-    def _render_widths(self) -> List[int]:
-        return [column.get_render_width(self) for column in self.columns.values()]
 
     def populate(self, instances: List[dict]) -> None:
         """Populate table with instances.
