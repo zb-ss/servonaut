@@ -530,3 +530,9 @@ def test_every_read_only_tool_with_a_local_handler_is_in_the_client_mirror_as_re
             assert AIToolBridge.guard_for(name) == "readonly", name
         if TOOL_SCHEMAS[name].get("chat_exposed"):
             assert confirmation_tier(name) == "readonly", name
+
+
+def test_a_download_to_the_local_disk_is_standard_in_the_client_mirror():
+    from servonaut.services.ai_tool_bridge import AIToolBridge
+
+    assert AIToolBridge.guard_for("s3_download_object") == "standard"
