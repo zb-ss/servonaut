@@ -1269,6 +1269,30 @@ class TestRemoteCommandParsing:
         assert args.user == user
         assert args.remote_command == expected
 
+    @pytest.mark.parametrize(
+        "tokens, expected",
+        [
+            (["web-1", "-v", "uptime"], ["-v", "web-1", "uptime"]),
+            (
+                ["web-1", "-u", "root", "-p", "2222", "uptime"],
+                ["-u", "root", "-p", "2222", "web-1", "uptime"],
+            ),
+            (["-v", "web-1", "--user=root", "uptime"], ["-v", "--user=root", "web-1", "uptime"]),
+            (["web-1", "uptime"], ["web-1", "uptime"]),
+        ],
+    )
+    def test_options_after_the_instance_move_before_it(self, tokens, expected):
+        # Pre-3.12 argparse leaves the command unmatched when an option
+        # follows the instance, so the parser normalises the order itself.
+        sub_parser = _ssh_parser()._subparsers._group_actions[0].choices["ssh"]
+        assert sub_parser._normalise_options(tokens) == expected
+
+    def test_user_and_port_between_instance_and_command(self):
+        args = _ssh_parser().parse_args(["ssh", "web-1", "-u", "root", "-p", "2222", "uptime"])
+        assert args.user == "root"
+        assert args.port == 2222
+        assert args.remote_command == ["uptime"]
+
     def test_no_command_means_interactive(self):
         args = _ssh_parser().parse_args(["ssh", "web-1", "--port", "2222"])
         assert args.remote_command == []

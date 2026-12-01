@@ -141,16 +141,21 @@ class _RemoteCommandParser(argparse.ArgumentParser):
             tokens, trailing = tokens[:cut], tokens[cut + 1:]
         # Tokens before a `--` are still parsed by argparse, so an option of
         # ours hiding behind the command (`grep -v -- x`) must be refused too.
-        self._reject_options_after_command(tokens)
+        tokens = self._normalise_options(tokens)
         parsed, extras = super().parse_known_args(tokens, namespace)
         parsed.remote_command = list(getattr(parsed, "remote_command", None) or []) + trailing
         return parsed, extras
 
-    def _reject_options_after_command(self, tokens: List[str]) -> None:
-        """Refuse a servonaut option placed after the first remote command word.
+    def _normalise_options(self, tokens: List[str]) -> List[str]:
+        """Move our options in front of the instance and refuse them after the command.
 
-        argparse would swallow ``-v`` in ``ssh web-1 php -v`` as our own flag
-        and run ``php`` without it, a different command from the one typed.
+        Before Python 3.12, argparse gives the ``*`` command positional zero
+        items as soon as an option follows the instance, so ``ssh web-1 -v
+        uptime`` leaves ``uptime`` unmatched. Options between the instance and
+        the first command word are therefore moved ahead of the instance, which
+        parses the same on every supported version. An option of ours after the
+        first command word is refused: argparse would swallow ``-v`` in ``ssh
+        web-1 php -v`` as our own flag and run ``php`` without it.
         """
         # Derived from the registered actions so a new option is covered
         # without touching this check; -h/--help stays allowed anywhere.
@@ -170,30 +175,63 @@ class _RemoteCommandParser(argparse.ArgumentParser):
             opt for action in own_actions if action.nargs != 0
             for opt in action.option_strings
         }
+        short_value_options = {opt[1] for opt in value_options if not opt.startswith("--")}
+
+        def is_ours(token: str) -> bool:
+            if token.startswith("--"):
+                name = token.split("=", 1)[0]
+                return len(name) > 2 and any(opt.startswith(name) for opt in long_options)
+            return token[1] in short_options
+
+        def value_is_separate(token: str) -> bool:
+            # `--user root` and `-u root` take the next token; `--user=root`,
+            # `-uroot` and unknown options do not.
+            if token.startswith("--"):
+                name = token.split("=", 1)[0]
+                return "=" not in token and any(
+                    opt.startswith(name) and opt in value_options for opt in long_options
+                )
+            return token in value_options
+
+        def is_self_contained(token: str) -> bool:
+            # A short cluster such as `-vu` is ambiguous about where its value
+            # goes, so only whole options are moved.
+            return token.startswith("--") or len(token) == 2 or token[1] in short_value_options
+
+        head: List[str] = []
+        moved: List[str] = []
+        tail: List[str] = []
         positionals = 0
-        skip_value = False
-        for token in tokens:
-            if skip_value:
-                skip_value = False
-                continue
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            index += 1
             is_option = token.startswith("-") and len(token) > 1
             if not is_option:
                 positionals += 1
+                (head if positionals == 1 else tail).append(token)
                 continue
-            if positionals >= 2:
-                name = token.split("=", 1)[0]
-                if token.startswith("--"):
-                    is_ours = len(name) > 2 and any(opt.startswith(name) for opt in long_options)
-                else:
-                    is_ours = token[1] in short_options
-                if is_ours:
-                    self.error(
-                        f"option {name} comes after the remote command; put the "
-                        "remote command after `--` so its own flags are not read "
-                        "as servonaut options: servonaut ssh <instance> -- <command> ..."
-                    )
-            elif token in value_options:
-                skip_value = True
+            ours = is_ours(token)
+            if ours and positionals >= 2:
+                self.error(
+                    f"option {token.split('=', 1)[0]} comes after the remote command; put the "
+                    "remote command after `--` so its own flags are not read "
+                    "as servonaut options: servonaut ssh <instance> -- <command> ..."
+                )
+            group = [token]
+            if value_is_separate(token) and index < len(tokens):
+                group.append(tokens[index])
+                index += 1
+            if ours and positionals == 1 and is_self_contained(token):
+                moved.extend(group)
+            else:
+                (head if positionals == 0 else tail).extend(group)
+        # `head` holds leading options plus the instance; slot moved options
+        # in directly before the instance so the original order is kept.
+        if positionals == 0:
+            return head + moved + tail
+        instance = head.pop()
+        return head + moved + [instance] + tail
 
 
 def add_ssh_parser(subparsers: Any) -> None:
