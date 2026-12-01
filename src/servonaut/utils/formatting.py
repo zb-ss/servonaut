@@ -277,6 +277,21 @@ def format_time_ago(iso_str: str, now: Optional[datetime] = None) -> str:
     return "just now" if seconds < 1 else f"{_format_age(seconds)} ago"
 
 
+def format_utc_timestamp(iso_str: str) -> str:
+    """Render an ISO-8601 moment as 'YYYY-MM-DD HH:MM:SS UTC'.
+
+    Unparsable input (for example 'never') is returned unchanged; a naive
+    moment is treated as UTC.
+    """
+    moment = _parse_iso(iso_str)
+    if moment is None:
+        return iso_str
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    moment = moment.astimezone(timezone.utc)
+    return f"{moment:%Y-%m-%d %H:%M:%S} UTC"
+
+
 def _format_age(seconds: float) -> str:
     """Compact human-readable age — '5m', '2h', '3d'. Floors to the unit."""
     if seconds < 60:
