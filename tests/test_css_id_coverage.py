@@ -962,6 +962,8 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "pin_modal_title",      # Reason: Static; inherits global heading style
         "pin_value_input",      # Reason: Input; inherits global Input styling
         "plan_info",            # Reason: Static; inherits global Static
+        "plan_offer",           # Reason: Static; inherits global Static
+        "btn_open_billing",     # Reason: ActionButton; styled by components/action_button.tcss
         # ---- Preview widgets ----
         "preview",              # Reason: RichLog/Static; inherits global text styling
         "preview-scroll",       # Reason: ScrollableContainer; inherits layout
