@@ -93,7 +93,7 @@ async def test_a_private_address_match_is_asked_about_and_can_be_undone(tui, see
         await t.press("m")
         await t.wait_for_screen("MemoryScreen")
         await t.wait_until(lambda: NOTES_MARKER in _notes(t), desc="the team's notes")
-        assert f"shares a server at {ADDRESS}:22, the same private address as db-1" in _notices(t)
+        assert f"shares a server at {ADDRESS}:22, the same private address or local name as db-1" in _notices(t)
         assert "matched by private address" in _notes(t)
 
         buttons = {plain(b.label): b for b in t.on_screen("#memory-same-server").query("Button")}
@@ -104,7 +104,13 @@ async def test_a_private_address_match_is_asked_about_and_can_be_undone(tui, see
         await t.wait_for_screen("MemoryScreen")
         await t.wait_until(lambda: NOTES_MARKER not in _notes(t), desc="the team's notes gone")
         assert "Not using Ops's memory for this server" in _notices(t)
-        assert _answers(seed) == [{"server_id": "custom-db-1", "team_slug": SLUG, "same_server": False}]
+        [saved] = _answers(seed)
+        assert {k: saved.get(k) for k in (
+            "server_id", "team_slug", "same_server", "shared_instance_id", "shared_host", "shared_port",
+        )} == {
+            "server_id": "custom-db-1", "team_slug": SLUG, "same_server": False,
+            "shared_instance_id": TEAM_SERVER["instance_id"], "shared_host": ADDRESS, "shared_port": 22,
+        }
 
         undo = next(b for b in t.on_screen("#memory-same-server").query("Button") if plain(b.label) == "Undo")
         await t.click(undo)

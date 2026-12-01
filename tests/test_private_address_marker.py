@@ -65,7 +65,7 @@ def run(coro):
     ("localhost", True), ("db-1", True), ("db.local", True), ("DB.Internal.", True),
     ("nas.lan", True), ("host.home.arpa", True), ("db.localhost", True),
     # Non-global addresses beyond RFC 1918, and a mapped one.
-    ("100.64.0.1", True), ("::ffff:10.0.0.5", True), ("localhost.example.com", False),
+    ("fe80::1", True), ("::ffff:10.0.0.5", True), ("localhost.example.com", False),
 ])
 def test_private_hosts(host, expected):
     assert is_private_host(host) is expected
