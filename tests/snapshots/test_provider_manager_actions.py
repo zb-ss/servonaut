@@ -429,3 +429,23 @@ async def test_disabled_default_and_danger_actions_paint_distinctly(theme, size)
         for index, first in enumerate(names):
             for second in names[index + 1:]:
                 assert signatures[first] != signatures[second], (theme, size, first, second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manager", MANAGERS, ids=IDS)
+@pytest.mark.parametrize("height", [44, 45, 46, 48, 50])
+async def test_rail_stays_inside_the_panel_at_mid_heights(manager: Manager, height: int) -> None:
+    """The labelled rail is only used once it fits; otherwise the compact rail is."""
+    app = _harness.SnapshotApp()
+    async with app.run_test(size=(161, height)) as pilot:
+        screen = await _open(app, pilot, manager)
+        # The height class is applied on a later tick under load; wait for it.
+        expected = "-tall" if height >= 45 or manager is not HETZNER else "-short"
+        await _harness.wait_until(pilot, lambda: screen.has_class(expected), "the height class")
+        await pilot.pause()
+        container = screen.query_one(f"#{manager.prefix}_container")
+        assert container.scroll_y == 0
+        for button in screen.query(".provider-manager-rail ActionButton"):
+            assert container.region.contains_region(button.region), (
+                button.id, button.region, container.region, container.max_scroll_y,
+            )
