@@ -574,16 +574,10 @@ Tokens are stored at `~/.servonaut/auth.json` with mode `0600`, written
 atomically via tmp + `os.replace()`. If an older build left the file
 world-readable, the next run auto-fixes it.
 
-**Plans and team coverage.** Your own plan (Free, Solo or Teams) and the
-teams you belong to are combined: you get everything either one includes.
-When a team covers you, the Account screen shows your plan as for example
-"Solo, plus Teams through Ops" (`servonaut secrets status` prints the same
-line). If the team already covers everything in Solo, the screen says so and
-offers an **Open billing** button that opens `/account/billing` on the
-Servonaut website, where you can cancel Solo at the end of the billing
-period. Nothing is cancelled from the client. Set `SERVONAUT_SITE_URL` to
-point the billing and pricing links at another site (see
-[Configuration](docs/configuration.md)).
+**Plans and team coverage.** A team on the Teams plan covers its members
+whatever their own plan is. The Account screen shows it, for example
+"Solo, plus Teams through Ops", and offers **Open billing** when your team
+already covers everything in your own Solo plan.
 
 ## Proactive monitoring — Findings (Solo+)
 
