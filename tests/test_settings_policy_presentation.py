@@ -160,7 +160,9 @@ async def test_dangerous_selection_paints_an_adjacent_warning_and_reverts_cleanl
         await wait_until(lambda: control.value == "readonly")
         await pilot.pause()
         assert not warning.render().plain
-        assert panel.has_unsaved_changes()
+        # The relay's saved tier is read-only, so going back to it leaves
+        # nothing unsaved; the other panels save a higher tier.
+        assert panel.has_unsaved_changes() == (panel_id != "relay")
         assert _assert_save_exposed(app, panel_id).region == save_region
 
 
