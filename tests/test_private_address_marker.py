@@ -25,8 +25,15 @@ from servonaut.services.memory.shared_lookup import SharedMemoryLookup, SharedSt
 from servonaut.services.memory.shared_view import ShareCandidate, SharedListing, SharedMemory
 from servonaut.services.shared_servers import is_same_server
 
+def _ans(same, own="own-db-1", slug="ops", shared="their-db", host="10.0.0.5", port=22, team_id=""):
+    return TeamServerAnswer(own, slug, same, team_id, shared, host, port)
+
+
 OWN = {"id": "own-db-1", "name": "db-1", "provider": "custom", "is_custom": True,
        "public_ip": "10.0.0.5", "port": 22}
+# An AWS-style own server: its id is one a provider assigned, so a team that
+# records it has proof the address match lacks.
+OWN_CLOUD = {"id": "i-0abc123", "name": "db-1", "provider": "aws", "public_ip": "10.0.0.5", "port": 22}
 
 
 def _row(slug="ops", team="Ops", share_id="share-9", instance_id="their-db", ip="10.0.0.5"):
@@ -54,6 +61,11 @@ def run(coro):
     ("10.0.0.5", True), ("192.168.1.9", True), ("172.16.0.1", True), ("127.0.0.1", True),
     ("169.254.1.1", True), ("fd00::1", True), ("[fd00::1]", True),
     ("9.9.9.9", False), ("1.1.1.1", False), ("db.example.com", False), ("", False),
+    # Local names repeat across networks like private addresses.
+    ("localhost", True), ("db-1", True), ("db.local", True), ("DB.Internal.", True),
+    ("nas.lan", True), ("host.home.arpa", True), ("db.localhost", True),
+    # Non-global addresses beyond RFC 1918, and a mapped one.
+    ("100.64.0.1", True), ("::ffff:10.0.0.5", True), ("localhost.example.com", False),
 ])
 def test_private_hosts(host, expected):
     assert is_private_host(host) is expected
@@ -62,12 +74,28 @@ def test_private_hosts(host, expected):
 def test_private_address_only_needs_no_id_match_and_a_private_address():
     assert matched_by_private_address_only(_row(), OWN) is True
     # The team recorded the user's own id: an id match, not an address guess.
-    assert matched_by_private_address_only(_row(instance_id="own-db-1"), OWN) is False
+    assert matched_by_private_address_only(_row(instance_id="i-0abc123"), OWN_CLOUD) is False
     # A public address is not "private".
     public_own = {**OWN, "public_ip": "9.9.9.9"}
     assert matched_by_private_address_only(_row(ip="9.9.9.9"), public_own) is False
     # Not the same server at all.
     assert matched_by_private_address_only(_row(ip="10.0.0.6"), OWN) is False
+
+
+def test_a_name_made_id_on_both_sides_is_still_a_private_address_match():
+    # A custom server's id is made from its name: two "db" servers share it.
+    both = {**OWN, "id": "custom-db"}
+    assert matched_by_private_address_only(_row(instance_id="custom-db"), both) is True
+    found = resolve_shares(both, [both, _row(instance_id="custom-db")])
+    assert [m.team_slug for m in found.private] == ["ops"]
+    # Not at the same address: no private-address match to ask about.
+    assert matched_by_private_address_only(_row(instance_id="custom-db", ip="10.0.0.9"), both) is False
+
+
+def test_local_name_matches_are_marked():
+    own = {**OWN, "public_ip": "db.internal"}
+    found = resolve_shares(own, [own, _row(ip="db.internal")])
+    assert [m.shared_host for m in found.private] == ["db.internal"]
 
 
 def test_the_rule_for_other_callers_is_untouched():
@@ -85,29 +113,33 @@ def test_resolve_marks_an_unanswered_private_match():
 
 
 def test_an_id_match_is_never_marked():
-    found = resolve_shares(OWN, [OWN, _row(instance_id="own-db-1")])
+    found = resolve_shares(OWN_CLOUD, [OWN_CLOUD, _row(instance_id="i-0abc123")])
     assert found.private == () and len(found.candidates) == 1
 
 
 def test_one_id_match_of_the_team_clears_the_marker():
-    rows = [OWN, _row(share_id="a"), _row(share_id="b", instance_id="own-db-1")]
-    assert resolve_shares(OWN, rows).private == ()
+    rows = [OWN_CLOUD, _row(share_id="a"), _row(share_id="b", instance_id="i-0abc123")]
+    # The id-matched row is proof for itself only: the other row at the
+    # address still asks.
+    found = resolve_shares(OWN_CLOUD, rows)
+    assert [m.shared_instance_id for m in found.private] == ["their-db"]
+    assert len(found.candidates) == 2
 
 
 def test_same_server_answer_removes_the_marker_and_keeps_the_team():
-    found = resolve_shares(OWN, [OWN, _row()], {("own-db-1", "ops"): True})
+    found = resolve_shares(OWN, [OWN, _row()], [_ans(True)])
     assert found.private == () and len(found.candidates) == 1 and found.withheld == ()
 
 
 def test_different_server_answer_drops_the_team_everywhere():
-    grant = ShareCandidate("ops", "Ops", "own-db-1")
-    found = resolve_shares(OWN, [OWN, _row()], {("own-db-1", "ops"): False}, [grant])
+    grant = ShareCandidate("ops", "Ops", "their-db")
+    found = resolve_shares(OWN, [OWN, _row()], [_ans(False)], [grant])
     assert found.candidates == () and found.private == ()
     assert [(w.team_slug, w.own_name) for w in found.withheld] == [("ops", "db-1")]
 
 
 def test_an_answer_is_per_server_and_team():
-    answers = {("own-db-1", "ops"): False}
+    answers = [_ans(False)]
     other_team = resolve_shares(OWN, [OWN, _row(), _row("qa", "QA", "s2")], answers)
     assert [c.team_slug for c in other_team.candidates] == ["qa"]
     other_server = {**OWN, "id": "own-db-2"}
@@ -144,19 +176,21 @@ def test_the_field_defaults_empty_and_round_trips(tmp_path):
     assert MemoryConfig().team_server_answers == []
     manager = ConfigManager(config_path=tmp_path / "config.json")
     config = manager.get()
-    config.memory.set_team_server_answer("own-db-1", "ops", False)
-    config.memory.set_team_server_answer("own-db-1", "ops", True)  # replaces
-    config.memory.set_team_server_answer("own-db-1", "qa", False)
+    config.memory.set_team_server_answer(_ans(False))
+    config.memory.set_team_server_answer(_ans(True, team_id="7"))  # replaces
+    config.memory.set_team_server_answer(_ans(False, slug="qa"))
     manager.save(config)
     saved = json.loads((tmp_path / "config.json").read_text())["memory"]["team_server_answers"]
     assert saved == [
-        {"server_id": "own-db-1", "team_slug": "ops", "same_server": True},
-        {"server_id": "own-db-1", "team_slug": "qa", "same_server": False},
+        {"server_id": "own-db-1", "team_slug": "ops", "same_server": True, "team_id": "7",
+         "shared_instance_id": "their-db", "shared_host": "10.0.0.5", "shared_port": 22},
+        {"server_id": "own-db-1", "team_slug": "qa", "same_server": False, "team_id": "",
+         "shared_instance_id": "their-db", "shared_host": "10.0.0.5", "shared_port": 22},
     ]
     again = ConfigManager(config_path=tmp_path / "config.json")
-    assert again.get().memory.team_server_answer_map() == {
-        ("own-db-1", "ops"): True, ("own-db-1", "qa"): False,
-    }
+    assert again.get().memory.team_server_answer_list() == [
+        _ans(True, team_id="7"), _ans(False, slug="qa"),
+    ]
     assert isinstance(again.get().memory.team_server_answers[0], TeamServerAnswer)
 
 
@@ -165,28 +199,48 @@ def test_malformed_answers_are_dropped_not_fatal():
         {"server_id": "a", "team_slug": "t", "same_server": False},
         {"server_id": "", "team_slug": "t", "same_server": False},
         {"server_id": "a", "team_slug": "t", "same_server": "yes"},
+        {"server_id": "b", "team_slug": "t", "same_server": True, "shared_port": "x", "team_id": 5},
         "junk", None,
     ])
-    assert memory.team_server_answer_map() == {("a", "t"): False}
+    assert memory.team_server_answer_list() == [
+        TeamServerAnswer("a", "t", False), TeamServerAnswer("b", "t", True),
+    ]
 
 
-def test_clearing_forgets_the_pair_only():
+def test_clearing_forgets_the_team_server_only():
     memory = MemoryConfig()
-    memory.set_team_server_answer("a", "t", False)
-    memory.set_team_server_answer("a", "u", False)
-    memory.clear_team_server_answer("a", "t")
-    assert memory.team_server_answer_map() == {("a", "u"): False}
+    memory.set_team_server_answer(_ans(False))
+    memory.set_team_server_answer(_ans(False, slug="qa"))
+    memory.set_team_server_answer(_ans(False, shared="other-db"))
+    memory.clear_team_server_answer(_ans(False))
+    assert memory.team_server_answer_list() == [_ans(False, slug="qa"), _ans(False, shared="other-db")]
+
+
+def _match(**kw):
+    found = resolve_shares(OWN, [OWN, _row(**kw)])
+    return found.private[0]
 
 
 def test_save_answer_saves_and_undo_clears():
     config = AppConfig()
     manager = MagicMock()
     manager.get.return_value = config
-    save_answer(manager, "own-db-1", "ops", False)
-    assert config.memory.team_server_answer_map() == {("own-db-1", "ops"): False}
-    save_answer(manager, "own-db-1", "ops", None)
+    match = _match()
+    save_answer(manager, match, False)
+    assert config.memory.team_server_answer_list() == [_ans(False)]
+    save_answer(manager, match, None)
     assert config.memory.team_server_answers == []
     assert manager.save.call_count == 2
+
+
+def test_a_failed_save_leaves_the_answers_as_they_were():
+    config = AppConfig()
+    manager = MagicMock()
+    manager.get.return_value = config
+    manager.save.side_effect = OSError("disk full")
+    with pytest.raises(OSError):
+        save_answer(manager, _match(), False)
+    assert config.memory.team_server_answers == []
 
 
 def test_reading_the_answers_does_not_write(tmp_path):
@@ -197,8 +251,57 @@ def test_reading_the_answers_does_not_write(tmp_path):
         {"server_id": "a", "team_slug": "t", "same_server": False}]}}))
     before = path.read_bytes()
     manager = ConfigManager(config_path=path)
-    assert manager.read_saved_memory().team_server_answer_map() == {("a", "t"): False}
+    assert manager.read_saved_memory().team_server_answer_list() == [TeamServerAnswer("a", "t", False)]
     assert path.read_bytes() == before
+
+
+# --- an answer is about one team server --------------------------------------
+
+
+def test_an_answer_without_the_team_servers_identity_counts_as_unanswered():
+    # Saved by a build that did not record it: ask again rather than guess.
+    old = [TeamServerAnswer("own-db-1", "ops", False)]
+    found = resolve_shares(OWN, [OWN, _row()], old)
+    assert len(found.candidates) == 1 and len(found.private) == 1 and found.withheld == ()
+
+
+def test_an_answer_does_not_pass_to_a_replaced_team_server():
+    answers = [_ans(True)]
+    replaced = resolve_shares(OWN, [OWN, _row(instance_id="new-db")], answers)
+    assert [m.shared_instance_id for m in replaced.private] == ["new-db"]
+    moved = resolve_shares(OWN, [OWN, _row()], [_ans(True, host="10.0.0.9")])
+    assert len(moved.private) == 1
+
+
+def test_an_answer_does_not_pass_to_another_team_of_the_same_slug():
+    row = {**_row(), "team_id": "99"}
+    found = resolve_shares(OWN, [OWN, row], [_ans(False, team_id="7")])
+    assert found.withheld == () and len(found.candidates) == 1
+    found = resolve_shares(OWN, [OWN, row], [_ans(False, team_id="99")])
+    assert found.candidates == () and len(found.withheld) == 1
+
+
+def test_one_answered_row_does_not_answer_the_teams_other_rows():
+    rows = [OWN, _row(share_id="a", instance_id="db-a"), _row(share_id="b", instance_id="db-b")]
+    found = resolve_shares(OWN, rows, [_ans(False, shared="db-a")])
+    assert [c.instance_id for c in found.candidates] == ["db-b"]
+    assert [m.shared_instance_id for m in found.private] == ["db-b"]
+    assert [w.shared_instance_id for w in found.withheld] == ["db-a"]
+
+
+def test_unreadable_answers_keep_a_private_match_out():
+    rows = [OWN, _row()]
+    closed = resolve_shares(OWN, rows, [], (), answers_readable=False)
+    assert closed.candidates == () and closed.private == ()
+    # An id match is proof and does not depend on the answers.
+    cloud = resolve_shares(OWN_CLOUD, [OWN_CLOUD, _row(instance_id="i-0abc123")], [], (), False)
+    assert len(cloud.candidates) == 1
+
+
+def test_renaming_the_own_server_asks_again():
+    renamed = {**OWN, "id": "custom-db-new", "name": "db-new"}
+    found = resolve_shares(renamed, [renamed, _row()], [_ans(False)])
+    assert len(found.private) == 1 and found.withheld == ()
 
 
 # --- the shared lookup (chat context, own-key chat reads) --------------------
@@ -228,20 +331,28 @@ def _lookup(reader, rows, answers):
 
 def test_lookup_exposes_the_private_match():
     reader = Reader()
-    found = run(_lookup(reader, [dict(OWN), _row()], {}).for_server(dict(OWN)))
+    found = run(_lookup(reader, [dict(OWN), _row()], []).for_server(dict(OWN)))
     assert found.state is SharedState.AVAILABLE and found.teams == ("Ops",)
     assert [m.team_slug for m in found.private_matches] == ["ops"]
     assert reader.reads == [("ops", "their-db")]
 
 
+def test_lookup_tells_readers_an_unanswered_match_may_be_another_server():
+    found = run(_lookup(Reader(), [dict(OWN), _row(team="Ops\n[x]")], []).for_server(dict(OWN)))
+    [notice] = [n for n in found.shared.notices if "private address or local name" in n]
+    assert "\n" not in notice and "Ops" in notice
+    answered = run(_lookup(Reader(), [dict(OWN), _row()], [_ans(True)]).for_server(dict(OWN)))
+    assert not [n for n in answered.shared.notices if "private address" in n]
+
+
 def test_lookup_after_same_server_has_no_marker():
-    found = run(_lookup(Reader(), [dict(OWN), _row()], {("own-db-1", "ops"): True}).for_server(dict(OWN)))
+    found = run(_lookup(Reader(), [dict(OWN), _row()], [_ans(True)]).for_server(dict(OWN)))
     assert found.state is SharedState.AVAILABLE and found.private_matches == ()
 
 
 def test_lookup_after_different_server_reads_and_sends_nothing():
     reader = Reader()
-    lookup = _lookup(reader, [dict(OWN), _row()], {("own-db-1", "ops"): False})
+    lookup = _lookup(reader, [dict(OWN), _row()], [_ans(False)])
     found = run(lookup.for_server(dict(OWN)))
     assert found.state is SharedState.NONE and found.shared is None
     assert [w.team_slug for w in found.withheld] == ["ops"]
@@ -253,21 +364,21 @@ def test_lookup_after_different_server_reads_and_sends_nothing():
 def test_different_server_for_one_team_keeps_the_other_team():
     reader = Reader()
     rows = [dict(OWN), _row(), _row("qa", "QA", "s2", "qa-db")]
-    found = run(_lookup(reader, rows, {("own-db-1", "ops"): False}).for_server(dict(OWN)))
+    found = run(_lookup(reader, rows, [_ans(False)]).for_server(dict(OWN)))
     assert found.state is SharedState.AVAILABLE and found.teams == ("QA",)
     assert reader.reads == [("qa", "qa-db")]
 
 
 def test_answers_are_read_on_every_lookup():
-    answers = {}
+    answers = []
     reader = Reader()
     lookup = _lookup(reader, [dict(OWN), _row()], answers)
     assert run(lookup.for_server(dict(OWN))).state is SharedState.AVAILABLE
-    answers[("own-db-1", "ops")] = False
+    answers.append(_ans(False))
     assert run(lookup.for_server(dict(OWN))).state is SharedState.NONE
 
 
-def test_an_unreadable_answer_source_reads_as_unanswered():
+def test_an_unreadable_answer_source_keeps_private_matches_out():
     def boom():
         raise OSError("gone")
 
@@ -275,13 +386,15 @@ def test_an_unreadable_answer_source_reads_as_unanswered():
         lambda: Reader(), AsyncMock(return_value=[dict(OWN), _row()]), lambda: None,
         lambda i, n: False, lambda: (1.0, 2.0), answers=boom,
     )
-    assert run(lookup.for_server(dict(OWN))).state is SharedState.AVAILABLE
+    # Answers that may say "different" are not guessed open.
+    found = run(lookup.for_server(dict(OWN)))
+    assert found.state is SharedState.NONE and found.private_matches == ()
 
 
 def test_an_id_match_is_unaffected_by_other_answers():
     reader = Reader()
-    rows = [dict(OWN), _row(instance_id="own-db-1")]
-    found = run(_lookup(reader, rows, {}).for_server(dict(OWN)))
+    rows = [dict(OWN_CLOUD), _row(instance_id="i-0abc123")]
+    found = run(_lookup(reader, rows, []).for_server(dict(OWN_CLOUD)))
     assert found.state is SharedState.AVAILABLE and found.private_matches == ()
 
 
@@ -316,7 +429,7 @@ def _mcp_tools(answers, rows=None, by_team=None):
     tools._without_folded_team_copies = AsyncMock(side_effect=lambda e: e)
     tools._directory = MagicMock(all_instances=AsyncMock(return_value=[dict(OWN)]))
     tools._config_manager.read_saved_memory.return_value = MemoryConfig(
-        team_server_answers=[TeamServerAnswer("own-db-1", "ops", a) for a in answers],
+        team_server_answers=[_ans(a) for a in answers],
     )
     return tools, reader
 
@@ -340,6 +453,27 @@ def test_mcp_get_server_memory_follows_the_answer():
     reader.read.assert_not_awaited()
 
 
+def test_mcp_get_server_memory_says_an_unanswered_match_may_be_another_server():
+    tools, _ = _mcp_tools([])
+    text = run(tools.get_server_memory("db-1", format="json"))
+    assert "Team Ops shares a server at the same private address or local name" in text
+    assert "it may be a different server" in text
+    tools, _ = _mcp_tools([True])
+    answered = run(tools.get_server_memory("db-1", format="json"))
+    assert "private address or local name" not in answered
+
+
+def test_a_team_reference_after_different_does_not_map_to_the_own_row():
+    real = type(_mcp_tools([])[0])._memory_target
+    shared_row = _row()
+    tools, _ = _mcp_tools([])
+    tools._memory_target = real.__get__(tools)
+    assert run(tools._memory_target(dict(shared_row)))["id"] == "own-db-1"
+    tools, _ = _mcp_tools([False])
+    tools._memory_target = real.__get__(tools)
+    assert run(tools._memory_target(dict(shared_row)))["id"] == "share-9"
+
+
 def test_mcp_recall_server_findings_follows_the_answer():
     tools, reader = _mcp_tools([False])
     data = json.loads(run(tools.recall_server_findings("db-1")))
@@ -352,7 +486,10 @@ def test_mcp_list_server_memories_follows_the_answer():
     assert any("Ops" in (e.get("shared_by") or []) for e in listed)
     tools, _ = _mcp_tools([False])
     listed = json.loads(run(tools.list_server_memories()))
-    assert not any(e.get("shared_by") or e.get("source") == "team" for e in listed)
+    # The team's server is still listed, as its own entry, and not folded
+    # into the own server's.
+    assert not any("Ops" in (e.get("shared_by") or []) and e["instance_id"] == "own-db-1" for e in listed)
+    assert any(e.get("source") == "team" and e.get("shared_by") == ["Ops"] for e in listed)
 
 
 # --- the CLI -----------------------------------------------------------------
@@ -361,7 +498,7 @@ def test_mcp_list_server_memories_follows_the_answer():
 def _cli_lookup(monkeypatch, answers, reader):
     from servonaut.cli import memory as cli_memory
 
-    memory = MemoryConfig(team_server_answers=[TeamServerAnswer("own-db-1", "ops", a) for a in answers])
+    memory = MemoryConfig(team_server_answers=[_ans(a) for a in answers])
     manager = MagicMock()
     manager.get.return_value.memory = memory
     manager.read_saved_memory.return_value = memory

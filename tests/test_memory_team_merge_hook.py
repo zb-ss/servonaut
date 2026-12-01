@@ -18,6 +18,8 @@ def _app(rows):
     app.instances = rows
     app.demo_mode = False
     app.notify = MagicMock()
+    app.config_manager = MagicMock()
+    app.config_manager.get.return_value.memory.team_server_answer_list.return_value = []
     return app
 
 
@@ -48,6 +50,21 @@ def test_the_user_is_told_once_what_was_merged(monkeypatch):
         "Merged 2 team copies into your servers: 3 notes, 1 finding.", markup=False,
     )
     app.memory_sync_service.set_folded_instance_ids.assert_called_once_with({_shared()["id"]})
+
+
+def test_the_merge_gets_the_answers_as_saved_now(monkeypatch):
+    app = _app([_own(), _shared()])
+    seen = {}
+
+    async def merged(*args, **kwargs):
+        seen.update(kwargs)
+        return TeamMergeReport()
+
+    monkeypatch.setattr("servonaut.services.memory.team_merge.merge_team_copies", merged)
+    answers = app.config_manager.get.return_value.memory.team_server_answer_list
+    answers.return_value = ["saved after start-up"]
+    asyncio.run(app._do_reconcile_team_memory(app.instances))
+    assert seen["answers"] == ["saved after start-up"]
 
 
 def test_a_failed_merge_is_silent_and_leaves_the_copies(monkeypatch):
