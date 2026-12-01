@@ -890,7 +890,7 @@ class VaultCreateModal(ModalScreen[Optional[Mapping[str, Any]]]):
         yield DialogFrame(
             heading=Static("[bold]Create a vault[/bold]", id="vault_create_title"),
             body=DialogBody(Static(
-                "Your Servonaut creates the vault key on this device and encrypts everything with it; "
+                "Servonaut creates the vault key on this device and encrypts everything with it; "
                 "the service only stores what it cannot read.",
                 id="vault_create_text",
             )),
