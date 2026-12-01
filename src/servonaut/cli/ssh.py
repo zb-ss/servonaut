@@ -139,9 +139,61 @@ class _RemoteCommandParser(argparse.ArgumentParser):
         if "--" in tokens:
             cut = tokens.index("--")
             tokens, trailing = tokens[:cut], tokens[cut + 1:]
+        # Tokens before a `--` are still parsed by argparse, so an option of
+        # ours hiding behind the command (`grep -v -- x`) must be refused too.
+        self._reject_options_after_command(tokens)
         parsed, extras = super().parse_known_args(tokens, namespace)
         parsed.remote_command = list(getattr(parsed, "remote_command", None) or []) + trailing
         return parsed, extras
+
+    def _reject_options_after_command(self, tokens: List[str]) -> None:
+        """Refuse a servonaut option placed after the first remote command word.
+
+        argparse would swallow ``-v`` in ``ssh web-1 php -v`` as our own flag
+        and run ``php`` without it, a different command from the one typed.
+        """
+        # Derived from the registered actions so a new option is covered
+        # without touching this check; -h/--help stays allowed anywhere.
+        own_actions = [
+            action for action in self._actions
+            if action.option_strings and not isinstance(action, argparse._HelpAction)
+        ]
+        long_options = tuple(
+            opt for action in own_actions for opt in action.option_strings
+            if opt.startswith("--")
+        )
+        short_options = {
+            opt[1] for action in own_actions for opt in action.option_strings
+            if not opt.startswith("--")
+        }
+        value_options = {
+            opt for action in own_actions if action.nargs != 0
+            for opt in action.option_strings
+        }
+        positionals = 0
+        skip_value = False
+        for token in tokens:
+            if skip_value:
+                skip_value = False
+                continue
+            is_option = token.startswith("-") and len(token) > 1
+            if not is_option:
+                positionals += 1
+                continue
+            if positionals >= 2:
+                name = token.split("=", 1)[0]
+                if token.startswith("--"):
+                    is_ours = len(name) > 2 and any(opt.startswith(name) for opt in long_options)
+                else:
+                    is_ours = token[1] in short_options
+                if is_ours:
+                    self.error(
+                        f"option {name} comes after the remote command; put the "
+                        "remote command after `--` so its own flags are not read "
+                        "as servonaut options: servonaut ssh <instance> -- <command> ..."
+                    )
+            elif token in value_options:
+                skip_value = True
 
 
 def add_ssh_parser(subparsers: Any) -> None:
@@ -175,6 +227,11 @@ def add_ssh_parser(subparsers: Any) -> None:
         type=int,
         default=None,
         help="Override SSH port (default: 22 or per-instance config).",
+    )
+    p.add_argument(
+        "--verbose", "-v",
+        action="store_true",
+        help="Print which credential tier resolved the SSH key.",
     )
     p.add_argument(
         "remote_command",
@@ -475,12 +532,13 @@ async def _handle_ssh_async(args: Any) -> int:
             f"({qualified_reference(instance)}).",
             file=sys.stderr,
         )
-    print(f"SSH resolution tier: {resolved.source}", file=sys.stderr)
-    if resolved.source == "local":
-        print(
-            "Notice: using the local ~/.ssh fallback; no managed credential was selected.",
-            file=sys.stderr,
-        )
+    if getattr(args, "verbose", False) or getattr(args, "debug", False):
+        print(f"SSH resolution tier: {resolved.source}", file=sys.stderr)
+        if resolved.source == "local":
+            print(
+                "Notice: using the local ~/.ssh fallback; no managed credential was selected.",
+                file=sys.stderr,
+            )
 
     # --- Route: the matching connection rule, as the TUI and MCP apply it ---
     # Through a bastion the target is the private address, reached by a
