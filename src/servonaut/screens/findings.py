@@ -932,6 +932,10 @@ class FindingDetailScreen(WorkspaceScreen):
         Binding("a", "ack", "Acknowledge", show=True),
         Binding("r", "resolve", "Resolve", show=True),
         Binding("x", "suppress", "Suppress", show=True),
+        Binding("pageup", "body_page(-1)", "Scroll", show=False),
+        Binding("pagedown", "body_page(1)", "Scroll", show=False),
+        Binding("home", "body_home", "Top", show=False),
+        Binding("end", "body_end", "Bottom", show=False),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -1203,6 +1207,18 @@ class FindingDetailScreen(WorkspaceScreen):
 
     def action_suppress(self) -> None:
         self._launch_triage("suppress")
+
+    # Scrolling: the body is last in the focus chain, so the screen scrolls
+    # it for the user wherever focus is.
+    def action_body_page(self, delta: int) -> None:
+        body = self.query_one("#finding_detail_body", VerticalScroll)
+        body.scroll_relative(y=delta * max(1, body.size.height - 1), animate=False)
+
+    def action_body_home(self) -> None:
+        self.query_one("#finding_detail_body", VerticalScroll).scroll_home(animate=False)
+
+    def action_body_end(self) -> None:
+        self.query_one("#finding_detail_body", VerticalScroll).scroll_end(animate=False)
 
     def _launch_triage(self, action: str) -> None:
         self.run_worker(

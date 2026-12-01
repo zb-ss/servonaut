@@ -1644,3 +1644,54 @@ class TestBlockIPProviderRouting:
             svc.remediate_preview.assert_awaited_once_with(
                 "fnd_01abc", "block_ip", dry_run=False, method="ufw",
             )
+
+
+class TestDetailBodyPageScrolling:
+    @pytest.mark.asyncio
+    async def test_paging_keys_scroll_body_from_button_focus(self):
+        from textual.containers import VerticalScroll
+        from servonaut.styles import CSS_FILES
+
+        class _StyledApp(_WrapperApp):
+            CSS_PATH = CSS_FILES
+
+        finding = _finding(
+            evidence=[f"evidence line {i}" for i in range(40)],
+            remediations=[
+                {
+                    "label": f"Remediation {i}",
+                    "description": "Step description.",
+                    "action": f"action_{i}",
+                    "risk_tier": "low",
+                    "reversible": True,
+                }
+                for i in range(8)
+            ],
+        )
+        app = _StyledApp(
+            screen=FindingDetailScreen(finding),
+            auth=_mock_auth(),
+            findings_service=_mock_findings_service(),
+        )
+        async with app.run_test(headless=True, size=(100, 30)) as pilot:
+            await pilot.pause()
+            body = app.screen.query_one("#finding_detail_body", VerticalScroll)
+            assert body.max_scroll_y > 0
+            btn = app.screen.query_one("#btn_finding_ack")
+            btn.focus()
+            await pilot.pause()
+
+            await pilot.press("pagedown")
+            await pilot.pause()
+            assert body.scroll_y > 0
+            await pilot.press("end")
+            await pilot.pause()
+            assert body.scroll_y == body.max_scroll_y
+            await pilot.press("home")
+            await pilot.pause()
+            assert body.scroll_y == 0
+            await pilot.press("pagedown")
+            await pilot.press("pageup")
+            await pilot.pause()
+            assert body.scroll_y == 0
+            assert app.focused is btn
