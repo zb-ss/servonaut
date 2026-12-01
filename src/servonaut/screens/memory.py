@@ -10,7 +10,6 @@ import asyncio
 import getpass
 import hashlib
 import inspect
-import json
 import logging
 import os
 import subprocess
@@ -20,7 +19,7 @@ from rich.text import Text
 from textual.content import Content
 from typing import Any, Dict, List, Optional, Tuple
 
-from servonaut.utils.formatting import format_utc_timestamp
+from servonaut.utils.formatting import format_utc_timestamp, value_text
 from servonaut.utils.text_fit import cut
 from servonaut.utils.markup import cell, inert_text, literal as literal_text
 from servonaut.utils.theme_text import themed_text
@@ -204,22 +203,8 @@ def _memory_scan_status_label(instance: Dict[str, Any], memory_service: Any) -> 
 _VALUE_CELL_WIDTH = 48
 
 
-def _value_text(value: Any) -> str:
-    """Render a probe value as readable text (no Python repr for containers)."""
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (list, tuple, set, frozenset, dict)):
-        if not value:
-            return "(none)"
-        if not isinstance(value, dict) and all(
-            item is None or isinstance(item, (str, int, float, bool)) for item in value
-        ):
-            items = sorted(value, key=str) if isinstance(value, (set, frozenset)) else value
-            return ", ".join(str(item) for item in items)
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-    return str(value)
+# Kept under its old name for the callers and tests that import it from here.
+_value_text = value_text
 
 
 def _observed_value_text(data: Optional[Dict[str, Any]], key: str) -> str:
