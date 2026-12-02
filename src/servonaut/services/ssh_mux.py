@@ -1,13 +1,13 @@
-"""One OpenSSH master connection per memory build.
+"""One OpenSSH master connection per user of a server.
 
-Every probe command used to open its own SSH connection, which through a
-bastion is two handshakes each: a fleet refresh then sent a bastion's sshd
-dozens at once, and it dropped the ones past its ``MaxStartups`` limit. With
-connection multiplexing a build opens ONE master connection for its server
-and runs every probe command over it.
+Every command used to open its own SSH connection, which through a bastion is
+two handshakes each: a fleet refresh then sent a bastion's sshd dozens at once,
+and it dropped the ones past its ``MaxStartups`` limit. With connection
+multiplexing one user of a server (a memory build, an open Files screen) opens
+ONE master connection for it and runs every command over it.
 
 The master's control socket lives in a private (0700) temporary directory
-that exists only for the build. Windows' OpenSSH has no ControlMaster, so
+that exists only for that user. Windows' OpenSSH has no ControlMaster, so
 nothing is multiplexed there and the connection caps apply instead.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 # ``<path>.<16 random characters>`` first.
 _SOCKET_PATH_LIMIT = 100
 _BIND_SUFFIX_LENGTH = 17
-# The directory belongs to one build and one server, so the socket needs no
+# The directory belongs to one master and one server, so the socket needs no
 # per-host ``%C`` hash (40 characters): a short name keeps long bases usable.
 _SOCKET_NAME = "m"
 _STDERR_NAME = "err"
@@ -61,7 +61,7 @@ def _usable(base: str) -> bool:
 
 
 def _socket_dir_base(configured: str = "") -> Optional[str]:
-    """Where to make the build's socket directory, or None when connection sharing must stay off.
+    """Where to make the socket directory, or None when connection sharing must stay off.
 
     The configured directory, else the user's temp directory when a socket
     path fits there, else ``/tmp`` when the temp directory's path is too long.
@@ -84,11 +84,11 @@ def _socket_dir_base(configured: str = "") -> Optional[str]:
 
 
 class ControlMaster:
-    """A build's shared master connection to one server.
+    """One user's shared master connection to one server.
 
     Args:
         persist_seconds: ``ControlPersist``: how long an idle master outlives
-            its last client, so a master whose build was killed still ends.
+            its last client, so a master whose owner was killed still ends.
         connect_timeout: Seconds the master's own handshake may take (the
             per-command deadline is for commands, not the first handshake).
         close_timeout: Seconds ``ssh -O exit`` may take to end the master.
@@ -135,7 +135,7 @@ class ControlMaster:
 
     def _prepare_dir(self) -> bool:
         """Create the private socket directory; False when its path would be too long."""
-        if self._dir is not None:  # a retry reuses the build's directory
+        if self._dir is not None:  # a retry reuses the directory
             return True
         base = _socket_dir_base(self._socket_dir)
         if base is None:

@@ -15,7 +15,7 @@ import pytest
 
 from servonaut.config.schema import ConnectionProfile
 from servonaut.services.api_client import APIError
-from servonaut.services.memory.ssh_mux import ControlMaster
+from servonaut.services.ssh_mux import ControlMaster
 from servonaut.services.ssh_credentials import (
     VaultCredentialError, VaultLeaseCache, rate_limit_wait, resolve_with_vault,
 )
@@ -175,7 +175,7 @@ class TestSocketDirectory:
         bad = tmp_path / name
         bad.mkdir()
         master = ControlMaster(persist_seconds=5, connect_timeout=3, socket_dir=str(bad))
-        with patch("servonaut.services.memory.ssh_mux.get_os", lambda: "linux"):
+        with patch("servonaut.services.ssh_mux.get_os", lambda: "linux"):
             assert asyncio.run(master.open(lambda options: ["ssh", *options])) is False
         assert "space or '%'" in caplog.text
         assert list(bad.iterdir()) == []
@@ -186,8 +186,8 @@ class TestSocketDirectory:
         master = ControlMaster(persist_seconds=5, connect_timeout=3, socket_dir=str(base))
         in_characters = len(str(base)) + len("/sv-") + 8 + 1 + 1 + 17
         # Fits when counted in characters, not when counted in bytes (20 more).
-        with patch("servonaut.services.memory.ssh_mux.get_os", lambda: "linux"), patch(
-            "servonaut.services.memory.ssh_mux._SOCKET_PATH_LIMIT", in_characters + 10,
+        with patch("servonaut.services.ssh_mux.get_os", lambda: "linux"), patch(
+            "servonaut.services.ssh_mux._SOCKET_PATH_LIMIT", in_characters + 10,
         ):
             assert master._prepare_dir() is False
 
@@ -275,7 +275,7 @@ class TestSocketBaseChoice:
     """The socket directory goes where the user's temp directory is, unless that path is too long."""
 
     def _choose(self, monkeypatch, tmp_path, *, temp, configured="", fallback=None):
-        from servonaut.services.memory import ssh_mux
+        from servonaut.services import ssh_mux
 
         monkeypatch.setattr(ssh_mux.tempfile, "gettempdir", lambda: str(temp))
         monkeypatch.setattr(ssh_mux, "_FALLBACK_BASE_DIR", str(fallback) if fallback else "/nonexistent-base")
@@ -285,7 +285,7 @@ class TestSocketBaseChoice:
     @staticmethod
     def _allow_up_to(monkeypatch, tmp_path, extra=15):
         """A path limit under which tmp_path plus *extra* characters of base still fits."""
-        from servonaut.services.memory import ssh_mux
+        from servonaut.services import ssh_mux
 
         overhead = len("/sv-") + 8 + 1 + len(ssh_mux._SOCKET_NAME) + ssh_mux._BIND_SUFFIX_LENGTH
         monkeypatch.setattr(ssh_mux, "_SOCKET_PATH_LIMIT", len(str(tmp_path)) + extra + overhead)
@@ -314,7 +314,7 @@ class TestSocketBaseChoice:
         assert self._choose(monkeypatch, tmp_path, temp=tmp_path, configured=str(tmp_path / "missing")) is None
 
     def test_a_build_makes_its_directory_in_the_temp_directory(self, tmp_path, monkeypatch):
-        from servonaut.services.memory import ssh_mux
+        from servonaut.services import ssh_mux
 
         short = tmp_path / "t"
         short.mkdir()

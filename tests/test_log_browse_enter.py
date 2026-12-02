@@ -86,7 +86,7 @@ async def _expand_var_log(app: _BrowseHost, pilot) -> RemoteTree:
 async def test_enter_on_a_directory_expands_it_and_on_a_file_adds_it():
     app = _BrowseHost()
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_fake_ssh):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_fake_ssh):
         async with app.run_test(headless=True) as pilot:
             tree = await _expand_var_log(app, pilot)
 
@@ -105,7 +105,7 @@ async def test_enter_on_a_directory_expands_it_and_on_a_file_adds_it():
 async def test_enter_on_an_expanded_directory_collapses_it():
     app = _BrowseHost()
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_fake_ssh):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_fake_ssh):
         async with app.run_test(headless=True) as pilot:
             tree = await _expand_var_log(app, pilot)
             await pilot.press("enter")
@@ -133,7 +133,7 @@ async def test_d_still_adds_a_directory():
 async def test_enter_on_a_symlink_to_a_file_adds_it():
     app = _BrowseHost()
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_fake_ssh):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_fake_ssh):
         async with app.run_test(headless=True) as pilot:
             tree = await _expand_var_log(app, pilot)
             tree.move_cursor(_node(tree, "/var/log/current.log"))
@@ -147,7 +147,7 @@ async def test_enter_on_a_symlink_to_a_file_adds_it():
 async def test_enter_on_a_symlink_to_a_directory_expands_it():
     app = _BrowseHost()
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_fake_ssh):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_fake_ssh):
         async with app.run_test(headless=True) as pilot:
             tree = await _expand_var_log(app, pilot)
             tree.move_cursor(_node(tree, "/var/log/archive"))
@@ -163,7 +163,7 @@ async def test_enter_on_a_symlink_to_a_directory_expands_it():
 async def test_enter_does_nothing_here_when_the_tree_is_not_focused():
     app = _BrowseHost()
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_fake_ssh):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_fake_ssh):
         async with app.run_test(headless=True) as pilot:
             tree = await _expand_var_log(app, pilot)
             tree.move_cursor(_node(tree, "/var/log/syslog"))
