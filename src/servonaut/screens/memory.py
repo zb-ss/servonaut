@@ -19,8 +19,9 @@ from rich.text import Text
 from textual.content import Content
 from typing import Any, Dict, List, Optional, Tuple
 
+from servonaut.utils.formatting import format_utc_timestamp, value_text
 from servonaut.utils.text_fit import cut
-from servonaut.utils.markup import cell, literal as literal_text
+from servonaut.utils.markup import cell, inert_text, literal as literal_text
 from servonaut.utils.theme_text import themed_text
 from servonaut.styles import CSS_FILES as _APP_CSS_FILES
 
@@ -200,6 +201,18 @@ def _memory_scan_status_label(instance: Dict[str, Any], memory_service: Any) -> 
 
 # Cells of an observed or declared value in the memory table.
 _VALUE_CELL_WIDTH = 48
+
+
+# Kept under its old name for the callers and tests that import it from here.
+_value_text = value_text
+
+
+def _observed_value_text(data: Optional[Dict[str, Any]], key: str) -> str:
+    """The observed value of *key* as the table shows it ("" when missing)."""
+    if not data:
+        return ""
+    return _value_text(data.get("observed", {}).get(key, ""))
+
 
 class PinKeyModal(ModalScreen[Optional[str]]):
     """Modal for pinning a declared value for a memory field.
@@ -839,6 +852,11 @@ class MemoryScreen(WorkspaceScreen):
                 probed_at_str[:19].replace("T", " ") if probed_at_str else ""
             )
             age_display = _human_age(probed_at_str)
+            # The detail pane reads as prose; the raw ISO form carries
+            # microseconds and an offset nobody needs there.
+            probed_at_detail = (
+                format_utc_timestamp(probed_at_str) if probed_at_str else "—"
+            )
             is_stale = module_name in stale_names
 
             if is_stale:
@@ -848,7 +866,7 @@ class MemoryScreen(WorkspaceScreen):
                 # Show a placeholder row for modules with no observed keys
                 self._record_details[f"{module_name}::__empty__"] = (
                     f"{module_name}\n\nNo observed keys in this module.\n\n"
-                    f"Last probed\n{probed_at_str or '—'}"
+                    f"Last probed\n{probed_at_detail}"
                 )
                 table.add_row(
                     module_name,
@@ -866,8 +884,8 @@ class MemoryScreen(WorkspaceScreen):
                 decl_value = (
                     decl_entry.get("value", "") if isinstance(decl_entry, dict) else ""
                 )
-                obs_str = str(obs_value) if obs_value is not None else ""
-                decl_str = str(decl_value) if decl_value is not None else ""
+                obs_str = _value_text(obs_value)
+                decl_str = _value_text(decl_value)
                 # Scrub observed and declared values (highest-value memory wire).
                 # module_name and key are taxonomy — do NOT scrub.
                 if (
@@ -883,9 +901,9 @@ class MemoryScreen(WorkspaceScreen):
                     source += " (the declared value is your own pin)"
                 self._record_details[f"{module_name}::{key}"] = (
                     f"{module_name} / {key}\n\n"
-                    f"Observed\n{obs_str}\n\n"
-                    f"Declared\n{decl_str}\n\n"
-                    f"Last probed\n{probed_at_str or '—'}\n\n"
+                    f"Observed\n{inert_text(obs_str)}\n\n"
+                    f"Declared\n{inert_text(decl_str)}\n\n"
+                    f"Last probed\n{probed_at_detail}\n\n"
                     f"Source\n{source}"
                 )
                 # The table shows one line of each value, ended with an ellipsis
@@ -1446,7 +1464,7 @@ class MemoryScreen(WorkspaceScreen):
         provider = instance_provider(self._target)
         try:
             data = memory_service.get(instance_id, module_name, provider)
-            current_value = str(data.get("observed", {}).get(key, "")) if data else ""
+            current_value = _observed_value_text(data, key)
         except Exception as exc:  # noqa: BLE001
             logger.debug(
                 "Could not read current value for %s.%s: %s", module_name, key, exc

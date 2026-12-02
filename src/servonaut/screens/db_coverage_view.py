@@ -38,6 +38,13 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
 logger = logging.getLogger(__name__)
 
+# Screen wording for the service's status values (the service keeps its own).
+_STATUS_LABELS = {
+    "covered": "credentials stored",
+    "no profile": "no database set up",
+    "secret missing": "credentials missing",
+}
+
 
 class ConfirmDbRemoveModal(ModalScreen[Optional[bool]]):
     """Confirm removal of one stored DB credential.
@@ -179,7 +186,7 @@ class DbCoverageScreen(WorkspaceScreen):
     def on_mount(self) -> None:
         self.query_one("#db_cov_body", Container).border_title = "Stored credentials and gaps"
         table = self.query_one("#db_cov_table", DataTable)
-        table.add_columns("Server", "Site", "Profile", "Secret", "In store", "Status")
+        table.add_columns("Server", "Status", "Site", "Profile", "Secret", "In store")
         self._set_summary("[dim]Loading…[/dim]")
         self.run_worker(
             self._load_worker(), group="db_coverage", exclusive=True,
@@ -408,11 +415,13 @@ class DbCoverageScreen(WorkspaceScreen):
                     site_label = self.app.redaction_service.redact_name(r.label)
             table.add_row(
                 escape(name),
+                # Status sits next to Server so it stays readable on a
+                # narrow terminal instead of being cut off at the right edge.
+                escape(_STATUS_LABELS.get(r.status, r.status)),
                 escape(site_label) or "—",
                 "yes" if r.has_profile else "—",
                 escape(secret_label),
                 "yes" if r.secret_present else "—",
-                escape(r.status),
                 # One instance now yields multiple rows (one per site); a
                 # bare instance_id key would collide, so compose with label.
                 key=f"{r.instance_id}\0{r.label}",
@@ -421,8 +430,8 @@ class DbCoverageScreen(WorkspaceScreen):
         shown = len(rows)
         suffix = f" (showing {shown})" if shown != s["total"] else ""
         self._set_summary(
-            f"[bold]{s['covered']}[/bold] covered · "
-            f"[bold]{s['gap']}[/bold] gap · {s['total']} total{suffix}"
+            f"[bold]{s['covered']}[/bold] with stored credentials · "
+            f"[bold]{s['gap']}[/bold] missing · {s['total']} total{suffix}"
         )
         empty = self.query_one("#db_cov_empty", Static)
         empty.display = not rows

@@ -718,7 +718,7 @@ async def test_teams_member_joins_by_invitation_and_reaches_the_shared_server(qa
     assert team_vault["my_role"] == "member" and team_vault["my_grant"] is not None
 
     # The member logs in to the shared server with a certificate for their own device.
-    reached = await qa_sandbox.command("run", "--as", "member", "--", "ssh", HOST_NAME, "--", "hostname")
+    reached = await qa_sandbox.command("run", "--as", "member", "--", "ssh", "-v", HOST_NAME, "--", "hostname")
     assert reached.returncode == 0, reached.stdout + reached.stderr
     assert reached.stdout.splitlines()[-1] == HOST_NAME
     assert "SSH resolution tier: ca" in reached.stderr

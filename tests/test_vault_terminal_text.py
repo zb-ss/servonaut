@@ -296,3 +296,14 @@ async def test_the_create_vault_choices_are_clean() -> None:
         await pilot.press("enter")  # open the choices
         await _drawn(app, "second", "osc")  # the dialog's width may wrap the label
         _assert_clean(app)
+
+
+@pytest.mark.asyncio
+async def test_the_create_vault_copy_has_no_stray_possessive() -> None:
+    from servonaut.screens.vault import VaultCreateModal
+
+    app = _ModalApp(VaultCreateModal([{"label": "Personal"}]))
+    async with app.run_test(size=(140, 40)):
+        await wait_until(lambda: app.screen is app._modal)
+        text = app.screen.query_one("#vault_create_text", Static).visual.plain
+        assert text.startswith("Servonaut creates the vault key on this device")

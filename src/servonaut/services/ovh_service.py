@@ -171,6 +171,8 @@ class OVHService:
             Path(cache_path).expanduser() if cache_path is not None else None
         )
         self._client = None  # lazy-initialized
+        # Public Cloud flavor id -> name, per project (listing returns ids only).
+        self._flavor_names: Dict[str, Dict[str, str]] = {}
         # Seconds per API request; None keeps python-ovh's default (180).
         self._request_timeout: Optional[float] = None
         # Why the last refresh could not be trusted, or None after a complete
@@ -915,15 +917,23 @@ class OVHService:
             return []
 
         instances = []
+        refreshed_flavors = False
         for inst in cloud_instances:
             inst_id = inst.get('id', '')
+            flavor_id = inst.get('flavorId') or ''
+            flavor_type = (inst.get('flavor') or {}).get('name') or ''
+            if not flavor_type and flavor_id:
+                flavor_type = self._flavor_names.get(project_id, {}).get(flavor_id, '')
+                if not flavor_type and not refreshed_flavors:
+                    refreshed_flavors = True
+                    flavor_type = self._lookup_flavor_name(client, project_id, flavor_id)
             # Encode project_id into the composite ID for power management routing
             composite_id = f"{project_id}/{inst_id}"
             ip_addresses = inst.get('ipAddresses') or []
             instances.append({
                 'id': composite_id,
                 'name': inst.get('name') or inst_id,
-                'type': inst.get('flavor', {}).get('name') or inst.get('flavorId') or '',
+                'type': flavor_type or flavor_id,
                 'state': self._map_cloud_state(inst.get('status', '')),
                 'public_ip': self._extract_public_ip(ip_addresses),
                 'private_ip': self._extract_private_ip(ip_addresses),
@@ -936,6 +946,23 @@ class OVHService:
             })
 
         return instances
+
+    def _lookup_flavor_name(self, client, project_id: str, flavor_id: str) -> str:
+        """Refresh the project's flavor names and return the one for flavor_id.
+
+        A failed lookup returns '' so the listing falls back to the id.
+        """
+        try:
+            flavors = client.get(f"/cloud/project/{project_id}/flavor") or []
+            self._flavor_names[project_id] = {
+                f['id']: f['name']
+                for f in flavors
+                if isinstance(f, dict) and f.get('id') and f.get('name')
+            }
+        except Exception as e:
+            logger.debug("OVH flavor lookup failed for %s: %s", project_id, e)
+            return ''
+        return self._flavor_names[project_id].get(flavor_id, '')
 
     # ------------------------------------------------------------------
     # State mapping helpers

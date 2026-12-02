@@ -100,7 +100,6 @@ async def _open_and_fetch(t) -> None:
 async def test_pickers_offer_loaded_values_and_combine(tui, seed, cloudtrail):
     first_page = _seed(seed, cloudtrail)[:PAGE_CAP]
     stops = [e for e in first_page if e["EventName"] == "StopInstances"]
-    by_role = [e for e in first_page if e["Username"] == INSTANCE_ROLE]
     stops_by_role = [e for e in stops if e["Username"] == INSTANCE_ROLE]
     assert 0 < len(stops_by_role) < len(stops)  # the fixture makes the filters meaningful
 
@@ -111,13 +110,14 @@ async def test_pickers_offer_loaded_values_and_combine(tui, seed, cloudtrail):
         users = {row[2] for row in _rows(t)}
         assert users == {"e2e-operator", fleet.APP_1.name, "e2e-deployer"}
 
-        # The pickers offer the loaded values with counts, and combine.
+        # The pickers offer the loaded values with counts, and combine: once an
+        # event is picked, the user picker counts only that event's rows.
         await choose(t, "#ct_select_event_name", f"StopInstances  ({len(stops)})")
         await t.wait_until(
             lambda: _page_info(t).startswith(f"{len(stops)} of {PAGE_CAP} loaded events"),
             desc="narrowed to StopInstances",
         )
-        await choose(t, "#ct_select_username", f"{fleet.APP_1.name}  ({len(by_role)})")
+        await choose(t, "#ct_select_username", f"{fleet.APP_1.name}  ({len(stops_by_role)})")
         await t.wait_until(
             lambda: _page_info(t).startswith(f"{len(stops_by_role)} of {PAGE_CAP} loaded"),
             desc="narrowed by both pickers",

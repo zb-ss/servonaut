@@ -240,6 +240,36 @@ def _finish_provider_refresh(screen, app, name, rows):
     return app.notify.call_args_list
 
 
+@pytest.mark.parametrize("state", [WorkerState.PENDING, WorkerState.RUNNING])
+@pytest.mark.parametrize("name", ["hetzner_refresh", "ovh_refresh"])
+def test_a_queued_transition_of_a_finished_refresh_changes_nothing(name, state):
+    app = _app(aws_fresh=True)
+    screen, _ = _screen(app)
+    screen._instances = [AWS_ROW]
+    screen._replace_fleet = MagicMock()
+    worker = SimpleNamespace(name=name, is_finished=True, error=None, result=[dict(HETZNER_ROW)])
+
+    with _with_app(app):
+        screen.on_worker_state_changed(SimpleNamespace(worker=worker, state=state))
+
+    app.notify.assert_not_called()
+    screen._replace_fleet.assert_not_called()
+
+
+def test_one_provider_refresh_gives_one_toast():
+    app = _app(aws_fresh=True)
+    app.hetzner_service.last_fetch_error = None
+    screen, _ = _screen(app)
+    screen._instances = [AWS_ROW]
+    worker = SimpleNamespace(name="hetzner_refresh", is_finished=True, error=None, result=[dict(HETZNER_ROW)])
+
+    with _with_app(app):
+        for state in (WorkerState.PENDING, WorkerState.RUNNING, WorkerState.SUCCESS):
+            screen.on_worker_state_changed(SimpleNamespace(worker=worker, state=state))
+
+    assert [c.args[0] for c in app.notify.call_args_list] == ["Hetzner refreshed: 1 instances"]
+
+
 def test_failed_hetzner_refresh_is_reported_as_cached_rows():
     app = _app(aws_fresh=True)
     app.hetzner_service.last_fetch_error = "Failed to fetch Hetzner servers: unable to authenticate"

@@ -116,6 +116,16 @@ def redact_demo_instance(app, value: str) -> str:
     return value
 
 
+def _instance_label(app, instance_id: str) -> str:
+    """Best-effort server name for an instance id from the shared list."""
+    for inst in getattr(app, "instances", None) or []:
+        if inst.get("id") == instance_id:
+            name = display_name(inst)
+            if name:
+                return name
+    return instance_id
+
+
 def evidence_lines(evidence: Any) -> List[str]:
     """Flatten a finding's evidence payload into display lines.
 
@@ -350,12 +360,7 @@ class FindingsScreen(WorkspaceScreen):
 
     def _instance_label(self, instance_id: str) -> str:
         """Best-effort name for an instance id from the shared list."""
-        for inst in getattr(self.app, "instances", None) or []:
-            if inst.get("id") == instance_id:
-                name = display_name(inst)
-                if name:
-                    return name
-        return instance_id
+        return _instance_label(self.app, instance_id)
 
     def _card(
         self,
@@ -927,6 +932,10 @@ class FindingDetailScreen(WorkspaceScreen):
         Binding("a", "ack", "Acknowledge", show=True),
         Binding("r", "resolve", "Resolve", show=True),
         Binding("x", "suppress", "Suppress", show=True),
+        Binding("pageup", "body_page(-1)", "Scroll", show=False),
+        Binding("pagedown", "body_page(1)", "Scroll", show=False),
+        Binding("home", "body_home", "Top", show=False),
+        Binding("end", "body_end", "Bottom", show=False),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -1018,10 +1027,12 @@ class FindingDetailScreen(WorkspaceScreen):
             literal(scope, "dim"),
         ))
 
+        instance_id = str(f.get("instance_id") or "")
+        instance_text = (
+            _instance_label(self.app, instance_id) if instance_id else "—"
+        )
         rows = [
-            ("Instance", literal(redact_demo_instance(
-                self.app, str(f.get("instance_id") or "—"),
-            ))),
+            ("Instance", literal(redact_demo_instance(self.app, instance_text))),
             ("Detector", literal(str(f.get("detector") or "—"))),
             ("Rule", literal(str(f.get("rule") or "—"))),
             ("Detected", literal(str(f.get("detected_at") or "—"))),
@@ -1196,6 +1207,18 @@ class FindingDetailScreen(WorkspaceScreen):
 
     def action_suppress(self) -> None:
         self._launch_triage("suppress")
+
+    # Scrolling: the body is last in the focus chain, so the screen scrolls
+    # it for the user wherever focus is.
+    def action_body_page(self, delta: int) -> None:
+        body = self.query_one("#finding_detail_body", VerticalScroll)
+        body.scroll_relative(y=delta * max(1, body.size.height - 1), animate=False)
+
+    def action_body_home(self) -> None:
+        self.query_one("#finding_detail_body", VerticalScroll).scroll_home(animate=False)
+
+    def action_body_end(self) -> None:
+        self.query_one("#finding_detail_body", VerticalScroll).scroll_end(animate=False)
 
     def _launch_triage(self, action: str) -> None:
         self.run_worker(
@@ -1840,11 +1863,16 @@ class FindingDetailScreen(WorkspaceScreen):
         # dry_run_failed | revert_dispatch_error. slug carries the detail.
         outcome = str(last.get("status") or "")
         slug = str(last.get("slug") or "")
-        # last_remediation is deliberately left untouched by a revert; only
-        # the additive last_revert block moves.
+        # A revert leaves last_remediation untouched except after a
+        # successful undo, where the server reports revert.executable=false
+        # and the Undo card must go. Every other outcome only moves the
+        # additive last_revert block.
         self._finding["last_revert"] = last or None
 
         if outcome == "succeeded":
+            fresh = finding.get("last_remediation")
+            if isinstance(fresh, dict):
+                self._finding["last_remediation"] = fresh
             message = "Undo succeeded — the IP is no longer blocked."
             severity = "information"
             self._changed = True  # inbox should re-fetch the updated finding
