@@ -79,6 +79,7 @@ class ConsoleTab(Vertical):
         self.full_path = full_path
         self._scrub = scrub
         self._max_lines = max(10, int(max_lines))
+        self._output: Optional[RichLog] = None
 
         self._entries: List[Tuple[str, str]] = []  # (text, kind)
         self._controller: Optional[StreamController] = None
@@ -124,7 +125,10 @@ class ConsoleTab(Vertical):
 
     @property
     def output(self) -> RichLog:
-        return self.query_one(".console-output", RichLog)
+        # Looked up once: every streamed line is written through it.
+        if self._output is None:
+            self._output = self.query_one(".console-output", RichLog)
+        return self._output
 
     # ------------------------------------------------------------------
     # Public state
