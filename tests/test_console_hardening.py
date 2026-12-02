@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import List
 
 import pytest
 from textual.widgets import Tabs
 
+import servonaut.widgets.console_tab as console_tab_module
 from servonaut.screens.console import RUN_TAB_ID
 from servonaut.services.ssh_stream import StreamController
 from tests._async_bounds import wait_until
@@ -19,31 +21,44 @@ def _refuse(*args, **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_command_tab_buffer_stays_bounded_and_flushes_stay_short() -> None:
+async def test_command_tab_buffer_stays_bounded_and_flushes_stay_short(monkeypatch) -> None:
     cap = 500
     tab = make_tab(max_lines=cap)
     controller = FakeController([f"line {i}" for i in range(30000)], ended=True)
     sizes: List[int] = []
-    durations: List[float] = []
+    drained: List[int] = []
     original = tab._flush
+    # A clock that moves one budget-third per reading: the flush must stop
+    # after its budget however fast or slow the machine is. A stopwatch here
+    # measured the CI runner's load, not the flush.
+    clock = SimpleNamespace(now=0.0)
 
-    def timed_flush() -> None:
-        started = time.monotonic()
+    def tick() -> float:
+        clock.now += console_tab_module.FLUSH_TIME_BUDGET / 3
+        return clock.now
+
+    # Only the widget's clock: asyncio keeps reading the real one.
+    monkeypatch.setattr(console_tab_module, "time", SimpleNamespace(monotonic=tick))
+
+    def counted_flush() -> None:
+        before = len(controller.pending)
         original()
-        durations.append(time.monotonic() - started)
+        drained.append(before - len(controller.pending))
         sizes.append(len(tab._entries))
 
     async with TabHost(tab).run_test() as pilot:
         tab._cancel_timer()
         tab.attach(controller, stream_stderr=True)
         tab._cancel_timer()
-        tab._timer = tab.set_interval(0.1, timed_flush)
+        tab._timer = tab.set_interval(0.01, counted_flush)
         await wait_until(lambda: not controller.running, timeout=60)
         await pilot.pause()
         assert max(sizes) <= cap
         assert tab.lines[-1] == "line 29999"
-        # Generous: the point is that no flush blocks the loop for seconds.
-        assert max(durations) < 1.0
+        # Three chunks fit the budget (one more for float rounding at the
+        # deadline); without the budget the first flush would drain all 30000.
+        assert max(drained) <= 4 * console_tab_module.COMMAND_LINES_PER_FLUSH
+        assert len(drained) > 30000 // (4 * console_tab_module.COMMAND_LINES_PER_FLUSH)
 
 
 @pytest.mark.asyncio
