@@ -518,8 +518,26 @@ Discover = Callable[[str], Sequence[str]]
 CloudImport = Callable[[str, str], Optional[Dict[str, Any]]]
 
 
+def answered_different(
+    twin: Optional[Mapping[str, Any]], row: Mapping[str, Any],
+    answers: Optional[Sequence[Any]],
+) -> bool:
+    """Whether the user said the team's *row* is not their server *twin*."""
+    from servonaut.services.memory.private_address import answer_for
+
+    if twin is None or not answers:
+        return False
+    host, port = str(row.get("public_ip") or "").strip().lower(), row.get("port")
+    return answer_for(
+        answers, str(twin.get("id") or ""), str(row.get("team_slug") or ""),
+        share_identity(row)["instance_id"], str(row.get("team_id") or ""), host,
+        port if isinstance(port, int) else 0,
+    ) is False
+
+
 def plan_merges(
-    rows: Sequence[Mapping[str, Any]], discover: Discover, cloud_import: CloudImport
+    rows: Sequence[Mapping[str, Any]], discover: Discover, cloud_import: CloudImport,
+    answers: Optional[Sequence[Any]] = None,
 ) -> List[MergePlan]:
     """What to fold, from the real *rows* and the folders on disk.
 
@@ -540,6 +558,10 @@ def plan_merges(
         if not (is_shared_row(row) and row.get("id")):
             continue
         twin = own_twin(row, rows)
+        if answered_different(twin, row, answers):
+            # The user said it is another server: the copy stays its own
+            # record. Earlier merges are not undone.
+            twin = None
         target_row = twin if twin is not None else row
         target = own_key(target_row)
         share_id = str(row.get("id") or "")
@@ -582,14 +604,20 @@ def sync_state(sync_service: Any) -> str:
     return SYNC_LOCKED if callable(enrolled) and bool(enrolled()) else SYNC_OFF
 
 
-def _record_identities(memory_service: Any, rows: Sequence[Mapping[str, Any]]) -> None:
+def _record_identities(
+    memory_service: Any, rows: Sequence[Mapping[str, Any]],
+    answers: Optional[Sequence[Any]] = None,
+) -> None:
     """Note which server each shared-only row is (see :func:`same_share`).
 
     Recorded for a later release to use; nothing here merges by it.
     """
     store = memory_service._store
     for row in rows:
-        if is_shared_row(row) and row.get("id") and own_twin(row, rows) is None:
+        if not (is_shared_row(row) and row.get("id")):
+            continue
+        twin = own_twin(row, rows)
+        if twin is None or answered_different(twin, row, answers):
             store.set_share_identity(str(row["id"]), share_identity(row))
 
 
@@ -916,6 +944,7 @@ async def merge_team_copies(
     *,
     today: Optional[str] = None,
     absent_ids: Optional[Set[str]] = None,
+    answers: Optional[Sequence[Any]] = None,
 ) -> TeamMergeReport:
     """Fold every team copy of a server's memory into the user's own record.
 
@@ -930,7 +959,10 @@ async def merge_team_copies(
     the target's index entry. *absent_ids* (kept by the caller for the run)
     remembers shares the service verifiably holds nothing for. A pass that
     finds another pass running on this computer returns a report with
-    ``skipped`` set. One copy that fails never stops the others.
+    ``skipped`` set. One copy that fails never stops the others. *answers*
+    are the saved "same server?" answers as of now (the caller reads them
+    fresh for each pass); a copy of a team server answered "different" is
+    never folded into the user's own record.
     """
     report = TeamMergeReport()
     lock = memory_service._store.merge_pass_lock()
@@ -946,7 +978,7 @@ async def merge_team_copies(
         report.skipped = True
         return report
     try:
-        await _merge_pass(memory_service, sync_service, rows, report, today, absent_ids)
+        await _merge_pass(memory_service, sync_service, rows, report, today, absent_ids, answers)
     finally:
         lock.release()
     return report
@@ -959,13 +991,14 @@ async def _merge_pass(
     report: TeamMergeReport,
     today: Optional[str],
     absent_ids: Optional[Set[str]],
+    answers: Optional[Sequence[Any]] = None,
 ) -> None:
     """The plans of one pass, run while the machine-wide pass lock is held."""
     merger = TeamCopyMerger(memory_service)
     store = memory_service._store
     merged_on = today or datetime.now(tz=timezone.utc).date().isoformat()
-    _record_identities(memory_service, rows)
-    plans = plan_merges(rows, store.find_instance_dirs, store.get_cloud_import)
+    _record_identities(memory_service, rows, answers)
+    plans = plan_merges(rows, store.find_instance_dirs, store.get_cloud_import, answers)
     plans = [p for p in plans if p.cloud_only or store.is_addressable(p.source.instance_id, p.source.provider)]
     run = _Pass(
         merger, memory_service, sync_service, sync_state(sync_service), merged_on, report,

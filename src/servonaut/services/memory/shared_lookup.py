@@ -18,14 +18,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from servonaut.services.memory.headless_shared import (
     DEFAULT_SURFACE,
     LockReason,
     locked_hint,
+)
+from servonaut.services.memory.private_address import (
+    PrivateMatch,
+    ShareMatches,
+    WithheldTeam,
+    private_match_notice,
+    resolve_shares,
 )
 from servonaut.services.memory.shared_view import (
     SharedListing,
@@ -33,7 +40,6 @@ from servonaut.services.memory.shared_view import (
     combine_shared,
     grant_candidates,
     grant_instance_id,
-    share_candidates,
     share_rows,
 )
 
@@ -71,12 +77,19 @@ class SharedLookup:
         lock_reason: Why Memory Sync is locked, when ``state`` is ``LOCKED``.
         teams: Names of the teams involved (those that supplied data, or the
             ones that share the server when it could not be read).
+        private_matches: Teams whose server is matched to this one by a
+            private address only, and not answered yet (see
+            :mod:`servonaut.services.memory.private_address`).
+        withheld: Teams the user answered "different server" for: their
+            memory is not read for this server.
     """
 
     shared: Optional[SharedMemory] = None
     state: SharedState = SharedState.NONE
     lock_reason: Optional[LockReason] = None
     teams: Tuple[str, ...] = ()
+    private_matches: Tuple[PrivateMatch, ...] = ()
+    withheld: Tuple[WithheldTeam, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -141,6 +154,8 @@ class SharedMemoryLookup:
         timeouts: Returns ``(context_seconds, read_seconds)``: how long an
             automatic AI request and an explicit read may wait.
         clock: Monotonic clock, replaceable in tests.
+        answers: Returns the saved "is it the same server?" answers, as
+            a list of ``TeamServerAnswer``, read fresh on every lookup (a headless process reads the file, never writes it).
     """
 
     def __init__(
@@ -151,7 +166,9 @@ class SharedMemoryLookup:
         is_disabled: Callable[[str, str], bool],
         timeouts: Callable[[], Tuple[float, float]],
         clock: Callable[[], float] = time.monotonic,
+        answers: Optional[Callable[[], Sequence[Any]]] = None,
     ) -> None:
+        self._answers = answers
         self._reader_provider = reader_provider
         self._rows_provider = rows_provider
         self._unlock_provider = unlock_provider
@@ -358,14 +375,26 @@ class SharedMemoryLookup:
         wait_for_grants: bool = True,
     ) -> List[SharedLookup]:
         results: List[SharedLookup] = [_NONE] * len(items)
+        facts: Dict[int, ShareMatches] = {}
         try:
-            return await self._resolve(
+            found = await self._resolve(
                 items, results, self.read_timeout if timeout is None else timeout,
-                rows, wait_for_grants,
+                rows, wait_for_grants, facts,
             )
+            return _with_facts(found, facts)
         except Exception as exc:  # noqa: BLE001 — a fallback must never fail its caller
             logger.debug("Shared memory not read (%s)", type(exc).__name__)
-            return results
+            return _with_facts(results, facts)
+
+    def _saved_answers(self) -> Tuple[List[Any], bool]:
+        """The saved same-server answers as of now, and whether they could be read."""
+        if self._answers is None:
+            return [], True
+        try:
+            return list(self._answers()), True
+        except Exception as exc:  # noqa: BLE001 — what may say "different" is not guessed open
+            logger.debug("Same-server answers not read (%s)", type(exc).__name__)
+            return [], False
 
     async def _resolve(
         self,
@@ -374,7 +403,9 @@ class SharedMemoryLookup:
         timeout: float,
         given_rows: Optional[Sequence[Dict[str, Any]]] = None,
         wait_for_grants: bool = True,
+        facts: Optional[Dict[int, ShareMatches]] = None,
     ) -> List[SharedLookup]:
+        facts = {} if facts is None else facts
         reader = self._reader_provider()
         if reader is None:
             return [SharedLookup(state=SharedState.NOT_WIRED)] * len(items)
@@ -396,23 +427,26 @@ class SharedMemoryLookup:
             reader, items, live, deadline, window, wait_for_grants,
         )
         pending: List[_Pending] = []
+        answers, readable = self._saved_answers()
         for index in live:
             target, requested = items[index]
             matched: list = []
-            candidates: list = []
+            base = target
+            fleet = rows if rows_read else None
+            found = resolve_shares(base, fleet, answers, (), readable)
+            if requested and not found.candidates and not found.withheld:
+                base = requested
+                found = resolve_shares(base, fleet, answers, (), readable)
             if rows_read:
-                matched = share_rows(target, rows)
-                candidates = share_candidates(target, rows)
-                if not candidates and requested:
-                    matched = share_rows(requested, rows)
-                    candidates = share_candidates(requested, rows)
-            for extra in (
+                matched = share_rows(base, rows)
+            # A team's grant for the server's own id counts too, and is held
+            # to the same answers.
+            found = resolve_shares(base, fleet, answers, [
                 *grant_candidates(target, grants),
                 *(grant_candidates(requested, grants) if requested else ()),
-            ):
-                if all((c.team_slug, c.instance_id) != (extra.team_slug, extra.instance_id)
-                       for c in candidates):
-                    candidates.append(extra)
+            ], readable)
+            candidates = list(found.candidates)
+            facts[index] = found
             if candidates and not self._candidates_opted_out(target, candidates, matched):
                 pending.append(_Pending(index, candidates))
             elif not candidates and (
@@ -676,6 +710,32 @@ class SharedMemoryLookup:
     @staticmethod
     def _failed(task: "asyncio.Task[Any]") -> bool:
         return task.cancelled() or task.exception() is not None
+
+
+def _with_facts(results: List[SharedLookup], facts: Dict[int, ShareMatches]) -> List[SharedLookup]:
+    """*results* with what each server's matching found: the answers to ask for or that apply."""
+    out = list(results)
+    for index, found in facts.items():
+        if index < len(out) and (found.private or found.withheld):
+            current = replace(out[index], private_matches=found.private, withheld=found.withheld)
+            out[index] = _with_private_notices(current)
+    return out
+
+
+def _with_private_notices(found: SharedLookup) -> SharedLookup:
+    """*found* whose shared memory says, for every unanswered private match, that it may be another server.
+
+    Every reader (AI context, MCP tools, the CLI) shows the notices of the
+    shared memory, so the caveat reaches them without a field of its own.
+    """
+    if found.shared is None or not found.private_matches:
+        return found
+    notices = list(found.shared.notices)
+    for match in found.private_matches:
+        notice = private_match_notice(match)
+        if notice not in notices:
+            notices.append(notice)
+    return replace(found, shared=replace(found.shared, notices=tuple(notices)))
 
 
 #: Sentinel: Memory Sync is unlocked and the reads may go ahead.

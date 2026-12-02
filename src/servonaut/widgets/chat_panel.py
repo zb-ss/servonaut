@@ -1032,12 +1032,102 @@ class ChatPanel(Widget):
             return ""
         from servonaut.services.memory.shared_lookup import SharedMemoryLookup, SharedState
 
+        label = self._team_label()
+        lines: List[str] = []
         if lookup.state is SharedState.AVAILABLE:
-            label = self._team_label()
             names = ", ".join(_rich_escape(label(n)) for n in lookup.teams if n)
-            return f"Using memory shared by {names}" if names else "Using memory shared by your team"
-        text = SharedMemoryLookup.notice(lookup, "app")
-        return _rich_escape(text) if text else ""
+            lines.append(
+                f"Using memory shared by {names}" if names else "Using memory shared by your team"
+            )
+            if lookup.private_matches:
+                # One question at a time: the first team's, then the next.
+                self._same_server_match = lookup.private_matches[0]
+                lines.append(
+                    "[$text-warning][@click=action_same_server][u]"
+                    "Matched by private address or local name only · same server?[/u][/][/$text-warning]"
+                )
+        else:
+            text = SharedMemoryLookup.notice(lookup, "app")
+            if text:
+                lines.append(_rich_escape(text))
+        for team in lookup.withheld:
+            lines.append(
+                f"Not using {_rich_escape(label(team.team_name))}'s memory "
+                f"for {_rich_escape(label(team.own_name))}"
+            )
+        return "\n".join(lines)
+
+    def action_same_server(self) -> None:
+        """Open the question for the team the banner names (the Memory screen's)."""
+        match = getattr(self, "_same_server_match", None)
+        if match is None:
+            return
+        from servonaut.screens.same_server_modal import ask_same_server
+
+        memory_service = getattr(self.app, "memory_service", None)
+        own_modules: Any = {}
+        try:
+            if memory_service is not None:
+                own_modules = memory_service.get_all_modules(match.own_id, self._own_provider(match))
+        except Exception:  # noqa: BLE001 — the summary is optional
+            own_modules = {}
+        ask_same_server(
+            self.app, match, own_modules, None,
+            lambda answer, match=match: self._same_server_answered(match, answer),
+        )
+
+    def _own_provider(self, match: Any) -> str:
+        inst, _ = self._resolve_active_instance("")
+        return instance_provider(inst) if isinstance(inst, dict) else "aws"
+
+    def _same_server_answered(self, match: Any, answer: Optional[str]) -> None:
+        """Save the answer and show it in the banner at once (the next turn follows it)."""
+        if answer is None:
+            return
+        from dataclasses import replace
+
+        from servonaut.services.memory.private_address import (
+            WithheldTeam,
+            private_match_notice,
+            save_answer,
+        )
+        from servonaut.services.memory.shared_lookup import SharedLookup, SharedState
+
+        try:
+            save_answer(self.app.config_manager, match, answer == "same")
+        except Exception as exc:  # noqa: BLE001 — say it, keep the chat
+            logger.warning("Same-server answer not saved: %s", type(exc).__name__)
+            self.app.notify("Could not save your answer.", severity="error", markup=False)
+            return
+        stored = getattr(self, "_team_lookups", None) or {}
+        for key, lookup in list(stored.items()):
+            # Only the lookups this answer is about (another server's lookup
+            # keeps its own question).
+            if lookup is None or match not in lookup.private_matches:
+                continue
+            kept = tuple(m for m in lookup.private_matches if m != match)
+            if answer == "same":
+                shared = lookup.shared
+                if shared is not None:
+                    notice = private_match_notice(match)
+                    shared = replace(shared, notices=tuple(n for n in shared.notices if n != notice))
+                stored[key] = SharedLookup(
+                    shared, lookup.state, lookup.lock_reason, lookup.teams, kept,
+                    lookup.withheld,
+                )
+                continue
+            # "Different server": none of that team's memory is used here.
+            teams = tuple(t for t in lookup.teams if t != match.team_name)
+            withheld = (*lookup.withheld, WithheldTeam(
+                match.team_slug, match.team_name, match.own_id, match.own_name,
+                match.team_id, match.shared_instance_id, match.shared_host, match.shared_port,
+            ))
+            state = lookup.state if teams else SharedState.NONE
+            stored[key] = SharedLookup(
+                None, state, lookup.lock_reason, teams, kept, withheld,
+            )
+        self._same_server_match = None
+        self._update_memory_banner()
 
     def _team_label(self) -> Callable[[str], str]:
         """Maps a team name to what may be shown or sent: demo mode's stand-in."""
@@ -4224,7 +4314,7 @@ class ChatPanel(Widget):
         stored = getattr(self, "_team_lookups", None) or {}
         for key, lookup in list(stored.items()):
             if lookup is not None and lookup.state is SharedState.AVAILABLE:
-                stored[key] = SharedLookup()
+                stored[key] = SharedLookup(withheld=lookup.withheld)
         try:
             self._update_memory_banner()
         except Exception:  # noqa: BLE001 — the banner is only a hint
@@ -4403,6 +4493,8 @@ class ChatPanel(Widget):
             stored[scope.id] = SharedLookup(
                 state=state, lock_reason=lookup.lock_reason,
                 teams=lookup.teams if state is not SharedState.NONE else (),
+                private_matches=lookup.private_matches if used else (),
+                withheld=lookup.withheld,
             )
             if used:
                 results[scope.id] = lookup.shared

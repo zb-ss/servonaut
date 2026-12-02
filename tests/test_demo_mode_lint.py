@@ -83,6 +83,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Reads the display cache rebuilt by _render_modules on every redraw/toggle; "
                    "observed and declared values are scrubbed before caching, while taxonomy and "
                    "probe metadata stay literal."),
+    AllowlistEntry("screens/same_server_modal.py", "_fit_answers", "update",
+                   "The only value is the team name, which passes Shown.name (demo mode's "
+                   "stand-in) before it is shown; the rest is fixed text."),
     AllowlistEntry("screens/ovh_snapshots.py", "_update_selected_context", "update",
                    "Both selected name and ID pass _display_snapshot_name before display; the "
                    "empty-selection hint is fixed text."),

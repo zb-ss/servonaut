@@ -314,7 +314,13 @@ def build_headless_tools(config_manager=None, accounts=None, *, vault_runtime=No
         account_registry=accounts,
         vault_runtime=vault_runtime,
         team_policy=team_policy,
-        team_merge=HeadlessTeamMerge(memory_service) if memory_service is not None else None,
+        team_merge=(
+            HeadlessTeamMerge(
+                memory_service,
+                # As saved now; this process never writes the answers.
+                answers=lambda: config_manager.read_saved_memory().team_server_answer_list(),
+            ) if memory_service is not None else None
+        ),
     )
     _wire_headless_shared_memory(tools, config_manager, auth_service, vault_runtime)
     if memory_service is not None:
