@@ -58,7 +58,7 @@ def test_permission_denied_retries_with_sudo():
 
     def _run(cmd, **kw):
         calls.append(cmd[-1])  # the remote_command
-        if cmd[-1].startswith("sudo -n"):
+        if "sudo -n" in cmd[-1]:
             return _completed(0, _LS_OUTPUT)
         return _completed(2, stderr="ls: cannot open directory '/mnt/efs': Permission denied")
 
@@ -66,8 +66,8 @@ def test_permission_denied_retries_with_sudo():
         entries = tree._listing.list("/mnt/efs")
 
     assert len(calls) == 2
-    assert calls[0].startswith("ls -la")
-    assert calls[1].startswith("sudo -n ls -la")
+    assert calls[0].startswith("env LC_TIME=C ls -la")
+    assert calls[1].startswith("env LC_TIME=C sudo -n ls -la")
     assert {e["name"] for e in entries} == {"shared", "note.txt"}
 
 
@@ -75,7 +75,7 @@ def test_permission_denied_and_sudo_unavailable_raises_original():
     tree = _make_tree()
 
     def _run(cmd, **kw):
-        if cmd[-1].startswith("sudo -n"):
+        if "sudo -n" in cmd[-1]:
             # sudo -n with no passwordless sudo fails fast, never prompts.
             return _completed(1, stderr="sudo: a password is required")
         return _completed(2, stderr="ls: cannot open directory '/mnt/efs': Permission denied")
@@ -132,7 +132,7 @@ def test_symlink_to_a_file_is_a_file_and_to_a_directory_stays_expandable():
 
     def _run(cmd, **kw):
         commands.append(cmd[-1])
-        if cmd[-1].startswith("ls -la"):
+        if "ls -la" in cmd[-1]:
             return _completed(0, _LS_WITH_LINKS)
         return _completed(0, "current.log\n")  # only the file link
 

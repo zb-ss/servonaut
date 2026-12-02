@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from servonaut.services.remote_listing import (
-    RemoteCredentialError, RemoteListing, RemoteLoginRefusedError, _listing_error,
+    RemoteCredentialError, RemoteListing, RemoteLoginRefusedError, _listing_error, parse_ls_mtime,
 )
 from servonaut.services.remote_session import RemoteSession
 
@@ -54,9 +55,51 @@ def test_ls_parsing_gives_sorted_entries_with_modified():
     entries = RemoteListing(session).list("/srv/")
     assert [e["name"] for e in entries] == ["shared", "note.txt"]
     shared, note = entries
-    assert set(note) == {"name", "type", "size", "permissions", "path", "symlink", "modified"}
+    assert {"name", "type", "size", "permissions", "path", "symlink", "modified"} <= set(note)
+    assert set(note) - {"mtime", "size_bytes"} == {
+        "name", "type", "size", "permissions", "path", "symlink", "modified",
+    }
+    assert note["size_bytes"] == 12 and isinstance(note["mtime"], float)
+    assert shared["size_bytes"] == 4096 and isinstance(shared["mtime"], float)
     assert note["modified"] == "Mar 14 09:30" and shared["modified"] == "Dec 5 2024"
     assert note["path"] == "/srv/note.txt" and note["size"] == "12" and note["type"] == "file"
+
+
+_NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+
+
+def _stamp(*args) -> float:
+    return datetime(*args, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Dec 2 10:14", _stamp(2026, 12, 2, 10, 14)),
+    ("Dec  2 10:14", _stamp(2026, 12, 2, 10, 14)),
+    ("Mar 15 2025", _stamp(2025, 3, 15)),
+    ("2026-01-02 03:04", _stamp(2026, 1, 2, 3, 4)),
+    # Later than tomorrow with no year: it is last year's file.
+    ("Dec 20 10:14", _stamp(2025, 12, 20, 10, 14)),
+    # Within a day ahead (a clock a little off) stays this year.
+    ("Dec 3 08:00", _stamp(2026, 12, 3, 8, 0)),
+    ("", None),
+    ("garbage", None),
+    ("Foo 2 10:14", None),
+    ("Feb 30 2025", None),
+    ("Dec 2", None),
+])
+def test_parse_ls_mtime(text, expected):
+    assert parse_ls_mtime(text, _NOW) == expected
+
+
+def test_parse_ls_mtime_without_now_uses_the_clock():
+    assert parse_ls_mtime("Jan 1 2000") == _stamp(2000, 1, 1)
+
+
+def test_portable_listing_entries_carry_no_sort_numbers():
+    session = _session()
+    listing = RemoteListing(session, literal_paths=True)
+    entries = listing._parse_portable_listing("servonaut-paths-v1\0file\0a\0" "0\0", "/srv")
+    assert "mtime" not in entries[0] and "size_bytes" not in entries[0]
 
 
 def test_file_symlinks_are_retyped_with_one_extra_call():
@@ -83,7 +126,7 @@ def test_literal_listing_decodes_names_and_asks_for_binary_reads():
     entries = RemoteListing(session, literal_paths=True).list("/srv")
     assert entries[0]["name"] == "a b\n"
     assert script.calls[0][1] == {"binary": True, "full_error": True}
-    assert "ls -lab ." in script.calls[0][0]
+    assert "LC_TIME=C ls -lab ." in script.calls[0][0]
 
 
 def test_non_literal_listing_reads_text_and_the_last_error_line():
@@ -91,7 +134,8 @@ def test_non_literal_listing_reads_text_and_the_last_error_line():
     script = _Script(session, (_LS, None))
     RemoteListing(session).list("/srv")
     assert script.calls[0][1] == {"binary": False, "full_error": False}
-    assert script.calls[0][0].startswith("ls -la ")
+    # English month names whatever the server's language: the Modified sort parses them.
+    assert script.calls[0][0].startswith("env LC_TIME=C ls -la ")
 
 
 def test_portable_nul_listing_when_ls_has_no_b_option():
@@ -122,7 +166,8 @@ def test_permission_denied_retries_once_with_sudo():
     script = _Script(session, ("", "ls: Permission denied"), (_LS, None))
     entries = RemoteListing(session).list("/mnt/efs")
     assert len(entries) == 2
-    assert script.calls[1][0].startswith("sudo -n ls -la ")
+    # env before sudo: a sudo rule that allows ls need not allow env.
+    assert script.calls[1][0].startswith("env LC_TIME=C sudo -n ls -la ")
 
 
 def test_permission_denied_without_sudo_keeps_the_original_message():
