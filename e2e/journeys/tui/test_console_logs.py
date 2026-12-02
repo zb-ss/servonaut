@@ -321,7 +321,8 @@ async def test_quitting_the_app_stops_the_tail(tui, seed, journey, sshd):
         await t.press("q")
         await t.wait_until(lambda: not t.app.is_running or t.app._exit, desc="the app quitting")
 
-    await cs.wait_no_tail(t, CLOSING_NAME)
+    # The app has gone; only the server is left to ask.
+    await cs.wait_no_tail_after_exit(CLOSING_NAME)
 
 
 async def test_console_and_files_open_each_other_on_one_folder(tui, seed, journey, sshd):
