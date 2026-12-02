@@ -287,6 +287,7 @@ Jump to [MCP Server for AI Agents](#mcp-server-for-ai-agents).
 | Files | `Enter` / `Backspace` | Open folder / go up |
 | Files | `F5` / `F6` | Copy / move marked entries (or the cursor row) to the other pane |
 | Files | `F7` / `F2` / `F8` | New folder / rename / delete |
+| Files | `s` / `S` | Sort by Name, Modified or Size in turn / reverse the order (clicking a column header sorts too) |
 | Files | `/` | Filter the current pane |
 | Files | `Ctrl+L` | Type a path to go to |
 | Files | `R` | Refresh the folder |

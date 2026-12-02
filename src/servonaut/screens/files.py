@@ -188,6 +188,10 @@ class FilesScreen(WorkspaceScreen):
                 tooltip="Filter the names in this pane"),
         Binding("r", "refresh", "Refresh", show=False,
                 tooltip="List this folder again"),
+        Binding("s", "sort", "Sort", show=False,
+                tooltip="Sort this pane by Name, Modified or Size in turn (a header click sorts too)"),
+        Binding("S", "reverse_sort", "Reverse sort", show=False,
+                tooltip="Reverse the sort order of this pane"),
         Binding("f5", "copy", "Copy", show=True,
                 tooltip="Copy the marked entries (or the cursor row) to the other pane"),
         Binding("f6", "move", "Move", show=True,
@@ -656,6 +660,12 @@ class FilesScreen(WorkspaceScreen):
 
     def action_mark(self) -> None:
         self._active_pane().toggle_mark()
+
+    def action_sort(self) -> None:
+        self._active_pane().cycle_sort()
+
+    def action_reverse_sort(self) -> None:
+        self._active_pane().reverse_sort()
 
     def action_refresh(self) -> None:
         pane = self._active_pane()

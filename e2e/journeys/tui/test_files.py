@@ -10,6 +10,7 @@ background queue and are checked byte for byte on both sides.
 from __future__ import annotations
 
 import os
+import time
 
 import pytest
 
@@ -66,11 +67,11 @@ async def test_browse_both_panes(tui, seed, journey, sshd):
         # Right: the server at its first scan path; folders first, '..' on top.
         await fs.wait_listing(t, "remote", path="/var/www")
         assert fs.names(t, "remote") == ["..", "html", "readme.txt"]
-        assert fs.columns(t, "remote") == ["", "Name", "Size", "Modified", "Perms"]
+        assert fs.columns(t, "remote") == ["", "Name ▲", "Size", "Modified", "Perms"]
         # Left: this computer, at a folder that was seeded.
         assert fs.pane(t, "local").path == str(downloads)
         assert fs.names(t, "local") == ["..", "reports", "alpha.txt"]
-        assert fs.columns(t, "local") == ["", "Name", "Size", "Modified"]
+        assert fs.columns(t, "local") == ["", "Name ▲", "Size", "Modified"]
         assert t.screen._active_side == "local"
         await t.wait_for_text("This computer", WEB_1.name, "2 items")
 
@@ -91,6 +92,59 @@ async def test_browse_both_panes(tui, seed, journey, sshd):
         assert not fs.pane(t, "remote").has_class("-active")
         await fs.open_folder(t, "local", "reports")
         assert fs.pane(t, "local").path == str(downloads / "reports")
+
+
+def _aged(path, size: int, days: float) -> None:
+    """A file of *size* bytes last changed *days* ago."""
+    path.write_bytes(b"x" * size)
+    stamp = time.time() - days * 86400
+    os.utime(path, (stamp, stamp))
+
+
+async def test_headers_and_keys_sort_each_pane(tui, seed, journey, sshd):
+    downloads = _seed(seed, sshd, default_scan_paths=[])
+    remote = sshd.target.remote
+    # The real ls prints recent files as "Mon D HH:MM" and older ones as
+    # "Mon D YYYY": the server's Modified order needs both read as dates.
+    # Name, Modified and Size each give a different order of the three.
+    for name, size, days in (("newest.log", 300, 0.01), ("old.log", 10, 400), ("recent.log", 2000, 3)):
+        _aged(remote.path(f"/var/www/{name}"), size, days)
+    for name, size, days in (("a.bin", 50, 30), ("b.bin", 500, 1)):
+        _aged(downloads / name, size, days)
+
+    async with tui() as t:
+        await _open_files(t)
+        await fs.wait_listing(t, "remote", path="/var/www", has=["newest.log"])
+        assert fs.names(t, "remote") == ["..", "html", "newest.log", "old.log", "recent.log"]
+
+        # A header click sorts newest first, a second click reverses; folders stay on top.
+        await fs.click_header(t, "remote", "modified")
+        assert fs.columns(t, "remote") == ["", "Name", "Size", "Modified ▼", "Perms"]
+        assert fs.names(t, "remote") == ["..", "html", "newest.log", "recent.log", "old.log"]
+        await fs.click_header(t, "remote", "modified")
+        assert fs.columns(t, "remote") == ["", "Name", "Size", "Modified ▲", "Perms"]
+        assert fs.names(t, "remote") == ["..", "html", "old.log", "recent.log", "newest.log"]
+        await fs.click_header(t, "remote", "size")
+        assert fs.names(t, "remote") == ["..", "html", "recent.log", "newest.log", "old.log"]
+
+        # Keys sort the active pane only: s moves to the next column, S reverses it.
+        await fs.focus_pane(t, "local")
+        await t.press("s")
+        await t.wait_until(lambda: fs.names(t, "local") == ["..", "b.bin", "a.bin"],
+                           desc="local pane newest first")
+        assert fs.columns(t, "local") == ["", "Name", "Size", "Modified ▼"]
+        await t.press("S")
+        await t.wait_until(lambda: fs.names(t, "local") == ["..", "a.bin", "b.bin"],
+                           desc="local pane oldest first")
+        assert fs.sort_state(t, "remote") == ("size", True)
+
+        # Leaving Files and coming back keeps each pane's order.
+        await t.press("escape")
+        await t.wait_for_screen("InstanceListScreen")
+        await _open_files(t)
+        await fs.wait_listing(t, "remote", path="/var/www", has=["newest.log"])
+        assert fs.names(t, "remote") == ["..", "html", "recent.log", "newest.log", "old.log"]
+        assert fs.columns(t, "local") == ["", "Name", "Size", "Modified ▲"]
 
 
 async def test_places_lists_the_scan_paths_and_jumps(tui, seed, journey, sshd):
@@ -827,8 +881,8 @@ async def test_files_at_100_by_30_shows_name_and_size_and_one_queue_line(tui, se
 
     async with tui(size=(100, 30)) as t:
         await _open_files(t)
-        assert fs.columns(t, "remote") == ["", "Name", "Size"]
-        assert fs.columns(t, "local") == ["", "Name", "Size"]
+        assert fs.columns(t, "remote") == ["", "Name ▲", "Size"]
+        assert fs.columns(t, "local") == ["", "Name ▲", "Size"]
         await fs.mark(t, "local", "small.bin")
         await t.press("f5")
         await fs.wait_queue(t, {"small.bin": "done"})

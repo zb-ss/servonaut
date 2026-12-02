@@ -113,9 +113,56 @@ def format_entry_size(entry: dict) -> str:
     return format_file_size(int(raw)) if raw.isdigit() else "?"
 
 
-def _sort_key(entry: dict) -> tuple:
+SORT_COLUMNS = ("name", "modified", "size")  # the order `s` cycles through
+SORT_LABELS = {"name": "Name", "modified": "Modified", "size": "Size"}
+# Ascending is A-Z; Modified and Size start with the newest and the largest.
+NATURAL_DESCENDING = {"name": False, "modified": True, "size": True}
+ARROW_UP = "▲"
+ARROW_DOWN = "▼"
+
+
+def _name_key(entry: dict) -> tuple:
     name = str(entry.get("name", ""))
-    return (entry.get("type") != "directory", name.lower(), name)
+    return (name.lower(), name)
+
+
+def _number(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    return int(value) if isinstance(value, str) and value.isdigit() else None
+
+
+def _sort_value(entry: dict, column: str) -> Optional[float]:
+    """The number *column* sorts by, or None when the entry does not know it."""
+    if column == "modified":
+        return _number(entry.get("mtime"))
+    size = _number(entry.get("size_bytes"))
+    return size if size is not None else _number(entry.get("size"))
+
+
+def _sort_group(group: List[dict], column: str, descending: bool) -> List[dict]:
+    if column == "name":
+        return sorted(group, key=_name_key, reverse=descending)
+
+    def key(entry: dict) -> tuple:
+        value = _sort_value(entry, column)
+        # Unknown values go last in both directions, so they cannot be reversed.
+        if value is None:
+            return (True, 0, *_name_key(entry))
+        return (False, -value if descending else value, *_name_key(entry))
+
+    return sorted(group, key=key)
+
+
+def sort_entries(entries: List[dict], column: str = "name", descending: bool = False) -> List[dict]:
+    """Folders first, then files, each group ordered by *column*."""
+    folders = [e for e in entries if e.get("type") == "directory"]
+    files = [e for e in entries if e.get("type") != "directory"]
+    # A folder has no size: Size orders folders by name, whatever the direction.
+    folders = _sort_group(folders, column, descending) if column != "size" else _sort_group(folders, "name", False)
+    return folders + _sort_group(files, column, descending)
 
 
 class _PaneTable(RedrawnTable):
@@ -139,11 +186,19 @@ class _PaneTable(RedrawnTable):
     def action_pane_mark(self) -> None:
         self._pane.toggle_mark()
 
+    def _on_header_click(self, index: object) -> None:
+        # Only the sortable headers act; the mark and Perms headers are inert.
+        if isinstance(index, int) and 0 <= index < len(self.ordered_columns):
+            self._pane.sort_by(str(self.ordered_columns[index].key.value))
+
     async def _on_click(self, event: events.Click) -> None:
         # The stock handler would select (open) a row that is already the
         # cursor row on a single click; the pane decides what a click does.
         event.prevent_default()
         row = event.style.meta.get("row")
+        if row == -1:
+            self._on_header_click(event.style.meta.get("column"))
+            return
         if not isinstance(row, int) or row < 0 or row >= self.row_count:
             return
         self.move_cursor(row=row)
@@ -197,6 +252,8 @@ class FilePane(Vertical):
         self.narrow = False
         self.filter_text = ""
         self.listing_error: Optional[str] = None
+        self.sort_column = "name"
+        self.sort_descending = False
         self.is_loading = False
         self._requested = start_path
         self._refresh_when_idle = False
@@ -224,6 +281,7 @@ class FilePane(Vertical):
             yield Static(Text(), classes="pane-count", markup=False)
 
     def on_mount(self) -> None:
+        self._restore_sort()
         self._build_columns()
         self._render_all()
         self.start_listing(self.path)
@@ -261,6 +319,62 @@ class FilePane(Vertical):
     @property
     def is_ready(self) -> bool:
         return self._table is not None and self._table.is_attached
+
+    # --------------------------------------------------------------------- sort
+
+    def _restore_sort(self) -> None:
+        saved = getattr(self.app, "files_sort", None) or {}
+        column, descending = saved.get(self.side, ("name", False))
+        if column in SORT_COLUMNS:
+            self.sort_column, self.sort_descending = column, bool(descending)
+
+    def _remember_sort(self) -> None:
+        # Per app, not per module: tests run many apps in one process.
+        saved = getattr(self.app, "files_sort", None)
+        if not isinstance(saved, dict):
+            saved = {}
+            try:
+                self.app.files_sort = saved
+            except AttributeError:
+                return
+        saved[self.side] = (self.sort_column, self.sort_descending)
+
+    def sort_by(self, column: str) -> None:
+        """Sort by *column*; the active column flips direction, a new one starts natural."""
+        if column not in SORT_COLUMNS:
+            return
+        if column == self.sort_column:
+            self.set_sort(column, not self.sort_descending)
+        else:
+            self.set_sort(column, NATURAL_DESCENDING[column])
+
+    def cycle_sort(self) -> None:
+        index = SORT_COLUMNS.index(self.sort_column)
+        self.sort_by(SORT_COLUMNS[(index + 1) % len(SORT_COLUMNS)])
+
+    def reverse_sort(self) -> None:
+        self.set_sort(self.sort_column, not self.sort_descending)
+
+    def set_sort(self, column: str, descending: bool) -> None:
+        """Re-order the entries already listed (no new listing) and keep the cursor on its entry."""
+        self.sort_column, self.sort_descending = column, descending
+        self._remember_sort()
+        if not self.is_ready:
+            return
+        current = self.cursor_entry()
+        on_parent = current is not None and bool(current.get("is_parent"))
+        cursor_path = current["path"] if current is not None and not on_parent else None
+        self.entries = sort_entries(self.entries, column, descending)
+        # New labels change the auto-width columns; rebuilding makes them re-measure.
+        self._build_columns()
+        self._render_all(cursor_path=cursor_path, cursor_row=0 if on_parent else None)
+
+    def _sort_arrow(self) -> str:
+        return ARROW_DOWN if self.sort_descending else ARROW_UP
+
+    def _column_label(self, column: str) -> str:
+        label = SORT_LABELS[column]
+        return f"{label} {self._sort_arrow()}" if column == self.sort_column else label
 
     # ---------------------------------------------------------------- selection
 
@@ -407,8 +521,9 @@ class FilePane(Vertical):
     def _apply_listing(self, path: str, entries: List[dict], remember: Optional[str]) -> None:
         moved = path != self.path
         self.path = path
-        self.entries = sorted(
-            (dict(e) for e in entries if e.get("name") not in (PARENT_NAME, ".")), key=_sort_key,
+        self.entries = sort_entries(
+            [dict(e) for e in entries if e.get("name") not in (PARENT_NAME, ".")],
+            self.sort_column, self.sort_descending,
         )
         if moved:
             self.marked.clear()
@@ -469,10 +584,10 @@ class FilePane(Vertical):
         table = self.table
         table.clear(columns=True)
         table.add_column("", key="mark", width=1)
-        table.add_column("Name", key="name")
-        table.add_column("Size", key="size")
+        table.add_column(self._column_label("name"), key="name")
+        table.add_column(self._column_label("size"), key="size")
         if not self.narrow:
-            table.add_column("Modified", key="modified")
+            table.add_column(self._column_label("modified"), key="modified")
             if self.source.is_remote:
                 table.add_column("Perms", key="perms")
 
@@ -560,9 +675,14 @@ class FilePane(Vertical):
             Text(self._marks_text(), style=warning if self.marked else "dim"),
         )
         count = len([e for e in self._shown if not e.get("is_parent")])
-        self.query_one(".pane-count", Static).update(
-            Text(f"{count} item{'' if count == 1 else 's'}", style="dim"),
-        )
+        self.query_one(".pane-count", Static).update(Text(self._count_text(count), style="dim"))
+
+    def _count_text(self, count: int) -> str:
+        text = f"{count} item{'' if count == 1 else 's'}"
+        if self.narrow and self.sort_column == "modified":
+            # The narrow layout hides the column, so the footer says what the order is.
+            text += f" · {self._column_label('modified')}"
+        return text
 
     def _marks_text(self) -> str:
         if not self.marked:

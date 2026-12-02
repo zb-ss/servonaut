@@ -337,6 +337,51 @@ async def test_remote_path_request_starts_there(home, ops, opened):
         await wait_until(lambda: screen._pane("remote").path == "/srv")
 
 
+def sort_state(pane: FilePane) -> tuple:
+    return (pane.sort_column, pane.sort_descending)
+
+
+@pytest.mark.asyncio
+async def test_s_cycles_and_shift_s_reverses_the_active_pane_only(home, ops, opened):
+    app = FilesApp()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await open_files(app, pilot)
+        local, remote = screen._pane("local"), screen._pane("remote")
+        await pilot.press("s")
+        await pause(pilot)
+        assert sort_state(local) == ("modified", True)
+        assert sort_state(remote) == ("name", False)
+        await pilot.press("s")
+        await pilot.press("S")
+        await pause(pilot)
+        assert sort_state(local) == ("size", False)
+        await pilot.press("s")
+        await pause(pilot)
+        assert sort_state(local) == ("name", False)
+        await pilot.press("tab")
+        await pilot.press("s")
+        await pause(pilot)
+        assert sort_state(remote) == ("modified", True)
+        assert sort_state(local) == ("name", False)
+
+
+@pytest.mark.asyncio
+async def test_sort_survives_leaving_and_reopening_files(home, ops, opened):
+    app = FilesApp()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await open_files(app, pilot)
+        await pilot.press("tab")
+        await pilot.press("s", "s")
+        await pause(pilot)
+        assert sort_state(screen._pane("remote")) == ("size", True)
+        await app.pop_screen()
+        await wait_until(lambda: not isinstance(app.screen, FilesScreen))
+        again = await open_files(app, pilot)
+        assert sort_state(again._pane("remote")) == ("size", True)
+        assert sort_state(again._pane("local")) == ("name", False)
+        assert again._pane("remote").table.columns["size"].label.plain == "Size ▼"
+
+
 @pytest.mark.asyncio
 async def test_tab_switches_pane_and_border(home, ops, opened):
     app = FilesApp()
@@ -384,7 +429,7 @@ async def test_narrow_layout_two_columns_and_short_labels(home, ops, opened):
         await wait_until(lambda: screen._pane("local").narrow)
         for side in ("local", "remote"):
             table = screen._pane(side).table
-            assert [c.label.plain for c in table.columns.values()] == ["", "Name", "Size"]
+            assert [c.label.plain for c in table.columns.values()] == ["", "Name ▲", "Size"]
         await wait_until(lambda: label_of(screen, "files_move") == "Move F6"
                          or label_of(screen, "files_move").startswith("Move"))
         assert not screen.query_one("#files_hint").display
@@ -401,9 +446,9 @@ async def test_wide_layout_has_all_columns(home, ops, opened):
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_files(app, pilot)
         assert [c.label.plain for c in screen._pane("local").table.columns.values()] == \
-            ["", "Name", "Size", "Modified"]
+            ["", "Name ▲", "Size", "Modified"]
         assert [c.label.plain for c in screen._pane("remote").table.columns.values()] == \
-            ["", "Name", "Size", "Modified", "Perms"]
+            ["", "Name ▲", "Size", "Modified", "Perms"]
 
 
 # ------------------------------------------------------------------ transfers
