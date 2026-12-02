@@ -1,7 +1,6 @@
 """Console hardening: bounded flood, start failures, ANSI output, Esc, demo toggle."""
 from __future__ import annotations
 
-import time
 from types import SimpleNamespace
 from typing import List
 
@@ -170,15 +169,35 @@ async def test_known_fleet_names_are_redacted_in_lines_and_on_toggle() -> None:
 
 
 @pytest.mark.asyncio
-async def test_refreshing_a_full_tab_is_fast() -> None:
+async def test_refreshing_a_full_tab_redacts_and_draws_each_line_once() -> None:
+    """A demo-mode switch on a full tab is one pass over its lines, never a pass per line.
+
+    Counted rather than timed: a stopwatch fails on a busy machine.
+    """
     tab = make_tab(max_lines=5000, scrub=lambda text: text)
     host = TabHost(tab)
     host.redact_display_text = lambda text: text.replace("web-1", "demo-host")  # type: ignore[attr-defined]
     async with host.run_test():
         tab._append_many([(f"line {i} web-1", "plain") for i in range(5000)])
-        started = time.monotonic()
+        redacted: List[str] = []
+        drawn: List[object] = []
+        redact, write = tab._redact, tab.output.write
+
+        def counting_redact(text: str) -> str:
+            redacted.append(text)
+            return redact(text)
+
+        def counting_write(content: object, *args: object, **kwargs: object) -> object:
+            drawn.append(content)
+            return write(content, *args, **kwargs)
+
+        tab._redact = counting_redact  # type: ignore[method-assign]
+        tab.output.write = counting_write  # type: ignore[method-assign]
         tab.refresh_after_demo_toggle()
-        assert time.monotonic() - started < 3.0
+
+    assert len(redacted) == 5000
+    assert len(drawn) == 5000
+    assert tab.visible_text().splitlines()[-1] == "line 4999 demo-host"
 
 
 @pytest.mark.asyncio
