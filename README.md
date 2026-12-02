@@ -6,7 +6,7 @@
 
 Manage AWS, Hetzner, OVH, and custom servers from one terminal — with a built-in AI assistant and MCP server.
 
-![Servonaut demo: one list for AWS, OVH, Hetzner and custom servers, a command on web-1, the AI assistant answering from Servonaut's tools, and the Agent activity log](https://github.com/zb-ss/servonaut/raw/master/docs/screenshots/demo.gif)
+![Servonaut demo: one list for AWS, OVH, Hetzner and custom servers, web-1's files beside this computer's, a command in its Console, the AI assistant answering from Servonaut's tools, and the Agent activity log](https://github.com/zb-ss/servonaut/raw/master/docs/screenshots/demo.gif)
 
 ## Quick Install
 
