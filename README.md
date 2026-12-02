@@ -92,14 +92,14 @@ The TUI is the main interface. Every feature is reachable from the sidebar, with
 | Anywhere | `Ctrl+P` | Command palette |
 | Anywhere | `F2` (or `Ctrl+G`) | Show or hide the AI chat panel |
 | Anywhere | `Esc` | Back |
-| Anywhere | `Q` | Quit |
+| Anywhere | `q` | Quit |
 | Fleet list | `/` | Search servers by name, IP or keyword |
-| Fleet list | `R` | Refresh from every provider |
+| Fleet list | `r` | Refresh from every provider |
 | Fleet list | `Enter` | Open the server page |
-| Fleet list | `S` | SSH to the selected server |
-| Fleet list | `B` / `C` | Files / Console for the selected server |
+| Fleet list | `s` | SSH to the selected server |
+| Fleet list | `b` / `c` | Files / Console for the selected server |
 | Server page | `1`-`8` | Numbered actions (1 Files, 2 Console, 3 SSH, 6 follow a log) |
-| Server page | `W` | Live resource monitor |
+| Server page | `w` | Live resource monitor |
 | Files | `Tab`, `Space`, `F5` / `F6` | Switch pane, mark, copy / move to the other pane |
 | Files | `s` / `S` | Sort (name, size, modified) / reverse the order |
 | Console | `Enter`, `Ctrl+T`, `Ctrl+C` | Run, run in a new tab, stop |
