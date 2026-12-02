@@ -2350,7 +2350,7 @@ async def test_record_reader_keeps_full_literal_values_and_demo_copy(
         reader = screen.query_one("#memory-record-detail", TextArea)
         assert reader.read_only and reader.soft_wrap
         assert observed in reader.text and declared in reader.text
-        assert "2026-01-01T12:34:56.123456+00:00" in reader.text
+        assert "Last probed\n2026-01-01 12:34:56 UTC" in reader.text
         reader.focus(scroll_visible=False)
         await wait_until(lambda: app.focused is reader)
         await pilot.press("f7", "ctrl+c")

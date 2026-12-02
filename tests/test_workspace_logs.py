@@ -1,11 +1,8 @@
-"""Log workspaces keep their live tail, hotkeys and picker flows beside chat."""
+"""Console log tabs keep their live tail, hotkeys and picker flows beside chat."""
 
 from __future__ import annotations
 
 import asyncio
-import io
-import queue
-import subprocess as real_subprocess
 from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -20,7 +17,7 @@ from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.screens.log_picker import (
     AddPathModal, BrowseRemoteScreen, LogPickerModal, ManagePathsModal,
 )
-from servonaut.screens.log_viewer import LogViewerScreen
+from servonaut.screens.console import ConsoleScreen
 from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
@@ -30,64 +27,19 @@ from tests._workspace_reflow_conformance import (
     assert_qualified_boundaries, assert_visibility_combinations,
     collapse_chat, content, one_layout_transition, open_case, open_chat, preserve_native_state,
 )
+from tests.test_console_screen import Factory
 from tests.test_workspace_pilot import _Host, _click
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
 
 LOGS = ["/var/log/syslog", "/var/log/app.log"]
-
-
-class _FakeSshLog:
-    """The viewer's log-wrapper interface without files or environment reads."""
-
-    def __init__(self) -> None:
-        self.close_calls = 0
-
-    def command(self, argv: list[str]) -> list[str]:
-        return argv
-
-    def environment(self) -> None:
-        return None
-
-    def read(self) -> str:
-        return ""
-
-    def close(self) -> None:
-        self.close_calls += 1
-
-
-class _FakeProcess:
-    """A tail process whose stdout yields queued lines until terminated."""
-
-    def __init__(self) -> None:
-        self._lines: queue.Queue = queue.Queue()
-        self.stdout = iter(self._lines.get, None)
-        self.stderr = io.BytesIO(b"")
-        self.returncode: int | None = None
-        self.pid = 4242
-        self.terminated = 0
-
-    def feed(self, *lines: str) -> None:
-        for line in lines:
-            self._lines.put((line + "\n").encode())
-
-    def poll(self) -> int | None:
-        return self.returncode
-
-    def terminate(self) -> None:
-        self.terminated += 1
-        self.returncode = -15
-        self._lines.put(None)
-
-    kill = terminate
-
-    def wait(self, timeout: float | None = None) -> int | None:
-        return self.returncode
+# The first followed log is the screen's first stream tab.
+FOLLOW_OUTPUT = "#console_tab_1-pane .console-output"
 
 
 class _LogHost(_Host):
-    """The accepted native workspace host with an inert log service."""
+    """The accepted native workspace host with an inert log service and stream."""
 
     def __init__(self, navigation_visible: bool = True) -> None:
         super().__init__(navigation_visible=navigation_visible)
@@ -98,7 +50,7 @@ class _LogHost(_Host):
                 setattr(config, key, value)
 
         self.config_manager = SimpleNamespace(get=lambda: config, update=update, save=Mock())
-        self.processes: list[_FakeProcess] = []
+        self.factory = Factory(lambda command: {"ended": False})
         self.log_viewer_service = SimpleNamespace(
             probe_log_paths=AsyncMock(return_value=list(LOGS)),
             scan_log_directories=AsyncMock(return_value=[]),
@@ -124,29 +76,13 @@ class _LogHost(_Host):
             get_target_port=Mock(return_value=22),
         )
 
-    def popen(self, *args: object, **kwargs: object) -> _FakeProcess:
-        process = _FakeProcess()
-        self.processes.append(process)
-        return process
-
 
 @pytest.fixture(autouse=True)
 def _inert_boundaries(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr("servonaut.config.manager.load_secrets_env", lambda: None)
     monkeypatch.setattr(ChatPanel, "on_mount", lambda self: None)
-    ssh_logs: list[_FakeSshLog] = []
-
-    def create_ssh_log() -> _FakeSshLog:
-        log = _FakeSshLog()
-        ssh_logs.append(log)
-        return log
-
-    monkeypatch.setattr("servonaut.screens.log_viewer.SshLog", create_ssh_log)
-    monkeypatch.setattr("servonaut.screens.log_viewer.background_process_kwargs", lambda: {})
-    monkeypatch.setattr("servonaut.screens.log_viewer.track_background_process", lambda process: None)
-    # The viewer's tail goes through the dedicated fake in _patch_viewer_popen,
-    # which replaces only log_viewer's own subprocess alias. Every global
-    # process start (Popen and run) and every network connection trips here.
+    # Console streams through the app's fake factory; every global process
+    # start (Popen and run) and every network connection trips here.
     process = Mock(side_effect=AssertionError("Unexpected subprocess"))
     monkeypatch.setattr("subprocess.Popen", process)
     monkeypatch.setattr("subprocess.run", process)
@@ -158,15 +94,6 @@ def _inert_boundaries(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     process.assert_not_called()
     socket_connection.assert_not_called()
     connection.assert_not_awaited()
-    assert all(log.close_calls > 0 for log in ssh_logs), "An SSH log wrapper was not closed"
-
-
-def _patch_viewer_popen(monkeypatch: pytest.MonkeyPatch, app: _LogHost) -> None:
-    fake = SimpleNamespace(
-        Popen=app.popen, PIPE=real_subprocess.PIPE, DEVNULL=real_subprocess.DEVNULL,
-        TimeoutExpired=real_subprocess.TimeoutExpired,
-    )
-    monkeypatch.setattr("servonaut.screens.log_viewer.subprocess", fake)
 
 
 def _viewer_instance() -> dict:
@@ -176,20 +103,25 @@ def _viewer_instance() -> dict:
 def _opener(kind: str) -> Callable[[ServonautApp, Pilot], Awaitable[WorkspaceScreen]]:
     async def open_screen(app: ServonautApp, pilot: Pilot) -> WorkspaceScreen:
         await wait_until(lambda: isinstance(app.screen, InstanceListScreen))
-        screen = (LogViewerScreen(_viewer_instance()) if kind == "viewer"
-                  else BrowseRemoteScreen(instance=_viewer_instance()))
+        screen = (ConsoleScreen(_viewer_instance(), follow_path=LOGS[0], stream_factory=app.factory)
+                  if kind == "viewer" else BrowseRemoteScreen(instance=_viewer_instance()))
         await app.push_screen(screen)
         return screen
     return open_screen
 
 
 async def _ready(screen: WorkspaceScreen) -> None:
-    if isinstance(screen, LogViewerScreen):
-        await wait_until(lambda: screen._current_log == LOGS[0] and screen._flush_timer is not None)
-        screen.app.processes[-1].feed("first café line", "second Ω line")
-        await wait_until(lambda: len(screen._content_buffer) == 2)
+    if isinstance(screen, ConsoleScreen):
+        await wait_until(lambda: LOGS[0] in screen._follow_tabs and bool(screen.app.factory.created))
+        screen.app.factory.created[-1].push("first café line", "second Ω line")
+        await wait_until(lambda: len(_followed(screen).lines) == 2)
     else:
         await wait_until(lambda: bool(screen.query("#browse_tree")))
+
+
+def _followed(screen: ConsoleScreen):
+    """The tab following the first log."""
+    return screen._panes[screen._follow_tabs[LOGS[0]]]
 
 
 def _seed(screen: WorkspaceScreen) -> None:
@@ -197,13 +129,14 @@ def _seed(screen: WorkspaceScreen) -> None:
 
 
 def _state(screen: WorkspaceScreen) -> object:
-    if isinstance(screen, LogViewerScreen):
-        return (screen._current_log, screen._is_paused, screen._flush_timer,
-                tuple(screen._content_buffer), screen._process)
+    if isinstance(screen, ConsoleScreen):
+        pane = _followed(screen)
+        return (screen._active_tab_id(), pane.paused, pane._timer,
+                tuple(pane.lines), pane.controller)
     return (screen.query_one("#browse_tree"), screen.query_one("#browse_header", Static).render().plain)
 
 
-# Derived native first focus: the RichLog for the viewer and the mounted tree
+# Derived native first focus: the followed tab's RichLog for the viewer and the mounted tree
 # for the browser; open_case characterises both on the first native run.
 # Qualified native columns and separately measured layout policy.
 _MEASURED_BOUNDARIES = {
@@ -220,14 +153,14 @@ _MEASURED_BOUNDARIES = {
         ),
         # Capped chat makes these widths integral; the native test verifies them.
         ('content-narrow', False): (
-            BoundarySample((167, 50), 103, False, True),
-            BoundarySample((168, 50), 104, False, False),
-            BoundarySample((169, 50), 105, False, False),
+            BoundarySample((173, 50), 109, False, True),
+            BoundarySample((174, 50), 110, False, False),
+            BoundarySample((175, 50), 111, False, False),
         ),
         ('content-narrow', True): (
-            BoundarySample((192, 50), 103, False, True),
-            BoundarySample((193, 50), 104, False, False),
-            BoundarySample((194, 50), 105, False, False),
+            BoundarySample((198, 50), 109, False, True),
+            BoundarySample((199, 50), 110, False, False),
+            BoundarySample((200, 50), 111, False, False),
         ),
     },
     'browse': {
@@ -256,20 +189,12 @@ _MEASURED_BOUNDARIES = {
 
 
 CASES = (
-    ReflowCase("viewer", _LogHost, _opener("viewer"), _ready, "#log_output",
-               ("#log_output",), _seed, _state, (("#log_output", "first café line"),), boundaries=_MEASURED_BOUNDARIES['viewer']),
+    ReflowCase("viewer", _LogHost, _opener("viewer"), _ready, FOLLOW_OUTPUT,
+               (FOLLOW_OUTPUT,), _seed, _state, ((FOLLOW_OUTPUT, "first café line"),), boundaries=_MEASURED_BOUNDARIES['viewer']),
     ReflowCase("browse", _LogHost, _opener("browse"), _ready, "#browse_tree",
                ("#browse_tree",), _seed, _state, (), boundaries=_MEASURED_BOUNDARIES['browse']),
 )
 IDS = [case.name for case in CASES]
-
-
-@pytest.fixture
-def popen(monkeypatch: pytest.MonkeyPatch) -> Callable[[_LogHost], _LogHost]:
-    def install(app: _LogHost) -> _LogHost:
-        _patch_viewer_popen(monkeypatch, app)
-        return app
-    return install
 
 
 @pytest.mark.asyncio
@@ -277,9 +202,8 @@ def popen(monkeypatch: pytest.MonkeyPatch) -> Callable[[_LogHost], _LogHost]:
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 async def test_log_workspace_pane_combinations(
     case: ReflowCase, size: tuple[int, int],
-    popen: Callable[[_LogHost], _LogHost],
 ) -> None:
-    app = popen(case.app_factory(False))
+    app = case.app_factory(False)
     async with app.run_test(size=size) as pilot:
         screen = await open_case(case, app, pilot)
         await assert_visibility_combinations(case, app, pilot, screen)
@@ -288,9 +212,9 @@ async def test_log_workspace_pane_combinations(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", CASES, ids=IDS)
 async def test_log_workspace_native_state_survives_reflow(
-    case: ReflowCase, popen: Callable[[_LogHost], _LogHost],
+    case: ReflowCase,
 ) -> None:
-    app = popen(case.app_factory(False))
+    app = case.app_factory(False)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_case(case, app, pilot)
         await preserve_native_state(case, app, pilot, screen)
@@ -302,11 +226,10 @@ async def test_log_workspace_native_state_survives_reflow(
 @pytest.mark.parametrize("navigation_visible", [False, True])
 async def test_log_workspace_uses_qualified_native_boundaries(
     case: ReflowCase, navigation_visible: bool,
-    popen: Callable[[_LogHost], _LogHost],
 ) -> None:
     # Fails closed until qualified native samples exist (boundaries=None).
     samples = case.boundary_samples("chat-min", navigation_visible)
-    app = popen(case.app_factory(navigation_visible))
+    app = case.app_factory(navigation_visible)
     async with app.run_test(size=samples[0].size) as pilot:
         screen = await open_case(case, app, pilot)
         await assert_qualified_boundaries(case, app, pilot, screen, navigation_visible)
@@ -321,16 +244,16 @@ async def _enter_rail(pilot: Pilot, screen: WorkspaceScreen) -> Sidebar:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,key", [
-    ("viewer", "p"), ("viewer", "c"), ("viewer", "m"), ("viewer", "l"),
+    ("viewer", "p"), ("viewer", "n"), ("viewer", "m"), ("viewer", "l"),
     ("viewer", "a"), ("viewer", "y"), ("viewer", "v"), ("viewer", "plus"),
     ("browse", "f"), ("browse", "d"),
 ])
 @pytest.mark.parametrize("navigation_visible", [False, True])
 async def test_rail_focused_log_keys_have_no_side_effects(
-    kind: str, key: str, navigation_visible: bool, popen: Callable[[_LogHost], _LogHost],
+    kind: str, key: str, navigation_visible: bool,
 ) -> None:
     case = next(case for case in CASES if case.name == kind)
-    app = popen(case.app_factory(navigation_visible))
+    app = case.app_factory(navigation_visible)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_case(case, app, pilot)
         app.copy_to_clipboard("retain clipboard sentinel")
@@ -351,10 +274,9 @@ async def test_rail_focused_log_keys_have_no_side_effects(
 
 @pytest.mark.asyncio
 async def test_browse_priority_enter_stays_off_the_rail(
-    popen: Callable[[_LogHost], _LogHost],
 ) -> None:
     case = next(case for case in CASES if case.name == "browse")
-    app = popen(case.app_factory(True))
+    app = case.app_factory(True)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_case(case, app, pilot)
         assert screen.check_action("select_node", ()) is True
@@ -368,10 +290,10 @@ async def test_browse_priority_enter_stays_off_the_rail(
 @pytest.mark.parametrize("key,expected", [("plus", AddPathModal), ("m", ManagePathsModal),
                                            ("l", LogPickerModal)])
 async def test_log_keys_still_open_their_dialogs_from_content(
-    key: str, expected: type, popen: Callable[[_LogHost], _LogHost],
+    key: str, expected: type,
 ) -> None:
     case = next(case for case in CASES if case.name == "viewer")
-    app = popen(case.app_factory(True))
+    app = case.app_factory(True)
     async with app.run_test(size=(160, 50)) as pilot:
         await open_case(case, app, pilot)
         await pilot.press(key)
@@ -379,29 +301,28 @@ async def test_log_keys_still_open_their_dialogs_from_content(
 
 
 @pytest.mark.asyncio
-async def test_pause_still_toggles_from_content(popen: Callable[[_LogHost], _LogHost]) -> None:
+async def test_pause_still_toggles_from_content() -> None:
     case = next(case for case in CASES if case.name == "viewer")
-    app = popen(case.app_factory(True))
+    app = case.app_factory(True)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_case(case, app, pilot)
         await pilot.press("p")
-        await wait_until(lambda: screen._is_paused)
+        await wait_until(lambda: _followed(screen).paused)
         await pilot.press("p")
-        await wait_until(lambda: not screen._is_paused)
+        await wait_until(lambda: not _followed(screen).paused)
 
 
 @pytest.mark.asyncio
-async def test_f2_toggles_chat_on_viewer_but_manages_paths_in_picker(
-    popen: Callable[[_LogHost], _LogHost],
+async def test_f2_toggles_chat_on_console_but_manages_paths_in_picker(
 ) -> None:
     case = next(case for case in CASES if case.name == "viewer")
-    app = popen(case.app_factory(True))
+    app = case.app_factory(True)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_case(case, app, pilot)
-        timer = screen._flush_timer
+        pane, timer = _followed(screen), _followed(screen)._timer
         await pilot.press("f2")
         await wait_until(lambda: bool(screen.query(ChatPanel)))
-        assert not screen._is_paused and screen._flush_timer is timer
+        assert not pane.paused and pane._timer is timer
         await collapse_chat(app, pilot, screen)
         await pilot.press("l")
         await wait_until(lambda: isinstance(app.screen, LogPickerModal))
@@ -413,47 +334,50 @@ async def test_f2_toggles_chat_on_viewer_but_manages_paths_in_picker(
 
 @pytest.mark.asyncio
 async def test_live_tail_keeps_streaming_through_chat_reflow(
-    popen: Callable[[_LogHost], _LogHost],
 ) -> None:
     case = next(case for case in CASES if case.name == "viewer")
-    app = popen(case.app_factory(True))
+    app = case.app_factory(True)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_case(case, app, pilot)
-        timer, process = screen._flush_timer, screen._process
+        pane = _followed(screen)
+        timer, controller = pane._timer, pane.controller
         await open_chat(app, pilot, screen)
-        process.feed("beside chat")
-        await wait_until(lambda: "beside chat" in screen._content_buffer)
+        controller.push("beside chat")
+        await wait_until(lambda: "beside chat" in pane.lines)
         await pilot.resize_terminal(100, 30)
         await pilot.pause()
         assert screen.has_class("-chat-replace") and not content(screen).display
-        process.feed("while replaced")
-        await wait_until(lambda: "while replaced" in screen._content_buffer)
+        controller.push("while replaced")
+        await wait_until(lambda: "while replaced" in pane.lines)
         await pilot.resize_terminal(160, 50)
         await collapse_chat(app, pilot, screen)
-        assert screen._flush_timer is timer and screen._process is process
-        assert not screen._is_paused and process.terminated == 0
-        assert screen.query_one("#log_output", RichLog).is_attached
+        assert pane._timer is timer and pane.controller is controller
+        assert not pane.paused and controller.stop_calls == 0
+        assert screen.query_one(FOLLOW_OUTPUT, RichLog).is_attached
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["manage-escape", "manage-close", "picker-escape"])
-async def test_closing_a_path_dialog_resumes_the_live_tail(
-    route: str, popen: Callable[[_LogHost], _LogHost],
+async def test_a_path_dialog_leaves_the_live_tail_running_whichever_way_it_closes(
+    route: str,
 ) -> None:
-    # Characterises the pop_screen lead: the desired contract is that every
-    # close route resumes the paused stream. A red here is the original
-    # evidence a dismiss correction needs; no product change is made for it.
+    # Console tabs keep streaming under a dialog (background tabs do too), so
+    # every close route must leave the tab streaming and not paused.
     case = next(case for case in CASES if case.name == "viewer")
-    app = popen(case.app_factory(True))
+    app = case.app_factory(True)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_case(case, app, pilot)
+        pane = _followed(screen)
+        controller = pane.controller
         await pilot.press("l" if route == "picker-escape" else "m")
         modal = LogPickerModal if route == "picker-escape" else ManagePathsModal
         if route == "manage-close":
             await wait_for_screen_ready(app, modal, required=("#manage_close",))
         else:
             await wait_until(lambda: isinstance(app.screen, modal))
-        assert screen._is_paused and screen._flush_timer is None
+        assert not pane.paused and pane._timer is not None
+        controller.push("under the dialog")
+        await wait_until(lambda: "under the dialog" in pane.lines)
         if route == "manage-close":
             await wait_for_click_target(app, "#manage_close")
             await _click(pilot, "#manage_close")
@@ -461,19 +385,20 @@ async def test_closing_a_path_dialog_resumes_the_live_tail(
             await pilot.press("escape")
         await wait_until(lambda: app.screen is screen)
         await pilot.pause()
-        assert not screen._is_paused and screen._flush_timer is not None
+        assert not pane.paused and pane._timer is not None
+        assert pane.controller is controller and controller.stop_calls == 0
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["back", "rail-switch"])
 async def test_nested_browse_from_manage_paths_characterises_stack_and_stream(
-    route: str, popen: Callable[[_LogHost], _LogHost],
+    route: str,
 ) -> None:
     # Option (a): the browser adopts the rail. This records what the nested
     # Manage -> Browse stack does on Back and on a rail switch; the safe
     # expectation is no orphaned dialog and a stream that is not left paused.
     case = next(case for case in CASES if case.name == "viewer")
-    app = popen(case.app_factory(True))
+    app = case.app_factory(True)
     async with app.run_test(size=(160, 50)) as pilot:
         viewer = await open_case(case, app, pilot)
         await pilot.press("m")
@@ -486,7 +411,7 @@ async def test_nested_browse_from_manage_paths_characterises_stack_and_stream(
         if route == "back":
             await pilot.press("escape")
             await wait_until(lambda: app.screen is manage)
-            assert browse not in app.screen_stack and viewer._is_paused
+            assert browse not in app.screen_stack and not _followed(viewer).paused
             return
         sidebar = await _enter_rail(pilot, browse)
         target = sidebar.query_one("#nav_list")
@@ -495,4 +420,4 @@ async def test_nested_browse_from_manage_paths_characterises_stack_and_stream(
         await wait_until(lambda: browse not in app.screen_stack)
         stack = tuple(type(screen).__name__ for screen in app.screen_stack)
         assert manage not in app.screen_stack, stack
-        assert not viewer._is_paused or viewer not in app.screen_stack, stack
+        assert not _followed(viewer).paused or viewer not in app.screen_stack, stack

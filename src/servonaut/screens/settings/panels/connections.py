@@ -28,6 +28,7 @@ from servonaut.screens.settings.forms import setting_row
 from servonaut.screens.settings.widgets import KeyValueEditor, StringListEditor
 from servonaut.utils.ssh_names import shown, shown_full
 from servonaut.utils.ssh_option_policy import origin_label, set_allowed, team_option_rows
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ class ConnectionsPanel(SettingsPanel):
                     classes="conn-note",
                 )
             with VerticalGroup(classes="settings-access-catalog"):
-                yield DataTable(id="conn_profiles_table")
+                yield RedrawnTable(id="conn_profiles_table")
                 yield Horizontal(
                     Button("Add", id="btn_profile_add", variant="primary"),
                     Button("Edit", id="btn_profile_edit"),
@@ -183,7 +184,7 @@ class ConnectionsPanel(SettingsPanel):
                     classes="conn-note",
                 )
             with VerticalGroup(classes="settings-access-catalog"):
-                yield DataTable(id="conn_rules_table")
+                yield RedrawnTable(id="conn_rules_table")
                 yield Horizontal(
                     Button("Add", id="btn_rule_add", variant="primary"),
                     Button("Edit", id="btn_rule_edit"),
@@ -225,7 +226,7 @@ class ConnectionsPanel(SettingsPanel):
                 "one until you allow it; a connection that needs it is refused.",
                 classes="conn-note",
             )
-            yield DataTable(id="conn_team_options_table")
+            yield RedrawnTable(id="conn_team_options_table")
             yield Static("", id="conn_team_option_text", classes="conn-note", markup=False)
             yield Horizontal(
                 Button("Allow", id="btn_team_option_allow", variant="primary"),

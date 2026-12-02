@@ -223,8 +223,8 @@ def test_expanding_a_directory_with_an_outside_name_runs_nothing_extra(name, tmp
     directory = tmp_path / name
     directory.mkdir()
     (directory / "inside.txt").write_text("")
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run_locally(tmp_path)):
-        entries = _tree()._fetch_directory_contents(_local_path(name, tmp_path))
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run_locally(tmp_path)):
+        entries = _tree()._listing.list(_local_path(name, tmp_path))
     assert [e["name"] for e in entries] == ["inside.txt"]
     assert not (tmp_path / MARKER).exists()
     assert not (directory / MARKER).exists()
@@ -235,8 +235,8 @@ def test_symlink_resolution_quotes_the_directory(tmp_path):
     directory.mkdir()
     (directory / "target.txt").write_text("")
     (directory / "link").symlink_to("target.txt")
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run_locally(tmp_path)):
-        entries = _tree()._fetch_directory_contents(str(directory))
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run_locally(tmp_path)):
+        entries = _tree()._listing.list(str(directory))
     assert {e["name"]: e["type"] for e in entries}["link"] == "file"
     assert not (tmp_path / MARKER).exists()
     assert not (directory / MARKER).exists()

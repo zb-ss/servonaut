@@ -143,6 +143,27 @@ class TestKeyListing:
             assert 13 <= len(cell) <= 41  # fits the table; at most 40 characters + the ellipsis
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("demo", [False, True])
+    async def test_long_fingerprint_is_whole_or_ends_with_ellipsis(self, demo):
+        """A shortened fingerprint says so; demo mode still hides it."""
+        fingerprint = "SHA256:" + "AbCd0123" * 5 + "xyz"  # 50 characters
+        svc = _make_cloud_service(keys=[
+            {"id": "id-fp", "name": "fp-key", "public_key": "ssh-rsa AAAA", "fingerprint": fingerprint},
+        ])
+        app = _WrapperApp(svc)
+        app.demo_mode = demo
+        async with app.run_test(headless=True, size=(100, 30)):
+            await wait_until(
+                lambda: bool(app.screen.query("#ssh_keys_table"))
+                and app.screen.query_one("#ssh_keys_table", DataTable).row_count == 1,
+            )
+            cell = str(app.screen.query_one("#ssh_keys_table", DataTable).get_row_at(0)[1])
+        if demo:
+            assert cell == "Hidden"
+        else:
+            assert cell == fingerprint or (cell.endswith("…") and fingerprint.startswith(cell[:-1]))
+
+    @pytest.mark.asyncio
     async def test_table_populated_with_key_data(self):
         """DataTable rows reflect the ``list_ssh_keys`` payload."""
         svc = _make_cloud_service(keys=[

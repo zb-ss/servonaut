@@ -56,6 +56,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -173,7 +174,7 @@ class AWSCreateScreen(WorkspaceScreen):
                             "when the region row changes.[/dim]",
                             classes="note",
                         ),
-                        DataTable(id="aws_regions_table"),
+                        RedrawnTable(id="aws_regions_table"),
                         classes="compute-form-section compute-identity-section",
                     ),
                     Vertical(
@@ -189,10 +190,10 @@ class AWSCreateScreen(WorkspaceScreen):
                             ),
                             Input(placeholder="Filter by name…", id="aws_input_ami_search"),
                             Static("[bold]Select AMI[/bold]", classes="section_header"),
-                            DataTable(id="aws_amis_table"),
+                            RedrawnTable(id="aws_amis_table"),
                             Static("[bold]Select instance type[/bold]",
                                    classes="section_header"),
-                            DataTable(id="aws_types_table"),
+                            RedrawnTable(id="aws_types_table"),
                             classes="compute-form-section",
                         ),
                         Vertical(
@@ -205,7 +206,7 @@ class AWSCreateScreen(WorkspaceScreen):
                                 classes="note",
                             ),
                             Static("", id="aws_keys_hint", classes="note hidden"),
-                            DataTable(id="aws_keys_table"),
+                            RedrawnTable(id="aws_keys_table"),
                             Button(
                                 "Refresh key pairs",
                                 id="btn_aws_refresh_keys",
@@ -219,7 +220,7 @@ class AWSCreateScreen(WorkspaceScreen):
                                 "the subnet's auto-assign setting).[/dim]",
                                 classes="note",
                             ),
-                            DataTable(id="aws_subnets_table"),
+                            RedrawnTable(id="aws_subnets_table"),
                             Static("[bold]Select security group[/bold]",
                                    classes="section_header"),
                             Static(
@@ -229,7 +230,7 @@ class AWSCreateScreen(WorkspaceScreen):
                                 "after launch.[/dim]",
                                 classes="note",
                             ),
-                            DataTable(id="aws_sg_table"),
+                            RedrawnTable(id="aws_sg_table"),
                             classes="compute-form-section",
                         ),
                         classes="compute-catalog-column",

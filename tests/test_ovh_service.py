@@ -638,6 +638,54 @@ class TestFetchVps:
 # _fetch_cloud
 # ---------------------------------------------------------------------------
 
+class TestFetchCloudFlavorName:
+
+    @staticmethod
+    def _wire(mock_client, instances, flavors=None, flavor_error=None):
+        calls = []
+
+        def get(path, *a, **k):
+            calls.append(path)
+            if path.endswith("/instance"):
+                return instances
+            if path.endswith("/flavor"):
+                if flavor_error:
+                    raise flavor_error
+                return flavors
+            return []
+
+        mock_client.get.side_effect = get
+        return calls
+
+    def test_flavor_id_resolved_to_name(self, service_with_client, mock_client):
+        self._wire(mock_client, [{"id": "i1", "flavorId": "f-0001"}],
+                   [{"id": "f-0001", "name": "d2-2"}])
+        assert service_with_client._fetch_cloud("p1")[0]["type"] == "d2-2"
+
+    def test_lookup_failure_falls_back_to_id(self, service_with_client, mock_client):
+        self._wire(mock_client, [{"id": "i1", "flavorId": "f-0001"}],
+                   flavor_error=RuntimeError("boom"))
+        assert service_with_client._fetch_cloud("p1")[0]["type"] == "f-0001"
+
+    def test_embedded_flavor_needs_no_lookup(self, service_with_client, mock_client):
+        calls = self._wire(mock_client, [{"id": "i1", "flavor": {"name": "b3-8"},
+                                          "flavorId": "f-9"}], [])
+        assert service_with_client._fetch_cloud("p1")[0]["type"] == "b3-8"
+        assert not any(c.endswith("/flavor") for c in calls)
+
+    def test_unknown_flavor_id_kept(self, service_with_client, mock_client):
+        self._wire(mock_client, [{"id": "i1", "flavorId": "b3-8"}],
+                   [{"id": "f-0001", "name": "d2-2"}])
+        assert service_with_client._fetch_cloud("p1")[0]["type"] == "b3-8"
+
+    def test_flavor_list_requested_once(self, service_with_client, mock_client):
+        calls = self._wire(mock_client, [{"id": "i1", "flavorId": "f-0001"}],
+                           [{"id": "f-0001", "name": "d2-2"}])
+        service_with_client._fetch_cloud("p1")
+        service_with_client._fetch_cloud("p1")
+        assert sum(c.endswith("/flavor") for c in calls) == 1
+
+
 class TestFetchCloud:
 
     def test_returns_cloud_instances(self, service_with_client, mock_client):

@@ -287,9 +287,10 @@ async def test_move_a_failover_ip(tui, seed, providers):
         await t.nav("nav_ovh_ips")
         await t.wait_for_screen("OVHIPManagementScreen")
         await t.wait_until(lambda: len(t.table_rows("#ip_table")) == 2, desc="IP blocks listed")
+        # "Routed to" names the fleet server; the move still targets its service name.
         assert [row[:3] for row in t.table_rows("#ip_table")] == [
-            [f"{MAIL_IP}/32", "vps", MAIL.service_name],
-            [FAILOVER, "failover", PROXY.service_name],
+            [f"{MAIL_IP}/32", "vps", MAIL.display_name],
+            [FAILOVER, "failover", PROXY.display_name],
         ]
 
         await select_row(t, "#ip_table", 0, FAILOVER)
@@ -304,7 +305,7 @@ async def test_move_a_failover_ip(tui, seed, providers):
         await confirm_typed(t, FAILOVER, wrong=FAILOVER.split("/")[0])
         await t.wait_for_toast(rf"IP {re.escape(FAILOVER)} is being moved to")
         await t.wait_until(
-            lambda: t.table_rows("#ip_table")[1][2] == MAIL.service_name, desc="new route shown"
+            lambda: t.table_rows("#ip_table")[1][2] == MAIL.display_name, desc="new route shown"
         )
 
     assert mutations(providers) == [("POST", f"/ip/{FAILOVER}/move")]
@@ -401,7 +402,8 @@ async def test_delete_a_block_storage_volume(tui, seed, providers):
         await t.wait_for_screen("OVHStorageScreen")
         await t.wait_until(lambda: len(t.table_rows("#volumes_table")) == 2, desc="volumes")
         rows = {row[0]: row for row in t.table_rows("#volumes_table")}
-        assert rows["logs-1"][4] == fleet.OVH_BATCH_1.instance_id
+        # "Attached to" names the fleet server instead of the raw instance id.
+        assert rows["logs-1"][4] == fleet.OVH_BATCH_1.name
         assert rows["data-1"][3] == "available"
 
         await select_row(t, "#volumes_table", 0, "data-1")

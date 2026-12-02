@@ -17,7 +17,9 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Input, Label, Static
 
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import cell, with_bold_values
+from servonaut.screens._demo_resolve import fleet_server_name
+from servonaut.utils.provider_errors import describe_provider_error
+from servonaut.utils.markup import cell, inert_text, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -32,6 +34,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +89,7 @@ class OVHStorageScreen(WorkspaceScreen):
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
                 Static("Volumes", classes="resource-section-title"),
-                DataTable(id="volumes_table"),
+                RedrawnTable(id="volumes_table"),
                 classes="resource-panel provider-aux-inventory",
             )
             actions = Vertical(
@@ -269,8 +272,17 @@ class OVHStorageScreen(WorkspaceScreen):
         redactor = self.app.redaction_service
         return redactor.redact_instance_id(value) if redactor else "Hidden"
 
+    def _attachment_label(self, volume: dict, instance_id: str, *, with_id: bool = False) -> str:
+        """Server name for an attached instance when the fleet knows it, else the id."""
+        shown_id = self._display_instance_id(instance_id)
+        name = fleet_server_name(self.app, f"{volume.get('_project_id')}/{instance_id}")
+        if not name or name == instance_id:
+            return shown_id
+        shown_name = self._display_name(name)
+        return f"{shown_name} ({shown_id})" if with_id else shown_name
+
     def _provider_error(self, error: Exception) -> str:
-        return "Provider request failed. See logs for details." if self.app.demo_mode else str(error)
+        return "Provider request failed. See logs for details." if self.app.demo_mode else describe_provider_error(error)
 
     @staticmethod
     def _attachment_instance_ids(volume: dict) -> List[str]:
@@ -310,11 +322,13 @@ class OVHStorageScreen(WorkspaceScreen):
             return
         name = str(volume.get("name") or volume.get("id") or "—")
         identifier = str(volume.get("id") or "—")
-        content = Text(self._display_name(name), style="bold")
-        content.append(f"\n{self._display_name(identifier)}", style="")
+        content = Text(inert_text(self._display_name(name)), style="bold")
+        content.append(f"\n{inert_text(self._display_name(identifier))}", style="")
         attachments = self._attachment_instance_ids(volume)
-        attached_to = ", ".join(self._display_instance_id(item) for item in attachments)
-        content.append(f"\nAttached to: {attached_to or '—'}", style="")
+        attached_to = ", ".join(
+            self._attachment_label(volume, item, with_id=True) for item in attachments
+        )
+        content.append(f"\nAttached to: {inert_text(attached_to) or '—'}", style="")
         selected.update(content)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -373,7 +387,7 @@ class OVHStorageScreen(WorkspaceScreen):
                 attachments = self._attachment_instance_ids(vol)
                 if attachments:
                     attached_to = ", ".join(
-                        self._display_instance_id(identifier) for identifier in attachments
+                        self._attachment_label(vol, identifier) for identifier in attachments
                     )
                 else:
                     attached_to = "—"

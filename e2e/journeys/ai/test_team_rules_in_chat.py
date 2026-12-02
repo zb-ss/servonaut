@@ -44,8 +44,16 @@ def _team_refusals(home) -> list[dict]:
     return [row for row in audit_rows(home, "run_command") if row.get("reason") == "team_rule"]
 
 
+def _known_posix_shell(home, server) -> None:
+    """Store the OS memory that shows *server* uses a POSIX shell."""
+    from e2e.harness.memory_seed import seed_posix_os
+
+    seed_posix_os(home, server["id"], "shared")
+
+
 async def test_your_own_model_runs_under_the_team_rules(tui, seed, fake_cloud, fake_ai, journey):
     member_of_ops(fake_cloud)
+    _known_posix_shell(seed.home, SERVER_1)
     fake_cloud.agent_rules.set_rules(SLUG, {"command_blocklist": [ENV_FILES]})
     seed_byo(seed, fake_cloud, "ollama", fake_ai.url, signed_in=True, with_key=False, preferred=True)
     journey.shims.when("ssh", r"server-1\.example\.com.*uptime", stdout=" 10:00:00 up 3 days\n")

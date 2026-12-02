@@ -32,6 +32,7 @@ from e2e.harness import aws, fleet, remote_fleet
 from e2e.harness.aws import waf_log_record
 from e2e.harness.cloudtrail_stub import cloudtrail_event
 from e2e.harness.fake_providers import hetzner as fake_hetzner
+from e2e.harness.fake_cloud.routes_findings import block_ip_remediation
 from e2e.harness.fake_providers import ovh as fake_ovh
 from e2e.harness.seed import HomeSeeder
 from e2e.sandbox.state import MULTI_ACCOUNT, SCENARIOS
@@ -124,7 +125,8 @@ class ScenarioSeeder:
     """Seeds the fakes and one home for a scenario."""
 
     def __init__(self, *, home: Any, moto: Any, cloudtrail: Any, providers: Any,
-                 world: Any, api_url: str) -> None:
+                 world: Any, api_url: str, fake_cloud: Any = None) -> None:
+        self.fake_cloud = fake_cloud
         self.home = home
         self.moto = moto
         self.cloudtrail = cloudtrail
@@ -140,7 +142,9 @@ class ScenarioSeeder:
         entries += self._aws(multi)
         entries += self._hetzner(multi)
         entries += self._ovh(multi)
-        entries.append(self._custom_web_1())
+        custom_web_1 = self._custom_web_1()
+        entries.append(custom_web_1)
+        self._seed_finding(custom_web_1)
         self._config(multi)
         notes = [
             "SSH works for the servers marked ssh=yes; every other address is refused "
@@ -225,8 +229,34 @@ class ScenarioSeeder:
             for h in primary
         ] + entries
 
+    def _seed_ovh_storage_and_ips(self) -> None:
+        """Block-storage volumes and IPs routed to servers, so those screens have rows."""
+        ovh = self.providers.ovh
+        project = fleet.OVH_PROJECT_ID
+        ovh.seed_volume(project, "data-1", 50)
+        ovh.seed_volume(project, "logs-1", 20, attached_to=[fleet.OVH_BATCH_1.instance_id])
+        ovh.seed_ip_block("1.2.3.4/32", routed_to=fleet.OVH_VPS_MAIL_1.service_name)
+        ovh.seed_ip_block("2.3.4.5/32", routed_to=fleet.OVH_VPS_PROXY_1.service_name)
+        ovh.seed_ip_block("3.4.5.6/32")
+
+    def _seed_finding(self, server: FleetEntry) -> None:
+        """One open finding on *server*, for the findings inbox (signed-in sandboxes)."""
+        if self.fake_cloud is None:
+            return
+        self.fake_cloud.findings.add(
+            instance_id=server.instance_id,
+            detector="web_traffic",
+            rule="request_flood",
+            title="Unusual request volume on port 443",
+            description="Requests from one address exceeded the usual rate for this server.",
+            severity="medium",
+            evidence={"source_ip": "9.9.9.9", "requests_per_minute": "1200"},
+            remediations=[block_ip_remediation()],
+        )
+
     def _ovh(self, multi: bool) -> list[FleetEntry]:
         fleet.seed_provider_fleet(self.providers, hetzner=False)
+        self._seed_ovh_storage_and_ips()
         label = fake_ovh.PRIMARY_LABEL
         vps = list(fleet.OVH_VPS_FLEET)
         if multi:

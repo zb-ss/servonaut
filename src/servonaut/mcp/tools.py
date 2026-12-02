@@ -19,6 +19,7 @@ from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
 from servonaut.config.accounts import PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig
 from servonaut.mcp.audit import note_call_host
+from servonaut.mcp.guards import log_path_problem
 from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.mcp.db_staging import (
     DEFAULT_MAX_TOKENS as DEFAULT_STAGING_MAX_TOKENS,
@@ -1572,6 +1573,15 @@ class ServonautTools:
             count = 0
         if not 1 <= count <= 10000:
             message = "validation: lines must be an integer (1-10000)"
+            self._audit.log(
+                'get_logs',
+                {'instance_id': instance_id, 'log_path': log_path, 'lines': lines},
+                '', False, message,
+            )
+            return message
+        path_problem = log_path_problem(log_path)
+        if path_problem:
+            message = f"validation: {path_problem}"
             self._audit.log(
                 'get_logs',
                 {'instance_id': instance_id, 'log_path': log_path, 'lines': lines},
@@ -6442,6 +6452,19 @@ class ServonautTools:
             self._audit.log('s3_download_object', payload, '', False, reason)
             return f"Blocked: {reason}"
 
+        from pathlib import Path as _DownloadPath
+        from servonaut.services.ai_conversations import _is_under
+
+        downloads = (_DownloadPath.home() / "Downloads").resolve()
+        if not isinstance(local_path, str) or not local_path.strip() or "\x00" in local_path or not _is_under(
+            _DownloadPath(local_path).expanduser().resolve(), downloads,
+        ):
+            self._audit.log(
+                's3_download_object', payload, '', False,
+                'validation: local_path must be under ~/Downloads',
+            )
+            return "validation: local_path must be a path under ~/Downloads."
+
         try:
             await svc.download_object(bucket, key, local_path, region)
         except ValueError as exc:
@@ -6986,6 +7009,13 @@ class ServonautTools:
         n = max(100, min(int(lines or 10000), 200000))
         top = max(1, min(int(top_n or 15), 100))
 
+        log_problem = log_path_problem(log_path) if log_path else ""
+        if log_problem:
+            self._audit.log(
+                'web_traffic_summary', args, '', False, f"validation: {log_problem}",
+            )
+            return f"validation: {log_problem}"
+
         if log_path:
             quoted = shell_quote(log_path)
             remote = f"printf '===VHOST:%s===\\n' {quoted}; tail -n {n} -- {quoted}"
@@ -7180,10 +7210,18 @@ class ServonautTools:
             return f"Blocked: {reason}"
 
         import re as _re
-        ip_list = [t for t in _re.split(r'[\s,]+', ips or '') if t]
-        if not ip_list:
+        from servonaut.services.ip_enrichment_service import ip_address_values
+        words = [t for t in _re.split(r'[\s,]+', ips if isinstance(ips, str) else '') if t]
+        if not words:
             self._audit.log('enrich_ips', args, '', False, 'no_ips')
             return "Error: provide one or more IP addresses (comma or space separated)."
+        ip_list = ip_address_values(words)
+        if not ip_list:
+            self._audit.log('enrich_ips', args, '', False, 'validation: no_valid_ip_addresses')
+            return (
+                "validation: no valid IP addresses given; only IPv4 and IPv6 "
+                "addresses are looked up (no host names or networks)."
+            )
 
         service = self._ip_enrichment_service
         if service is None:
@@ -7856,6 +7894,11 @@ class ServonautTools:
         if not allowed:
             self._audit.log('waf_rate_rule_set', args, '', False, reason)
             return f"Blocked: {reason}"
+        if not isinstance(remove, bool):
+            self._audit.log(
+                'waf_rate_rule_set', args, '', False,
+                'validation: remove must be a boolean')
+            return "validation: remove must be true or false (a boolean)."
         try:
             self._names_account('aws', account)
         except UnknownAccountError as e:
@@ -8622,6 +8665,12 @@ class ServonautTools:
             self._audit.log('db_setup_remove', args, '', False, reason)
             return f"Blocked: {reason}"
 
+        if not isinstance(delete_secret, bool):
+            self._audit.log(
+                'db_setup_remove', args, '', False,
+                'validation: delete_secret must be a boolean')
+            return "validation: delete_secret must be true or false (a boolean)."
+
         if not (instance_id or "").strip():
             self._audit.log(
                 'db_setup_remove', args, '', False, 'validation: instance_id required')
@@ -8755,7 +8804,7 @@ class ServonautTools:
         '"labels":{{json .Config.Labels}}}'
     )
 
-    _SAFE_CONTAINER_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
+    _SAFE_CONTAINER_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 
     async def _docker_probe(
         self, tool: str, args: Dict, instance_id: str,
@@ -8846,7 +8895,7 @@ class ServonautTools:
         """Tail one container's logs (bounded)."""
         args = {'instance_id': instance_id, 'container': container,
                 'lines': lines}
-        if not self._SAFE_CONTAINER_RE.match(container or ""):
+        if not self._SAFE_CONTAINER_RE.fullmatch(container or ""):
             self._audit.log('docker_logs', args, '', False,
                             'validation: invalid_container_name')
             return f"validation: invalid container name: {container!r}"
@@ -9425,7 +9474,7 @@ class ServonautTools:
         if not allowed:
             self._audit.log('docker_log_summary', args, '', False, reason)
             return f"Blocked: {reason}"
-        if not self._SAFE_CONTAINER_RE.match(container or ""):
+        if not self._SAFE_CONTAINER_RE.fullmatch(container or ""):
             self._audit.log('docker_log_summary', args, '', False,
                             'validation: invalid_container_name')
             return f"validation: invalid container name: {container!r}"

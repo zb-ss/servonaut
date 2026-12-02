@@ -164,10 +164,9 @@ All screenshots and the launch video were recorded with `--demo` active, which r
 - **Multi-provider fleet** — AWS EC2, OVHcloud (dedicated / VPS / Public Cloud), Hetzner Cloud, and custom servers from any provider (DigitalOcean, on-prem, …) — listed and searchable in one view across all regions.
 - **Multiple accounts per provider** — several AWS accounts (named profiles), Hetzner projects and OVH accounts in the same fleet; servers show as `account/name` and every action runs in the server's own account. → [docs](docs/multiple-accounts.md)
 - **Per-instance dashboard** — click a server for a Server Actions view: a **memory snapshot** (OS, disk, web stack, databases, runtimes, containers) plus an opt-in **live resource monitor** (`L` — CPU / RAM / load / disk / uptime, polled only while open).
-- **SSH & SCP** — one-key SSH in a new terminal window (auto-detected emulator); upload/download files and directories.
-- **Run remote commands** — overlay panel with real-time streaming output, history, and saved favorites.
-- **Remote file browser** — interactive file-tree navigation, inline in the dashboard or full-screen.
-- **Real-time log viewer** — stream logs via `tail -f` with pause, search, and log switching.
+- **SSH connect** — one-key SSH in a new terminal window (auto-detected emulator).
+- **Files** — this computer and the server side by side in two flat panes. Mark entries and copy or move them in either direction; transfers run in a background queue with progress and speed, keep running when you leave the screen, and overwriting or deleting always asks first.
+- **Console** — a Run tab with a working folder for commands (history, saved favorites, exit code and duration for each), plus one tab per followed log with filter, pause, copy and Send to AI.
 - **Robust SSH** — bastion / jump-server (ProxyJump / ProxyCommand), keepalives on by default (tunable), per-host `extra_ssh_options` for legacy boxes, and key auto-discovery.
 - **SSH host-key checking** — trust on first use: the first connection records a server's host key, and a later connection presenting a different key is refused, with the exact command that removes the old key once you have confirmed the change. → [docs](docs/configuration.md#ssh-host-key-verification)
 
@@ -273,24 +272,41 @@ Jump to [MCP Server for AI Agents](#mcp-server-for-ai-agents).
 | Instance List | `/` | Focus search (name, ID, type, provider, public or private IP, custom server host) |
 | Instance List | `R` | Force-refresh from AWS |
 | Instance List | `S` | SSH to selected instance |
-| Instance List | `B` | Browse remote files |
-| Instance List | `C` | Run command overlay |
-| Instance List | `T` | SCP transfer |
+| Instance List | `B` / `T` | Open Files for the selected server |
+| Instance List | `C` | Open Console (Run tab) |
+| Instance List | `L` | Follow a log in Console |
 | Instance List | `Y` | Copy IP to clipboard |
 | Server Actions | `L` | Toggle the live resource monitor |
-| Server Actions | `1`–`8` | Run the numbered action (Browse, Command, SSH, …) |
-| Server Actions | `Esc` | Close inline view, or go back |
+| Server Actions | `1`–`8` | Run the numbered action (`1` / `4` Files, `2` Console, `6` follow a log, …) |
+| Server Actions | `Esc` | Go back |
 | Global | `F2` | Toggle AI chat panel |
 | Anywhere | Mouse drag | Select text (auto-copies to clipboard) |
 | Anywhere | `Ctrl+C` | Copy selected text |
-| Command Overlay | `Ctrl+C` | Stop running command |
-| Command Overlay | `Ctrl+R` | Command picker (saved + recent) |
-| Command Overlay | `Ctrl+S` | Save command to favorites |
-| Command Overlay | `Up/Down` | Command history |
-| Log Viewer | `P` | Pause/resume streaming |
-| Log Viewer | `C` | Clear output |
-| Log Viewer | `F` | Find/search in output |
-| Log Viewer | `L` | Switch log file |
+| Files | `Tab` | Switch pane |
+| Files | `Space` | Mark / unmark and move down |
+| Files | `Enter` / `Backspace` | Open folder / go up |
+| Files | `F5` / `F6` | Copy / move marked entries (or the cursor row) to the other pane |
+| Files | `F7` / `F2` / `F8` | New folder / rename / delete |
+| Files | `/` | Filter the current pane |
+| Files | `Ctrl+L` | Type a path to go to |
+| Files | `R` | Refresh the folder |
+| Files | `C` | Open Console in the server pane's folder |
+| Files | `Esc` | Clear the filter, then go back (transfers keep running) |
+| Console | `Enter` | Run the typed command |
+| Console | `Up/Down` | Command history |
+| Console | `Ctrl+R` / `Ctrl+S` | Command picker (saved + recent) / save command to favorites |
+| Console | `Ctrl+T` | Run the typed command in its own tab (for commands that never end) |
+| Console | `Ctrl+C` | Stop the running command or stream of this tab |
+| Console | `L` | Follow a log in a new tab |
+| Console | `/`, `N` / `Shift+N` | Filter the tab; next / previous match |
+| Console | `P` | Pause/resume the tab's stream |
+| Console | `Y` / `V` / `A` | Copy all / select (copy mode) / Send to AI |
+| Console | `S` | SSH connect in a terminal window |
+| Console | `Ctrl+Tab`, `Ctrl+W` | Next tab / close tab and stop its stream |
+| Console | `Ctrl+O` | Open Files at the working folder |
+| Console | `Esc` | Close the filter, leave the command input, or go back |
+
+Letter keys in Console act when the output has focus; `Esc` moves focus there from the command input.
 
 ### What You Can Do
 
@@ -327,21 +343,24 @@ The TUI opens to a unified instance list (AWS + OVH + Hetzner + custom servers i
 **Account & Settings**
 - Account / Login (with encrypted **Config snapshots** for Solo+), Bug reports, and pinned **⚙ Settings** (including local **Backups** & **Bitwarden SSH**)
 
-**Server Actions** — clicking any instance row opens a per-instance dashboard: the detail pane shows the server's identity, a memory snapshot, and an opt-in live resource monitor (`W`), and the action rail covers:
+**Server Actions** — clicking any instance row opens a per-instance dashboard: the detail pane shows the server's identity, a memory snapshot, and an opt-in live resource monitor (`W`). The toolbar reads Fleet, Files, Console, SSH connect, and the action rail covers:
 
-- SSH connect (`s`) · Run command (`c`) · Browse files (`b`) · SCP transfer (`t`)
-- Stream logs (`l` / `tail -f`) · AI log analysis (`7`) · Keyword scan (`5`) · Scan DB (`d`) · Ban IP (`8`)
+- SSH connect (`s`) · Files (`b` / `t`) · Console (`c`)
+- Follow a log in Console (`l`) · AI log analysis (`7`) · Keyword scan (`5`) · Scan DB (`d`) · Ban IP (`8`)
 - Use vault key (`u`) · Bitwarden key (`r`) · Local key… · Verify SSH (`v`)
 - Edit server… (`e`, custom servers) · Open memory (`m`) · Findings (`f`) · Start / Stop / Reboot (AWS & Hetzner)
 
-**SCP Transfer** copies files and folders in either direction. Use **Browse...**
-beside Source or Destination to pick a path, or type a path to rename the copy.
-Destination pickers choose folders. Browsing only fills the field; **Start
-transfer** begins the copy. Copying a folder into a destination that already
-contains its name asks for confirmation before replacing matching files.
-Links inside copied folders are followed. An existing destination file blocks
-the folder copy. If remote folder detection is unavailable, single-file copies
-still run; folder uploads ask for confirmation before copying without a check.
+**Files** shows this computer on the left and the server on the right. Mark
+entries with `Space` and press `F5` to copy (or `F6` to move) them to the other
+pane, whichever way that points. Transfers run in a queue at the bottom with a
+progress bar and speed per item; they continue when you leave Files, and other
+screens show a short indicator until they finish. Quitting while transfers run
+asks first. When the destination already has an entry of the same name, a
+comparison shows size and date on both sides and offers Skip existing,
+Overwrite all or Overwrite if newer (the default), with an option to reuse the
+answer for the rest of the session. Deleting lists the full paths with folder
+sizes, says it cannot be undone and starts on Cancel. Links inside copied
+folders are followed.
 Remote `~`, `$HOME` and `${HOME}` refer to the connected account's home;
 use an absolute path instead of `~user` for another account's home.
 

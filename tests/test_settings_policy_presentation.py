@@ -120,7 +120,7 @@ async def test_dangerous_selection_paints_an_adjacent_warning_and_reverts_cleanl
         assert not warning.render().plain
         save_region = _assert_save_exposed(app, panel_id).region
         await _tab_to(pilot, control)
-        await pilot.press("enter", "down", "enter")
+        await pilot.press("enter", "end", "enter")
         await wait_until(lambda: control.value == "dangerous")
         await pilot.pause()
         message = warning.render().plain
@@ -160,7 +160,9 @@ async def test_dangerous_selection_paints_an_adjacent_warning_and_reverts_cleanl
         await wait_until(lambda: control.value == "readonly")
         await pilot.pause()
         assert not warning.render().plain
-        assert panel.has_unsaved_changes()
+        # The relay's saved tier is read-only, so going back to it leaves
+        # nothing unsaved; the other panels save a higher tier.
+        assert panel.has_unsaved_changes() == (panel_id != "relay")
         assert _assert_save_exposed(app, panel_id).region == save_region
 
 
@@ -350,3 +352,33 @@ async def test_relay_demo_url_masks_preserve_raw_values_and_save_payload(
         assert panel.current_values() == expected_values
     fresh = ConfigManager(config_path=tmp_path / "config.json").load()
     assert asdict(fresh) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["", "bogus"])
+async def test_the_relay_panel_shows_an_unset_or_invalid_tier_as_read_only(
+    manager: ConfigManager, stored: str,
+) -> None:
+    config = manager.get()
+    config.relay.ai_tool_auto_approve = stored
+    manager.save(config)
+    manager.load()
+    app = _Host(manager, "relay", navigation_visible=False)
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _ready(app, pilot)
+        control = panel.query_one("#relay_ai_tool_auto_approve", Select)
+        assert control.value == "readonly"
+
+
+@pytest.mark.asyncio
+async def test_the_relay_panel_matches_the_tier_the_way_enforcement_does(
+    manager: ConfigManager,
+) -> None:
+    config = manager.get()
+    config.relay.ai_tool_auto_approve = "STANDARD "
+    manager.save(config)
+    manager.load()
+    app = _Host(manager, "relay", navigation_visible=False)
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _ready(app, pilot)
+        assert panel.query_one("#relay_ai_tool_auto_approve", Select).value == "standard"

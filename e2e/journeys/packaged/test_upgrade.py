@@ -38,8 +38,9 @@ from e2e.tools import fetch_previous_release as fetcher
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.timeout(300)]
 
 # What a migration may change in a config the user wrote: the schema number,
-# and the CloudTrail cap the v6 schema raises from the old default.
-MIGRATED_VALUES = {"version", "cloudtrail_max_events"}
+# the CloudTrail cap the v6 schema raises from the old default, and the
+# headless AI tool tier the v8 schema sets to read-only once.
+MIGRATED_VALUES = {"version", "cloudtrail_max_events", "relay.ai_tool_auto_approve"}
 
 # Releases before this one wrote the config with the default permissions,
 # readable by every local user although it can hold credentials.
@@ -117,6 +118,8 @@ def test_upgrade_keeps_the_users_data(
         assert support.config_backups(sandbox) == []
         return
     assert set(support.changed_values(old_config, config)) <= MIGRATED_VALUES
+    # Headless AI tool runs are read-only after the upgrade, whatever was saved.
+    assert config["relay"]["ai_tool_auto_approve"] == "readonly"
     # The config the old release wrote is kept, owner-only, and offered for restore.
     backup = support.backup_of(sandbox, before["config.json"])
     assert backup.parent == support.backups_dir(sandbox)

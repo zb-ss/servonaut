@@ -53,6 +53,7 @@ def test_commands_reach_the_server_of_the_named_project(
     fleet.seed_provider_fleet(providers, ovh=False)
     fleet.seed_second_accounts(providers, ovh=False)
     home = account_home(
+        ai_tool_auto_approve="dangerous",
         hetzner=HomeSeeder.hetzner_config(accounts=[HomeSeeder.hetzner_account(STAGING)]),
     )
     journey.shims.when("ssh", rf"root@{_address(STAGING_WEB_1)} .*uptime", stdout=" up 3 days\n")
@@ -117,6 +118,7 @@ def test_a_ban_uses_the_config_of_the_servers_account(
     role_arn = moto.seed_role(aws.ACCOUNT_ROLE, aws.SECOND_ACCOUNT)
     moto.seed_fleet(fleet.AWS_SECOND_FLEET, role_arn=role_arn)
     home = account_home(
+        ai_tool_auto_approve="dangerous",
         aws=HomeSeeder.aws_config(
             regions=[REGION], accounts=[HomeSeeder.aws_account(PROD, regions=[REGION])],
         ),

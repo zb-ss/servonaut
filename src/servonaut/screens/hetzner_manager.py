@@ -62,6 +62,7 @@ from servonaut.screens.power_confirm import PowerActionText, confirm_and_run_pow
 from servonaut.utils.instance_resolver import display_name
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -126,8 +127,9 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 64
     CONTENT_NARROW_WIDTH = 117
-    # Short terminals get a compact action rail, so the title and table fit.
-    VERTICAL_BREAKPOINTS = [(0, "-short"), (40, "-tall")]
+    # Short terminals get a compact action rail; the labelled one (four power
+    # buttons plus the danger zone) needs 45 rows to fit without scrolling.
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (45, "-tall")]
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
@@ -167,7 +169,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
                 Static("", id="hetzner_mgr_status"),
-                DataTable(
+                RedrawnTable(
                     id="hetzner_mgr_table",
                     zebra_stripes=True,
                     cursor_type="row",

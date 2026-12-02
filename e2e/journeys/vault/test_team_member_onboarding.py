@@ -182,7 +182,7 @@ async def test_an_invited_member_gets_the_team_vault_and_server(
     assert [grant for result in again for grant in result["accepted"]] == []
 
     # Member connects with the team vault key bound by auto-bind:
-    reached_vault = cli(member, "ssh", HOST_NAME, stdin="hostname\n")
+    reached_vault = cli(member, "ssh", "-v", HOST_NAME, stdin="hostname\n")
     assert reached_vault.returncode == 0, reached_vault.describe()
     assert reached_vault.stdout.splitlines()[0] == HOST_NAME
     assert "SSH resolution tier: vault" in reached_vault.stderr, reached_vault.describe()
@@ -196,7 +196,7 @@ async def test_an_invited_member_gets_the_team_vault_and_server(
     assert enrolled.returncode == 0 and "result.status: succeeded" in enrolled.text, enrolled.text
 
     logins_before = len(server_1.certificate_logins())
-    reached = cli(member, "ssh", HOST_NAME, stdin="hostname\n")
+    reached = cli(member, "ssh", "-v", HOST_NAME, stdin="hostname\n")
     assert reached.returncode == 0, reached.describe()
     assert reached.stdout.splitlines()[0] == HOST_NAME
     assert "SSH resolution tier: ca" in reached.stderr, reached.describe()
@@ -212,7 +212,7 @@ async def test_an_invited_member_gets_the_team_vault_and_server(
 
     # The member's own edge-1 is the same machine, and its key pair (ops-key)
     # has no key on this computer: it connects with the team's certificate.
-    by_own_name = cli(member, "ssh", fleet.EDGE_1.name, stdin="hostname\n")
+    by_own_name = cli(member, "ssh", "-v", fleet.EDGE_1.name, stdin="hostname\n")
     assert by_own_name.returncode == 0, by_own_name.describe()
     assert by_own_name.stdout.splitlines()[0] == HOST_NAME
     assert "No key of your own for 'edge-1' here: connecting with team " \

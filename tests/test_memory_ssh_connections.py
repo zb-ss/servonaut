@@ -154,7 +154,7 @@ class _Patches:
 
 
 def _use(monkeypatch, os_name: str) -> None:
-    monkeypatch.setattr("servonaut.services.memory.ssh_mux.get_os", lambda: os_name)
+    monkeypatch.setattr("servonaut.services.ssh_mux.get_os", lambda: os_name)
 
 
 async def _no_wait(seconds: float) -> None:
@@ -233,7 +233,7 @@ class TestMultiplexing:
         def refuse(**_kwargs):
             raise PermissionError("read-only")
 
-        monkeypatch.setattr("servonaut.services.memory.ssh_mux.tempfile.mkdtemp", refuse)
+        monkeypatch.setattr("servonaut.services.ssh_mux.tempfile.mkdtemp", refuse)
         service = _memory_service(tmp_path)
         service._probers = [_Prober(["a", "b"])]
         fake = FakeSsh()
@@ -627,11 +627,11 @@ class TestMasterOpenIgnoresInheritedPipes:
         import signal
         import time
 
-        from servonaut.services.memory.ssh_mux import ControlMaster
+        from servonaut.services.ssh_mux import ControlMaster
 
         bin_dir, pid_file = self._fake_ssh(tmp_path)
         monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-        monkeypatch.setattr("servonaut.services.memory.ssh_mux.get_os", lambda: "linux")
+        monkeypatch.setattr("servonaut.services.ssh_mux.get_os", lambda: "linux")
         master = ControlMaster(persist_seconds=5, connect_timeout=3)
 
         async def go():

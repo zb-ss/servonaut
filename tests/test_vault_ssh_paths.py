@@ -174,40 +174,29 @@ def _with_app(obj, app):
 
 
 def test_run_command_uses_the_vault_key(lease):
-    from servonaut.screens.command_overlay import CommandOverlay
+    from servonaut.screens.console import ConsoleScreen
 
-    overlay = CommandOverlay(dict(CUSTOM))
+    screen = ConsoleScreen(dict(CUSTOM))
     app = _app(lease)
-    overlay._connection = dict(CUSTOM)
-    overlay._host, overlay._username, overlay._key_path = "192.0.2.10", "deploy", "/keys/web1"
-    overlay._proxy_args, overlay._port, overlay._extra_options = [], 2222, []
-    started = []
 
-    with _with_app(overlay, app), \
-            patch.object(overlay, "run_worker", side_effect=lambda work, **_kw: started.append(work)):
-        asyncio.run(overlay._resolve_and_run("bash -ic uptime", MagicMock()))
+    with _with_app(screen, app):
+        argv = asyncio.run(screen._build_run_argv("bash -ic uptime"))
 
+    assert argv == ["ssh"]
     _assert_vault_identity(app.ssh_service.build_ssh_command.call_args.kwargs, lease)
-    assert len(started) == 1  # the ssh run itself, in a thread
 
 
 def test_run_command_refuses_an_unusable_vault_key():
-    from servonaut.screens.command_overlay import CommandOverlay
+    from servonaut.screens.console import ConsoleScreen, _Refused
 
-    overlay = CommandOverlay(dict(CUSTOM))
+    screen = ConsoleScreen(dict(CUSTOM))
     app = _app(None)
     app.vault_command_service = MagicMock(resolve_ssh=AsyncMock(side_effect=RuntimeError("locked")))
-    overlay._connection = dict(CUSTOM)
-    overlay._host, overlay._username, overlay._key_path = "192.0.2.10", "deploy", "/keys/web1"
-    overlay._proxy_args, overlay._port, overlay._extra_options = [], 2222, []
-    output = MagicMock()
 
-    with _with_app(overlay, app), patch.object(overlay, "run_worker") as run_worker:
-        asyncio.run(overlay._resolve_and_run("bash -ic uptime", output))
+    with _with_app(screen, app), pytest.raises(_Refused, match="could not be used"):
+        asyncio.run(screen._build_run_argv("bash -ic uptime"))
 
-    run_worker.assert_not_called()
     app.ssh_service.build_ssh_command.assert_not_called()
-    assert "could not be used" in output.append_error.call_args.args[0]
 
 
 def test_browsing_files_uses_the_vault_key(lease):
@@ -217,25 +206,26 @@ def test_browsing_files_uses_the_vault_key(lease):
     tree = RemoteTree(dict(CUSTOM), app.ssh_service, app.connection_service, "deploy", ["/"])
 
     with _with_app(tree, app), \
-            patch("servonaut.widgets.remote_tree.run_ssh",
+            patch("servonaut.services.remote_session.run_ssh",
                   return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
-        asyncio.run(tree._apply_vault())
-        tree._run_ls("ls -la /")
+        asyncio.run(tree._session.ensure_resolved())
+        tree._session.run("ls -la /")
 
     _assert_vault_identity(app.ssh_service.build_ssh_command.call_args.kwargs, lease)
 
 
 def test_file_transfers_use_the_vault_key(lease):
-    from servonaut.screens.scp_transfer import SCPTransferScreen
+    from servonaut.services import transfer_commands
 
-    screen = SCPTransferScreen.__new__(SCPTransferScreen)
-    screen._transfer_direction = "upload"
     app = _app(lease)
     app.scp_service.build_upload_command.return_value = ["scp"]
     app.config_manager.get.return_value.default_username = "ubuntu"
 
-    with _with_app(screen, app):
-        command = asyncio.run(screen._vault_transfer_command(dict(CUSTOM), "/tmp/a", "/srv/a"))
+    async def build():
+        resolved = await transfer_commands.resolved_transfer_options(app, dict(CUSTOM))
+        return transfer_commands.command_for(app, "upload", resolved.options, "/tmp/a", "/srv/a")
+
+    command = asyncio.run(build())
 
     assert command == ["scp"]
     kwargs = app.scp_service.build_upload_command.call_args.kwargs

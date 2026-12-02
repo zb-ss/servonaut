@@ -1,8 +1,9 @@
 """Formatting utilities for time, strings, and file sizes."""
 
 from __future__ import annotations
+import json
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from rich.markup import escape as _markup_escape
 
@@ -277,6 +278,21 @@ def format_time_ago(iso_str: str, now: Optional[datetime] = None) -> str:
     return "just now" if seconds < 1 else f"{_format_age(seconds)} ago"
 
 
+def format_utc_timestamp(iso_str: str) -> str:
+    """Render an ISO-8601 moment as 'YYYY-MM-DD HH:MM:SS UTC'.
+
+    Unparsable input (for example 'never') is returned unchanged; a naive
+    moment is treated as UTC.
+    """
+    moment = _parse_iso(iso_str)
+    if moment is None:
+        return iso_str
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    moment = moment.astimezone(timezone.utc)
+    return f"{moment:%Y-%m-%d %H:%M:%S} UTC"
+
+
 def _format_age(seconds: float) -> str:
     """Compact human-readable age — '5m', '2h', '3d'. Floors to the unit."""
     if seconds < 60:
@@ -349,3 +365,25 @@ def format_ssh_verify_state(
     # Defensive: unknown status enum value — degrade to "no data" rather
     # than render literal text the user can't interpret.
     return "[dim]—[/dim]"
+
+
+def value_text(value: Any) -> str:
+    """Render a probe value as readable text (no Python repr for containers).
+
+    Shared by the memory screen and the summariser so that a value a user sees
+    and pins is the value the pin is later compared with.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple, set, frozenset, dict)):
+        if not value:
+            return "(none)"
+        if not isinstance(value, dict) and all(
+            item is None or isinstance(item, (str, int, float, bool)) for item in value
+        ):
+            items = sorted(value, key=str) if isinstance(value, (set, frozenset)) else value
+            return ", ".join(str(item) for item in items)
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return str(value)

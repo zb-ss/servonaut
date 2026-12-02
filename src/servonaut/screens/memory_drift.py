@@ -29,6 +29,7 @@ from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import DialogActions, DialogFrame, DialogNotificationSpace
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -458,7 +459,7 @@ def compose_drift_container(*, include_busy: bool = True, extra_classes: str = "
             Container(
                 Static("Configuration changes · Enter opens the diff", classes="memory-secondary-heading"),
                 Static("", id="drift-empty-state", classes="hidden"),
-                DataTable(id="drift-table", zebra_stripes=True),
+                RedrawnTable(id="drift-table", zebra_stripes=True),
                 id="drift-records",
             ),
         ]

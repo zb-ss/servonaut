@@ -1,7 +1,7 @@
 """One button style for every screen's actions.
 
 An action reads as plain sentence-case words with a quiet key hint on the
-right (``Browse files  1``). The label is built here, in one place, so every
+right (``Files  1``). The label is built here, in one place, so every
 screen that adopts the widget looks the same.
 
 A screen adopts the widgets by putting :class:`ActionButton` s in an

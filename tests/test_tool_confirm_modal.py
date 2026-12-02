@@ -274,3 +274,34 @@ async def test_dialog_without_a_note_has_no_note_line(modal_class, note_id):
     async with app.run_test(headless=True) as pilot:
         await pilot.pause()
         assert not app._modal.query(f"#{note_id}")
+
+
+def test_dialog_arguments_show_strings_quoted_so_text_differs_from_booleans():
+    from servonaut.screens.tool_confirm_modal import _format_args
+
+    shown = _format_args({"delete_secret": "false", "remove": False, "limit": 5}).plain
+    assert 'delete_secret: "false"' in shown
+    assert "remove: false" in shown
+    assert "limit: 5" in shown
+
+
+def test_the_approval_note_also_covers_a_listed_command_that_needs_asking():
+    from servonaut.services.ai_tool_bridge import READONLY_NOTE_TEXT
+
+    # tail is on the list; following a file is what needs approval.
+    assert "not on the read-only command list" in READONLY_NOTE_TEXT
+    assert "an option or a path that needs your approval" in READONLY_NOTE_TEXT
+
+
+def test_dialog_arguments_escape_a_quote_inside_a_text_value():
+    from servonaut.screens.tool_confirm_modal import _format_args
+
+    shown = _format_args({"command": 'echo "a"'}).plain
+    assert shown == 'command: "echo \\"a\\""'
+
+
+def test_dialog_arguments_escape_a_backslash_inside_a_text_value():
+    from servonaut.screens.tool_confirm_modal import _format_args
+
+    shown = _format_args({"command": 'a\\"b\\'}).plain
+    assert shown == 'command: "a\\\\\\"b\\\\"'

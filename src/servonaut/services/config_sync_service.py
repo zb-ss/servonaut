@@ -546,6 +546,12 @@ class ConfigSyncService(ConfigSyncServiceInterface):
                 _materialise(remote_data, parts[:-1])[parts[-1]] = copy.deepcopy(current_val)
 
         # Reload via config manager's deserialize
+        from servonaut.config.migration import migrate_to_latest
+
+        # A snapshot written by an older release goes through the same
+        # migration steps as a config file on disk.
+        if "version" in remote_data:
+            remote_data = migrate_to_latest(remote_data)
         new_config = self._config_manager._deserialize(remote_data)
         self._config_manager.save(new_config)
         logger.info("Remote config applied")

@@ -392,7 +392,7 @@ class TestS3DownloadObject:
         tools = make_tools(guard_level=GuardLevel.STANDARD, aws_os_service=svc)
         result = run(tools.s3_download_object(
             provider="aws", bucket="my-bucket", key="readme.txt",
-            local_path="/tmp/readme.txt",
+            local_path="~/Downloads/readme.txt",
         ))
         assert "Downloaded" in result
         assert "my-bucket" in result
@@ -431,17 +431,30 @@ class TestS3DownloadObject:
         )
         tools = make_tools(guard_level=GuardLevel.STANDARD, aws_os_service=svc)
         result = run(tools.s3_download_object(
-            provider="aws", bucket="b", key="k", local_path="/etc/passwd",
+            provider="aws", bucket="b", key="k", local_path="~/Downloads/passwd",
         ))
         assert result.startswith("Error:")
         assert tools._audit.log.call_args[0][4].startswith("validation:")
+
+    @pytest.mark.parametrize("local_path", [
+        "~/.profile", "~/Downloads/a\x00b", "~/Downloads/../.profile", "/tmp/x", "~/notes/x", "", "~/Downloads/..",
+    ])
+    def test_a_download_outside_downloads_is_refused_before_the_service(self, local_path):
+        svc = _make_s3_svc()
+        tools = make_tools(guard_level=GuardLevel.STANDARD, aws_os_service=svc)
+        result = run(tools.s3_download_object(
+            provider="aws", bucket="b", key="k", local_path=local_path,
+        ))
+        assert result.startswith("validation:")
+        svc.download_object.assert_not_called()
+        assert tools._audit.log.call_args[0][4] == "validation: local_path must be under ~/Downloads"
 
     def test_api_error(self):
         svc = _make_s3_svc()
         svc.download_object = AsyncMock(side_effect=Exception("NoSuchKey"))
         tools = make_tools(guard_level=GuardLevel.STANDARD, aws_os_service=svc)
         result = run(tools.s3_download_object(
-            provider="aws", bucket="b", key="missing.txt", local_path="/tmp/x",
+            provider="aws", bucket="b", key="missing.txt", local_path="~/Downloads/x",
         ))
         assert "Error" in result
         assert tools._audit.log.call_args[0][4].startswith("api_error:")
@@ -450,7 +463,7 @@ class TestS3DownloadObject:
         svc = _make_s3_svc()
         tools = make_tools(guard_level=GuardLevel.STANDARD, aws_os_service=svc)
         run(tools.s3_download_object(
-            provider="aws", bucket="b", key="k", local_path="/tmp/x",
+            provider="aws", bucket="b", key="k", local_path="~/Downloads/x",
         ))
         assert tools._audit.log.call_args[0][0] == "s3_download_object"
         assert tools._audit.log.call_args[0][3] is True
@@ -567,7 +580,7 @@ class TestS3RegionPassThrough:
         ("s3_upload_object",
          {"bucket": "b", "key": "k", "local_path": "/tmp/x"}, "upload_object"),
         ("s3_download_object",
-         {"bucket": "b", "key": "k", "local_path": "/tmp/x"}, "download_object"),
+         {"bucket": "b", "key": "k", "local_path": "~/Downloads/x"}, "download_object"),
         ("s3_generate_presigned_url",
          {"bucket": "b", "key": "k"}, "generate_presigned_url"),
         ("s3_copy_object",

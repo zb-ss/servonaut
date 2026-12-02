@@ -127,7 +127,10 @@ async def test_native_filter_exclusion_clears_inspector_and_selection(
         user_picker.scroll_visible(animate=False, immediate=True)
         await pilot.pause()
         user_picker.focus()
-        await pilot.press("enter", "home", "down", "down", "enter")
+        # The pickers narrow each other, so the excluding user is not offered
+        # for this event; a typed value (added to the picker) still can be.
+        user_picker.set_options([("operator", "operator"), ("other", "other")])
+        user_picker.value = "other"
         await pilot.pause()
         assert user_picker.value == "other"
         assert table.row_count == 0 and screen._visible == []

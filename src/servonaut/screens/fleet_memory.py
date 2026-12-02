@@ -65,6 +65,7 @@ from servonaut.services.memory.status import (
     _latest_probed_at,
     _resolve_stale_threshold,
 )
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:  # pragma: no cover
     from servonaut.app import ServonautApp
@@ -191,6 +192,8 @@ class FleetScanSummaryModal(ModalScreen[None]):
     }
     """
 
+    BINDINGS = [Binding("escape", "cancel", "Close", show=False)]
+
     # Nothing skipped unless the summary says so: a modal built without the
     # argument (or by an older caller) still renders.
     _skipped: List[str] = []
@@ -288,7 +291,8 @@ class FleetScanSummaryModal(ModalScreen[None]):
         if event.button.id == "btn_close":
             self.dismiss(None)
 
-    def key_escape(self) -> None:
+    def action_cancel(self) -> None:
+        """Close only this summary (a binding is consumed; a key handler is not)."""
         self.dismiss(None)
 
 
@@ -502,7 +506,7 @@ class FleetMemoryScreen(WorkspaceScreen):
                         # The table's card also holds the empty state, so the space
                         # the table would take is never left blank.
                         yield Container(
-                            DataTable(id="fleet-memory-table"),
+                            RedrawnTable(id="fleet-memory-table"),
                             self._empty_state(),
                             id="fleet-memory-table-card",
                         )

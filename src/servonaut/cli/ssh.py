@@ -139,9 +139,99 @@ class _RemoteCommandParser(argparse.ArgumentParser):
         if "--" in tokens:
             cut = tokens.index("--")
             tokens, trailing = tokens[:cut], tokens[cut + 1:]
+        # Tokens before a `--` are still parsed by argparse, so an option of
+        # ours hiding behind the command (`grep -v -- x`) must be refused too.
+        tokens = self._normalise_options(tokens)
         parsed, extras = super().parse_known_args(tokens, namespace)
         parsed.remote_command = list(getattr(parsed, "remote_command", None) or []) + trailing
         return parsed, extras
+
+    def _normalise_options(self, tokens: List[str]) -> List[str]:
+        """Move our options in front of the instance and refuse them after the command.
+
+        Before Python 3.12, argparse gives the ``*`` command positional zero
+        items as soon as an option follows the instance, so ``ssh web-1 -v
+        uptime`` leaves ``uptime`` unmatched. Options between the instance and
+        the first command word are therefore moved ahead of the instance, which
+        parses the same on every supported version. An option of ours after the
+        first command word is refused: argparse would swallow ``-v`` in ``ssh
+        web-1 php -v`` as our own flag and run ``php`` without it.
+        """
+        # Derived from the registered actions so a new option is covered
+        # without touching this check; -h/--help stays allowed anywhere.
+        own_actions = [
+            action for action in self._actions
+            if action.option_strings and not isinstance(action, argparse._HelpAction)
+        ]
+        long_options = tuple(
+            opt for action in own_actions for opt in action.option_strings
+            if opt.startswith("--")
+        )
+        short_options = {
+            opt[1] for action in own_actions for opt in action.option_strings
+            if not opt.startswith("--")
+        }
+        value_options = {
+            opt for action in own_actions if action.nargs != 0
+            for opt in action.option_strings
+        }
+        short_value_options = {opt[1] for opt in value_options if not opt.startswith("--")}
+
+        def is_ours(token: str) -> bool:
+            if token.startswith("--"):
+                name = token.split("=", 1)[0]
+                return len(name) > 2 and any(opt.startswith(name) for opt in long_options)
+            return token[1] in short_options
+
+        def value_is_separate(token: str) -> bool:
+            # `--user root` and `-u root` take the next token; `--user=root`,
+            # `-uroot` and unknown options do not.
+            if token.startswith("--"):
+                name = token.split("=", 1)[0]
+                return "=" not in token and any(
+                    opt.startswith(name) and opt in value_options for opt in long_options
+                )
+            return token in value_options
+
+        def is_self_contained(token: str) -> bool:
+            # A short cluster such as `-vu` is ambiguous about where its value
+            # goes, so only whole options are moved.
+            return token.startswith("--") or len(token) == 2 or token[1] in short_value_options
+
+        head: List[str] = []
+        moved: List[str] = []
+        tail: List[str] = []
+        positionals = 0
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            index += 1
+            is_option = token.startswith("-") and len(token) > 1
+            if not is_option:
+                positionals += 1
+                (head if positionals == 1 else tail).append(token)
+                continue
+            ours = is_ours(token)
+            if ours and positionals >= 2:
+                self.error(
+                    f"option {token.split('=', 1)[0]} comes after the remote command; put the "
+                    "remote command after `--` so its own flags are not read "
+                    "as servonaut options: servonaut ssh <instance> -- <command> ..."
+                )
+            group = [token]
+            if value_is_separate(token) and index < len(tokens):
+                group.append(tokens[index])
+                index += 1
+            if ours and positionals == 1 and is_self_contained(token):
+                moved.extend(group)
+            else:
+                (head if positionals == 0 else tail).extend(group)
+        # `head` holds leading options plus the instance; slot moved options
+        # in directly before the instance so the original order is kept.
+        if positionals == 0:
+            return head + moved + tail
+        instance = head.pop()
+        return head + moved + [instance] + tail
 
 
 def add_ssh_parser(subparsers: Any) -> None:
@@ -175,6 +265,11 @@ def add_ssh_parser(subparsers: Any) -> None:
         type=int,
         default=None,
         help="Override SSH port (default: 22 or per-instance config).",
+    )
+    p.add_argument(
+        "--verbose", "-v",
+        action="store_true",
+        help="Print which credential tier resolved the SSH key.",
     )
     p.add_argument(
         "remote_command",
@@ -475,12 +570,13 @@ async def _handle_ssh_async(args: Any) -> int:
             f"({qualified_reference(instance)}).",
             file=sys.stderr,
         )
-    print(f"SSH resolution tier: {resolved.source}", file=sys.stderr)
-    if resolved.source == "local":
-        print(
-            "Notice: using the local ~/.ssh fallback; no managed credential was selected.",
-            file=sys.stderr,
-        )
+    if getattr(args, "verbose", False) or getattr(args, "debug", False):
+        print(f"SSH resolution tier: {resolved.source}", file=sys.stderr)
+        if resolved.source == "local":
+            print(
+                "Notice: using the local ~/.ssh fallback; no managed credential was selected.",
+                file=sys.stderr,
+            )
 
     # --- Route: the matching connection rule, as the TUI and MCP apply it ---
     # Through a bastion the target is the private address, reached by a

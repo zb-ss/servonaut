@@ -12,6 +12,7 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, literal, with_bold_values
 from servonaut.screens._demo_resolve import connection_instance, real_instance_id
@@ -19,6 +20,7 @@ from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAudit
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +83,7 @@ class OVHSnapshotsScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 with Horizontal(classes="provider-lifecycle-body"):
                     with Vertical(classes="resource-panel provider-lifecycle-inventory"):
                         yield Static("Snapshots", classes="resource-section-title")
-                        yield DataTable(id="snapshots_table")
+                        yield RedrawnTable(id="snapshots_table")
                         yield Static(
                             "No snapshots found. Use Create snapshot to add a recovery point.",
                             id="snapshot_empty_state",
@@ -356,7 +358,7 @@ class OVHSnapshotsScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
         """Keep arbitrary provider identifiers in logs while demonstrating errors."""
         if self.app.demo_mode:
             return "Provider request failed. See logs for details."
-        return str(error)
+        return describe_provider_error(error)
 
     # ------------------------------------------------------------------
     # Create snapshot

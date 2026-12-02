@@ -15,7 +15,9 @@ from textual.containers import Container, Horizontal, ScrollableContainer, Verti
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._demo_resolve import fleet_server_name
 from servonaut.utils.markup import cell, literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_accounts import (
@@ -29,6 +31,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -110,7 +113,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
                 Horizontal(
                     Vertical(
                         Static("IP inventory", classes="resource-section-title"),
-                        DataTable(id="ip_table"),
+                        RedrawnTable(id="ip_table"),
                         classes="resource-panel provider-account-inventory",
                     ),
                     Vertical(
@@ -314,7 +317,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
             except Exception as exc:
                 logger.error("Error loading OVH IPs: %s", exc)
                 if load == self._loads:
-                    self.notify(f"Failed to load IPs: {exc}", severity="error", markup=False)
+                    self.notify(f"Failed to load IPs: {describe_provider_error(exc)}", severity="error", markup=False)
                 return
             if load != self._loads:
                 return
@@ -346,6 +349,15 @@ class OVHIPManagementScreen(WorkspaceScreen):
                 return redactor.redact_host(value)
             return x
 
+        def _routed_label(routed_to: str) -> str:
+            name = fleet_server_name(self.app, routed_to)
+            if not name or name == routed_to:
+                return _h(routed_to, is_service=True)
+            if self.app.demo_mode:
+                redactor = self.app.redaction_service
+                return redactor.redact_name(name) if redactor else "Hidden"
+            return name
+
         for ip in self._ips:
             ip_addr = str(ip.get("ip") or ip.get("routedTo") or "—")
             ip_type = str(ip.get("type") or "—")
@@ -356,7 +368,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
             )
             reverse = str(ip.get("reverse") or "—")
             table.add_row(
-                cell(_h(ip_addr)), cell(ip_type), cell(_h(routed_to, is_service=True)), cell(_h(reverse)),
+                cell(_h(ip_addr)), cell(ip_type), cell(_routed_label(routed_to)), cell(_h(reverse)),
             )
 
     # ------------------------------------------------------------------
@@ -426,7 +438,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
             await self._load_ips()
         except Exception as exc:
             logger.error("Error moving IP %s: %s", ip, exc)
-            self.notify(f"Move failed: {exc}", severity="error", markup=False)
+            self.notify(f"Move failed: {describe_provider_error(exc)}", severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Reverse DNS
@@ -487,7 +499,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
             await self._load_ips()
         except Exception as exc:
             logger.error("Error setting reverse DNS for %s: %s", ip, exc)
-            self.notify(f"Set reverse DNS failed: {exc}", severity="error", markup=False)
+            self.notify(f"Set reverse DNS failed: {describe_provider_error(exc)}", severity="error", markup=False)
 
     async def _on_delete_rdns(self) -> None:
         """Delete reverse DNS for the selected IP after confirmation."""
@@ -542,4 +554,4 @@ class OVHIPManagementScreen(WorkspaceScreen):
             await self._load_ips()
         except Exception as exc:
             logger.error("Error deleting reverse DNS for %s: %s", ip, exc)
-            self.notify(f"Delete reverse DNS failed: {exc}", severity="error", markup=False)
+            self.notify(f"Delete reverse DNS failed: {describe_provider_error(exc)}", severity="error", markup=False)
