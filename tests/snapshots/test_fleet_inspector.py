@@ -21,10 +21,9 @@ from . import _harness
 # Every inspector button and the screen action its label's shortcut runs.
 _BUTTON_ACTIONS: Dict[str, str] = {
     "fleet_btn_ssh": "action_ssh_connect",
-    "fleet_btn_browse": "action_browse_files",
-    "fleet_btn_scp": "action_scp_transfer",
-    "fleet_btn_command": "action_run_command",
-    "fleet_btn_logs": "action_view_logs",
+    "fleet_btn_files": "action_open_files",
+    "fleet_btn_console": "action_open_console",
+    "fleet_btn_logs": "action_follow_log",
     "fleet_btn_memory": "action_open_memory",
     "fleet_btn_ai": "action_ai_analysis",
     "fleet_btn_actions": "action_select_instance",
@@ -283,7 +282,7 @@ def test_keyword_matches_show_scan_output_literally(
     content: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: List[str] = []
-    monkeypatch.setattr(InstanceListScreen, "action_view_logs", lambda self: calls.append("logs"))
+    monkeypatch.setattr(InstanceListScreen, "action_follow_log", lambda self: calls.append("logs"))
 
     async def scenario(pilot: Any) -> None:
         app = pilot.app

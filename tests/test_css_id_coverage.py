@@ -27,11 +27,30 @@ SCREENS_DIR = (
     pathlib.Path(__file__).parent.parent / "src" / "servonaut" / "screens"
 )
 
+# Widgets that carry the ids of Files and Console: the panes, the tab and the
+# transfer queue. Their ids need a rule in files.tcss, file_pane.tcss or
+# console_tab.tcss like a screen's.
+_WIDGET_MODULES = ("file_pane.py", "console_tab.py", "transfer_queue_panel.py")
+
+
+def _widget_files() -> list[pathlib.Path]:
+    """The widget modules next to ``SCREENS_DIR`` (none when a test swaps it)."""
+    base = SCREENS_DIR.parent / "widgets"
+    return [base / name for name in _WIDGET_MODULES if (base / name).is_file()]
+
+
 # ---------------------------------------------------------------------------
 # IDs that intentionally rely on global widget or container styling.
 # ---------------------------------------------------------------------------
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
+        # files_dialogs.py ConflictDialog: the four action buttons sit in the
+        # dialog's button row and take the shared Button/dialog defaults; the
+        # ids exist only for the dialog's handlers and for tests.
+        "conflict_cancel",
+        "conflict_skip_existing",
+        "conflict_overwrite_all",
+        "conflict_overwrite_if_newer",
         # These stable IDs use the explicit shared selectors below; no
         # duplicate per-ID declarations are needed.
         # settings_updates.tcss: UpdatesPanel .updates-label, including narrow layouts.
@@ -139,13 +158,6 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_view_summary",
         # main_menu.tcss: MainMenuScreen #dashboard-content .action-card
         "card_keys",
-        # command_overlay.tcss: CommandOverlay #command_tools Button
-        "command_close",
-        "command_copy",
-        "command_pick",
-        "command_save",
-        "command_select",
-        "command_stop",
         # db_vault.tcss: DbCoverageScreen .db-review-workspace
         "db_cov_workspace",
         # db_vault.tcss: DbCoverageScreen .db-review-tools
@@ -174,8 +186,6 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "msync_btn_retry",
         # provider_key_registry.tcss: .provider-key-workspace .provider-key-selection
         "provider_key_selection",
-        # scp_transfer.tcss: SCPTransferScreen .transfer-path-group
-        "remote_path_group",
         # resource_workspaces.tcss: .provider-aux-workspace .provider-aux-selection
         "s3_selected_resource",
         "storage_selected_resource",
@@ -377,7 +387,6 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_bkp_refresh",
         "btn_bkp_restore",
         "btn_bkp_yes",
-        "btn_browse",
         "btn_build_ai",
         "btn_cancel",
         "btn_cancel_attach",
@@ -387,7 +396,6 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_clear",
         "btn_clear_module",
         "btn_close",
-        "btn_command",
         "btn_configure_backup",
         "btn_confirm",
         "btn_confirm_attach",
@@ -464,6 +472,8 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_power_start",      # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_power_stop",       # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_power_reboot",     # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_files",            # Reason: server-actions ActionButton; styled by components/action_button.tcss
+        "btn_console",          # Reason: server-actions ActionButton; styled by components/action_button.tcss
         "btn_findings_docs",            # Reason: ActionButton in FindingsScreen gate card; action_button.tcss
         "btn_findings_login",           # Reason: ActionButton in FindingsScreen gate card; action_button.tcss
         "btn_findings_open",
@@ -476,6 +486,10 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_findings_upgrade",         # Reason: ActionButton in FindingsScreen gate card; action_button.tcss
         "findings_relay_bridge",        # Reason: ActionRow bridge; inherits components/action_button.tcss + findings.tcss
         # Secrets setup workflow bridges; inherit global Button styling
+        "conflict_intro",       # Reason: Static in the copy-conflict DialogBody; shared DialogFrame body styling
+        "conflict_remember",    # Reason: Checkbox in the copy-conflict dialog status slot; global Checkbox styling
+        "name_input",           # Reason: Input in the name prompt DialogBody; global Input styling
+        "server_picker_filter", # Reason: Input in the server picker DialogBody; global Input styling
         "setup_back",                   # Reason: Button in #setup_buttons; styled by db_vault.tcss + global Button
         "setup_install_bws",            # Reason: Button in #secrets_setup_readiness; global Button styling
         "setup_open_login",             # Reason: Button in #setup_buttons; styled by db_vault.tcss + global Button
@@ -599,7 +613,6 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "btn_save_vol",
         "btn_scan",
         "btn_scan_all",
-        "btn_scp",
         "btn_send_invite",
         "btn_set_default",
         "btn_settings_back", # Reason: Button; .settings_save_row Button rule covers it
@@ -969,9 +982,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "preview-scroll",       # Reason: ScrollableContainer; inherits layout
         # ---- Radio buttons ----
         "radio-backend",        # Reason: RadioButton; inherits global RadioButton styling
-        "radio_download",
         "radio-github",
-        "radio_upload",
         # ---- RDNS screen ----
         "rdns_btn_row",
         "rdns_form",
@@ -1061,8 +1072,6 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "tool_confirm_buttons",
         "tool_confirm_container", # Reason: Shared DialogFrame styling
         "tool_confirm_title",
-        # ---- Transfer widgets ----
-        "transfer_button",      # Reason: Button; inherits global Button styling
         # ---- Volumes table ----
         "volumes_table",        # Reason: DataTable; styled via ancestor container
         # ---- Team management (PR #26) ----
@@ -1463,7 +1472,7 @@ def _collect_screen_ids() -> list[str]:
     """Return all ``id="..."`` values found in screen Python files."""
     id_pattern = re.compile(r'id="([^"]+)"')
     ids: set[str] = set()
-    for py_file in SCREENS_DIR.rglob("*.py"):
+    for py_file in (*SCREENS_DIR.rglob("*.py"), *_widget_files()):
         text = py_file.read_text(encoding="utf-8")
         ids.update(id_pattern.findall(text))
     return sorted(ids)
@@ -1577,7 +1586,6 @@ _AUDITED_SCOPED_RULES = (
     ("LoginScreen", "Button", None, (("id", "login_actions"),), "LoginScreen #login_actions Button"),
     ("DbCoverageScreen", "Button", None, (("classes", "db-action-row"),), "DbCoverageScreen .db-action-row Button"),
     ("IPBanScreen", "Button", None, (("id", "ip_ban_selection_actions"),), "IPBanScreen #ip_ban_selection_actions Button"),
-    ("LogViewerScreen", "Button", None, (("id", "log_actions"),), "#log_actions Button"),
     ("ShareInstanceScreen", "Button", None, (("id", "share-btn-row"),), "ShareInstanceScreen #share-btn-row Button"),
     ("ShareInstanceScreen", "Button", None, (("id", "share-existing-row"),), "ShareInstanceScreen #share-existing-row Button"),
     ("ServerActionsScreen", "Static", "sa-section", (("id", "sa-detail"),), "#sa-detail .sa-section"),

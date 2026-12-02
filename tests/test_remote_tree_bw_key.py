@@ -82,11 +82,11 @@ def _runtime(lease):
 
 def _apply_and_list(tree: RemoteTree, app) -> dict:
     with patch.object(RemoteTree, "app", new_callable=PropertyMock, return_value=app):
-        asyncio.run(tree._apply_vault())
-    with patch("servonaut.widgets.remote_tree.subprocess.run",
+        asyncio.run(tree._session.ensure_resolved())
+    with patch("servonaut.services.remote_session.subprocess.run",
                return_value=_completed(0, _LS_OUTPUT)):
-        tree._run_ls("true")
-    return tree._ssh_service.build_ssh_command.call_args.kwargs
+        tree._session.run("true")
+    return tree._session.ssh_service.build_ssh_command.call_args.kwargs
 
 
 def _refuse(tree: RemoteTree) -> list:
@@ -96,9 +96,9 @@ def _refuse(tree: RemoteTree) -> list:
         calls.append(cmd[-1])
         return _completed(255, stderr=_REFUSED)
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run):
         try:
-            tree._fetch_directory_contents("/srv")
+            tree._listing.list("/srv")
         except RuntimeError as exc:
             calls.append(exc)
     return calls
@@ -151,7 +151,7 @@ class TestUnchangedWithoutBitwardenRef:
         assert plain == with_provider
         for name, value in expected.items():
             assert plain[name] == value
-        assert tree._bw_key_reason is None or case is _case_options
+        assert tree._session.bw_key_reason is None or case is _case_options
 
 
 def test_local_key_kwargs_literal(tmp_path):
@@ -196,8 +196,8 @@ def test_remote_permission_error_still_retries_with_sudo():
             return _completed(0, _LS_OUTPUT)
         return _completed(2, stderr="ls: cannot open directory '/mnt/efs': Permission denied")
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run):
-        tree._fetch_directory_contents("/mnt/efs")
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run):
+        tree._listing.list("/mnt/efs")
     assert len(calls) == 2 and calls[1].startswith("sudo -n")
 
 
@@ -219,7 +219,7 @@ def test_refusal_words_with_a_remote_exit_code_are_a_folder_error(literal):
     from servonaut.widgets.remote_tree import RemoteLoginRefusedError
 
     tree = _make_tree(literal_paths=literal)
-    tree._bw_key_reason = "BwSessionMissingError"
+    tree._session.bw_key_reason = "BwSessionMissingError"
     calls = []
     stderr = "deploy@web-1: Permission denied (publickey)."
 
@@ -227,13 +227,13 @@ def test_refusal_words_with_a_remote_exit_code_are_a_folder_error(literal):
         calls.append(cmd[-1])
         return _completed(2, stderr=stderr)
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run):
         with pytest.raises(RuntimeError) as info:
-            tree._fetch_directory_contents("/srv")
+            tree._listing.list("/srv")
     assert not isinstance(info.value, RemoteLoginRefusedError)
     assert "Bitwarden" not in str(info.value)
     assert any("sudo -n" in c for c in calls)
-    assert tree._login_refused is False
+    assert tree._session.login_refused is False
 
 
 def test_a_refusal_line_with_exit_255_is_a_refusal_without_a_sudo_retry():
@@ -243,7 +243,7 @@ def test_a_refusal_line_with_exit_255_is_a_refusal_without_a_sudo_retry():
 
 def test_refused_login_with_reason_raises_the_notice():
     tree = _make_tree()
-    tree._bw_key_reason = "BwSessionMissingError"
+    tree._session.bw_key_reason = "BwSessionMissingError"
     calls = _refuse(tree)
     assert len(calls) == 2
     assert isinstance(calls[1], RemoteCredentialError) and str(calls[1]) == _LOCKED_NOTICE
@@ -251,10 +251,10 @@ def test_refused_login_with_reason_raises_the_notice():
 
 def test_successful_listing_with_reason_shows_no_bitwarden_text():
     tree = _make_tree()
-    tree._bw_key_reason = "BwSessionMissingError"
-    with patch("servonaut.widgets.remote_tree.subprocess.run",
+    tree._session.bw_key_reason = "BwSessionMissingError"
+    with patch("servonaut.services.remote_session.subprocess.run",
                return_value=_completed(0, _LS_OUTPUT)):
-        entries = tree._fetch_directory_contents("/srv")
+        entries = tree._listing.list("/srv")
     assert [e["name"] for e in entries] == ["shared"]
     assert "Bitwarden" not in repr(entries)
 
@@ -273,15 +273,15 @@ def test_connection_options_tree_with_reason_raises_the_cli_notice():
 def test_apply_vault_uses_the_bitwarden_key():
     tree = _make_tree()
     kwargs = _apply_and_list(tree, _app(bw_ssh_keys=key_provider("/tmp/bw-test")))
-    assert tree._key_path == "/tmp/bw-test" and kwargs["key_path"] == "/tmp/bw-test"
-    assert tree._bw_key_reason is None
+    assert tree._session.key_path == "/tmp/bw-test" and kwargs["key_path"] == "/tmp/bw-test"
+    assert tree._session.bw_key_reason is None
 
 
 def test_apply_vault_unavailable_keeps_the_original_key_and_records_the_reason():
     tree = _make_tree()
     kwargs = _apply_and_list(tree, _app(bw_ssh_keys=unavailable_provider()))
-    assert tree._key_path == "/keys/web1" and kwargs["key_path"] == "/keys/web1"
-    assert tree._bw_key_reason == "BwSessionMissingError"
+    assert tree._session.key_path == "/keys/web1" and kwargs["key_path"] == "/keys/web1"
+    assert tree._session.bw_key_reason == "BwSessionMissingError"
 
 
 def test_vault_lease_wins_over_the_bitwarden_key(tmp_path):
@@ -300,13 +300,13 @@ def test_vault_lease_wins_over_the_bitwarden_key(tmp_path):
 
 def _apply(tree: RemoteTree, app) -> None:
     with patch.object(RemoteTree, "app", new_callable=PropertyMock, return_value=app):
-        asyncio.run(tree._apply_vault())
+        asyncio.run(tree._session.ensure_resolved())
 
 
 def _refuse_listing(tree: RemoteTree, app) -> None:
     """A listing ssh refuses (through the async path, which drops a refused key)."""
     with patch.object(RemoteTree, "app", new_callable=PropertyMock, return_value=app), \
-            patch("servonaut.widgets.remote_tree.subprocess.run",
+            patch("servonaut.services.remote_session.subprocess.run",
                   return_value=_completed(255, stderr=_REFUSED)):
         with pytest.raises(RuntimeError):
             asyncio.run(tree._fetch_directory_async("/srv"))
@@ -315,20 +315,11 @@ def _refuse_listing(tree: RemoteTree, app) -> None:
 def test_retry_after_a_refusal_and_unlocking_uses_the_bitwarden_key():
     tree = _make_tree()
     _refuse_listing(tree, _app(bw_ssh_keys=unavailable_provider()))
-    assert tree._bw_key_reason == "BwSessionMissingError"
+    assert tree._session.bw_key_reason == "BwSessionMissingError"
     tree.retry("/srv")
     kwargs = _apply_and_list(tree, _app(bw_ssh_keys=key_provider("/tmp/bw-test")))
     assert kwargs["key_path"] == "/tmp/bw-test"
-    assert tree._bw_key_reason is None
-
-
-def test_refresh_after_a_refusal_and_unlocking_uses_the_bitwarden_key():
-    tree = _make_tree()
-    _refuse_listing(tree, _app(bw_ssh_keys=unavailable_provider()))
-    with patch.object(RemoteTree, "cancel_loads"):
-        tree.refresh_paths()
-    _apply(tree, _app(bw_ssh_keys=key_provider("/tmp/bw-test")))
-    assert tree._key_path == "/tmp/bw-test" and tree._bw_key_reason is None
+    assert tree._session.bw_key_reason is None
 
 
 def test_resolution_starts_again_from_the_original_connection():
@@ -375,7 +366,7 @@ def test_connection_options_tree_is_never_resolved_again():
     tree.retry("/srv")
     _apply(tree, _app(bw_ssh_keys=provider))
     provider.apply.assert_not_awaited()
-    assert tree._key_path is None
+    assert tree._session.key_path is None
 
 
 # ---------------------------------------------------------------------------

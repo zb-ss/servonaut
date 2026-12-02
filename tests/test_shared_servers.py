@@ -383,28 +383,26 @@ def test_the_keyword_scan_uses_the_team_login():
 
 
 def test_file_transfers_use_the_team_login():
-    from servonaut.screens.scp_transfer import SCPTransferScreen
+    from servonaut.services.transfer_commands import transfer_options
 
     connections, manager = _connection_service()
     ssh = _ssh_service()
-    screen = SimpleNamespace(app=SimpleNamespace(
-        connection_service=connections, config_manager=manager, ssh_service=ssh,
-    ))
-    options = SCPTransferScreen._transfer_options(screen, shared_row(_server(), TEAM))
+    app = SimpleNamespace(connection_service=connections, config_manager=manager, ssh_service=ssh)
+    options = transfer_options(app, shared_row(_server(), TEAM)).options
     assert (options["host"], options["username"], options["key_path"], options["port"]) == (
         "web.example.com", "deploy", "~/.ssh/default.pem", 2222,
     )
 
 
-def test_the_file_browser_uses_the_team_login():
-    from servonaut.screens.file_browser import build_remote_tree
+def test_the_file_listing_uses_the_team_login():
+    from servonaut.services.remote_session import build_remote_session
 
     connections, manager = _connection_service()
     app = SimpleNamespace(
         connection_service=connections, config_manager=manager, ssh_service=_ssh_service(),
     )
-    tree = build_remote_tree(app, shared_row(_server(), TEAM))
-    assert (tree._username, tree._key_path, tree._port) == ("deploy", "~/.ssh/default.pem", 2222)
+    session = build_remote_session(app, shared_row(_server(), TEAM))
+    assert (session.username, session.key_path, session.port) == ("deploy", "~/.ssh/default.pem", 2222)
 
 
 def test_server_memory_probes_use_the_team_login():

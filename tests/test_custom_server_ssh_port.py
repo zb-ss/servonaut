@@ -12,17 +12,16 @@ from typing import List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
-from textual.app import App
 
 from servonaut.config.schema import AppConfig, CustomServer, ScanRule
-from servonaut.screens.command_overlay import CommandOverlay
-from servonaut.screens.scp_transfer import SCPTransferScreen
 from servonaut.services.connection_service import ConnectionService
 from servonaut.services.custom_server_service import CustomServerService
 from servonaut.services.scan_service import ScanService
 from servonaut.services.scp_service import SCPService
 from servonaut.services.ssh_service import SSHService
+from servonaut.services.transfer_commands import command_for, transfer_options
 from servonaut.widgets.remote_tree import RemoteTree
+from tests._console_support import console_argv
 
 
 def _config_manager(config: Optional[AppConfig] = None) -> MagicMock:
@@ -62,47 +61,20 @@ class _Services:
 
 
 # ---------------------------------------------------------------------------
-# Command overlay
+# Console Run tab
 # ---------------------------------------------------------------------------
 
-class _OverlayHost(App):
-    def __init__(self, instance: dict) -> None:
-        super().__init__()
-        services = _Services()
-        self.config_manager = services.config_manager
-        self.connection_service = services.connection_service
-        self.ssh_service = services.ssh_service
-        self.command_history = None
-        self.demo_mode = False
-        self.redaction_service = None
-        self._instance = instance
-
-    def on_mount(self) -> None:
-        self.push_screen(CommandOverlay(self._instance))
-
-
-async def _overlay_argv(instance: dict) -> List[str]:
-    app = _OverlayHost(instance)
-    with patch.object(CommandOverlay, "_run_ssh_command") as run:
-        async with app.run_test(headless=True) as pilot:
-            await pilot.pause()
-            app.screen._execute_command("uptime")
-            await app.screen.workers.wait_for_complete()
-    run.assert_called_once()
-    return run.call_args.args[0]
-
-
 @pytest.mark.asyncio
-async def test_command_overlay_uses_custom_server_port():
-    argv = await _overlay_argv(_custom_instance(2222))
+async def test_console_run_uses_custom_server_port():
+    argv = await console_argv(_custom_instance(2222), config_manager=_config_manager())
     assert _port_flag(argv) == "2222"
     assert "deploy@10.0.0.5" in argv
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("instance", [_custom_instance(22), _aws_instance()])
-async def test_command_overlay_default_port_adds_no_flag(instance):
-    assert _port_flag(await _overlay_argv(instance)) is None
+async def test_console_run_default_port_adds_no_flag(instance):
+    assert _port_flag(await console_argv(instance, config_manager=_config_manager())) is None
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +112,7 @@ async def test_scan_default_port_adds_no_flag(instance):
 
 
 # ---------------------------------------------------------------------------
-# Remote file tree
+# Remote file listing
 # ---------------------------------------------------------------------------
 
 def _tree_argv(instance: dict) -> List[str]:
@@ -154,8 +126,8 @@ def _tree_argv(instance: dict) -> List[str]:
     )
     listing = "total 0\ndrwxr-xr-x 2 root root 4096 Jan  1 00:00 app\n"
     ok = SimpleNamespace(returncode=0, stdout=listing, stderr="")
-    with patch("servonaut.widgets.remote_tree.subprocess.run", return_value=ok) as run:
-        tree._fetch_directory_contents("/srv")
+    with patch("servonaut.services.remote_session.subprocess.run", return_value=ok) as run:
+        tree._listing.list("/srv")
     return run.call_args.args[0]
 
 
@@ -169,7 +141,7 @@ def test_remote_tree_default_port_adds_no_flag(instance):
 
 
 # ---------------------------------------------------------------------------
-# SCP transfer screen
+# File transfers
 # ---------------------------------------------------------------------------
 
 def _scp_argv(instance: dict, direction: str) -> List[str]:
@@ -180,11 +152,9 @@ def _scp_argv(instance: dict, direction: str) -> List[str]:
         ssh_service=services.ssh_service,
         scp_service=services.scp_service,
     )
-    screen_cls = type("_HostedSCPTransferScreen", (SCPTransferScreen,),
-                      {"app": property(lambda self: app)})
-    screen = screen_cls(instance)
-    screen._transfer_direction = direction
-    return screen._build_transfer_command(instance, "/tmp/local.txt", "/srv/remote.txt")
+    return command_for(
+        app, direction, transfer_options(app, instance).options, "/tmp/local.txt", "/srv/remote.txt",
+    )
 
 
 @pytest.mark.parametrize("direction", ["upload", "download"])

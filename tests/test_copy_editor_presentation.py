@@ -4,28 +4,25 @@ from __future__ import annotations
 
 import io
 import queue
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from rich.text import Text
-from textual import events
 from textual.app import App
 from textual.color import Color
 from textual.screen import ModalScreen
-from textual.widgets import Button, RichLog, Static, TextArea
+from textual.widgets import Button, Static, TextArea
 
-from servonaut.app import ServonautApp
-from servonaut.config.manager import ConfigManager
-from servonaut.config.schema import AppConfig
 from servonaut.screens.copy_mode import CopyModeScreen
-from servonaut.screens.log_viewer import LogViewerScreen
+from servonaut.services.ssh_stream import StreamController
 from servonaut.screens.text_editor_modal import TextEditorModal
 from servonaut.styles import CSS_FILES
 from servonaut.styles.themes import SERVONAUT_THEMES
 from servonaut.utils import platform_utils
 from servonaut.widgets.dialogs import DialogContent, DialogFrame, DialogNotificationSpace
 from tests._async_bounds import wait_for_screen_ready, wait_until
+from tests._console_support import ConsoleHost
+from tests.test_console_screen import SERVER, open_console
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -383,20 +380,25 @@ async def test_editor_title_and_hint_preserve_literal_markup(size, title) -> Non
 
 
 class _Stream:
-    """Blocking in-memory stdout used by the real log reader thread."""
+    """Blocking in-memory stdout used by the real stream reader thread."""
 
     def __init__(self) -> None:
         self.lines: queue.Queue[bytes | None] = queue.Queue()
 
-    def __iter__(self):
-        while (line := self.lines.get()) is not None:
-            yield line
+    def readline(self) -> bytes:
+        line = self.lines.get()
+        return b"" if line is None else line
+
+    def close(self) -> None:
+        pass
 
 
 class _Process:
     def __init__(self) -> None:
         self.stdout = _Stream()
         self.stderr = io.BytesIO()
+        self.stdin = None
+        self.returncode = None
 
     def send(self, text: str) -> None:
         self.stdout.lines.put((text + "\n").encode())
@@ -407,83 +409,45 @@ class _Process:
     def kill(self) -> None:
         self.terminate()
 
+    def poll(self):
+        return self.returncode
+
     def wait(self, timeout=None) -> int:
+        self.returncode = 0
         return 0
-
-
-class _Logs:
-    last_probe_source = None
-
-    async def probe_log_paths(self, *args, **kwargs):
-        return ["/var/log/app.log"]
-
-    async def scan_log_directories(self, *args, **kwargs):
-        return []
-
-    async def resolve_connection(self, *args, **kwargs):
-        return {"host": "10.0.0.1", "username": "tester", "key_path": None,
-                "proxy_args": [], "port": 22}
-
-    def classify_log_file(self, path):
-        return "live"
-
-    def get_read_command(self, *args):
-        return "tail -f /var/log/app.log"
-
-
-class _LogHost(ServonautApp):
-    def __init__(self, manager: ConfigManager) -> None:
-        super().__init__()
-        self.config_manager = manager
-        self.log_viewer_service = _Logs()
-        self.ssh_service = SimpleNamespace(build_ssh_command=lambda **kwargs: ["ssh", "fake"])
-        self.connection_service = SimpleNamespace()
-        self.viewer = LogViewerScreen({"id": "custom-web-1", "name": "web-1", "provider": "custom"})
-
-    def on_mount(self, event: events.Mount) -> None:
-        event.prevent_default()
-        self.push_screen(self.viewer)
-
-    async def on_unmount(self, event: events.Unmount) -> None:
-        event.prevent_default()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", SIZES)
-async def test_log_stream_resumes_and_flushes_new_lines_after_copy_escape(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size,
-) -> None:
-    import servonaut.screens.log_viewer as log_module
-
+async def test_log_stream_resumes_and_flushes_new_lines_after_copy_escape(size) -> None:
     process = _Process()
-    monkeypatch.setattr(log_module, "subprocess", SimpleNamespace(
-        Popen=lambda *args, **kwargs: process, PIPE=-1, DEVNULL=-3,
-    ))
-    monkeypatch.setattr(log_module, "track_background_process", lambda child: None)
-    manager = ConfigManager(config_path=tmp_path / "config.json")
-    manager.save(AppConfig())
-    manager.load()
-    app = _LogHost(manager)
+
+    def factory(argv, *, scrub=None) -> StreamController:
+        return StreamController(argv, scrub=scrub, spawn=lambda *args, **kwargs: process)
+
+    app = ConsoleHost(SERVER, factory=factory)
+    path = "/var/log/app.log"
     try:
         async with app.run_test(size=size) as pilot:
-            viewer = app.viewer
-            await wait_until(lambda: viewer._reader_thread is not None)
+            console = await open_console(app, pilot)
+            console.apply_request(follow_path=path)
+            await wait_until(lambda: path in console._follow_tabs)
+            pane = console._panes[console._follow_tabs[path]]
+            await wait_until(lambda: pane.controller is not None and pane.controller.running)
+            pane.output.focus()
             process.send("before overlay")
-            await wait_until(lambda: "before overlay" in viewer._content_buffer)
+            await wait_until(lambda: "before overlay" in pane.lines)
             await pilot.press("v")
             await wait_for_screen_ready(app, CopyModeScreen, required=("TextArea",))
             assert _area(app.screen).text == "before overlay"
             process.send("while overlay is open")
-            await pilot.pause()
-            assert "while overlay is open" not in viewer._content_buffer
+            await pilot.pause(0.3)
+            assert "while overlay is open" not in pane.lines
             await pilot.press("escape")
-            await wait_until(lambda: app.screen is viewer)
+            await wait_until(lambda: app.screen is console)
             process.send("after overlay")
-            await wait_until(lambda: "after overlay" in viewer._content_buffer)
-            assert viewer._content_buffer == [
-                "before overlay", "while overlay is open", "after overlay",
-            ]
-            output = viewer.query_one("#log_output", RichLog)
-            assert any("after overlay" in strip.text for strip in output.lines)
+            await wait_until(lambda: "after overlay" in pane.lines)
+            assert pane.lines == ["before overlay", "while overlay is open", "after overlay"]
+            assert any("after overlay" in strip.text for strip in pane.output.lines)
     finally:
         process.terminate()

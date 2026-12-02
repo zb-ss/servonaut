@@ -23,16 +23,26 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal
 from textual.drivers.web_driver import WebDriver
 from textual.screen import Screen
-from textual.widgets import Footer, Header, Input, Static
+from textual.widgets import Footer, Header, Input, RichLog, Static
 
 from servonaut.app import ServonautApp
 from servonaut.config.schema import AppConfig
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.instance_list import InstanceListScreen
-from servonaut.widgets.command_output import CommandOutput
 from servonaut.widgets.sidebar import Sidebar
 
 from .config import load_config
+
+
+class ProbeOutput(RichLog):
+    """A scrolling log the probe appends synthetic markup lines to."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(highlight=True, markup=True, wrap=True, max_lines=1000, **kwargs)
+
+    def append_output(self, output: str) -> None:
+        if output:
+            self.write(output)
 
 
 class ParentAwareDriver(WebDriver):
@@ -68,7 +78,7 @@ class ProbeStreamScreen(Screen):
                     "[bold cyan]Renderer interaction exercise[/bold cyan]",
                     id="probe_stream_header",
                 ),
-                CommandOutput(id="probe_stream_output"),
+                ProbeOutput(id="probe_stream_output"),
                 Input(
                     placeholder="Paste Unicode text here (probe only)",
                     id="probe_paste_input",
@@ -82,7 +92,7 @@ class ProbeStreamScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        output = self.query_one("#probe_stream_output", CommandOutput)
+        output = self.query_one("#probe_stream_output", ProbeOutput)
         output.append_output("[dim]Starting synthetic streamed output...[/dim]")
         self.query_one("#probe_paste_input", Input).focus()
         config = load_config()
@@ -93,7 +103,7 @@ class ProbeStreamScreen(Screen):
     def _append_stream_update(self) -> None:
         config = load_config()
         self._stream_index += 1
-        output = self.query_one("#probe_stream_output", CommandOutput)
+        output = self.query_one("#probe_stream_output", ProbeOutput)
         output.append_output(
             f"[cyan]stream {self._stream_index:02d}[/cyan] "
             "Unicode: Δ café 你好"

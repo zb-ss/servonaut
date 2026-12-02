@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from textual.widgets import Button, Tree
+from textual.widgets import Button
 
 from servonaut.screens.server_actions import ServerActionsScreen
 from servonaut.widgets.action_button import ActionButton
@@ -20,7 +20,7 @@ from tests.test_fleet_workspace_layout import _LayoutHost, _open_chat
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
 SIZES = [(160, 50), (100, 30)]
-TOOLBAR_IDS = ["btn_back", "btn_browse", "btn_scp", "btn_command", "btn_ssh"]
+TOOLBAR_IDS = ["btn_back", "btn_files", "btn_console", "btn_ssh"]
 CARD_OF = {
     "btn_copy_id": "card_identity", "btn_copy_summary": "card_identity",
     "btn_use_vault_key": "card_network", "btn_manage_ssh_ref": "card_network",
@@ -145,13 +145,13 @@ async def test_buttons_are_compact_exactly_when_the_layout_is_narrow() -> None:
         assert not any(button.compact for button in buttons)
         await pilot.resize_terminal(100, 30)
         await wait_until(lambda: all(button.compact for button in screen.query(ActionButton)))
-        assert screen.query_one("#btn_browse", ActionButton).label.plain.startswith("Browse")
+        assert screen.query_one("#btn_files", ActionButton).label.plain.startswith("Files")
         await wait_until(
             lambda: all(b.region.height == 1 for b in screen.query("#action_buttons ActionButton"))
         )
         await pilot.resize_terminal(160, 50)
         await wait_until(lambda: not any(button.compact for button in screen.query(ActionButton)))
-        assert screen.query_one("#btn_browse", ActionButton).label.plain.startswith("Browse files")
+        assert screen.query_one("#btn_files", ActionButton).label.plain.startswith("Files")
 
 
 @pytest.mark.asyncio
@@ -178,10 +178,9 @@ async def test_ovh_extras_have_their_own_card_after_the_diagnostics(size) -> Non
 
 
 ACTION_TABLE = [
-    ("btn_browse", "b", "action_action_1"),
-    ("btn_command", "c", "action_action_2"),
+    ("btn_files", "b", "action_action_1"),
+    ("btn_console", "c", "action_action_2"),
     ("btn_ssh", "s", "action_action_3"),
-    ("btn_scp", "t", "action_action_4"),
     ("btn_scan", "5", "action_action_5"),
     ("btn_logs", "l", "action_action_6"),
     ("btn_ai_analysis", "7", "action_action_7"),
@@ -339,51 +338,66 @@ async def test_live_poll_label_follows_the_poller() -> None:
             await wait_until(lambda: label().startswith("Start monitoring") and not screen._live_on)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("size", SIZES)
-async def test_inline_browse_collapses_toolbar_and_escape_restores_it(size, monkeypatch) -> None:
-    monkeypatch.setattr(
-        "servonaut.screens.file_browser.build_remote_tree",
-        lambda *args, **kwargs: Tree("Remote files", id="remote_tree"),
-    )
-    app = _LayoutHost()
-    async with app.run_test(size=size) as pilot:
-        screen = await _open_actions(app, pilot)
-        toolbar = screen.query_one("#action_buttons")
-        overview = screen.query_one("#sa-overview")
-        screen.query_one("#btn_browse", Button).focus()
-        await pilot.pause()
-        screen._open_inline_browse()
-        await pilot.pause()
-        assert screen.has_class("-inline-open")
-        assert not toolbar.display and not overview.display
-        tree = screen.query_one("#remote_tree", Tree)
-        assert screen.focused is tree
-        assert tree.region.height >= screen.query_one("#sa-detail").region.height // 2
-        await pilot.press("escape")
-        await pilot.pause()
-        assert not screen.has_class("-inline-open")
-        assert toolbar.display and overview.display
-        assert screen.focused is screen.query_one("#btn_browse", Button)
-        _assert_overview_geometry(screen)
+LAUNCH_TABLE = [
+    ("b", "open_files", {}),
+    ("t", "open_files", {}),
+    ("1", "open_files", {}),
+    ("4", "open_files", {}),
+    ("c", "open_console", {}),
+    ("2", "open_console", {}),
+    ("l", "open_console", {"pick_log": True}),
+    ("6", "open_console", {"pick_log": True}),
+]
 
 
 @pytest.mark.asyncio
-async def test_inline_browse_returns_focus_to_the_opening_action(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "servonaut.screens.file_browser.build_remote_tree",
-        lambda *args, **kwargs: Tree("Remote files", id="remote_tree"),
-    )
+@pytest.mark.parametrize("key,launcher,kwargs", LAUNCH_TABLE)
+async def test_keys_call_the_launcher_with_the_right_arguments(key, launcher, kwargs, monkeypatch) -> None:
+    calls: list[tuple[str, tuple, dict]] = []
+    for name in ("open_files", "open_console"):
+        monkeypatch.setattr(
+            f"servonaut.screens.server_tools.{name}",
+            lambda *args, _name=name, **options: calls.append((_name, args, options)),
+        )
     app = _LayoutHost()
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _open_actions(app, pilot)
-        screen.query_one("#btn_memory", Button).focus()
+        monkeypatch.setattr(screen, "_validate_instance_connection", lambda: True)
+        await pilot.press(key)
         await pilot.pause()
-        screen._open_inline_browse()
+        assert [(name, options) for name, _args, options in calls] == [(launcher, kwargs)]
+        assert calls[0][1] == (app, screen._instance)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button_id,launcher,kwargs", [
+    ("btn_files", "open_files", {}),
+    ("btn_console", "open_console", {}),
+    ("btn_logs", "open_console", {"pick_log": True}),
+])
+async def test_buttons_call_the_launcher(button_id, launcher, kwargs, monkeypatch) -> None:
+    calls: list[tuple[str, dict]] = []
+    for name in ("open_files", "open_console"):
+        monkeypatch.setattr(
+            f"servonaut.screens.server_tools.{name}",
+            lambda *args, _name=name, **options: calls.append((_name, options)),
+        )
+    app = _LayoutHost()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open_actions(app, pilot)
+        monkeypatch.setattr(screen, "_validate_instance_connection", lambda: True)
+        screen.query_one(f"#{button_id}", Button).press()
         await pilot.pause()
-        await pilot.press("escape")
-        await pilot.pause()
-        assert screen.focused is screen.query_one("#btn_memory", Button)
+        assert calls == [(launcher, kwargs)]
+
+
+@pytest.mark.asyncio
+async def test_there_is_no_inline_browse_region_and_escape_leaves() -> None:
+    app = _LayoutHost()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open_actions(app, pilot)
+        assert not screen.query("#sa-inline")
+        assert not screen.query("#btn_browse, #btn_scp, #btn_command")
 
 
 HOSTILE_VALUES = ["x [/", "[ @click=app.bell]x", "[ $surface]h", "trail\\", "[b]bold[/b]"]
@@ -514,7 +528,7 @@ def _paint_signature(app, widget) -> set[tuple]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("theme", ["servonaut", "servonaut-light", "ansi-dark", "ansi-light"])
-@pytest.mark.parametrize("button_id", ["btn_ssh", "btn_browse"])
+@pytest.mark.parametrize("button_id", ["btn_ssh", "btn_files"])
 async def test_focus_and_hover_are_visible_on_compact_buttons(theme, button_id) -> None:
     app = _LayoutHost()
     app.theme = theme

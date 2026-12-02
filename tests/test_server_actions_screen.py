@@ -158,50 +158,76 @@ class TestActionTooltips:
     def test_every_described_action_button_carries_its_description_as_a_tooltip(self):
         from servonaut.screens.server_actions import _ACTION_HELP, _tip
 
-        assert _tip("btn_browse") == _ACTION_HELP["btn_browse"]
-        assert "filesystem" in _tip("btn_browse")
+        assert _tip("btn_files") == _ACTION_HELP["btn_files"]
+        assert "side by side" in _tip("btn_files")
+        for removed in ("btn_browse", "btn_command", "btn_scp"):
+            assert removed not in _ACTION_HELP
 
 
 # ---------------------------------------------------------------------------
-# Inline Browse Files (mounted in the detail pane, no screen push)
+# Files / Console launchers (no inline browse view any more)
 # ---------------------------------------------------------------------------
 
-class TestInlineBrowse:
-    def test_browse_opens_inline_not_a_screen(self):
-        screen = _make_screen()
+class TestLaunchers:
+    @pytest.mark.parametrize("action", ["action_action_1", "action_action_4"])
+    def test_files_actions_open_files(self, action, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            "servonaut.screens.server_tools.open_files",
+            lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+        fake_app = _FakeApp()
+        screen = _make_screen(app=fake_app)
         screen._validate_instance_connection = lambda: True
-        called = []
-        screen._open_inline_browse = lambda: called.append("inline")
-        screen.action_action_1()
-        assert called == ["inline"]
+        getattr(screen, action)()
+        assert calls == [((fake_app, screen._instance), {})]
 
-    def test_browse_validation_blocks_inline(self):
+    def test_console_action_opens_the_run_tab(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            "servonaut.screens.server_tools.open_console",
+            lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+        fake_app = _FakeApp()
+        screen = _make_screen(app=fake_app)
+        screen._validate_instance_connection = lambda: True
+        screen.action_action_2()
+        assert calls == [((fake_app, screen._instance), {})]
+
+    def test_logs_action_opens_console_with_the_log_picker(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            "servonaut.screens.server_tools.open_console",
+            lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+        fake_app = _FakeApp()
+        screen = _make_screen(app=fake_app)
+        screen._validate_instance_connection = lambda: True
+        screen.action_action_6()
+        assert calls == [((fake_app, screen._instance), {"pick_log": True})]
+
+    @pytest.mark.parametrize("action", ["action_action_1", "action_action_2", "action_action_4", "action_action_6"])
+    def test_invalid_connection_blocks_every_launcher(self, action, monkeypatch):
+        calls = []
+        for name in ("open_files", "open_console"):
+            monkeypatch.setattr(
+                f"servonaut.screens.server_tools.{name}",
+                lambda *args, **kwargs: calls.append(1),
+            )
         screen = _make_screen()
         screen._validate_instance_connection = lambda: False
-        called = []
-        screen._open_inline_browse = lambda: called.append("inline")
-        screen.action_action_1()
-        assert called == []  # invalid connection → no inline view
+        getattr(screen, action)()
+        assert calls == []
 
-    def test_back_with_inline_open_closes_it_without_popping(self):
+    def test_there_is_no_inline_view_left(self):
+        for name in ("_inline_view", "_clear_inline", "_open_inline_browse", "_inline_return_focus"):
+            assert not hasattr(ServerActionsScreen, name)
+
+    def test_back_pops_screen(self):
         fake_app = _FakeApp()
         popped = []
         fake_app.pop_screen = lambda: popped.append(1)
         screen = _make_screen(app=fake_app)
-        screen._inline_view = "browse"
-        cleared = []
-        screen._clear_inline = lambda: (cleared.append(1), setattr(screen, "_inline_view", None))
-        screen._safe_focus = lambda sel, **_options: None
-        screen.action_back()
-        assert cleared == [1]
-        assert popped == []  # first Esc closes inline, does not leave the screen
-
-    def test_back_without_inline_pops_screen(self):
-        fake_app = _FakeApp()
-        popped = []
-        fake_app.pop_screen = lambda: popped.append(1)
-        screen = _make_screen(app=fake_app)
-        screen._inline_view = None
         screen.action_back()
         assert popped == [1]
 
@@ -1588,3 +1614,60 @@ class TestCustomServerRefKeys:
         _run(screen._verify_ssh_flow())
         kwargs = bw.report_personal_instance_verify.call_args.kwargs
         assert (kwargs["provider"], kwargs["instance_id"]) == ("hetzner", "custom-web-1")
+
+
+# ---------------------------------------------------------------------------
+# Fleet list launchers
+# ---------------------------------------------------------------------------
+
+class TestFleetLaunchers:
+    @staticmethod
+    def _fleet(instance):
+        from unittest.mock import PropertyMock
+
+        from servonaut.screens.instance_list import InstanceListScreen
+
+        screen = InstanceListScreen.__new__(InstanceListScreen)
+        screen._get_selected_running_instance = lambda: instance
+        patcher = patch.object(
+            InstanceListScreen, "app", new_callable=PropertyMock, return_value="the-app"
+        )
+        return screen, patcher
+
+    @pytest.mark.parametrize("action,launcher,kwargs", [
+        ("action_open_files", "open_files", {}),
+        ("action_open_console", "open_console", {}),
+        ("action_follow_log", "open_console", {"pick_log": True}),
+    ])
+    def test_actions_call_the_launcher(self, action, launcher, kwargs, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            f"servonaut.screens.server_tools.{launcher}",
+            lambda *args, **options: calls.append((args, options)),
+        )
+        instance = {"id": "i-1"}
+        screen, patcher = self._fleet(instance)
+        with patcher:
+            getattr(screen, action)()
+        assert calls == [(("the-app", instance), kwargs)]
+
+    @pytest.mark.parametrize("action", ["action_open_files", "action_open_console", "action_follow_log"])
+    def test_no_selected_server_launches_nothing(self, action, monkeypatch):
+        calls = []
+        for name in ("open_files", "open_console"):
+            monkeypatch.setattr(
+                f"servonaut.screens.server_tools.{name}", lambda *a, **k: calls.append(1)
+            )
+        screen, patcher = self._fleet(None)
+        with patcher:
+            getattr(screen, action)()
+        assert calls == []
+
+    def test_keys_are_bound_to_the_new_actions(self):
+        from servonaut.screens.instance_list import InstanceListScreen
+
+        bound = {b.key: (b.action, b.description) for b in InstanceListScreen.BINDINGS}
+        assert bound["b"] == ("open_files", "Files")
+        assert bound["t"] == ("open_files", "Files")
+        assert bound["c"] == ("open_console", "Console")
+        assert bound["l"] == ("follow_log", "Logs")

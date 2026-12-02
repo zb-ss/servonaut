@@ -358,7 +358,7 @@ class LogPickerModal(ModalScreen[str]):
         """
         if result is None:
             return
-        # Pass sentinel results back up to LogViewerScreen unchanged
+        # Pass sentinel results back up to the Console screen unchanged
         self.dismiss(result)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

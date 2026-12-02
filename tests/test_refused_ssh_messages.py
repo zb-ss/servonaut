@@ -105,21 +105,49 @@ def test_quick_ssh_setup_shows_the_refusal_as_it_is(caplog) -> None:
     _assert_plain_refusal(app, caplog)
 
 
-def test_a_refused_file_transfer_shows_the_refusal_as_it_is(caplog) -> None:
-    from servonaut.screens.scp_transfer import SCPTransferScreen
+@pytest.mark.asyncio
+async def test_a_refused_file_transfer_shows_the_refusal_as_it_is(caplog, monkeypatch, tmp_path) -> None:
+    from servonaut.services import transfer_commands
+    from servonaut.services.transfer_queue import TransferManager, TransferRequest
 
-    screen = object.__new__(SCPTransferScreen)
-    app = _app()
-    status = MagicMock()
-    screen.query_one = lambda *a, **k: status
-    event = SimpleNamespace(worker=SimpleNamespace(
-        name="scp_transfer", is_finished=True, error=SSHOptionRefused(REFUSAL), result=None,
-    ))
+    class _Pool:
+        async def acquire(self, instance):
+            return SimpleNamespace(sizes={}, deleted=[])
+
+        async def release(self, instance_id):
+            return None
+
+    class _Scp:
+        def build_upload_command(self, *args, **kwargs):
+            raise AssertionError("a refused connection must not build a command")
+
+    app = SimpleNamespace(
+        server_connections=_Pool(), scp_service=_Scp(), bw_ssh_keys=None, instances=[],
+        config_manager=SimpleNamespace(get=lambda: SimpleNamespace(
+            ssh=SimpleNamespace(transfer_concurrency=1, transfer_poll_seconds=0.01),
+        )),
+        run_worker=lambda coro, **kw: asyncio.ensure_future(coro),
+    )
+
+    async def refused(app_, instance):
+        raise SSHOptionRefused(REFUSAL)
+
+    monkeypatch.setattr(transfer_commands, "resolved_transfer_options", refused)
+    source = tmp_path / "a.txt"
+    source.write_bytes(b"12345")
+    manager = TransferManager(app)
     caplog.set_level(logging.DEBUG)
-    with _with_app(screen, app):
-        screen.on_worker_state_changed(event)
-    _assert_plain_refusal(app, caplog)
-    assert REFUSAL in status.update.call_args.args[0].plain
+    (item,) = manager.enqueue([TransferRequest(
+        "upload", dict(INSTANCE), "web-1", str(source), "/srv/in", "a.txt", size=5,
+    )])
+    for _ in range(400):
+        if not manager.has_active():
+            break
+        await asyncio.sleep(0.005)
+    assert item.state == "failed"
+    # The refusal says what to fix: the queue shows it as it is, whole.
+    assert item.error == REFUSAL and item.error_details == REFUSAL
+    assert not [r for r in caplog.records if r.exc_info or r.levelno >= logging.ERROR]
 
 
 def test_a_refused_log_fetch_shows_the_refusal_as_it_is(caplog) -> None:
@@ -222,25 +250,30 @@ def test_an_unreadable_log_probe_error_is_drawn_as_text_not_markup(message) -> N
     assert not isinstance(shown, str) and shown.plain == f"Error: {message}"
 
 
-def test_a_refused_log_probe_in_the_log_viewer_shows_the_refusal_as_it_is(caplog) -> None:
+@pytest.mark.asyncio
+async def test_a_refused_log_probe_in_the_console_shows_the_refusal_as_it_is(caplog) -> None:
     from unittest.mock import AsyncMock
 
-    from servonaut.screens.log_viewer import LogViewerScreen
+    from servonaut.screens.console import RUN_TAB_ID
+    from tests._async_bounds import wait_until
+    from tests.test_console_screen import Factory, Host, open_console
 
-    screen = object.__new__(LogViewerScreen)
-    screen._instance = dict(INSTANCE)
-    screen._connection_instance = lambda: dict(INSTANCE)
-    output = MagicMock()
-    screen.query_one = lambda *a, **k: output
-    app = _app()
-    app.log_viewer_service.probe_log_paths = AsyncMock(side_effect=SSHOptionRefused(REFUSAL))
+    host = Host(Factory())
+    host.log_viewer_service.probe_log_paths = AsyncMock(side_effect=SSHOptionRefused(REFUSAL))
     caplog.set_level(logging.DEBUG)
-    with _with_app(screen, app), patch("servonaut.screens.log_viewer.fleet_rows", lambda a: []):
-        asyncio.run(screen._probe_and_start())
-    _assert_plain_refusal(app, caplog)
-    written = [c.args[0] for c in output.write.call_args_list]
-    assert any(isinstance(w, Text) and w.plain == REFUSAL for w in written)
-    assert not any("Error probing logs" in str(w) for w in written)
+    async with host.run_test(size=(160, 50)) as pilot:
+        screen = await open_console(host, pilot)
+        notify = MagicMock()
+        screen.notify = notify
+        screen.action_follow_log()
+        await wait_until(lambda: REFUSAL in screen._panes[RUN_TAB_ID].lines)
+        await screen.workers.wait_for_complete()
+        assert notify.call_count == 1
+        assert notify.call_args.args[0] == REFUSAL
+        assert notify.call_args.kwargs.get("severity") == "error"
+        assert notify.call_args.kwargs.get("markup") is False
+        assert not any("Error probing logs" in line for line in screen._panes[RUN_TAB_ID].lines)
+        assert not [r for r in caplog.records if r.exc_info or r.levelno >= logging.ERROR]
 
 
 # The credential flows run in a worker with the default error handling, so an

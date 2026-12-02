@@ -56,6 +56,8 @@ SYSTEM_TOOL_DIRS = ("/usr/bin", "/bin")
 LINKED_TOOLS = (
     "bash", "sh", "cat", "ls", "head", "tail", "grep", "sed", "sort", "uniq", "wc",
     "cut", "tr", "find", "stat", "du", "id", "whoami", "date", "basename", "dirname",
+    # The Files screen's write operations and size reports run these.
+    "mkdir", "mv", "rm", "printf",
 )
 
 # The login shell. It reads no start-up files, so the host's bash.bashrc and

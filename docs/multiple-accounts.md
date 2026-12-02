@@ -8,7 +8,7 @@ Servonaut can work with several accounts of the same cloud provider at once:
 - **OVHcloud** — several OVH accounts, each with its own API credentials.
 
 Servers from every account appear in the one fleet table and work exactly as
-before: SSH, file transfer, logs, scans, server memory. Anything done to a
+before: SSH, Files, Console, scans, server memory. Anything done to a
 server — start, stop, reboot, delete, snapshots, firewall — runs in the account
 the server belongs to. Views that work on a whole account (CloudTrail,
 CloudWatch, IP bans, object storage, SSH key registries, billing, DNS, create

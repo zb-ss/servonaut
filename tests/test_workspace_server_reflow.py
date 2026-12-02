@@ -11,15 +11,15 @@ from textual.widgets import DataTable, Input, Static, TextArea
 
 from servonaut.app import ServonautApp
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.screens.file_browser import FileBrowserScreen
+from servonaut.screens.console import ConsoleScreen
+from servonaut.screens.files import FilesScreen
 from servonaut.screens.ovh_reinstall import OVHReinstallScreen
 from servonaut.screens.ovh_resize import OVHResizeScreen
 from servonaut.screens.scan_results import ScanResultsScreen
-from servonaut.screens.scp_transfer import SCPTransferScreen
 from servonaut.screens.server_actions import ServerActionsScreen
 from servonaut.widgets.chat_panel import ChatPanel
+from servonaut.widgets.file_pane import FilePane
 from servonaut.widgets.instance_table import InstanceTable
-from servonaut.widgets.remote_tree import RemoteTree
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_until
@@ -42,9 +42,29 @@ from tests._workspace_reflow_conformance import (
 from tests.test_selection_copy import _Clipboard, _drag
 from tests.test_selection_copy import clipboard as clipboard
 from tests.test_workspace_reflow import _painted
-from tests.test_workspace_server_screens import _ServerWorkspaceApp, _server
+from tests.test_workspace_server_screens import (  # noqa: F401
+    _files_environment, _ServerWorkspaceApp, _server,
+)
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
+
+
+@pytest.fixture(autouse=True)
+def _chat_key_on_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shared chat helpers press F2; on Files F2 is Rename, so press Ctrl+G there.
+
+    Every other workspace screen keeps F2 as the chat toggle. Ctrl+G toggles
+    chat on all of them, Files included (test_files_binds_f2_to_rename_and_
+    ctrl_g_still_toggles_chat covers that on the real screen).
+    """
+    original = Pilot.press
+
+    async def press(self: Pilot, *keys: str) -> None:
+        if isinstance(self.app.screen, FilesScreen):
+            keys = tuple("ctrl+g" if key == "f2" else key for key in keys)
+        await original(self, *keys)
+
+    monkeypatch.setattr(Pilot, "press", press)
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +72,7 @@ def _isolated_services(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # Native widget events remain real; external work must never start here.
     monkeypatch.setattr(ChatPanel, "on_mount", lambda self: None)
     ssh = Mock(side_effect=AssertionError("Unexpected SSH operation"))
-    monkeypatch.setattr("servonaut.widgets.remote_tree.run_ssh", ssh)
+    monkeypatch.setattr("servonaut.services.remote_session.run_ssh", ssh)
     hosts: list[_ServerWorkspaceApp] = []
     original_init = _ServerWorkspaceApp.__init__
 
@@ -105,33 +125,33 @@ def _opener(
 
 
 async def _ready(screen: WorkspaceScreen) -> None:
+    if isinstance(screen, FilesScreen):
+        remote = screen.query_one("#pane_remote", FilePane)
+        await wait_until(lambda: screen._conn is not None and len(remote.entries) == 3)
+        return
     tables = list(screen.query(DataTable))
     if tables:
         await wait_until(lambda: tables[0].row_count == 1)
 
 
 def _seed(screen: WorkspaceScreen) -> None:
-    if isinstance(screen, FileBrowserScreen):
-        tree = screen.query_one(RemoteTree)
-        leaf = tree.root.add_leaf("report café Ω.txt")
-        leaf.data = {"path": "/tmp/report.txt", "type": "file"}
-        tree.select_node(leaf)
-        tree._cache["/tmp"] = [{"name": "report café Ω.txt", "type": "file"}]
-    elif isinstance(screen, SCPTransferScreen):
-        screen.query_one("#local_path_input", Input).value = "/tmp/report-Ω.txt"
-        screen.query_one("#remote_path_input", Input).value = "/srv/report-Ω.txt"
+    if isinstance(screen, FilesScreen):
+        screen.query_one("#pane_remote", FilePane).toggle_mark_at(1, advance=False)
+    elif isinstance(screen, ConsoleScreen):
+        screen.query_one("#console_input", Input).value = "echo café Ω"
     else:
         screen.query_one(DataTable).move_cursor(row=0)
 
 
 def _state(screen: WorkspaceScreen) -> object:
-    if isinstance(screen, FileBrowserScreen):
-        tree = screen.query_one(RemoteTree)
-        return tree, tree.cursor_node, repr(tree._cache)
-    if isinstance(screen, SCPTransferScreen):
-        local = screen.query_one("#local_path_input", Input)
-        remote = screen.query_one("#remote_path_input", Input)
-        return local, remote, local.value, remote.value, screen._transfer_direction
+    if isinstance(screen, FilesScreen):
+        local = screen.query_one("#pane_local", FilePane)
+        remote = screen.query_one("#pane_remote", FilePane)
+        return (local, remote, local.path, remote.path, tuple(sorted(remote.marked)),
+                remote.table.cursor_row, screen._active_side)
+    if isinstance(screen, ConsoleScreen):
+        field = screen.query_one("#console_input", Input)
+        return field, field.value, screen._working.path
     table = screen.query_one(DataTable)
     rows = tuple(tuple(table.get_row_at(i)) for i in range(table.row_count))
     data = getattr(screen, "_models", getattr(screen, "_images", None))
@@ -142,46 +162,46 @@ def _state(screen: WorkspaceScreen) -> object:
 BOUNDARIES = {
     'files': {
         ('chat-min', False): (
-            BoundarySample((92, 40), 47, True, True),
-            BoundarySample((93, 40), 48, False, True),
-            BoundarySample((94, 40), 49, False, True),
+            BoundarySample((108, 40), 63, True, True),
+            BoundarySample((109, 40), 64, False, True),
+            BoundarySample((110, 40), 65, False, True),
         ),
         ('chat-min', True): (
-            BoundarySample((120, 40), 47, True, True),
-            BoundarySample((121, 40), 48, True, True),
-            BoundarySample((122, 40), 49, False, True),
+            BoundarySample((146, 40), 63, True, True),
+            BoundarySample((148, 40), 64, True, True),
+            BoundarySample((149, 40), 65, False, True),
         ),
         ('content-narrow', False): (
-            BoundarySample((131, 40), 79, False, True),
-            BoundarySample((133, 40), 80, False, True),
-            BoundarySample((134, 40), 81, False, False),
+            BoundarySample((173, 40), 109, False, True),
+            BoundarySample((174, 40), 110, False, False),
+            BoundarySample((175, 40), 111, False, False),
         ),
         ('content-narrow', True): (
-            BoundarySample((168, 40), 79, False, True),
-            BoundarySample((169, 40), 80, False, False),
-            BoundarySample((170, 40), 81, False, False),
+            BoundarySample((198, 40), 109, False, True),
+            BoundarySample((199, 40), 110, False, False),
+            BoundarySample((200, 40), 111, False, False),
         ),
     },
-    'transfer': {
+    'console': {
         ('chat-min', False): (
-            BoundarySample((96, 40), 51, True, True),
-            BoundarySample((97, 40), 52, False, True),
-            BoundarySample((98, 40), 53, False, True),
+            BoundarySample((108, 40), 63, True, True),
+            BoundarySample((109, 40), 64, False, True),
+            BoundarySample((110, 40), 65, False, True),
         ),
         ('chat-min', True): (
-            BoundarySample((126, 40), 51, True, True),
-            BoundarySample((128, 40), 52, True, True),
-            BoundarySample((129, 40), 53, False, True),
+            BoundarySample((146, 40), 63, True, True),
+            BoundarySample((148, 40), 64, True, True),
+            BoundarySample((149, 40), 65, False, True),
         ),
         ('content-narrow', False): (
-            BoundarySample((145, 40), 87, False, True),
-            BoundarySample((146, 40), 88, False, True),
-            BoundarySample((147, 40), 89, False, False),
+            BoundarySample((173, 40), 109, False, True),
+            BoundarySample((174, 40), 110, False, False),
+            BoundarySample((175, 40), 111, False, False),
         ),
         ('content-narrow', True): (
-            BoundarySample((176, 40), 87, False, True),
-            BoundarySample((177, 40), 88, False, False),
-            BoundarySample((178, 40), 89, False, False),
+            BoundarySample((198, 40), 109, False, True),
+            BoundarySample((199, 40), 110, False, False),
+            BoundarySample((200, 40), 111, False, False),
         ),
     },
     'scan': {
@@ -254,16 +274,16 @@ BOUNDARIES = {
 
 CASES = (
     ReflowCase(
-        "files", _app, _opener(FileBrowserScreen), _ready, "#remote_tree",
-        ("#remote_tree",), _seed, _state,
-        (("#remote_tree", "report café Ω.txt"),),
+        "files", _app, _opener(FilesScreen), _ready, "#pane_local .pane-table",
+        ("#pane_local .pane-table", "#pane_remote .pane-table"), _seed, _state,
+        (("#pane_remote .pane-table", "app.log"),),
         boundaries=BOUNDARIES["files"],
     ),
     ReflowCase(
-        "transfer", _app, _opener(SCPTransferScreen), _ready, "#local_path_input",
-        ("#local_path_input", "#remote_path_input", "#transfer_button", "#cancel_button"),
-        _seed, _state, (("#local_path_input", "report-Ω.txt"),),
-        boundaries=BOUNDARIES["transfer"],
+        "console", _app, _opener(ConsoleScreen), _ready, "#console_input",
+        ("#console_input", "#console_follow_log", "#console_open_files"),
+        _seed, _state, (("#console_input", "echo café Ω"),),
+        boundaries=BOUNDARIES["console"],
     ),
     ReflowCase(
         "scan", _app, _opener(ScanResultsScreen), _ready, "#scan_button",
@@ -286,7 +306,7 @@ CASES = (
 )
 CASE_IDS = [case.name for case in CASES]
 COPY_TARGETS = {
-    "files": "#browser_header", "transfer": "#transfer_banner",
+    "files": "#files_title", "console": "#console_prompt",
     "scan": "#scan_banner", "resize": "#resize_title",
     "reinstall": "#reinstall_title",
 }
@@ -335,7 +355,9 @@ async def test_server_native_static_copy_survives_replacement_and_restore(
         column = rows[row].index("web-1")
         origin_x = label.region.x - label.content_region.x + column
         origin_y = label.region.y - label.content_region.y + row
-        await _drag(pilot, label, (origin_x, origin_y), (origin_x + 5, origin_y))
+        # The drag end is inclusive: the prompt's colon follows "web-1" at once.
+        span = 4 if case.name == "console" else 5
+        await _drag(pilot, label, (origin_x, origin_y), (origin_x + span, origin_y))
         assert clipboard.calls == ["web-1"]
 
 
@@ -391,7 +413,7 @@ async def test_server_navigation_reveal_modal_keeps_visible_origin_and_draft(
 @pytest.mark.parametrize("case,theme", [
     (CASES[0], "ansi-dark"), (CASES[1], "servonaut-light"),
     (CASES[4], "ansi-light"),
-], ids=["files-ansi-dark", "transfer-light", "reinstall-ansi-light"])
+], ids=["files-ansi-dark", "console-light", "reinstall-ansi-light"])
 async def test_server_representative_named_palettes_keep_native_targets(
     case: ReflowCase, theme: str,
 ) -> None:
@@ -406,7 +428,7 @@ async def test_server_representative_named_palettes_keep_native_targets(
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(210)  # Measured 13 s normal, 67 s on two cores with coverage; a slow runner needs more.
-async def test_nested_fleet_actions_transfer_retains_separate_chat_owners() -> None:
+async def test_nested_fleet_actions_files_retains_separate_chat_owners() -> None:
     app = _app(False)
     async with app.run_test(size=(160, 50)) as pilot:
         fleet = app.screen
@@ -420,13 +442,13 @@ async def test_nested_fleet_actions_transfer_retains_separate_chat_owners() -> N
         actions = app.screen
         actions_panel = await open_chat(app, pilot, actions)
         actions_panel.query_one("#chat-input", TextArea).load_text("Actions draft")
-        await tab_to(pilot, actions.query_one("#btn_scp"))
+        await tab_to(pilot, actions.query_one("#btn_files"))
         await pilot.press("4")
-        await wait_until(lambda: isinstance(app.screen, SCPTransferScreen))
+        await wait_until(lambda: isinstance(app.screen, FilesScreen))
         tool = app.screen
         assert tool._instance["id"] == app.instances[1]["id"]
         tool_panel = await open_chat(app, pilot, tool)
-        tool_panel.query_one("#chat-input", TextArea).load_text("Transfer draft")
+        tool_panel.query_one("#chat-input", TextArea).load_text("Files draft")
         assert len({id(fleet_panel), id(actions_panel), id(tool_panel)}) == 3
         for expected, panel, draft in (
             (actions, actions_panel, "Actions draft"), (fleet, fleet_panel, "Fleet draft"),

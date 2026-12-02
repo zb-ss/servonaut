@@ -203,20 +203,6 @@ def _bw_key_import_dialog() -> Any:
     return BwKeyImportModal(Path("/nonexistent-ssh-dir"), session_service=MagicMock())
 
 
-def _path_picker_dialog() -> Any:
-    from pathlib import Path
-
-    from servonaut.screens.path_picker import LocalPathPickerModal
-
-    return LocalPathPickerModal(str(Path.home()), source=True)
-
-
-def _scp_confirm_dialog(kind: str) -> Any:
-    from servonaut.screens.scp_folder_confirm import SCPFolderConfirmModal
-
-    return lambda: SCPFolderConfirmModal(target="/srv/app/releases", kind=kind)
-
-
 async def _updates_actions(pilot: Any) -> None:
     """The Updates panel with every action shown: the idle state hides them all."""
     pilot.app.open_settings_screen("updates")
@@ -239,9 +225,6 @@ _SCENARIOS = {
     "bulk_delete_keys": _modal_over_fleet(_bulk_delete_dialog, "BulkActionModal"),
     "vault_import": _modal_over_fleet(_vault_import_dialog, "VaultImportModal"),
     "bw_key_import": _modal_over_fleet(_bw_key_import_dialog, "BwKeyImportModal"),
-    "path_picker": _modal_over_fleet(_path_picker_dialog, "LocalPathPickerModal"),
-    "scp_folder_confirm": _modal_over_fleet(_scp_confirm_dialog("directory"), "SCPFolderConfirmModal"),
-    "scp_folder_unchecked": _modal_over_fleet(_scp_confirm_dialog("unknown"), "SCPFolderConfirmModal"),
     "fleet": screens._fleet,
     "server_actions": screens._server_actions,
     "server_actions_custom": screens._server_actions_of(screens._harness.CUSTOM_SERVERS[0].name),

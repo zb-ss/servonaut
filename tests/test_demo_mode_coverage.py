@@ -51,145 +51,218 @@ def _set_app(obj: Any, app: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# TestCommandOutputDemoMode — append_output / append_error
+# TestConsoleDemoMode — every Console line is scrubbed before it is stored
 # ---------------------------------------------------------------------------
 
 
-class TestCommandOutputDemoMode:
-    """Verify CommandOutput guard logic routes through scrub_stream."""
+class TestConsoleDemoMode:
+    """ConsoleScreen / ConsoleTab / StreamController route lines through scrub_stream."""
 
-    def test_append_output_scrubs_ip_in_demo_mode(self) -> None:
-        """append_output must call scrub_stream when demo_mode is True."""
-        from servonaut.widgets.command_output import CommandOutput
+    @staticmethod
+    def _screen(demo: bool, username: Optional[str] = None) -> Any:
+        from servonaut.screens.console import ConsoleScreen
 
-        mock_app = _make_mock_app(demo=True)
+        screen = object.__new__(ConsoleScreen)
+        screen._scrub_app = _make_mock_app(demo=demo)
+        screen._username = username
+        return screen
 
-        with patch.object(CommandOutput, "write") as mock_write:
-            widget = CommandOutput.__new__(CommandOutput)
-            with patch.object(type(widget), "app", new_callable=lambda: property(lambda self: mock_app)):
-                # Manually call append_output — bypasses Textual widget init
-                CommandOutput.append_output(widget, "connection from 1.2.3.4")
-                mock_write.assert_called_once()
-                written = mock_write.call_args[0][0]
-                assert "1.2.3.4" not in written
+    def test_scrub_hides_an_ip_in_demo_mode(self) -> None:
+        assert "5.6.7.8" not in self._screen(True)._scrub("ssh login from 5.6.7.8")
 
-    def test_append_output_not_scrubbed_without_demo(self) -> None:
-        from servonaut.widgets.command_output import CommandOutput
+    def test_scrub_hides_the_login_ssh_quotes(self) -> None:
+        shown = self._screen(True, "deploy")._scrub("deploy@web-1: Permission denied (publickey).")
+        assert "deploy@" not in shown and "Permission denied" in shown
 
-        mock_app = _make_mock_app(demo=False)
+    def test_scrub_passes_text_through_without_demo(self) -> None:
+        screen = self._screen(False, "deploy")
+        assert screen._scrub("ssh login from 5.6.7.8") == "ssh login from 5.6.7.8"
 
-        with patch.object(CommandOutput, "write") as mock_write:
-            widget = CommandOutput.__new__(CommandOutput)
-            with patch.object(type(widget), "app", new_callable=lambda: property(lambda self: mock_app)):
-                CommandOutput.append_output(widget, "connection from 1.2.3.4")
-                mock_write.assert_called_once()
-                written = mock_write.call_args[0][0]
-                assert "1.2.3.4" in written
+    def test_scrub_is_safe_before_the_screen_has_an_app(self) -> None:
+        from servonaut.screens.console import ConsoleScreen
 
-    def test_append_error_scrubs_before_markup(self) -> None:
-        """Error text must be scrubbed BEFORE styling it as an error."""
-        from servonaut.widgets.command_output import CommandOutput
+        screen = object.__new__(ConsoleScreen)
+        screen._scrub_app = None
+        assert screen._scrub("from 5.6.7.8") == "from 5.6.7.8"
 
-        mock_app = _make_mock_app(demo=True)
+    @pytest.mark.asyncio
+    async def test_stream_lines_are_scrubbed_before_the_tab_stores_them(self) -> None:
+        """Copy and Send to AI read the stored lines: a raw IP there would leak."""
+        import sys
 
-        with patch.object(CommandOutput, "write") as mock_write:
-            widget = CommandOutput.__new__(CommandOutput)
-            with patch.object(type(widget), "app", new_callable=lambda: property(lambda self: mock_app)):
-                CommandOutput.append_error(widget, "error from 9.9.9.9")
-                mock_write.assert_called_once()
-                written = mock_write.call_args[0][0]
-                assert "9.9.9.9" not in written.plain
-                # Must still be shown bold in the theme's error colour
-                assert written.style.lower() == "bold #d17e92"
+        from textual.app import App, ComposeResult
 
-    def test_append_error_scrubs_aws_key(self) -> None:
-        from servonaut.widgets.command_output import CommandOutput
+        from servonaut.services.ssh_stream import StreamController
+        from servonaut.widgets.console_tab import ConsoleTab
+        from tests._async_bounds import wait_until
 
-        mock_app = _make_mock_app(demo=True)
+        scrub = RedactionService().scrub_stream
+        tab = ConsoleTab("t1", "app", full_path="/var/log/app.log", scrub=scrub)
 
-        with patch.object(CommandOutput, "write") as mock_write:
-            widget = CommandOutput.__new__(CommandOutput)
-            with patch.object(type(widget), "app", new_callable=lambda: property(lambda self: mock_app)):
-                CommandOutput.append_error(widget, "AKIAIOSFODNN7EXAMPLE from 1.2.3.4")
-                written = mock_write.call_args[0][0]
-                assert "AKIAIOSFODNN7EXAMPLE" not in written.plain
-                assert "1.2.3.4" not in written.plain
+        class _Host(App):
+            def compose(self) -> ComposeResult:
+                yield tab
 
+        async with _Host().run_test():
+            tab.write_line("web-1:~ $ ping 10.20.30.40")
+            tab.attach(
+                StreamController(
+                    [sys.executable, "-u", "-c", "print('connection from 9.8.7.6')"], scrub=scrub,
+                ),
+                on_end=lambda code, duration, stopped: None,
+            )
+            await wait_until(lambda: any("connection from" in line for line in tab.lines))
+            joined = " ".join(tab.lines) + tab.visible_text()
+            assert "9.8.7.6" not in joined and "10.20.30.40" not in joined
+            await tab.stop()
 
-# ---------------------------------------------------------------------------
-# TestLogViewerDemoMode — _flush_pending line scrubbing
-# ---------------------------------------------------------------------------
+    @pytest.mark.asyncio
+    async def test_the_status_line_redacts_the_followed_path(self) -> None:
+        from textual.app import App, ComposeResult
+        from textual.widgets import Label
 
+        from servonaut.widgets.console_tab import ConsoleTab
 
-class TestLogViewerDemoMode:
-    """Verify _flush_pending applies scrub_stream to queued lines."""
+        tab = ConsoleTab("t1", "app", full_path="/var/log/10.20.30.40/app.log")
 
-    def test_flush_pending_scrubs_ip(self) -> None:
-        """Lines with IPs in the queue must be redacted before RichLog.write."""
-        import queue as _queue
-        from rich.text import Text
-        from servonaut.screens.log_viewer import LogViewerScreen
+        class _Host(App):
+            def __init__(self) -> None:
+                super().__init__()
+                self.redact_display_text = RedactionService().scrub_stream
 
-        # Build a minimal screen-like object without full Textual init.
-        screen = object.__new__(LogViewerScreen)
-        mock_app = _make_mock_app(demo=True)
+            def compose(self) -> ComposeResult:
+                yield tab
 
-        config = MagicMock()
-        config.log_viewer_max_lines = 10000
-        mock_app.config_manager = MagicMock()
-        mock_app.config_manager.get.return_value = config
+        class _Running:
+            running = True
+            paused = False
 
-        with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
-            screen._line_queue = _queue.Queue()
-            screen._content_buffer = []
-            screen._MAX_LINES_PER_FLUSH = 10
+        async with _Host().run_test():
+            tab._controller = _Running()
+            tab._update_status()
+            assert "10.20.30.40" not in str(tab.query_one(".console-status", Label).render())
 
-            # Enqueue an IP-bearing line
-            screen._line_queue.put("ssh login from 5.6.7.8")
+    @pytest.mark.asyncio
+    async def test_the_run_tab_scrubs_output_prompt_and_the_copy_buffer(self) -> None:
+        import copy
 
-            # Intercept the RichLog write
-            mock_output = MagicMock()
-            with patch.object(screen, "query_one", return_value=mock_output):
-                screen._flush_pending()
-
-            mock_output.write.assert_called_once()
-            written_arg = mock_output.write.call_args[0][0]
-            # The Text object string representation must not contain the raw IP
-            assert "5.6.7.8" not in str(written_arg)
-
-    def test_content_buffer_does_not_contain_raw_ip(self) -> None:
-        """ISSUE-2 regression: _content_buffer must hold scrubbed lines, not raw.
-
-        Copy/AI-analyze actions read from _content_buffer — raw IPs there
-        would leak via clipboard or AI backend calls even in demo mode.
-        """
-        import queue as _queue
-        from servonaut.screens.log_viewer import LogViewerScreen
-
-        screen = object.__new__(LogViewerScreen)
-        mock_app = _make_mock_app(demo=True)
-
-        config = MagicMock()
-        config.log_viewer_max_lines = 10000
-        mock_app.config_manager = MagicMock()
-        mock_app.config_manager.get.return_value = config
-
-        with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
-            screen._line_queue = _queue.Queue()
-            screen._content_buffer = []
-            screen._MAX_LINES_PER_FLUSH = 10
-
-            screen._line_queue.put("connection from 9.8.7.6")
-
-            mock_output = MagicMock()
-            with patch.object(screen, "query_one", return_value=mock_output):
-                screen._flush_pending()
-
-        # _content_buffer must NOT contain the raw IP
-        buffer_text = " ".join(screen._content_buffer)
-        assert "9.8.7.6" not in buffer_text, (
-            f"Raw IP leaked into _content_buffer: {buffer_text!r}"
+        from servonaut.screens.console import RUN_TAB_ID
+        from tests._async_bounds import wait_until
+        from tests.test_console_demo_login import (
+            _SpawningFactory, _custom_server, _host, _ssh_saying,
         )
+        from tests.test_console_screen import open_console, run_lines, submit
+
+        real = _custom_server()
+        host = _host(copy.deepcopy(real), demo=True, factory=None)
+        host.factory = _SpawningFactory(_ssh_saying("stdout", "Connection from 10.20.30.40"))
+        async with host.run_test(headless=True, size=(160, 50)) as pilot:
+            screen = await open_console(host, pilot)
+            await submit(pilot, screen, "ping 10.20.30.41")
+            await wait_until(lambda: any(line.startswith("✗ exit") for line in run_lines(screen)))
+            pane = screen._panes[RUN_TAB_ID]
+            everything = " ".join(pane.lines) + pane.visible_text()
+        assert "10.20.30.40" not in everything and "10.20.30.41" not in everything
+        assert "Connection from" in everything
+
+
+# ---------------------------------------------------------------------------
+# TestFilesDemoMode — Files panes, queue rows, title and dialogs
+# ---------------------------------------------------------------------------
+
+
+class TestFilesDemoMode:
+    """FilesScreen and its widgets show names, paths and hosts as demo mode redacts them."""
+
+    @pytest.mark.asyncio
+    async def test_pane_names_and_path_are_redacted(self) -> None:
+        from textual.app import App
+        from tests.test_file_pane import FakeSource, entry, names, settle
+        from servonaut.widgets.file_pane import FilePane
+
+        raw_dir = "/srv/10.20.30.40"
+        tree = {raw_dir: [entry("backup-10.20.30.41.tar", parent=raw_dir)]}
+        pane = FilePane(FakeSource(tree, remote=True), raw_dir, side="remote", pane_id="pane")
+
+        class _Host(App):
+            def compose(self):
+                yield pane
+
+        app = _Host()
+        service = RedactionService()
+        async with app.run_test() as pilot:
+            await settle(pilot)
+            assert "10.20.30.41" in " ".join(names(pane))
+            app.redact_display_text = service.scrub_stream
+            pane.refresh_labels()
+            await settle(pilot)
+            shown = " ".join(names(pane)) + str(pane.query_one(".pane-path").render())
+            assert "10.20.30.41" not in shown and "10.20.30.40" not in shown
+
+    @pytest.mark.asyncio
+    async def test_queue_rows_redact_file_destination_and_error(self) -> None:
+        from textual.app import App, ComposeResult
+        from textual.widgets import Static
+
+        from servonaut.services.transfer_queue import TransferItem
+        from servonaut.widgets.transfer_queue_panel import TransferQueuePanel
+        from tests._async_bounds import wait_until
+        from tests.test_transfer_review_regressions import _Manager
+
+        class _Host(App):
+            def __init__(self) -> None:
+                super().__init__()
+                self.transfer_manager = _Manager()
+                self.redact_display_text = RedactionService().scrub_stream
+
+            def compose(self) -> ComposeResult:
+                yield TransferQueuePanel(id="queue")
+
+        app = _Host()
+        item = TransferItem(
+            id="t-1", direction="upload", instance={"id": "i-1", "name": "web-1"},
+            server_name="web-1", source="/home/user/a-10.20.30.40.bin",
+            destination_dir="/srv/10.20.30.41/", name="a-10.20.30.40.bin", is_dir=False,
+            total_bytes=10, state="failed", error="scp: 10.20.30.42 refused",
+            error_details="scp: 10.20.30.42 refused",
+        )
+        async with app.run_test(size=(160, 50)):
+            app.transfer_manager.items = [item]
+            app.query_one(TransferQueuePanel).refresh_items()
+            await wait_until(lambda: bool(app.query(".transfer-status")))
+            texts = " ".join(
+                str(widget.render()) for widget in app.query(".transfer-file, .transfer-status")
+                if isinstance(widget, Static)
+            )
+        for raw in ("10.20.30.40", "10.20.30.41", "10.20.30.42"):
+            assert raw not in texts
+        assert item.error == "scp: 10.20.30.42 refused"  # the stored text stays real
+
+    def test_the_title_and_context_show_the_server_as_demo_mode_redacts_it(self) -> None:
+        from servonaut.screens.files import FilesScreen
+
+        screen = object.__new__(FilesScreen)
+        screen._instance = {"id": "i-1", "name": "web-10.20.30.40"}
+        screen._state = "ready"
+        mock_app = _make_mock_app(demo=True)
+        mock_app.redact_display_text = mock_app.redaction_service.scrub_stream
+        mock_app.connection_instance = lambda instance: instance
+        with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
+            assert "10.20.30.40" not in screen._shown_server()
+            assert "10.20.30.40" not in screen._context_label()
+            assert "10.20.30.40" not in str(screen._title_content())
+
+    def test_the_dialogs_redact_paths_hosts_and_error_text(self) -> None:
+        from servonaut.screens.files_dialogs import TransferDetailsModal, _Redacting
+
+        mock_app = _make_mock_app(demo=True)
+        mock_app.redact_display_text = mock_app.redaction_service.scrub_stream
+        with patch.object(_Redacting, "app", new_callable=lambda: property(lambda self: mock_app), create=True):
+            assert "10.20.30.40" not in _Redacting()._shown("/srv/10.20.30.40/file")
+        modal = TransferDetailsModal("a.bin", "upload", "web-1:/srv/10.20.30.41", "scp: 10.20.30.42")
+        with patch.object(TransferDetailsModal, "app", new_callable=lambda: property(lambda self: mock_app)):
+            text = modal._text()
+        assert not any(raw in text for raw in ("10.20.30.41", "10.20.30.42"))
 
 
 # ---------------------------------------------------------------------------
@@ -962,90 +1035,6 @@ class TestCloudTrailCopy:
         # Note: email-style usernames ("alice@example.com") are NOT scrubbed —
         # email addresses are a known limitation (see docs/demo-mode.md).
         # The _s() helper uses scrub_stream which covers IPs, ARNs, and account IDs.
-
-
-# ---------------------------------------------------------------------------
-# TestCommandOverlayBuffer — C6: _output_lines scrubbed before append
-# ---------------------------------------------------------------------------
-
-
-class TestCommandOverlayBuffer:
-    """Regression for C6: _output_lines must contain scrubbed lines."""
-
-    def test_output_lines_scrubbed_in_demo_mode(self) -> None:
-        """Lines appended to _output_lines must be scrubbed when demo_mode is True."""
-        import subprocess
-        import threading
-        from servonaut.screens.command_overlay import CommandOverlay
-
-        screen = object.__new__(CommandOverlay)
-        screen._output_lines = []
-        screen._running_process = None
-        screen._username = "deploy"
-        mock_app = _make_mock_app(demo=True)
-
-        # Simulate the SSH worker by calling _run_ssh_process with a fake process
-        # that emits one stdout line containing an IP.
-        raw_line = b"Connection from 10.20.30.40\n"
-
-        class _FakeProcess:
-            returncode = 0
-
-            def __init__(self):
-                import io
-                self.stdout = io.BytesIO(raw_line)
-                self.stderr = io.BytesIO(b"")
-
-            def wait(self):
-                return 0
-
-        # Patch subprocess.Popen to return our fake process
-        mock_output_widget = MagicMock()
-
-        with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
-            with patch("subprocess.Popen", return_value=_FakeProcess()):
-                # stderr thread spawned inside _run_ssh_process will try to
-                # read from process.stderr. Our _FakeProcess.stderr is a BytesIO
-                # that yields empty data, so _read_stderr exits immediately.
-                screen._run_ssh_command(["ssh", "host"], mock_output_widget)
-
-        # _output_lines must NOT contain the raw IP
-        all_lines = " ".join(screen._output_lines)
-        assert "10.20.30.40" not in all_lines, (
-            f"Raw IP leaked into _output_lines: {all_lines!r}"
-        )
-
-    def test_output_lines_unchanged_without_demo(self) -> None:
-        """Lines in _output_lines must pass through when demo_mode is False."""
-        from servonaut.screens.command_overlay import CommandOverlay
-
-        screen = object.__new__(CommandOverlay)
-        screen._output_lines = []
-        screen._running_process = None
-        screen._username = "deploy"
-        mock_app = _make_mock_app(demo=False)
-
-        raw_line = b"Connection from 10.20.30.40\n"
-
-        class _FakeProcess:
-            returncode = 0
-
-            def __init__(self):
-                import io
-                self.stdout = io.BytesIO(raw_line)
-                self.stderr = io.BytesIO(b"")
-
-            def wait(self):
-                return 0
-
-        mock_output_widget = MagicMock()
-
-        with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
-            with patch("subprocess.Popen", return_value=_FakeProcess()):
-                screen._run_ssh_command(["ssh", "host"], mock_output_widget)
-
-        all_lines = " ".join(screen._output_lines)
-        assert "10.20.30.40" in all_lines
 
 
 # ---------------------------------------------------------------------------

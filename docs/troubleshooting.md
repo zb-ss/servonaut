@@ -94,7 +94,7 @@ If the terminal opens but SSH hangs:
 3. **Wrong bastion key** — If the bastion uses a different key, set `bastion_key` in the profile
 4. **Private IP unreachable** — The bastion must be able to reach the target's private IP
 
-The command overlay also warns if a connection rule matches but the referenced profile doesn't exist.
+Console also warns if a connection rule matches but the referenced profile doesn't exist.
 
 ## SSH Agent Not Running
 
@@ -132,21 +132,25 @@ Auto-discovery searches `~/.ssh/` using multiple patterns:
 
 If keys are stored elsewhere, provide the full path manually via Settings or the key management screen.
 
-## Command Overlay Issues
+## Console Issues
 
-The command overlay runs commands via SSH with `bash -ic` for shell initialization (so tools installed via nvm, rbenv, pyenv are available).
+Console runs each command as its own SSH run with `bash -ic` for shell initialization (so tools installed via nvm, rbenv, pyenv are available), in the tab's working folder.
 
-**Interactive commands blocked** — Commands like `vim`, `htop`, `tmux`, `nano`, `pm2 monit` require a real terminal and cannot run in the overlay. Use SSH Connect (press `S`) instead.
+**Full-screen programs** — Programs like `vim`, `htop`, `tmux`, `nano` and `pm2 monit` need a real terminal and are not run in Console. Use SSH connect (press `S`) instead.
 
-**Ctrl+C behavior** — Pressing Ctrl+C stops the currently running command without closing the overlay. Press Escape to close the overlay.
+**Ctrl+C behavior** — Pressing Ctrl+C stops the running command or stream of the current tab without leaving Console. Press Escape to leave the command input, then again to go back.
 
-## Remote File Browser
+**Commands that never end** — Use Ctrl+T to run the typed command in its own tab, or follow a log with `L`. Closing the tab (Ctrl+W) stops the remote process.
 
-The file browser connects via SSH to list directory contents. If it fails:
+## Files Issues
+
+Files connects via SSH to list directory contents. If the server pane fails:
 
 1. **Connection issues** — Same as SSH troubleshooting above
 2. **Permissions** — The SSH user must have read access to the directories
-3. **Key auto-discovery** — If no key is configured, the browser attempts auto-discovery from the instance's `key_name`
+3. **Key auto-discovery** — If no key is configured, Files attempts auto-discovery from the instance's `key_name`
+
+Files keeps one shared SSH connection per open server. On Windows, which cannot share connections, Files opens one connection per action, so listing and transfers can start more slowly.
 
 ## The Install Script Stops
 
