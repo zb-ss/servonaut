@@ -8,8 +8,11 @@ conditions, never fixed times.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any, Optional
+
+from e2e.harness.pilot import JourneyTimeout
 
 RUN_TAB_ID = "console_run_tab"
 EXIT_MARKS = ("✓ exit", "✗ exit", "■ stopped")
@@ -244,6 +247,23 @@ async def wait_no_tail(t: Any, name: str, *, timeout: float = 20.0) -> None:
         lambda: not server_tails(name), timeout=timeout,
         desc=f"no tail process for {name} (still {server_tails(name)})",
     )
+
+
+async def wait_no_tail_after_exit(name: str, *, timeout: float = 20.0) -> None:
+    """Wait until no process on the server follows *name*, once the app has exited.
+
+    The server ends the tail a moment after the app closes its SSH session, and
+    the app's pilot can no longer run frames, so this polls the server alone.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while server_tails(name):
+        if loop.time() >= deadline:
+            raise JourneyTimeout(
+                f"timed out after {timeout:.0f}s waiting for no tail process for {name} "
+                f"(still {server_tails(name)})"
+            )
+        await asyncio.sleep(0.02)
 
 
 async def wait_tail(t: Any, name: str) -> list[int]:

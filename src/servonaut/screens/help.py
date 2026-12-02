@@ -242,6 +242,10 @@ The server button in the pane header switches to another managed server, and
 **Places** lists that server's scan paths. A narrow terminal shows only the
 Name and Size columns.
 
+Click a column header to sort by Name, Size or Modified, and click it again to
+reverse the order; `s` and `S` do the same from the keyboard. Folders always
+stay above files, and Servonaut remembers each side's order for next time.
+
 <<files-keys>>
 
 Marked entries (or the cursor row) are copied to the other pane with `F5` and

@@ -233,6 +233,34 @@ def test_launch_and_handshake_child_crash_before_start() -> None:
     sock.close()
 
 
+def test_a_child_gone_before_its_start_frame_is_reported_by_its_exit_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that exits before the start frame is written closes the pipe: same early exit."""
+    sock = _bind_loopback()
+    origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    spawn = process_tree.spawn_desktop_child
+
+    def spawn_and_let_it_exit(*args: object, **kwargs: object) -> object:
+        tree = spawn(*args, **kwargs)
+        tree.process.wait(timeout=10)  # the start frame now meets a closed pipe
+        return tree
+
+    monkeypatch.setattr(process_tree, "spawn_desktop_child", spawn_and_let_it_exit)
+
+    with pytest.raises(ProcessTreeError, match="child-exited-early:42"):
+        launch_and_handshake_desktop_child(
+            [sys.executable, "-m", "servonaut.desktop.child_process", "--crash-before-start"],
+            origin=origin,
+            token=SecretToken.generate(),
+            listener=sock,
+            startup_timeout=5.0,
+            platform_name="posix" if sys.platform != "win32" else "win32",
+        )
+
+    sock.close()
+
+
 def test_launch_and_handshake_startup_timeout() -> None:
     sock = _bind_loopback()
     port = sock.getsockname()[1]
