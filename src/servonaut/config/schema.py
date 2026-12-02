@@ -1314,6 +1314,55 @@ DEFAULT_MEMORY_AI_ENHANCEMENT_PROMPT = (
 )
 
 
+def _answer_text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _answer_port(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 65535 else 0
+
+
+@dataclass
+class TeamServerAnswer:
+    """The user's answer to "is this team's shared server the same server?".
+
+    Asked when a team's server is treated as one of the user's own only
+    because both use the same private address or local name (these repeat
+    across networks). Saved per own server and per team server, together with
+    what identified the team's server when it was answered: a team that later
+    shares another server at that address is asked again.
+
+    An answer saved without the identity of the team's server
+    (``shared_instance_id`` empty) matches nothing and counts as unanswered:
+    asking again is the safe side.
+
+    Attributes:
+        server_id: The id of the user's own server.
+        team_slug: The team the answer is about.
+        same_server: ``True`` when it is the same server (the notice goes
+            away); ``False`` when it is a different one (the team's memory
+            is no longer shown or sent for this server).
+        team_id: The team's id when the team list gave one (a slug can pass
+            to another team); ``""`` otherwise.
+        shared_instance_id: The server id the team recorded for its server.
+        shared_host: The host the team's server was shared with.
+        shared_port: The port the team's server was shared with.
+    """
+
+    server_id: str = ""
+    team_slug: str = ""
+    same_server: bool = True
+    team_id: str = ""
+    shared_instance_id: str = ""
+    shared_host: str = ""
+    shared_port: int = 0
+
+    @property
+    def key(self) -> Tuple[str, str, str]:
+        """What a new answer replaces: own server, team and team server."""
+        return (self.server_id, self.team_slug, self.shared_instance_id)
+
+
 @dataclass
 class MemoryConfig:
     """Configuration for the server memory subsystem.
@@ -1556,6 +1605,49 @@ class MemoryConfig:
     custody_check_interval_hours: float = DEFAULT_CUSTODY_CHECK_INTERVAL_HOURS
     vault_key_recheck_seconds: float = DEFAULT_VAULT_KEY_RECHECK_SECONDS
     keys_me_per_hour: int = DEFAULT_KEYS_ME_PER_HOUR
+
+    # Answers to "is this team's shared server the same server?" (see
+    # ``TeamServerAnswer``). Only the app writes them; headless processes read.
+    team_server_answers: List[TeamServerAnswer] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Turn answers read from JSON into dataclasses; drop malformed entries."""
+        answers: List[TeamServerAnswer] = []
+        for entry in self.team_server_answers if isinstance(self.team_server_answers, list) else []:
+            if isinstance(entry, TeamServerAnswer):
+                answers.append(entry)
+            elif isinstance(entry, dict):
+                server_id, slug = entry.get("server_id"), entry.get("team_slug")
+                same = entry.get("same_server")
+                if (
+                    isinstance(server_id, str) and server_id and isinstance(slug, str) and slug
+                    and isinstance(same, bool)
+                ):
+                    answers.append(TeamServerAnswer(
+                        server_id, slug, same,
+                        team_id=_answer_text(entry.get("team_id")),
+                        shared_instance_id=_answer_text(entry.get("shared_instance_id")),
+                        shared_host=_answer_text(entry.get("shared_host")),
+                        shared_port=_answer_port(entry.get("shared_port")),
+                    ))
+        self.team_server_answers = answers
+
+    # ------------------------------------------------------------------
+    # Same-server answers
+    # ------------------------------------------------------------------
+
+    def team_server_answer_list(self) -> List[TeamServerAnswer]:
+        """A copy of the saved answers (the readers match them against each team server)."""
+        return list(self.team_server_answers)
+
+    def set_team_server_answer(self, answer: TeamServerAnswer) -> None:
+        """Save *answer*, replacing an earlier one for the same servers."""
+        self.clear_team_server_answer(answer)
+        self.team_server_answers.append(answer)
+
+    def clear_team_server_answer(self, answer: TeamServerAnswer) -> None:
+        """Forget the answer for the same servers as *answer* (asked again if still matched)."""
+        self.team_server_answers = [a for a in self.team_server_answers if a.key != answer.key]
 
     # ------------------------------------------------------------------
     # Helpers used by MemoryService / MemoryStore

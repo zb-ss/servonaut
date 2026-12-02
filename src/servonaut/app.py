@@ -2959,6 +2959,8 @@ class ServonautApp(App):
             report = await merge_team_copies(
                 self.memory_service, sync, rows,
                 absent_ids=self.__dict__.setdefault("_team_memory_absent_ids", set()),
+                # As saved now, not as the memory service was built.
+                answers=self.config_manager.get().memory.team_server_answer_list(),
             )
         except Exception:  # noqa: BLE001 — a failed merge leaves every copy where it was
             logger.exception("Merging team copies of server memory failed")
