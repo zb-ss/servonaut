@@ -54,7 +54,7 @@ from servonaut.utils.markup import literal, single_line_text
 from servonaut.utils.scan_paths import get_scan_paths_for_instance
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
-from servonaut.widgets.file_pane import FilePane, LocalSource, RemoteSource
+from servonaut.widgets.file_pane import FilePane, LocalSource, RemoteSource, format_saved_sort
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.transfer_queue_panel import TransferQueuePanel
@@ -366,10 +366,31 @@ class FilesScreen(WorkspaceScreen):
         )
 
     async def on_unmount(self) -> None:
+        self._save_sort()
         unsubscribe, self._unsubscribe = self._unsubscribe, None
         if unsubscribe is not None:
             unsubscribe()
         await self._release_connection()
+
+    def _save_sort(self) -> None:
+        """Write the panes' order to the config once, on leaving, and only if it changed.
+
+        Saving per click would rotate the config backups out for a cosmetic setting.
+        """
+        session = getattr(self.app, "files_sort", None)
+        manager = getattr(self.app, "config_manager", None)
+        if not isinstance(session, dict) or not session or manager is None:
+            return
+        try:
+            held = getattr(manager.get(), "files_sort", None)
+            saved = dict(held) if isinstance(held, dict) else {}
+            wanted = dict(saved)
+            for side, (column, descending) in session.items():
+                wanted[side] = format_saved_sort(column, descending)
+            if wanted != saved:
+                manager.update(files_sort=wanted)
+        except OSError as e:  # the order still applies for this session
+            logger.warning("Could not save the Files order: %s", e)
 
     def apply_request(
         self, *, remote_path: Optional[str] = None, show_transfers: bool = False,

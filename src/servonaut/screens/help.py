@@ -244,7 +244,7 @@ Name and Size columns.
 
 Click a column header to sort by Name, Size or Modified, and click it again to
 reverse the order; `s` and `S` do the same from the keyboard. Folders always
-stay above files, and each pane keeps its order until you quit.
+stay above files, and Servonaut remembers each side's order for next time.
 
 <<files-keys>>
 

@@ -121,6 +121,21 @@ ARROW_UP = "▲"
 ARROW_DOWN = "▼"
 
 
+def format_saved_sort(column: str, descending: bool) -> str:
+    """The config form of an order: "modified descending"."""
+    return f"{column} {'descending' if descending else 'ascending'}"
+
+
+def parse_saved_sort(value: Any) -> Optional[tuple]:
+    """(column, descending) from a saved "<column> <direction>", or None when unreadable."""
+    if not isinstance(value, str):
+        return None
+    parts = value.split()
+    if len(parts) != 2 or parts[0] not in SORT_COLUMNS or parts[1] not in ("ascending", "descending"):
+        return None
+    return parts[0], parts[1] == "descending"
+
+
 def _name_key(entry: dict) -> tuple:
     name = str(entry.get("name", ""))
     return (name.lower(), name)
@@ -324,9 +339,21 @@ class FilePane(Vertical):
 
     def _restore_sort(self) -> None:
         saved = getattr(self.app, "files_sort", None) or {}
-        column, descending = saved.get(self.side, ("name", False))
+        if self.side in saved:
+            column, descending = saved[self.side]
+        else:
+            column, descending = self._configured_sort() or ("name", False)
         if column in SORT_COLUMNS:
             self.sort_column, self.sort_descending = column, bool(descending)
+
+    def _configured_sort(self) -> Optional[tuple]:
+        # Test apps may have no config manager; a bad saved value is just ignored.
+        manager = getattr(self.app, "config_manager", None)
+        try:
+            saved = getattr(manager.get(), "files_sort", None) if manager is not None else None
+        except Exception:  # noqa: BLE001 - a broken config must not stop the pane mounting
+            return None
+        return parse_saved_sort(saved.get(self.side)) if isinstance(saved, dict) else None
 
     def _remember_sort(self) -> None:
         # Per app, not per module: tests run many apps in one process.

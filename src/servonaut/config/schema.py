@@ -1870,6 +1870,9 @@ class AppConfig:
         keyword_store_path: Path to keyword store file
         theme: Colour theme name, any registered Textual theme (default:
             servonaut). Legacy ``dark``/``light`` read as the Servonaut pair.
+        files_sort: The order of each Files pane, by side (``local`` and
+            ``remote``), as "<column> <direction>" such as "modified
+            descending". A missing or unreadable entry means Name ascending.
         repair_stale_install_paths: On launch, repoint coding-agent MCP
             entries and the terminal shortcut that still name a removed
             Servonaut install at the running one, and in the macOS desktop
@@ -1899,6 +1902,9 @@ class AppConfig:
     command_history_path: str = "~/.servonaut/command_history.json"
     max_command_history: int = 50
     theme: str = "servonaut"
+    # Local-only UI preference, written once when the Files screen closes.
+    # Additive: an absent key reads as {} (Name ascending), so no migration.
+    files_sort: Dict[str, str] = field(default_factory=dict)
     log_viewer_default_paths: List[str] = field(default_factory=lambda: [
         "/var/log/syslog",
         "/var/log/auth.log",

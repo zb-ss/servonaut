@@ -147,6 +147,25 @@ async def test_headers_and_keys_sort_each_pane(tui, seed, journey, sshd):
         assert fs.columns(t, "local") == ["", "Name", "Size", "Modified ▲"]
 
 
+async def test_the_order_is_saved_on_quit_and_used_next_time(tui, seed, journey, sshd):
+    _seed(seed, sshd, default_scan_paths=[])
+
+    async with tui() as t:
+        await _open_files(t)
+        await fs.wait_listing(t, "remote", path="/var/www")
+        await fs.click_header(t, "remote", "modified")
+        # Quitting straight from Files is the moment the order is written.
+        await t.press("q")
+        await t.wait_until(lambda: t.app.return_code is not None, desc="app exit")
+    assert seed.read_config()["files_sort"] == {"remote": "modified descending"}
+
+    async with tui() as t:
+        await _open_files(t)
+        await fs.wait_listing(t, "remote", path="/var/www")
+        assert fs.columns(t, "remote") == ["", "Name", "Size", "Modified ▼", "Perms"]
+        assert fs.columns(t, "local") == ["", "Name ▲", "Size", "Modified"]
+
+
 async def test_places_lists_the_scan_paths_and_jumps(tui, seed, journey, sshd):
     _seed(seed, sshd, roots=("/var/www/", "/var/log/app/"))
 

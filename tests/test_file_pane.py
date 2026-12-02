@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, List
 
 import pytest
@@ -580,3 +581,41 @@ async def test_sort_is_remembered_per_side_on_the_app():
     async with Host(second).run_test() as pilot:
         await settle(pilot)
         assert (second.sort_column, second.sort_descending) == ("name", False)
+
+
+class ConfiguredHost(Host):
+    """A host whose app has a config manager holding a saved order."""
+
+    def __init__(self, pane: FilePane, saved) -> None:
+        super().__init__(pane)
+        self.config_manager = SimpleNamespace(get=lambda: SimpleNamespace(files_sort=saved))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved, expected", [
+    ({"local": "modified descending"}, ("modified", True)),
+    ({"local": "size ascending"}, ("size", False)),
+    ({"remote": "size descending"}, ("name", False)),
+    ({"local": "weight descending"}, ("name", False)),
+    ({"local": "name sideways"}, ("name", False)),
+    ({"local": "modified"}, ("name", False)),
+    ({"local": 5}, ("name", False)),
+    (["modified descending"], ("name", False)),
+    (7, ("name", False)),
+    (None, ("name", False)),
+])
+async def test_saved_order_comes_from_the_config(saved, expected):
+    pane, _ = sort_pane()
+    async with ConfiguredHost(pane, saved).run_test() as pilot:
+        await settle(pilot)
+        assert (pane.sort_column, pane.sort_descending) == expected
+
+
+@pytest.mark.asyncio
+async def test_session_order_beats_the_saved_one():
+    pane, _ = sort_pane()
+    host = ConfiguredHost(pane, {"local": "modified descending"})
+    host.files_sort = {"local": ("size", False)}
+    async with host.run_test() as pilot:
+        await settle(pilot)
+        assert (pane.sort_column, pane.sort_descending) == ("size", False)
