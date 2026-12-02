@@ -221,7 +221,7 @@ class TestFilesDemoMode:
         app = _Host()
         item = TransferItem(
             id="t-1", direction="upload", instance={"id": "i-1", "name": "web-1"},
-            server_name="web-1", source="/home/u/a-10.20.30.40.bin",
+            server_name="web-1", source="/home/user/a-10.20.30.40.bin",
             destination_dir="/srv/10.20.30.41/", name="a-10.20.30.40.bin", is_dir=False,
             total_bytes=10, state="failed", error="scp: 10.20.30.42 refused",
             error_details="scp: 10.20.30.42 refused",

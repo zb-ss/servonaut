@@ -57,7 +57,7 @@ class _PanelApp(App):
 def _failed_item(error: str) -> TransferItem:
     return TransferItem(
         id='t-1', direction='upload', instance={'id': 'i-1', 'name': 'web-1'}, server_name='web-1',
-        source='/home/u/a.bin', destination_dir='/srv/', name='a.bin', is_dir=False,
+        source='/home/user/a.bin', destination_dir='/srv/', name='a.bin', is_dir=False,
         total_bytes=10, state='failed', error=error, error_details=error,
     )
 

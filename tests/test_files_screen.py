@@ -878,7 +878,7 @@ async def test_failed_connection_is_reported_in_the_pane(home, ops, opened):
 def make_item(number: int, state: str, **kw) -> TransferItem:
     data = dict(
         id=f"t-{number}", direction="upload", instance=SERVER, server_name="web-1",
-        source="/home/u/a.bin", destination_dir="/srv/", name="a.bin", is_dir=False,
+        source="/home/user/a.bin", destination_dir="/srv/", name="a.bin", is_dir=False,
         total_bytes=1000, state=state,
     )
     data.update(kw)

@@ -124,7 +124,7 @@ async def test_delete_defaults_to_cancel() -> None:
 
 
 async def test_delete_confirm_and_escape_and_local() -> None:
-    rows = [DeleteRow("/home/u/a", "1 KB")]
+    rows = [DeleteRow("/home/user/a", "1 KB")]
     app = DialogHost()
     async with app.run_test(size=(160, 50)) as pilot:
         results = await _open(pilot, DeleteConfirmModal(rows, "", is_local=True))
