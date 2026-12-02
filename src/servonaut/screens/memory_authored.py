@@ -8,7 +8,7 @@ demo mode's redaction at display time, and takes no record's shape on trust.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Tuple
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -68,6 +68,7 @@ def notes_renderable(
     redact: Redact = Redact(),
     team_notes: Sequence[Tuple[Any, str]] = (),
     notices: Sequence[str] = (),
+    private_labels: Collection[str] = (),
 ) -> Text:
     """The Notes panel: the user's notes, then each team's, or how to add some.
 
@@ -75,7 +76,9 @@ def notes_renderable(
     *shared* / *shared_by* add one more. Each part shows at most
     *preview_lines* lines, then how many more there are. A bare template
     counts as no notes. *notices* (this app's own notes about what teammates
-    shared, never their text) close the panel.
+    shared, never their text) close the panel. A copy whose label is in
+    *private_labels* comes from a team matched to this server by a private
+    address only, and says so.
     """
     own_text = notes_for_display(own)
     copies = [*team_notes, *([(shared_by, shared)] if shared else [])]
@@ -90,7 +93,8 @@ def notes_renderable(
             out.append("\n\n")
         labels = [label] if isinstance(label, str) else list(label)
         named = ", ".join(redact.name(name) for name in labels)
-        out.append(f"Shared by {named} (read-only)\n", style="dim italic")
+        matched = " · matched by private address" if any(n in private_labels for n in labels) else ""
+        out.append(f"Shared by {named} (read-only){matched}\n", style="dim italic")
         out.append_text(_preview(redact.text(shared_text), preview_lines, False))
     if not out.plain:
         message = "No notes yet. Press a to add some." if can_edit else "No notes shared."
@@ -137,10 +141,15 @@ def confidence_label(record: Dict[str, Any], threshold: float) -> str:
     return f"{value:.2f} · recall only" if value < threshold else f"{value:.2f}"
 
 
-def source_label(record: Dict[str, Any], redact: Redact = Redact()) -> str:
+def source_label(
+    record: Dict[str, Any], redact: Redact = Redact(), private_labels: Collection[str] = (),
+) -> str:
     team = record.get("shared_by")
     source = record.get("source") or "unknown"
-    return f"{source} · shared by {redact.name(team)}" if team else source
+    if not team:
+        return source
+    matched = " · private address" if team in private_labels else ""
+    return f"{source} · shared by {redact.name(team)}{matched}"
 
 
 def finding_rows(
@@ -149,6 +158,7 @@ def finding_rows(
     threshold: float,
     show_superseded: bool,
     redact: Redact = Redact(),
+    private_labels: Collection[str] = (),
 ) -> List[FindingRow]:
     """The table rows, newest first; superseded ones only when asked for."""
     rows = []
@@ -163,7 +173,7 @@ def finding_rows(
         rows.append(FindingRow(
             cells=(
                 Text(title, style=style),
-                Text(source_label(record, redact), style=style),
+                Text(source_label(record, redact, private_labels), style=style),
                 Text(confidence_label(record, threshold), style=style),
                 Text(_date(record["created_at"]), style=style),
             ),
