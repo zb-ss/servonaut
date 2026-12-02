@@ -16,9 +16,13 @@
 #     snapshot with e2e/harness/memory_seed.py. Do not probe them: the
 #     sandbox's SSH server runs on your machine, so a probe reads it.
 #   - allow server memory in the AI chat (Settings -> AI chat).
-# Without both, the first-run memory banner and the memory consent dialog
-# interrupt the tour. Record against a released build so the version in the
-# title bar matches PyPI.
+#   - put a few files in the sandbox home's Downloads folder and in web-1's
+#     home on the sandbox's SSH server (<sandbox root>/ssh/remote/web-1/
+#     home/deploy, with an app/ folder first), so both Files panes have
+#     something to show.
+# Without the first two, the first-run memory banner and the memory consent
+# dialog interrupt the tour. Record against a released build so the version
+# in the title bar matches PyPI.
 #
 # ttyd/xterm.js cannot send F-keys, hence Ctrl+G for the chat (F2).
 
@@ -59,19 +63,35 @@ Sleep 1.2s
 Type "p"
 Sleep 1.5s
 
-# Find a server and run a command on it
+# Find a server and open its files beside this computer's
 Type "/"
 Sleep 300ms
 Type "web"
 Sleep 1.2s
 Tab
 Sleep 700ms
+Type "b"
+Sleep 2.5s
+# Over to the server pane and into a folder (the cursor starts on "..")
+Tab
+Sleep 900ms
+Down
+Sleep 600ms
+Enter
+Sleep 1.8s
+
+# Console here: run a command in that folder
 Type "c"
 Sleep 1.5s
 Type "docker ps"
 Sleep 400ms
 Enter
 Sleep 3.5s
+# Esc leaves the command box, then back to Files, then back to the list.
+Escape
+Sleep 400ms
+Escape
+Sleep 900ms
 Escape
 Sleep 1s
 
