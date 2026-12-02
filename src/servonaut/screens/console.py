@@ -144,6 +144,20 @@ class _Refused(Exception):
     """A connection Servonaut will not start; the message says why."""
 
 
+class _ConsoleTabHeader(Tab):
+    """A tab whose width change moves the underline along with the tabs after it.
+
+    Tabs places its underline from a callback that can run before the screen
+    lays out a relabelled tab. A badge or pause mark on an earlier tab then
+    leaves the underline short of the active tab. The new width is known when
+    this tab is resized, so it asks Tabs to place the underline again then.
+    """
+
+    def on_resize(self, event: Resize) -> None:
+        del event
+        self.post_message(Tab.Relabelled(self))
+
+
 def _int_setting(config: Any, name: str, default: int) -> int:
     value = getattr(config, name, default)
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else default
@@ -326,7 +340,7 @@ class ConsoleScreen(WorkspaceScreen):
                                  tooltip="Open Files at the working folder · Ctrl+O")
                     yield Static("Ctrl+O", id="console_open_files_hint", markup=False)
                 with Horizontal(id="console_tab_row"):
-                    yield Tabs(Tab("Run", id=RUN_TAB_ID), id="console_tabs")
+                    yield Tabs(_ConsoleTabHeader("Run", id=RUN_TAB_ID), id="console_tabs")
                     yield Button("+ Follow log", id="console_follow_log", compact=True,
                                  tooltip="Follow a log file in a new tab · l")
                     with Horizontal(id="console_tools"):
@@ -602,7 +616,7 @@ class ConsoleScreen(WorkspaceScreen):
             # same path finds this tab instead of adding another.
             self._follow_tabs[follow_key] = tab_id
         await self._switcher.add_content(pane)
-        await self._tabs.add_tab(Tab(self._tab_label(pane), id=tab_id))
+        await self._tabs.add_tab(_ConsoleTabHeader(self._tab_label(pane), id=tab_id))
         self._show_tab(tab_id)
         return pane
 

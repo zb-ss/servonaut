@@ -6,10 +6,12 @@ from typing import List
 
 import pytest
 from textual.widgets import Tabs
+from textual.widgets._tabs import Underline
 
 import servonaut.widgets.console_tab as console_tab_module
 from servonaut.screens.console import RUN_TAB_ID
 from servonaut.services.ssh_stream import StreamController
+from servonaut.widgets.console_tab import PAUSE_MARK
 from tests._async_bounds import wait_until
 from tests.test_console_screen import Factory, Host, follow, open_console, run_lines, submit
 from tests.test_console_tab import FakeController, Host as TabHost, make_tab, settle
@@ -198,6 +200,43 @@ async def test_refreshing_a_full_tab_redacts_and_draws_each_line_once() -> None:
     assert len(redacted) == 5000
     assert len(drawn) == 5000
     assert tab.visible_text().splitlines()[-1] == "line 4999 demo-host"
+
+
+def _underline_span(tabs: Tabs) -> tuple:
+    underline = tabs.query_one(Underline)
+    return underline.highlight_start, underline.highlight_end
+
+
+def _active_tab_span(tabs: Tabs) -> tuple:
+    active = tabs.query_one("#tabs-list > Tab.-active")
+    return active.virtual_region.shrink(active.styles.gutter).column_span
+
+
+@pytest.mark.asyncio
+async def test_the_underline_follows_the_active_tab_when_an_earlier_tab_grows() -> None:
+    """A pause mark on an earlier tab moves the active tab: the underline moves with it.
+
+    Tabs can place its underline before the screen lays out the wider tab, as
+    on a busy machine. The batch holds the layout back to make that order certain.
+    """
+    factory = Factory(lambda c: {"ended": False, "lines": ["a"]})
+    app = Host(factory)
+    app.animation_level = "none"
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await open_console(app, pilot)
+        syslog_id = await follow(screen, "/var/log/syslog")
+        await follow(screen, "/var/log/auth.log")
+        tabs = screen.query_one("#console_tabs", Tabs)
+        await wait_until(lambda: _underline_span(tabs) == _active_tab_span(tabs))
+        before = _active_tab_span(tabs)
+        syslog_tab = tabs.get_tab(syslog_id)
+        with app.batch_update():
+            screen._panes[syslog_id].toggle_pause()
+            await wait_until(lambda: PAUSE_MARK in syslog_tab.label_text)
+            for _ in range(5):  # let Tabs place the underline while the layout waits
+                await pilot.pause()
+        await wait_until(lambda: _active_tab_span(tabs) != before)
+        await wait_until(lambda: _underline_span(tabs) == _active_tab_span(tabs))
 
 
 @pytest.mark.asyncio
