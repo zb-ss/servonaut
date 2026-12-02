@@ -428,7 +428,24 @@ the release process must attach them, for example by creating the release as
 a draft, uploading the files, and then publishing it.
 
 ## Development Setup
-Please refer to the `README.md` for instructions on setting up your development environment and installing dependencies.
+Run Servonaut from a clone without installing it:
+
+```bash
+git clone https://github.com/zb-ss/servonaut.git
+cd servonaut
+PYTHONPATH=src python3 -m servonaut.main            # add --debug for verbose logging
+```
+
+Install an editable copy, or install the clone with pipx as a user would:
+
+```bash
+pip install -e ".[test]"
+pytest
+
+pipx install . --force
+```
+
+See [Architecture](https://github.com/zb-ss/servonaut/blob/master/docs/architecture.md) for the codebase structure.
 
 ## Colours in TUI text
 
