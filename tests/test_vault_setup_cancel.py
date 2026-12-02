@@ -290,9 +290,16 @@ async def test_setup_recovery_modal_says_cancel_sets_up_later(
         await wait_until(lambda: not setup.disabled and bool(setup.region))
         assert await pilot.click(setup)
         await wait_until(lambda: isinstance(app.screen, VaultRecoveryConfirmModal))
-        hint = app.screen.query_one("#vault_recovery_cancel_hint")
+        modal = app.screen
+        hint = modal.query_one("#vault_recovery_cancel_hint")
         assert str(hint.render()) == "Cancel to set up later."
-        await pilot.click(app.screen.query_one("#vault_recovery_cancel", Button))
+        # The action row settles after the modal mounts (the hint shares the
+        # row with the buttons); click only once Cancel is laid out and the
+        # screen is idle, or a slow runner sends the click to the old spot.
+        cancel = modal.query_one("#vault_recovery_cancel", Button)
+        await wait_until(lambda: bool(cancel.region) and not cancel.disabled)
+        await pilot.pause()
+        assert await pilot.click(cancel)
         await wait_until(lambda: app.screen is screen)
 
 
