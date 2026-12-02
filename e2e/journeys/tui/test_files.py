@@ -741,7 +741,7 @@ async def test_transfers_survive_leaving_files(tui, seed, journey, sshd, held_sc
         # Quitting with transfers running asks first, and Esc keeps everything.
         await t.press("q")
         await t.wait_for_screen("ConfirmActionScreen")
-        await t.wait_for_text("2 transfers are still running", screen_only=True)
+        await t.wait_for_text("1 running · 1 queued", screen_only=True)
         await t.press("escape")
         await t.wait_for_screen("InstanceListScreen")
         assert t.app.transfer_manager.has_active()
