@@ -364,15 +364,26 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
             values[field] = "" if text == _TYPE_A_VALUE else text
         return values
 
-    def _refresh_filter_options(self) -> None:
-        """Offer exactly the values present in the loaded events, with counts.
+    def _refresh_filter_options(self, skip: Optional[str] = None) -> None:
+        """Offer the values present in the events the other pickers leave.
 
         Typing a filter meant guessing an exact, case-sensitive value that
         might not occur at all. Usernames are redacted for display only; the
-        value behind the option stays real so the lookup still works.
+        value behind the option stays real so the lookup still works. Each
+        picker is counted over the events matching the OTHER pickers'
+        selections; ``skip`` leaves one picker untouched (the one just changed).
         """
+        selections = self._filter_values()
         for widget_id, field in _FILTER_FIELDS:
-            counts = Counter(str(ev.get(field) or "") for ev in self._events)
+            if widget_id == skip:
+                continue
+            others = {f: v for f, v in selections.items() if v and f != field}
+            subset = [
+                ev
+                for ev in self._events
+                if all(str(ev.get(f) or "") == v for f, v in others.items())
+            ]
+            counts = Counter(str(ev.get(field) or "") for ev in subset)
             counts.pop("", None)
             select = self.query_one(f"#{widget_id}", Select)
             previous = select.value
@@ -388,14 +399,22 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
                     counts.items(), key=lambda item: (-item[1], item[0])
                 )
             ]
-            # A value further back in the window is not in the loaded events,
-            # so keep a typed one listed and always offer to type another.
+            # The picker's own value stays listed: with a zero count when the
+            # other pickers exclude it, "(typed)" when it is not loaded at all.
             if (
                 previous is not Select.NULL
                 and previous != _TYPE_A_VALUE
                 and previous not in counts
             ):
-                options.append((literal(f"{previous}  (typed)"), previous))
+                if any(str(ev.get(field) or "") == previous for ev in self._events):
+                    shown = (
+                        self._username_label(previous)
+                        if field == "username"
+                        else previous
+                    )
+                    options.append((literal(f"{shown}  (0)"), previous))
+                else:
+                    options.append((literal(f"{previous}  (typed)"), previous))
             options.append(("Type a value...", _TYPE_A_VALUE))
             self._suppress_filter_events = True
             try:
@@ -483,6 +502,9 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
             return
         self._current_page = 0
         self._apply_filters()
+        # After _apply_filters, so the Changed messages the rebuild posts hit
+        # the unchanged-selection early return above.
+        self._refresh_filter_options(skip=event.select.id)
         self._populate_table()
         self._update_pager()
 

@@ -22,6 +22,7 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, LoadingIndicator, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.utils.formatting import format_utc_timestamp
 from servonaut.utils.markup import literal
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -605,7 +606,7 @@ class _MemorySyncContentMixin:
                 f"{getattr(quota, 'envelopes_soft_cap', '?'):,} envelopes"
             )
         values = {
-            "msync_last_sync_value": str(last_sync),
+            "msync_last_sync_value": format_utc_timestamp(str(last_sync)),
             "msync_quota_value": quota_value,
             "msync_pending_value": (
                 f"{getattr(status, 'pending_envelopes', 0)} envelope(s)"
@@ -1602,7 +1603,7 @@ class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
                 Vertical(
                     self._kv_row(
                         "Last sync",
-                        str(last_sync),
+                        format_utc_timestamp(str(last_sync)),
                         value_id="msync_last_sync_value",
                     ),
                     self._kv_row(

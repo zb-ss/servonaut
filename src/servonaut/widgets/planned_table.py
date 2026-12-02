@@ -8,9 +8,10 @@ from textual.events import Resize
 from textual.widgets import DataTable
 
 from servonaut.widgets._layout_refit import LayoutRefitMixin
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 
-class PlannedTable(LayoutRefitMixin, DataTable):
+class PlannedTable(LayoutRefitMixin, RedrawnTable):
     """A ``DataTable`` whose owner plans its columns from the table's own room.
 
     The owner is called once the table has its final width, whatever made it

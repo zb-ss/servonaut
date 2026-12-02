@@ -444,13 +444,14 @@ Without a Servonaut Vault identity on this machine, the command says to run
 `servonaut vault setup` first.
 
 ```
-servonaut ssh [--user USER] [--port PORT] <instance> [-- <command>...]
+servonaut ssh [--user USER] [--port PORT] [-v] <instance> [-- <command>...]
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--user`, `-u` | Override the SSH username (default: the matching connection rule's username, except for a custom server; then the server's own username, then `default_username`, then `ubuntu`) |
 | `--port`, `-p` | Override the SSH port (default: the server's own port, else 22) |
+| `--verbose`, `-v` | Print which credential tier resolved the SSH key (also printed with the global `--debug`) |
 
 Connection rules apply as in the TUI: a server that matches a rule with a
 bastion is reached at its private address through that bastion, with the
@@ -490,7 +491,9 @@ With no command, an interactive shell opens. With a command, it runs on the
 instance and `servonaut ssh` exits with the command's exit status, like
 `ssh host <command>`. Put the command after `--` whenever it has flags of its
 own, so they are not read as `servonaut` options; everything after the first
-`--` is passed through unchanged. Standard input is passed through too.
+`--` is passed through unchanged. `servonaut`'s own options go before the
+remote command; put the remote command after `--`, otherwise an option such
+as `-u` after the command is refused. Standard input is passed through too.
 As with `ssh`, no terminal is allocated for a command, so programs that
 need one (`top`, a `sudo` password prompt) belong in an interactive session.
 

@@ -60,9 +60,11 @@ you can name one.
   `--pick 1,3` stores by number, `--manual` lets you type the details instead
   of scanning). The CLI prints neither the password nor its masked preview.
   See the [CLI reference](cli-reference.md#servonaut-db-setup).
-- **Coverage view:** **Secrets → DB coverage** lists one row per stored site
-  (Server · Site · Secret · status) so you can see which instances are covered
-  and which are gaps across the fleet:
+- **Coverage view:** **Secrets → DB coverage** lists one row per server and
+  site (Server · Status · Site · Profile · Secret · In store). A summary line
+  reads "<n> with stored credentials · <n> missing · <n> total", and each row's
+  status is "credentials stored", "no database set up" or "credentials
+  missing", so you can see which servers still need attention across the fleet:
   - Press `s` (**Scan selected**) to run a DB credential scan for the highlighted server row.
   - Press `f` (**Scan fleet**) to launch a fleet-wide DB credential scan across all instances.
 - **Remove:** press `d` on a coverage row to remove a stored credential, with an

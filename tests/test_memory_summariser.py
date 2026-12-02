@@ -307,6 +307,31 @@ class TestObservedVsDeclaredRendering:
         assert "pinned by operator" in result
         assert "2026-04-10T09:00Z" in result
 
+    @pytest.mark.parametrize("pinned", ["nginx, ssh", "['nginx', 'ssh']"])
+    def test_a_list_pin_matches_the_shown_or_the_repr_form(self, pinned: str) -> None:
+        """The pin dialog shows 'nginx, ssh'; older pins were typed as the repr."""
+        modules = {
+            "runtimes": _make_module(
+                "runtimes",
+                observed={"node": ["nginx", "ssh"]},
+                declared={"node": {"value": pinned, "pinned_by": "operator", "at": "2026-04-10T09:00Z"}},
+            )
+        }
+        result = Summariser().summarise(_INSTANCE_META, modules, now=_NOW)
+        assert "declared=" not in result
+        assert "pinned by" not in result
+
+    def test_a_different_list_pin_is_still_a_mismatch(self) -> None:
+        modules = {
+            "runtimes": _make_module(
+                "runtimes",
+                observed={"node": ["nginx", "ssh"]},
+                declared={"node": {"value": "nginx, cron", "pinned_by": "operator", "at": "2026-04-10T09:00Z"}},
+            )
+        }
+        result = Summariser().summarise(_INSTANCE_META, modules, now=_NOW)
+        assert "declared=nginx, cron" in result
+
     def test_a_pin_shows_its_time_to_the_minute(self) -> None:
         """A pin stored with microseconds and an offset shows as UTC to the minute."""
         modules = {

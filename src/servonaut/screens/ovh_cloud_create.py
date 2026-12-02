@@ -45,6 +45,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _price_label(price: str, currency: str) -> str:
+    """Return a price cell, adding the currency code only when it is missing."""
+    if not price:
+        return "—"
+    if not currency:
+        return price
+    if any(c in price for c in "€$£¥"):
+        return price
+    if currency.lower() in price.lower():
+        return price
+    return f"{price} {currency}"
+
+
 class OVHCloudCreateScreen(WorkspaceScreen):
     """Wizard for creating a new OVH Public Cloud instance.
 
@@ -378,18 +391,8 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                 # ``text`` from OVH is pre-formatted (e.g. "0.0086€");
                 # bare numerics get a currency suffix here so the
                 # column is unambiguous regardless of API shape.
-                hourly_label = (
-                    hourly if (hourly and not currency) or (
-                        hourly and any(c in hourly for c in "€$£¥")
-                    )
-                    else (f"{hourly} {currency}" if hourly else "—")
-                )
-                monthly_label = (
-                    monthly if (monthly and not currency) or (
-                        monthly and any(c in monthly for c in "€$£¥")
-                    )
-                    else (f"{monthly} {currency}" if monthly else "—")
-                )
+                hourly_label = _price_label(hourly, currency)
+                monthly_label = _price_label(monthly, currency)
                 tbl.add_row(
                     flavor.get("name", ""),
                     str(flavor.get("vcpus", "")),

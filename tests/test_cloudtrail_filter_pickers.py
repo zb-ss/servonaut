@@ -144,6 +144,83 @@ async def test_picking_narrows_the_table_immediately_and_combines() -> None:
         assert len(screen._visible) == 1
 
 
+_OPS_EVENT = {
+    "event_time": "2026-01-01 00:00:00", "event_name": "StopInstances", "username": "ops",
+    "source_ip": "192.0.2.4", "resource_name": "", "resource_type": "AWS::EC2::Instance",
+    "region": "eu-west-2", "error_code": "",
+}
+
+
+def _names(pilot, widget_id):
+    return [(label, value) for label, value in _choices(pilot.app.query_one(widget_id, Select))]
+
+
+@pytest.mark.asyncio
+async def test_picking_a_user_narrows_the_event_picker_and_clearing_widens_it() -> None:
+    events = [*EVENTS, _OPS_EVENT]
+    async with _harness(events=events).run_test(headless=True) as pilot:
+        screen = _screen(pilot.app)
+        await _load(pilot, screen)
+        all_events = {v for _, v in _names(pilot, "#ct_select_event_name")}
+        assert "StopInstances" in all_events
+
+        pilot.app.query_one("#ct_select_username", Select).value = "deploy"
+        await pilot.pause()
+        await pilot.pause()
+        choices = _names(pilot, "#ct_select_event_name")
+        assert {v for _, v in choices} == {"AssumeRole", "RunInstances"}
+        assert any("AssumeRole" in lbl and "(1)" in lbl for lbl, _ in choices)
+        # The changed picker itself still lists every user.
+        assert {v for _, v in _names(pilot, "#ct_select_username")} == {"deploy", "ops"}
+
+        pilot.app.query_one("#ct_select_username", Select).value = Select.NULL
+        await pilot.pause()
+        await pilot.pause()
+        assert {v for _, v in _names(pilot, "#ct_select_event_name")} == all_events
+
+
+@pytest.mark.asyncio
+async def test_selected_value_stays_listed_with_zero_count_and_type_row_last() -> None:
+    events = [*EVENTS, _OPS_EVENT]
+    async with _harness(events=events).run_test(headless=True) as pilot:
+        screen = _screen(pilot.app)
+        await _load(pilot, screen)
+
+        pilot.app.query_one("#ct_select_event_name", Select).value = "RunInstances"
+        await pilot.pause()
+        # A typed value is added to the picker even though it is excluded.
+        user_select = pilot.app.query_one("#ct_select_username", Select)
+        user_select.set_options(
+            [("deploy", "deploy"), ("ops", "ops"), ("Type a value...", _TYPE_A_VALUE)]
+        )
+        user_select.value = "ops"
+        await pilot.pause()
+        await pilot.pause()
+
+        event_select = pilot.app.query_one("#ct_select_event_name", Select)
+        assert event_select.value == "RunInstances"
+        assert any("RunInstances" in lbl and "(0)" in lbl for lbl, _ in _choices(event_select))
+        assert screen._visible == []
+        for widget_id in ("#ct_select_event_name", "#ct_select_username", "#ct_select_resource_type"):
+            assert pilot.app.query_one(widget_id, Select)._options[-1][1] == _TYPE_A_VALUE
+
+
+@pytest.mark.asyncio
+async def test_one_pick_rerenders_the_table_once_and_stays_on_page_one() -> None:
+    async with _harness().run_test(headless=True) as pilot:
+        screen = _screen(pilot.app)
+        await _load(pilot, screen)
+        calls = []
+        original = screen._populate_table
+        screen._populate_table = lambda *a, **k: (calls.append(1), original(*a, **k))[1]
+
+        pilot.app.query_one("#ct_select_username", Select).value = "deploy"
+        await pilot.pause()
+        await pilot.pause()
+        assert len(calls) == 1
+        assert screen._current_page == 0
+
+
 @pytest.mark.asyncio
 async def test_selection_survives_a_refetch_and_is_sent_to_the_api() -> None:
     async with _harness().run_test(headless=True) as pilot:

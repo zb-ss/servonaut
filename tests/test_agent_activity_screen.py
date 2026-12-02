@@ -392,7 +392,7 @@ def test_rows_drawn_before_the_width_pass_are_redrawn_at_full_width():
             # A frame drawn before the idle pass has measured the new row.
             assert long_text not in drawn(table), (
                 "DataTable now sizes rows as they are added; "
-                "_ActivityTable._update_dimensions is no longer needed"
+                "RedrawnTable._update_dimensions is no longer needed"
             )
             await wait_until(lambda: long_text in drawn(table))
 
