@@ -193,7 +193,7 @@ async def test_navigation_reveal_uses_width_predicate_and_restores_visible_origi
             document = editor.document
         origin = (
             screen.query_one(InstanceTable) if family == "fleet"
-            else screen.query_one("#btn_browse", Button)
+            else screen.query_one("#btn_files", Button)
         ) if scenario != "always-replaced" else editor
         origin.focus()
         await wait_until(lambda: app.focused is origin)
@@ -445,7 +445,7 @@ async def test_suspending_threshold_crossing_navigation_preserves_origin(
         editor.load_text("Retain this draft while confirming")
         content = _content(screen)
         origin = (screen.query_one(InstanceTable) if family == "fleet"
-                  else screen.query_one("#btn_browse", Button))
+                  else screen.query_one("#btn_files", Button))
         assert content.display
         origin.focus()
         await wait_until(lambda: app.focused is origin)

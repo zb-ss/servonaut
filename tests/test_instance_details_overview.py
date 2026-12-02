@@ -1,4 +1,4 @@
-"""Instance overview retains full metadata and restores its inline workspace."""
+"""Instance overview retains full metadata and keeps its scroll position."""
 
 from types import SimpleNamespace
 from unittest.mock import PropertyMock, patch
@@ -6,8 +6,7 @@ from unittest.mock import PropertyMock, patch
 import pytest
 from textual.content import Content
 from textual.containers import VerticalScroll
-from textual.screen import Screen
-from textual.widgets import Button, Static, TextArea, Tree
+from textual.widgets import Button, Static, TextArea
 
 from servonaut.screens.server_actions import ServerActionsScreen
 from servonaut.widgets.chat_panel import ChatPanel
@@ -51,12 +50,8 @@ def test_sections_preserve_provider_values_and_credentials(extra, identity_value
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
-async def test_files_uses_viewport_and_escape_restores_overview(size, monkeypatch) -> None:
+async def test_overview_has_no_inline_files_region_and_keeps_scroll(size, monkeypatch) -> None:
     monkeypatch.setattr(ChatPanel, "on_mount", lambda self: None)
-    monkeypatch.setattr(
-        "servonaut.screens.file_browser.build_remote_tree",
-        lambda *args, **kwargs: Tree("Remote files", id="remote_tree"),
-    )
     app = _LayoutHost()
     async with app.run_test(size=size) as pilot:
         await app.push_screen(ServerActionsScreen(app.instances[0]))
@@ -90,62 +85,16 @@ async def test_files_uses_viewport_and_escape_restores_overview(size, monkeypatc
         await pilot.pause()
         scroll_y = overview.scroll_y
         assert scroll_y > 0
-        screen._open_inline_browse()
+        assert not screen.query("#sa-inline")
+        assert overview.display and context.display
         await pilot.pause()
-        assert not overview.display and context.display
-        tree = screen.query_one("#remote_tree", Tree)
-        assert screen.focused is tree
-        assert tree.region.height >= screen.query_one("#sa-detail").region.height // 2
-        centred = []
-        real_scroll_to_center = Screen.scroll_to_center
-
-        def record_scroll_to_center(self, widget, *args, **kwargs):
-            centred.append(widget)
-            return real_scroll_to_center(self, widget, *args, **kwargs)
-
-        monkeypatch.setattr(Screen, "scroll_to_center", record_scroll_to_center)
-        await pilot.press("escape")
-        await pilot.pause()
-        assert screen.query_one("#sa-overview") is overview and overview.display
-        assert screen.query_one("#server_identity") is identity
         assert overview.scroll_y == scroll_y
         assert screen.focused is screen.query_one("#btn_memory")
-        # The return button is out of view at the saved position. Scrolling it
-        # into view would move the overview once a slower run has laid it out.
-        assert screen.focused not in centred
 
 
 @pytest.mark.asyncio
-async def test_failed_files_open_keeps_overview_and_selected_document(monkeypatch) -> None:
+async def test_long_context_keeps_full_values_without_starving_the_overview(monkeypatch) -> None:
     monkeypatch.setattr(ChatPanel, "on_mount", lambda self: None)
-
-    def fail_tree(*args, **kwargs):
-        raise RuntimeError("Fixture connection unavailable")
-
-    monkeypatch.setattr("servonaut.screens.file_browser.build_remote_tree", fail_tree)
-    app = _LayoutHost()
-    async with app.run_test(size=(100, 30)) as pilot:
-        values = [row.value for row in app.screen.query(ValueRow)]
-        await app.push_screen(ServerActionsScreen(app.instances[0]))
-        await pilot.pause()
-        screen = app.screen
-        screen._open_inline_browse()
-        await pilot.pause()
-        assert screen._inline_view is None
-        assert screen.query_one("#sa-overview").display
-        assert not screen.query_one("#sa-inline").display
-        await pilot.press("escape")
-        await pilot.pause()
-        assert [row.value for row in app.screen.query(ValueRow)] == values
-
-
-@pytest.mark.asyncio
-async def test_long_context_keeps_full_values_without_starving_files(monkeypatch) -> None:
-    monkeypatch.setattr(ChatPanel, "on_mount", lambda self: None)
-    monkeypatch.setattr(
-        "servonaut.screens.file_browser.build_remote_tree",
-        lambda *args, **kwargs: Tree("Remote files", id="remote_tree"),
-    )
     app = _LayoutHost()
     app.instances[0].update(
         name="web-[b]東京[/b]-" + "name" * 100,
@@ -159,7 +108,4 @@ async def test_long_context_keeps_full_values_without_starving_files(monkeypatch
         for key in ("name", "account"):
             assert app.instances[0][key] in context.content.plain
         assert screen.query_one("#sa-overview").region.height >= 12
-        screen._open_inline_browse()
-        await pilot.pause()
-        assert screen.query_one("#sa-inline").region.height >= 12
-        assert screen.query_one("#remote_tree").region.height >= 7
+        assert not screen.query("#sa-inline")

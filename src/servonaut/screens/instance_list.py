@@ -280,14 +280,13 @@ class InstanceListScreen(WorkspaceScreen):
                 tooltip="Open the selected server's actions"),
         Binding("s", "ssh_connect", "SSH", show=True,
                 tooltip="SSH into the selected server in a new terminal window"),
-        Binding("b", "browse_files", "Browse", show=True,
-                tooltip="Browse the selected server's files"),
-        Binding("c", "run_command", "Command", show=True,
+        Binding("b", "open_files", "Files", show=True,
+                tooltip="Open Files: this computer and the selected server side by side"),
+        Binding("c", "open_console", "Console", show=True,
                 tooltip="Run commands on the selected server"),
-        Binding("t", "scp_transfer", "Transfer", show=True,
-                tooltip="Copy files to or from the selected server"),
-        Binding("l", "view_logs", "Logs", show=True,
-                tooltip="Stream the selected server's logs"),
+        Binding("t", "open_files", "Files", show=False),
+        Binding("l", "follow_log", "Logs", show=True,
+                tooltip="Follow a log file of the selected server in Console"),
         Binding("a", "ai_analysis", "AI", show=True,
                 tooltip="Analyse the selected server's logs with AI"),
         Binding("m", "open_memory", "Memory", show=True,
@@ -331,11 +330,10 @@ class InstanceListScreen(WorkspaceScreen):
         "filter_provider",
         "ssh_connect",
         "select_instance",
-        "run_command",
-        "browse_files",
-        "view_logs",
+        "open_console",
+        "open_files",
+        "follow_log",
         "open_memory",
-        "scp_transfer",
         "ai_analysis",
         "copy_row",
         "verify_ssh",
@@ -378,7 +376,7 @@ class InstanceListScreen(WorkspaceScreen):
 
     # Actions the inspector's buttons already show with their keys.
     _INSPECTOR_ACTIONS = frozenset({
-        "browse_files", "scp_transfer", "run_command", "view_logs", "open_memory", "ai_analysis",
+        "open_files", "open_console", "follow_log", "open_memory", "ai_analysis",
     })
 
     def _without_inspector_keys(self, bindings: dict) -> dict:
@@ -569,10 +567,9 @@ class InstanceListScreen(WorkspaceScreen):
                             "SSH connect", "s", "fleet_btn_ssh", role="primary",
                         )
                         with Container(id="fleet_inspector_grid", classes="fleet-inspector-grid"):
-                            yield self._inspector_button("Browse", "b", "fleet_btn_browse")
-                            yield self._inspector_button("Transfer", "t", "fleet_btn_scp")
-                            yield self._inspector_button("Command", "c", "fleet_btn_command")
-                            yield self._inspector_button("Logs", "l", "fleet_btn_logs")
+                            yield self._inspector_button("Files", "b", "fleet_btn_files")
+                            yield self._inspector_button("Console", "c", "fleet_btn_console")
+                            yield self._inspector_button("Follow log", "l", "fleet_btn_logs")
                             yield self._inspector_button("Memory", "m", "fleet_btn_memory")
                             yield self._inspector_button("AI", "a", "fleet_btn_ai")
                         yield self._inspector_button("All actions", "enter", "fleet_btn_actions")
@@ -2512,37 +2509,29 @@ class InstanceListScreen(WorkspaceScreen):
         except Exception:
             pass
 
-    def action_browse_files(self) -> None:
-        """Open file browser for selected instance."""
+    def action_open_files(self) -> None:
+        """Open Files for the selected instance."""
         instance = self._get_selected_running_instance()
         if not instance:
             return
-        from servonaut.screens.file_browser import FileBrowserScreen
-        self.app.push_screen(FileBrowserScreen(instance))
+        from servonaut.screens.server_tools import open_files
+        open_files(self.app, instance)
 
-    def action_run_command(self) -> None:
-        """Open command overlay for selected instance."""
+    def action_open_console(self) -> None:
+        """Open Console (Run tab) for the selected instance."""
         instance = self._get_selected_running_instance()
         if not instance:
             return
-        from servonaut.screens.command_overlay import CommandOverlay
-        self.app.push_screen(CommandOverlay(instance))
+        from servonaut.screens.server_tools import open_console
+        open_console(self.app, instance)
 
-    def action_scp_transfer(self) -> None:
-        """Open SCP transfer for selected instance."""
+    def action_follow_log(self) -> None:
+        """Open Console and pick a log file to follow."""
         instance = self._get_selected_running_instance()
         if not instance:
             return
-        from servonaut.screens.scp_transfer import SCPTransferScreen
-        self.app.push_screen(SCPTransferScreen(instance))
-
-    def action_view_logs(self) -> None:
-        """Open log viewer for selected instance."""
-        instance = self._get_selected_running_instance()
-        if not instance:
-            return
-        from servonaut.screens.log_viewer import LogViewerScreen
-        self.app.push_screen(LogViewerScreen(instance))
+        from servonaut.screens.server_tools import open_console
+        open_console(self.app, instance, pick_log=True)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id
@@ -2583,18 +2572,15 @@ class InstanceListScreen(WorkspaceScreen):
         elif btn_id == "fleet_btn_ssh":
             event.stop()
             self.action_ssh_connect()
-        elif btn_id == "fleet_btn_browse":
+        elif btn_id == "fleet_btn_files":
             event.stop()
-            self.action_browse_files()
-        elif btn_id == "fleet_btn_scp":
+            self.action_open_files()
+        elif btn_id == "fleet_btn_console":
             event.stop()
-            self.action_scp_transfer()
-        elif btn_id == "fleet_btn_command":
-            event.stop()
-            self.action_run_command()
+            self.action_open_console()
         elif btn_id == "fleet_btn_logs":
             event.stop()
-            self.action_view_logs()
+            self.action_follow_log()
         elif btn_id == "fleet_btn_memory":
             event.stop()
             self.action_open_memory()

@@ -11,28 +11,15 @@ from __future__ import annotations
 import copy
 import logging
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple, TypeVar
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from textual.content import Content
-
-from servonaut.utils.markup import scrub
+# Defined outside the screens package so services and widgets can show demo
+# text without importing the package (which imports them back).
+from servonaut.utils.demo_display import (  # noqa: F401
+    connection_instance, display_text, fleet_rows, real_fleet_rows, team_rows,
+)
 
 logger = logging.getLogger(__name__)
-_T = TypeVar("_T", str, Content)
-
-
-def connection_instance(app: Any, instance: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The real record behind *instance*, or *instance* itself."""
-    if not isinstance(instance, dict):
-        return instance
-    resolver = getattr(app, "connection_instance", None)
-    if not callable(resolver):
-        return instance
-    try:
-        resolved = resolver(instance)
-    except Exception:  # noqa: BLE001 — a stand-in app must never break a screen
-        return instance
-    return resolved if isinstance(resolved, dict) else instance
 
 
 def fleet_server_name(app: Any, instance_id: str) -> str:
@@ -46,44 +33,6 @@ def fleet_server_name(app: Any, instance_id: str) -> str:
         if isinstance(row, dict) and str(row.get("id") or "") == instance_id:
             return str(row.get("name") or "")
     return ""
-
-
-def team_rows(app: Any) -> List[Dict[str, Any]]:
-    """The team shared servers of the fleet, as their real records.
-
-    What a connection to one of the user's own servers may fall back to
-    (see ``shared_servers.team_key_fallback``). Demo mode redacts
-    ``app.instances``, so the pre-redaction copy is read then.
-    """
-    from servonaut.services.shared_servers import is_shared_row
-
-    demo = bool(getattr(app, "demo_mode", False)) and getattr(app, "redaction_service", None) is not None
-    rows = getattr(app, "_instances_pristine", None) if demo else getattr(app, "instances", None)
-    return [dict(row) for row in rows or [] if isinstance(row, dict) and is_shared_row(row)]
-
-
-def real_fleet_rows(app: Any) -> Optional[List[Dict[str, Any]]]:
-    """The fleet for mutations, or None when demo rows have no real backing.
-
-    An absent snapshot is different from a known empty fleet: treating it as
-    empty could skip saved key-assignment checks or publish stand-in servers.
-    """
-    demo = bool(getattr(app, "demo_mode", False))
-    rows = getattr(app, "_instances_pristine", None) if demo else getattr(app, "instances", None)
-    if demo and (not isinstance(rows, list) or (not rows and getattr(app, "instances", None))):
-        return None
-    return [dict(row) for row in rows or [] if isinstance(row, dict)]
-
-
-def fleet_rows(app: Any) -> List[Dict[str, Any]]:
-    """Every server of the fleet, the user's own and the teams' shared ones, as real records.
-
-    Where a connection rule's bastion is looked up (see
-    ``ssh_credentials.bastion_row``). Empty when demo mode has no real
-    records behind its rows: the hop then keeps the user's own setup rather
-    than route through a stand-in.
-    """
-    return real_fleet_rows(app) or []
 
 
 UNRESOLVED_MESSAGE = (
@@ -109,23 +58,6 @@ def refuse_unresolved(app: Any, instance: Optional[Dict[str, Any]]) -> bool:
         return False
     app.notify(UNRESOLVED_MESSAGE, severity="error", markup=False)
     return True
-
-
-def display_text(app: Any, text: _T) -> _T:
-    """*text* as demo mode may show it (see ``ServonautApp.redact_display_text``).
-
-    Content keeps its styling unless something was actually redacted.
-    """
-    if isinstance(text, Content):
-        return scrub(text, lambda plain: display_text(app, plain))
-    redact = getattr(app, "redact_display_text", None)
-    if not callable(redact):
-        return text
-    try:
-        shown = redact(text)
-    except Exception:  # noqa: BLE001 — a stand-in app must never break a screen
-        return text
-    return shown if isinstance(shown, str) else text
 
 
 def display_username(app: Any, username: Optional[str]) -> Optional[str]:

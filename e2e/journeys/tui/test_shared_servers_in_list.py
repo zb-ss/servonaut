@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import pytest
 
+from e2e.harness import console_screen as cs
 from e2e.harness import fleet
 from e2e.harness.session_seed import seed_session
 
@@ -52,7 +53,7 @@ def _column(t, key: str) -> int:
     return t.on_screen(InstanceTable).get_column_index(key)
 
 
-async def test_a_member_finds_the_team_servers_in_the_server_list(tui, seed, fake_cloud):
+async def test_a_member_finds_the_team_servers_in_the_server_list(tui, seed, fake_cloud, journey):
     _seed(seed, fake_cloud)
     async with tui() as t:
         await t.wait_until(lambda: "server-1" in _rows(t), desc="the team's server listed")
@@ -88,11 +89,16 @@ async def test_a_member_finds_the_team_servers_in_the_server_list(tui, seed, fak
 
         # A command runs as the login the share names, not the configured default.
         await t.press("2")
-        await t.wait_for_screen("CommandOverlay")
-        await t.fill("#command_input", "uptime")
+        await cs.wait_run_ready(t)
+        assert cs.prompt(t) == f"{SERVER_1['name']}:~ $"
+        await t.fill("#console_input", "uptime")
         await t.press("enter")
-        prompt = f"{SERVER_1['username']}@{SERVER_1['name']}:~$ uptime"
-        await t.wait_for_text(prompt, screen_only=True)
+        await t.wait_for_text(f"{SERVER_1['name']}:~ $ uptime", screen_only=True)
+        calls = await t.wait_until(lambda: journey.shims.calls("ssh"), desc="ssh started")
+        assert f"{SERVER_1['username']}@{SERVER_1['hostname']}" in calls[0].argv
+        # The first Esc moves focus from the input to the output, the second leaves.
+        await t.press("escape")
+        await t.wait_until(lambda: cs.pane(t).output.has_focus, desc="output focus")
         await t.press("escape")
         await t.wait_for_screen("ServerActionsScreen")
         await t.press("escape")

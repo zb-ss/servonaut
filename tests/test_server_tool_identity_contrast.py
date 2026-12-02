@@ -1,35 +1,36 @@
-"""Server identity survives scrolling and header labels remain readable."""
+"""Server identity in Files and Console stays correct, literal and readable."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-import asyncio
 import io
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from rich.console import Console
 from rich.style import Style
-from textual.color import Color
 from textual.pilot import Pilot
 from textual.widget import Widget
-from textual.widgets import Button, Input, LoadingIndicator, RadioSet, Static
+from textual.widgets import Button, Input, Static
 
-from servonaut.config.schema import ConnectionProfile, ConnectionRule
-from servonaut.screens.file_browser import FileBrowserScreen
-from servonaut.screens.scp_transfer import SCPTransferScreen
-from servonaut.screens.server_actions import ServerActionsScreen
+from servonaut.screens.console import ConsoleScreen
+from servonaut.screens.files import FilesScreen
 from servonaut.styles.themes import SERVONAUT_ANSI_DARK, SERVONAUT_ANSI_LIGHT
 from servonaut.utils.instance_resolver import display_name
 from servonaut.widgets.chat_panel import ChatPanel
-from servonaut.widgets.remote_tree import RemoteTree
+from servonaut.widgets.file_pane import FilePane
 from servonaut.widgets.sidebar import Sidebar
 from tests._async_bounds import wait_until
-from tests._workspace_reflow_conformance import open_chat, tab_to
+from tests._workspace_reflow_conformance import content, open_chat, tab_to
 from tests.test_navigation_dialog_contrast import _assert_readable
-from tests.test_workspace_server_screens import _ServerWorkspaceApp, _server
+from tests.test_files_screen import REMOTE_TREE
+from tests.test_workspace_server_reflow import _chat_key_on_files  # noqa: F401  (F2 is Rename on Files)
+from tests.test_workspace_server_screens import (  # noqa: F401
+    _files_environment, _ServerWorkspaceApp, _server,
+)
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -48,7 +49,7 @@ def _no_external_operations(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         refusals.append("external operation")
         raise AssertionError("Unexpected external operation")
 
-    monkeypatch.setattr("servonaut.widgets.remote_tree.run_ssh", refuse)
+    monkeypatch.setattr("servonaut.services.remote_session.run_ssh", refuse)
     monkeypatch.setattr("socket.create_connection", refuse)
     monkeypatch.setattr("httpx.Client.send", refuse)
     monkeypatch.setattr("httpx.AsyncClient.send", refuse)
@@ -64,8 +65,7 @@ def hosts() -> Iterator[list[_ServerWorkspaceApp]]:
         app.scan_service.scan_server.assert_not_awaited()
         app.ovh_vps_service.upgrade.assert_not_awaited()
         app.ovh_vps_service.reinstall.assert_not_awaited()
-        for name in ("build_upload_command", "build_download_command", "execute_transfer"):
-            getattr(app.scp_service, name).assert_not_called()
+        assert app.transfer_manager.requests == []
 
 
 def _host(
@@ -79,9 +79,6 @@ def _host(
     app.scan_service.scan_server = AsyncMock(side_effect=AssertionError("Unexpected scan"))
     app.ovh_vps_service.upgrade = AsyncMock(side_effect=AssertionError("Unexpected resize"))
     app.ovh_vps_service.reinstall = AsyncMock(side_effect=AssertionError("Unexpected reinstall"))
-    app.scp_service = Mock()
-    for name in ("build_upload_command", "build_download_command", "execute_transfer"):
-        getattr(app.scp_service, name).side_effect = AssertionError("Unexpected transfer")
     hosts.append(app)
     return app
 
@@ -129,8 +126,8 @@ def _capture(app: _ServerWorkspaceApp, directory: Path, name: str) -> None:
     )
     widgets = {}
     for selector in (
-        "#workspace_context", "#transfer_container", "#transfer_banner",
-        "#local_path_input", "#browser_header", "#remote_tree",
+        "#workspace_context", "#files_title", "#pane_local", "#pane_remote",
+        "#console_title", "#console_prompt", "#console_input",
     ):
         matches = list(app.screen.query(selector))
         if matches:
@@ -149,15 +146,59 @@ def _capture(app: _ServerWorkspaceApp, directory: Path, name: str) -> None:
     }, indent=2) + "\n", encoding="utf-8")
 
 
-def _form_state(screen: SCPTransferScreen) -> tuple[object, ...]:
-    local = screen.query_one("#local_path_input", Input)
-    remote = screen.query_one("#remote_path_input", Input)
-    radios = screen.query_one("#direction_selector", RadioSet)
-    return (
-        local, local.value, local.cursor_position, local.selection,
-        remote, remote.value, remote.cursor_position, remote.selection,
-        radios, radios.pressed_index, screen._transfer_direction,
-    )
+def _prefix(kind: str) -> str:
+    return "Files" if kind == "files" else "Console"
+
+
+async def _open(app: _ServerWorkspaceApp, pilot: Pilot, kind: str, row: dict | None = None):
+    row = row if row is not None else app.instances[0]
+    screen = FilesScreen(row) if kind == "files" else ConsoleScreen(row)
+    await app.push_screen(screen)
+    await pilot.pause()
+    if kind == "files":
+        remote = screen.query_one("#pane_remote", FilePane)
+        await wait_until(lambda: screen._conn is not None and not remote.is_loading)
+    else:
+        await wait_until(lambda: bool(screen.query("#console_input")))
+    await pilot.pause()
+    return screen
+
+
+def _primary(screen: Any) -> Widget:
+    if isinstance(screen, FilesScreen):
+        return screen.query_one("#pane_local .pane-table")
+    return screen.query_one("#console_input", Input)
+
+
+def _state(screen: Any) -> tuple[object, ...]:
+    if isinstance(screen, FilesScreen):
+        local = screen.query_one("#pane_local", FilePane)
+        remote = screen.query_one("#pane_remote", FilePane)
+        return (local, remote, local.path, remote.path, tuple(sorted(remote.marked)),
+                screen._active_side)
+    field = screen.query_one("#console_input", Input)
+    return field, field.value, screen._working.path
+
+
+def _identity_surfaces(screen: Any) -> list[tuple[Widget, str]]:
+    """Every widget that shows the server's name, with the text it must paint."""
+    if isinstance(screen, FilesScreen):
+        shown = screen._shown_server()
+        return [
+            (screen.query_one("#files_title", Static), shown),
+            # The pane names the connection's own server, without the account.
+            (
+                screen.query_one("#pane_remote .pane-source", Button),
+                screen.app.redact_display_text(
+                    screen.app.connection_instance(screen._instance)["name"],
+                ),
+            ),
+        ]
+    shown = screen._server_label()
+    return [
+        (screen.query_one("#console_server", Button), shown),
+        (screen.query_one("#console_prompt"), shown),
+    ]
 
 
 async def _click(app: _ServerWorkspaceApp, pilot: Pilot, button: Button) -> None:
@@ -168,55 +209,45 @@ async def _click(app: _ServerWorkspaceApp, pilot: Pilot, button: Button) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["files", "console"])
 @pytest.mark.parametrize("theme", THEMES)
-@pytest.mark.parametrize("navigation_visible,width", [(True, 129), (False, 98)])
-async def test_transfer_keeps_identity_when_native_scrolling_hides_banner(
+@pytest.mark.parametrize("navigation_visible,width", [(True, 149), (False, 109)])
+async def test_identity_stays_painted_beside_chat_and_navigation_toggles(
     hosts: list[_ServerWorkspaceApp], tmp_path: Path,
-    theme: str, navigation_visible: bool, width: int,
+    kind: str, theme: str, navigation_visible: bool, width: int,
 ) -> None:
-    # These are accepted native visible-minimum WIDTH samples. Height/scroll
-    # behavior is deliberately asserted afresh against the mounted viewport.
+    # The narrowest native samples that keep the content beside the chat
+    # (see test_workspace_server_reflow).
     app = _host(hosts, theme, navigation_visible)
     async with app.run_test(size=(width, 40)) as pilot:
-        screen = SCPTransferScreen(app.instances[0])
-        await app.push_screen(screen)
-        await pilot.pause()
-        local = screen.query_one("#local_path_input", Input)
-        assert app.focused is local
-        local.value = "/tmp/report.txt"
-        screen.query_one("#remote_path_input", Input).value = "/srv/report.txt"
+        screen = await _open(app, pilot, kind)
         panel = await open_chat(app, pilot, screen)
-        body = screen.query_one("#transfer_container")
-        assert body.display and not screen.has_class("-chat-replace")
-        await tab_to(pilot, local)
-        local.scroll_visible(animate=False, top=True, immediate=True)
-        await pilot.pause()
-        _capture(app, tmp_path, "transfer-native-scrolled")
-        assert body.scroll_offset.y > 0
-        assert "Instance:" not in _text(app, body)
-        assert "web-1" not in _text(app, body)
-        assert app.get_widget_at(*local.region.center)[0] is local
+        assert content(screen).display and not screen.has_class("-chat-replace")
+        await tab_to(pilot, _primary(screen))
+        _capture(app, tmp_path, f"{kind}-native-with-chat")
         context = screen.query_one("#workspace_context", Static)
-        _label_styles(app, context, "Transfer · web-1")
-        baseline, focus, offset = _form_state(screen), app.focused, body.scroll_offset
+        _label_styles(app, context, f"{_prefix(kind)} · web-1")
+        for widget, shown in _identity_surfaces(screen):
+            _label_styles(app, widget, shown)
+        baseline, focus = _state(screen), app.focused
         navigation = screen.query_one("#workspace_navigation", Button)
         await _click(app, pilot, navigation)
         await _click(app, pilot, navigation)
         assert screen.query_one(Sidebar).display is navigation_visible
-        assert _form_state(screen) == baseline
+        assert _state(screen) == baseline
         expected_focus = focus if navigation_visible else panel.query_one("#chat-input")
         assert app.focused is expected_focus
-        assert body.scroll_offset == offset
-        _label_styles(app, context, "Transfer · web-1")
+        _label_styles(app, context, f"{_prefix(kind)} · web-1")
         assert app._exception is None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["files", "console"])
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 @pytest.mark.parametrize("navigation_visible", [False, True])
-async def test_transfer_real_demo_key_refreshes_context_and_banner_without_rebuilding_form(
+async def test_real_demo_key_refreshes_identity_without_rebuilding_the_screen(
     hosts: list[_ServerWorkspaceApp], tmp_path: Path,
-    size: tuple[int, int], navigation_visible: bool,
+    kind: str, size: tuple[int, int], navigation_visible: bool,
 ) -> None:
     app = _host(hosts, "servonaut", navigation_visible)
     row = app.instances[0]
@@ -224,313 +255,182 @@ async def test_transfer_real_demo_key_refreshes_context_and_banner_without_rebui
     row.update(name="web-1", id="i-0123456789abcdef0", account="team", account_qualified=True)
     original_id = row["id"]
     async with app.run_test(size=size) as pilot:
-        screen = SCPTransferScreen(row)
-        await app.push_screen(screen)
-        await pilot.pause()
-        local = screen.query_one("#local_path_input", Input)
-        remote = screen.query_one("#remote_path_input", Input)
-        local.value, remote.value = "/tmp/report.txt", "/srv/report.txt"
-        local.cursor_position = 4
-        baseline, focus = _form_state(screen), app.focused
+        screen = await _open(app, pilot, kind, row)
+        baseline, focus = _state(screen), app.focused
         workers = tuple(app.workers)
         context = screen.query_one("#workspace_context", Static)
-        banner = screen.query_one("#transfer_banner", Static)
+        surfaces = [widget for widget, _ in _identity_surfaces(screen)]
         for demo in (True, False):
-            body = screen.query_one("#transfer_container")
-            offset = body.scroll_offset
             await pilot.press("ctrl+shift+d")
             await pilot.pause()
-            _capture(app, tmp_path, f"transfer-demo-{demo}-before-scroll")
+            _capture(app, tmp_path, f"{kind}-demo-{demo}")
             assert app.demo_mode is demo
             shown = display_name(row)
-            assert row["name"] in banner.render().plain
-            assert context.render().plain == f"Transfer · {shown}"
+            assert context.render().plain == f"{_prefix(kind)} · {shown}"
+            for widget, expected in _identity_surfaces(screen):
+                _label_styles(app, widget, expected)
             if demo:
                 assert row["name"] != "web-1" and row["id"] != original_id
-                assert "web-1" not in context.render().plain + banner.render().plain
-                assert "team" not in context.render().plain + banner.render().plain
+                painted = context.render().plain + "".join(
+                    _text(app, widget) for widget in surfaces
+                )
+                assert "web-1" not in painted and "team" not in painted
             assert app.connection_instance(row)["id"] == original_id
-            assert _form_state(screen) == baseline and app.focused is focus
+            assert _state(screen) == baseline and app.focused is focus
             assert tuple(app.workers) == workers
-            assert body.scroll_offset == offset
-            _label_styles(app, context, f"Transfer · {shown}")
-            banner.scroll_visible(animate=False, immediate=True)
-            await pilot.pause()
-            _capture(app, tmp_path, f"transfer-demo-{demo}-banner-visible")
-            _label_styles(app, banner, f"Instance: {row['name']}")
-            local.scroll_visible(animate=False, immediate=True)
-            await pilot.pause()
-            assert app.get_widget_at(*local.region.center)[0] is local
-        # The live hook must update the existing banner, not replace form widgets.
-        assert screen.query_one("#transfer_banner") is banner
-        banner.scroll_visible(animate=False, immediate=True)
-        await pilot.pause()
-        _label_styles(app, banner, "Instance: web-1")
-        _label_styles(app, context, "Transfer · team/web-1")
+            _label_styles(app, context, f"{_prefix(kind)} · {shown}")
+        # The live hook must redraw the existing widgets, not replace them.
+        assert [widget for widget, _ in _identity_surfaces(screen)] == surfaces
+        _label_styles(app, context, f"{_prefix(kind)} · team/web-1")
         assert app._exception is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value_source", ["name", "bastion"])
-async def test_file_browser_untrusted_header_values_are_literal_and_keep_target(
-    hosts: list[_ServerWorkspaceApp], tmp_path: Path, value_source: str,
+@pytest.mark.parametrize("kind", ["files", "console"])
+async def test_untrusted_server_name_is_literal_everywhere(
+    hosts: list[_ServerWorkspaceApp], tmp_path: Path, kind: str,
 ) -> None:
     app = _host(hosts, "servonaut", False)
     row = app.instances[0]
-    if value_source == "name":
-        row["name"] = "web[/b]"
-        profile = None
-        expected = row["name"]
-    else:
-        profile = ConnectionProfile(name="example-jump", bastion_host="jump[/b].example.test")
-        config = app.config_manager.get()
-        config.connection_profiles = [profile]
-        config.connection_rules = [ConnectionRule("example-rule", {}, profile.name)]
-        expected = profile.bastion_host
-    target = app.connection_service.get_target_host(row, profile)
+    row["name"] = "web[/b]"
     async with app.run_test(size=(100, 30)) as pilot:
-        screen = FileBrowserScreen(row)
-        await app.push_screen(screen)
-        await pilot.pause()
-        header = screen.query_one("#browser_header", Static)
-        tree = screen.query_one(RemoteTree)
-        _capture(app, tmp_path, "file-browser-literal-value")
-        assert expected in header.render().plain
-        _label_styles(app, header, expected)
-        assert tree._instance == row and tree._profile is profile
-        assert tree._host == target
-        if profile is not None:
-            assert profile.bastion_host == expected
-        path = "/srv/[b]report[/b].txt"
-        leaf = tree.root.add_leaf("report.txt", data={"path": path, "type": "file"})
-        # New nodes acquire native line positions on the next layout. Use
-        # real keyboard navigation once that layout has reached the screen.
-        await pilot.pause()
-        assert app.focused is tree
-        await pilot.press("end")
-        await pilot.pause()
-        assert screen.query_one("#browser_path", Static).render().plain == f"Path · {path}"
-        assert tree.cursor_node is leaf and app.focused is tree
-        assert app._exception is None
+        screen = await _open(app, pilot, kind)
+        _capture(app, tmp_path, f"{kind}-literal-name")
+        context = screen.query_one("#workspace_context", Static)
+        assert context.render().plain == f"{_prefix(kind)} · web[/b]"
+        for widget, shown in _identity_surfaces(screen):
+            assert shown == "web[/b]"
+            _label_styles(app, widget, shown)
+        if kind == "files":
+            # The connection is opened for the real record, not for what is shown.
+            assert app.server_connections.acquired == [row["id"]]
+        assert app.focused is _primary(screen) and app._exception is None
 
 
 @pytest.mark.asyncio
 async def test_file_path_demo_toggle_redraws_without_mutating_operational_path(
-    hosts: list[_ServerWorkspaceApp],
+    hosts: list[_ServerWorkspaceApp], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _host(hosts, "servonaut", False)
     # Documentation-range IPs are already demo stand-ins, so use a neutral
     # public address to exercise actual address redaction.
     app.instances[0]["public_ip"] = "1.1.1.1"
-    path = "/srv/web-1/1.1.1.1/[b]report[/b].txt"
+    path = "/srv/web-1/1.1.1.1/[b]report[/b]"
+    monkeypatch.setitem(REMOTE_TREE, path, [])
     async with app.run_test(size=(100, 30)) as pilot:
-        screen = FileBrowserScreen(app.instances[0])
-        await app.push_screen(screen)
+        screen = await _open(app, pilot, "files")
+        remote = screen.query_one("#pane_remote", FilePane)
+        await remote.go(path)
         await pilot.pause()
-        tree = screen.query_one(RemoteTree)
-        leaf = tree.root.add_leaf("report.txt", data={"path": path, "type": "file"})
-        await pilot.pause()
-        assert app.focused is tree
-        await pilot.press("end")
-        await pilot.pause()
-        context = screen.query_one("#browser_path", Static)
-        host = tree._host
-        assert context.render().plain == f"Path · {path}"
+        shown = screen.query_one("#pane_remote .pane-path", Static)
+        assert remote.path == path and shown.render().plain.strip() == path
         for demo in (True, False):
             await pilot.press("ctrl+shift+d")
             await pilot.pause()
             assert app.demo_mode is demo
-            shown = context.render().plain
-            assert shown == f"Path · {app.redact_display_text(path)}"
+            text = shown.render().plain.strip()
+            assert text == app.redact_display_text(path)
             if demo:
-                assert "web-1" not in shown and "1.1.1.1" not in shown
-            assert leaf.data["path"] == path and tree._host == host
-            assert tree.cursor_node is leaf and app.focused is tree
+                assert "web-1" not in text and "1.1.1.1" not in text
+            assert remote.path == path and app.focused is _primary(screen)
         assert app._exception is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("navigation_visible", [False, True])
-async def test_long_file_context_scrolls_independently_of_tree(
+async def test_long_identity_and_path_never_squeeze_the_lists(
     hosts: list[_ServerWorkspaceApp], navigation_visible: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _host(hosts, "servonaut", navigation_visible)
     app.instances[0]["name"] = "server " + "segment " * 100
-    path = "/srv/" + "nested/" * 130 + " visible-tail.txt"
+    path = "/srv/" + "nested/" * 130 + "visible-tail"
+    monkeypatch.setitem(REMOTE_TREE, path, [])
     async with app.run_test(size=(100, 30)) as pilot:
-        screen = FileBrowserScreen(app.instances[0])
-        await app.push_screen(screen)
+        screen = await _open(app, pilot, "files")
+        remote = screen.query_one("#pane_remote", FilePane)
+        await remote.go(path)
         await pilot.pause()
-        tree = screen.query_one(RemoteTree)
-        leaf = tree.root.add_leaf("report.txt", data={"path": path, "type": "file"})
-        await pilot.pause()
-        assert app.focused is tree
-        await pilot.press("end")
-        await pilot.pause()
-        assert tree.region.height >= 4
-        assert screen.query_one("#browser_path", Static).render().plain == f"Path · {path}"
-        for selector in ("#browser_header_scroll", "#browser_path_scroll"):
-            scroller = screen.query_one(selector)
-            assert scroller.region.height <= 4 and scroller.max_scroll_y > 0
-            scroller.focus()
-            await pilot.press("end")
-            await pilot.wait_for_scheduled_animations()
-            assert scroller.scroll_offset.y == scroller.max_scroll_y
-            assert tree.region.height >= 4 and tree.cursor_node is leaf
-        painted = "\n".join(row for _, _, row in _painted_rows(app, screen.query_one("#browser_path_scroll")))
-        assert "visible-tail.txt" in painted
-        tree.focus()
-        await pilot.pause()
-        assert app.focused is tree and tree.cursor_node is leaf
+        for side in ("local", "remote"):
+            table = screen.query_one(f"#pane_{side} .pane-table")
+            assert table.region.height >= 4
+            assert app.get_widget_at(*table.region.center)[0] is table
+        assert screen.query_one("#files_title", Static).region.height == 1
+        assert screen.query_one("#pane_remote .pane-path").region.height == 1
+        assert remote.path == path and app.focused is _primary(screen)
         assert app._exception is None
 
 
 @pytest.mark.asyncio
-async def test_restarted_transfer_keeps_spinner_until_current_worker_finishes(
-    hosts: list[_ServerWorkspaceApp], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = _host(hosts, "servonaut", False)
-    source = tmp_path / "report.txt"
-    source.write_text("fixture payload", encoding="utf-8")
-    gates = [asyncio.Event() for _ in range(3)]
-    calls = []
-
-    async def delayed_transfer(conn: dict, local_path: str, remote_path: str):
-        index = len(calls)
-        calls.append((conn, local_path, remote_path))
-        await gates[index].wait()
-        return 0, "", ""
-
-    async with app.run_test(size=(160, 50)) as pilot:
-        screen = SCPTransferScreen(app.instances[0])
-        await app.push_screen(screen)
-        await pilot.pause()
-        monkeypatch.setattr(screen, "_transfer", delayed_transfer)
-        screen.query_one("#local_path_input", Input).value = str(source)
-        screen.query_one("#remote_path_input", Input).value = "/srv/report.txt"
-        spinner = screen.query_one("#transfer_loading", LoadingIndicator)
-        status = screen.query_one("#status_output", Static)
-        screen._start_transfer()
-        await wait_until(lambda: len(calls) == 1)
-        predecessor = screen._transfer_worker
-        screen._start_transfer()
-        await wait_until(lambda: len(calls) == 2 and predecessor.is_finished)
-        await pilot.pause()
-        assert spinner.display and "Checking source and destination" in status.render().plain
-        gates[1].set()
-        await wait_until(lambda: not spinner.display)
-        assert "completed successfully" in status.render().plain
-        screen._start_transfer()
-        await wait_until(lambda: len(calls) == 3)
-        screen._transfer_worker.cancel()
-        await wait_until(lambda: not spinner.display)
-        assert status.render().plain == "Transfer cancelled."
-        assert app._exception is None
-
-
-@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["files", "console"])
 @pytest.mark.parametrize("name,shown_id,expected", [
     ("web[/b]", "id-web", "web[/b]"),
-    ("web\x1b\u202e-1", "id-web", "web-1"),
+    ("web\x1b\u202e-1", "id-web", "web\\x1b\\u202e-1"),
     ("", "id[/b]", "id[/b]"),
     ("", "", "server"),
 ])
-async def test_transfer_context_uses_literal_terminal_safe_shown_identity(
-    hosts: list[_ServerWorkspaceApp], name: str, shown_id: str, expected: str,
+async def test_context_uses_literal_terminal_safe_shown_identity(
+    hosts: list[_ServerWorkspaceApp], kind: str, name: str, shown_id: str, expected: str,
 ) -> None:
     app = _host(hosts, "servonaut", False)
     app.instances[0].update(name=name, id=shown_id)
     async with app.run_test(size=(100, 30)) as pilot:
-        await app.push_screen(SCPTransferScreen(app.instances[0]))
-        await pilot.pause()
+        await _open(app, pilot, kind)
         context = app.screen.query_one("#workspace_context", Static)
-        assert context.render().plain == f"Transfer · {expected}"
-        _label_styles(app, context, f"Transfer · {expected}")
+        assert context.render().plain == f"{_prefix(kind)} · {expected}"
+        _label_styles(app, context, f"{_prefix(kind)} · {expected}")
         assert app._exception is None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["files", "console"])
 @pytest.mark.parametrize("theme", THEMES)
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 @pytest.mark.parametrize("navigation_visible", [False, True])
-async def test_file_browser_header_labels_have_readable_actual_paint(
+async def test_header_labels_have_readable_actual_paint(
     hosts: list[_ServerWorkspaceApp], tmp_path: Path,
-    theme: str, size: tuple[int, int], navigation_visible: bool,
+    kind: str, theme: str, size: tuple[int, int], navigation_visible: bool,
 ) -> None:
     app = _host(hosts, theme, navigation_visible)
     async with app.run_test(size=size) as pilot:
-        screen = FileBrowserScreen(app.instances[0])
-        await app.push_screen(screen)
-        await pilot.pause()
-        header = screen.query_one("#browser_header", Static)
-        tree = screen.query_one(RemoteTree)
-        assert app.focused is tree
-        body = screen.query_one("#file_browser_container")
+        screen = await _open(app, pilot, kind)
+        body = content(screen)
         row = screen.query_one("#main-layout")
         sidebar = screen.query_one(Sidebar)
 
-        def header_layout_ready() -> bool:
+        def layout_ready() -> bool:
             available = row.content_region.width - (
                 sidebar.outer_size.width if sidebar.display else 0
             )
-            expected_narrow = available < screen.CONTENT_NARROW_WIDTH
             return (
                 available > 0
                 and sidebar.display is navigation_visible
                 and body.region.width == available
-                and screen.has_class("-content-narrow") is expected_narrow
-                and header.region.x == body.content_region.x
-                and header.region.width == body.content_region.width
+                and screen.has_class("-content-narrow")
+                is (available < screen.CONTENT_NARROW_WIDTH)
             )
 
-        await wait_until(header_layout_ready)
-        region = header.region
-        _capture(app, tmp_path, "file-browser-initial-header")
+        await wait_until(layout_ready)
+        _capture(app, tmp_path, f"{kind}-initial-header")
+        narrow = screen.has_class("-content-narrow")
         # The established contrast helper resolves actual dim/reverse/default
         # paint against all six explicit export palettes, including both ANSI backgrounds.
-        for label in ("File Browser:", "Connection:"):
-            _assert_readable(_label_styles(app, header, label), context=f"{theme}/{label}")
-        _label_styles(app, header, "web-1")
-        _label_styles(app, header, "Direct")
-        assert tree.region.y >= header.region.bottom
-        assert app.get_widget_at(*tree.region.center)[0] is tree
-        await pilot.press("end")
-        await pilot.pause()
-        assert header.region == region and app.focused is tree
-        _label_styles(app, header, "File Browser:")
-        assert app._exception is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("theme", ["servonaut", "servonaut-light"])
-async def test_header_scope_preserves_native_inline_browser_tree(
-    hosts: list[_ServerWorkspaceApp], theme: str, tmp_path: Path,
-) -> None:
-    app = _host(hosts, theme, False)
-    async with app.run_test(size=(100, 30)) as pilot:
-        screen = ServerActionsScreen(app.instances[0])
-        await app.push_screen(screen)
-        await pilot.pause()
-        browse = screen.query_one("#btn_browse", Button)
-        browse.scroll_visible(animate=False, immediate=True)
-        await pilot.pause()
-        await _click(app, pilot, browse)
-        await wait_until(lambda: bool(screen.query(RemoteTree)))
-        tree = screen.query_one(RemoteTree)
-        await wait_until(lambda: app.focused is tree)
-        assert app.screen is screen and not screen.query("#browser_header")
-        assert tree.styles.background == Color.parse(app.get_css_variables()["surface"])
-        leaf = tree.root.add_leaf("report.txt")
-        await pilot.pause()
-        await pilot.press("end")
-        await pilot.wait_for_scheduled_animations()
-        tree.scroll_visible(animate=False, immediate=True)
-        await pilot.pause()
-        assert tree.cursor_node is leaf
-        _capture(app, tmp_path, "inline-browser-native-end")
-        _label_styles(app, tree, "report.txt")
-        assert app.get_widget_at(*tree.region.center)[0] is tree
-        await pilot.press("escape")
-        await pilot.pause()
-        assert app.screen is screen and not screen.query(RemoteTree)
+        if kind == "files":
+            labels = [
+                ("#files_title", "Files"),
+                ("#pane_local .pane-source", "Local" if narrow else "This computer"),
+                ("#pane_remote .pane-source", "web-1"),
+            ]
+        else:
+            labels = [
+                ("#console_title", "Console"),
+                ("#console_server", "web-1"),
+                ("#console_prompt", "web-1:~ $"),
+            ]
+        for selector, label in labels:
+            widget = screen.query_one(selector)
+            _assert_readable(_label_styles(app, widget, label), context=f"{theme}/{label}")
+        primary = _primary(screen)
+        assert app.focused is primary
+        assert app.get_widget_at(*primary.region.center)[0] is primary
         assert app._exception is None

@@ -27,6 +27,7 @@ _FEATURE_NAMES = ("Memory Sync", "Public Cloud", "Hetzner Cloud", "Google Cloud"
 
 # Labels that are two proper names, or keys written out.
 _ALLOWED = frozenset({
+    "Open in Files",  # "Files" is the name of a screen
     "Export to Markdown",
     "Use Recover instead",  # "Recover" is the name of the action
     "Set up Ollama",
