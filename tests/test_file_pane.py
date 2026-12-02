@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, List
 
 import pytest
@@ -139,18 +140,18 @@ async def test_columns_wide_local_remote_and_narrow():
     remote, _ = make_pane(remote=True)
     async with Host(local).run_test() as pilot:
         await settle(pilot)
-        assert [str(c.label) for c in local.table.columns.values()] == ["", "Name", "Size", "Modified"]
+        assert [str(c.label) for c in local.table.columns.values()] == ["", "Name ▲", "Size", "Modified"]
         local.set_narrow(True)
         await settle(pilot)
-        assert [str(c.label) for c in local.table.columns.values()] == ["", "Name", "Size"]
+        assert [str(c.label) for c in local.table.columns.values()] == ["", "Name ▲", "Size"]
         assert len(row_texts(local)[1]) == 3
     async with Host(remote).run_test() as pilot:
         await settle(pilot)
-        assert [str(c.label) for c in remote.table.columns.values()] == ["", "Name", "Size", "Modified", "Perms"]
+        assert [str(c.label) for c in remote.table.columns.values()] == ["", "Name ▲", "Size", "Modified", "Perms"]
         assert row_texts(remote)[3][4] == "-rw-r--r--"
         remote.set_narrow(True)
         await settle(pilot)
-        assert [str(c.label) for c in remote.table.columns.values()] == ["", "Name", "Size"]
+        assert [str(c.label) for c in remote.table.columns.values()] == ["", "Name ▲", "Size"]
 
 
 @pytest.mark.asyncio
@@ -406,3 +407,215 @@ async def test_set_source_switches_server_and_labels():
         await settle(pilot)
         assert names(pane) == ["..", "a.txt"]
         assert str(pane.query_one(".pane-source").label) == "[red]db-2 ▾"
+
+
+# --------------------------------------------------------------------- sorting
+
+SORT_TREE = {
+    "/data": [
+        entry("old.txt", size="50", mtime=100.0, size_bytes=50),
+        entry("new.txt", size="900", mtime=300.0, size_bytes=900),
+        entry("mid.txt", size="5000", mtime=200.0, size_bytes=5000),
+        entry("mystery.txt", size="?"),
+        entry("Zdir", "directory", size="4096", mtime=150.0),
+        entry("adir", "directory", size="4096", mtime=250.0),
+    ],
+}
+
+
+def header_x(pane: FilePane, key: str) -> int:
+    """A column's x inside the table, from the widths the table drew."""
+    x = 0
+    for column in pane.table.ordered_columns:
+        width = column.get_render_width(pane.table)
+        if column.key.value == key:
+            return x + width // 2
+        x += width
+    raise AssertionError(key)
+
+
+async def click_header(pilot, pane: FilePane, key: str) -> None:
+    await pilot.click(pane.table, offset=(header_x(pane, key), 0))
+    await settle(pilot)
+
+
+def sort_pane(**kwargs):
+    return make_pane(SORT_TREE, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_default_order_and_name_header_arrow():
+    pane, _ = sort_pane()
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        assert [c.label.plain for c in pane.table.columns.values()] == ["", "Name ▲", "Size", "Modified"]
+        assert names(pane)[1:3] == ["▸ adir/", "▸ Zdir/"]
+
+
+@pytest.mark.asyncio
+async def test_modified_click_sorts_newest_first_then_reverses():
+    pane, source = sort_pane()
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        await click_header(pilot, pane, "modified")
+        assert names(pane) == [
+            "..", "▸ adir/", "▸ Zdir/", "new.txt", "mid.txt", "old.txt", "mystery.txt",
+        ]
+        assert [c.label.plain for c in pane.table.columns.values()] == ["", "Name", "Size", "Modified ▼"]
+        await click_header(pilot, pane, "modified")
+        assert names(pane) == [
+            "..", "▸ Zdir/", "▸ adir/", "old.txt", "mid.txt", "new.txt", "mystery.txt",
+        ]
+        assert pane.table.columns["modified"].label.plain == "Modified ▲"
+        assert source.calls == ["/data"]  # sorting never lists again
+
+
+@pytest.mark.asyncio
+async def test_size_sort_puts_unknown_last_both_ways_and_folders_by_name():
+    pane, _ = sort_pane()
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        await click_header(pilot, pane, "size")
+        assert names(pane) == [
+            "..", "▸ adir/", "▸ Zdir/", "mid.txt", "new.txt", "old.txt", "mystery.txt",
+        ]
+        await click_header(pilot, pane, "size")
+        assert names(pane) == [
+            "..", "▸ adir/", "▸ Zdir/", "old.txt", "new.txt", "mid.txt", "mystery.txt",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_name_click_reverses_and_ties_break_by_name():
+    tree = {"/data": [entry("b", size="7"), entry("A", size="7"), entry("a", size="7")]}
+    pane, _ = make_pane(tree)
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        await click_header(pilot, pane, "size")
+        assert names(pane)[1:] == ["A", "a", "b"]
+        await click_header(pilot, pane, "name")
+        assert names(pane)[1:] == ["A", "a", "b"]
+        await click_header(pilot, pane, "name")
+        assert names(pane)[1:] == ["b", "a", "A"]
+
+
+@pytest.mark.asyncio
+async def test_cursor_stays_on_the_same_entry_when_sorting():
+    pane, _ = sort_pane()
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        pane.table.move_cursor(row=names(pane).index("mid.txt"))
+        await click_header(pilot, pane, "modified")
+        assert pane.cursor_entry()["name"] == "mid.txt"
+        pane.table.move_cursor(row=0)
+        await click_header(pilot, pane, "size")
+        assert pane.cursor_entry()["is_parent"]
+
+
+@pytest.mark.asyncio
+async def test_inert_headers_do_nothing():
+    pane, _ = sort_pane(remote=True)
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        before = names(pane)
+        await click_header(pilot, pane, "perms")
+        await click_header(pilot, pane, "mark")
+        assert names(pane) == before
+        assert (pane.sort_column, pane.sort_descending) == ("name", False)
+
+
+@pytest.mark.asyncio
+async def test_header_click_neither_moves_the_cursor_nor_opens():
+    pane, _ = sort_pane()
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        pane.table.move_cursor(row=3)
+        await pilot.click(pane.table, offset=(header_x(pane, "name"), 0), times=2)
+        await settle(pilot)
+        assert pane.table.cursor_row == 3 and pane.path == "/data"
+        assert pilot.app.opened == []
+
+
+@pytest.mark.asyncio
+async def test_narrow_count_line_names_a_hidden_sort_column():
+    pane, _ = sort_pane()
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        count = lambda: str(pane.query_one(".pane-count").render())  # noqa: E731
+        assert count() == "6 items"
+        pane.set_narrow(True)
+        pane.sort_by("modified")
+        await settle(pilot)
+        assert count() == "6 items · Modified ▼"
+        pane.sort_by("size")
+        await settle(pilot)
+        assert count() == "6 items"
+        pane.set_narrow(False)
+        pane.sort_by("modified")
+        await settle(pilot)
+        assert count() == "6 items"
+
+
+@pytest.mark.asyncio
+async def test_sort_survives_refresh():
+    pane, _ = sort_pane()
+    async with Host(pane).run_test() as pilot:
+        await settle(pilot)
+        pane.sort_by("modified")
+        await pane.refresh_listing()
+        assert names(pane)[3] == "new.txt"
+        pane.reverse_sort()
+        await pane.refresh_listing()
+        assert names(pane)[3] == "old.txt"
+
+
+@pytest.mark.asyncio
+async def test_sort_is_remembered_per_side_on_the_app():
+    first, _ = sort_pane()
+    host = Host(first)
+    async with host.run_test() as pilot:
+        await settle(pilot)
+        first.sort_by("size")
+        assert host.files_sort == {"local": ("size", True)}
+    second, _ = sort_pane()
+    async with Host(second).run_test() as pilot:
+        await settle(pilot)
+        assert (second.sort_column, second.sort_descending) == ("name", False)
+
+
+class ConfiguredHost(Host):
+    """A host whose app has a config manager holding a saved order."""
+
+    def __init__(self, pane: FilePane, saved) -> None:
+        super().__init__(pane)
+        self.config_manager = SimpleNamespace(get=lambda: SimpleNamespace(files_sort=saved))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved, expected", [
+    ({"local": "modified descending"}, ("modified", True)),
+    ({"local": "size ascending"}, ("size", False)),
+    ({"remote": "size descending"}, ("name", False)),
+    ({"local": "weight descending"}, ("name", False)),
+    ({"local": "name sideways"}, ("name", False)),
+    ({"local": "modified"}, ("name", False)),
+    ({"local": 5}, ("name", False)),
+    (["modified descending"], ("name", False)),
+    (7, ("name", False)),
+    (None, ("name", False)),
+])
+async def test_saved_order_comes_from_the_config(saved, expected):
+    pane, _ = sort_pane()
+    async with ConfiguredHost(pane, saved).run_test() as pilot:
+        await settle(pilot)
+        assert (pane.sort_column, pane.sort_descending) == expected
+
+
+@pytest.mark.asyncio
+async def test_session_order_beats_the_saved_one():
+    pane, _ = sort_pane()
+    host = ConfiguredHost(pane, {"local": "modified descending"})
+    host.files_sort = {"local": ("size", False)}
+    async with host.run_test() as pilot:
+        await settle(pilot)
+        assert (pane.sort_column, pane.sort_descending) == ("size", False)

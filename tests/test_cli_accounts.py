@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import io
 import json
+import threading
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -236,39 +237,49 @@ def test_memory_notes_a_project_that_cannot_be_listed(staging_never_listed, caps
     assert out.err.strip() == STAGING_NOT_LISTED and out.out == ""
 
 
-def _slow_staging(services, count=5, seconds=1.0):
-    """staging's listing: *count* blocking requests of *seconds* each (threads)."""
-    staging = services[("hetzner", "staging")]
-
-    def requests():
-        for _ in range(count):
-            time.sleep(seconds)
-
-    async def listing(force_refresh=False):
-        # One blocking call, as an SDK pages: cancelling cannot stop it.
-        await asyncio.to_thread(requests)
-        return [dict(row) for row in staging.rows]
-
-    staging.fetch_instances_cached = listing
+# A regression fails after this long, instead of hanging the run.
+SAFETY_RELEASE_SECONDS = 20.0
 
 
-def _within_budget(run) -> float:
-    begin = time.monotonic()
-    run()
-    return time.monotonic() - begin
+class _BlockedListing:
+    """staging's listing, blocked in one thread call until the test releases it.
+
+    The test cares about order, not speed: a command that returned while the
+    listing was still blocked did not wait for it, however slow the machine is.
+    """
+
+    def __init__(self) -> None:
+        self.started = threading.Event()
+        self.released = threading.Event()
+
+    def install(self, services) -> None:
+        staging = services[("hetzner", "staging")]
+
+        def request() -> None:
+            self.started.set()
+            self.released.wait()
+
+        async def listing(force_refresh=False):
+            # One blocking call, as an SDK pages: cancelling cannot stop it.
+            await asyncio.to_thread(request)
+            return [dict(row) for row in staging.rows]
+
+        staging.fetch_instances_cached = listing
 
 
 @pytest.mark.parametrize("command", ["ssh", "servers verify", "memory"])
-def test_each_command_returns_within_the_budget(staging_never_listed, monkeypatch, capsys,
-                                                command):
-    """A project whose API answers slowly, request after request, costs the budget only."""
+def test_each_command_returns_without_waiting_for_the_listing(
+    staging_never_listed, monkeypatch, capsys, command,
+):
+    """A project whose API never answers costs the budget only: the command ends first."""
     from servonaut.cli import memory as mem_mod
     from servonaut.cli import servers as cli_servers
     from servonaut.cli import ssh as ssh_mod
 
     registry, services = staging_never_listed
-    _slow_staging(services)
-    registry.config.account_check_timeout_seconds = 1.5
+    listing = _BlockedListing()
+    listing.install(services)
+    registry.config.account_check_timeout_seconds = 1
     custom = MagicMock()
     custom.list_as_instances.return_value = []
     runs = {
@@ -280,11 +291,23 @@ def test_each_command_returns_within_the_budget(staging_never_listed, monkeypatc
             argparse.Namespace(instance="worker"), CachedFleet.from_registry(registry, custom),
         ),
     }
+    # If the command does wait, this frees it so the failure is an assertion, not a hang.
+    safety = threading.Timer(SAFETY_RELEASE_SECONDS, listing.released.set)
+    safety.daemon = True
+    safety.start()
+    try:
+        runs[command]()
+        returned_while_blocked = not listing.released.is_set()
+    finally:
+        safety.cancel()
+        listing.released.set()  # ends the abandoned listing's thread
 
-    elapsed = _within_budget(runs[command])
-
-    assert elapsed < 1.5 + 0.7, elapsed
-    assert "could not be listed (timed out after 1.5 s)" in capsys.readouterr().err
+    assert listing.started.is_set(), "the listing never ran, so the test proved nothing"
+    assert returned_while_blocked, (
+        f"the command waited for the abandoned listing until the {SAFETY_RELEASE_SECONDS:g} s "
+        "safety release"
+    )
+    assert "could not be listed (timed out after 1 s)" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------

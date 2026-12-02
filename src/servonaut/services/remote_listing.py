@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional, TYPE_CHECKING
 
 from servonaut.services.bw_key_notice import bw_key_notice
@@ -22,6 +23,59 @@ if TYPE_CHECKING:
     from servonaut.services.remote_session import RemoteSession
 
 logger = logging.getLogger(__name__)
+
+
+_MONTHS = {
+    name: number for number, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1,
+    )
+}
+_LS_DATE = re.compile(r"^(?P<mon>[A-Za-z]{3}) (?P<day>\d{1,2}) (?P<rest>\d{1,2}:\d{2}|\d{4})$")
+_LONG_ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) (\d{1,2}):(\d{2})$")
+# ls prints dates in the server's language (Debian and Ubuntu apply
+# /etc/default/locale to SSH sessions); the C locale keeps them parseable for
+# the Modified sort. `env` works in any login shell, tcsh included, and comes
+# before sudo, which keeps LC_* by default: a sudo rule may allow ls but not env.
+_C_TIME = 'env LC_TIME=C '
+
+
+def _utc(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> Optional[datetime]:
+    try:
+        return datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _short_ls_date(match: "re.Match[str]", now: datetime) -> Optional[datetime]:
+    month = _MONTHS.get(match.group("mon").lower())
+    if month is None:
+        return None
+    day, rest = int(match.group("day")), match.group("rest")
+    if ":" not in rest:
+        return _utc(int(rest), month, day)
+    hour, minute = (int(part) for part in rest.split(":"))
+    moment = _utc(now.year, month, day, hour, minute)
+    if moment is not None and moment > now + timedelta(days=1):
+        # ls drops the year for recent files, so a date ahead of now is last year's.
+        moment = _utc(now.year - 1, month, day, hour, minute)
+    return moment
+
+
+def parse_ls_mtime(text: str, now: Optional[datetime] = None) -> Optional[float]:
+    """Seconds since the epoch for ls's date text, or None when it is not understood.
+
+    Understands "Mon D HH:MM", "Mon D YYYY" and long-iso "YYYY-MM-DD HH:MM".
+    ls prints no zone, so the time is read as UTC: it only has to order entries.
+    """
+    text = " ".join(str(text or "").split())
+    now = now or datetime.now(timezone.utc)
+    iso = _LONG_ISO.match(text)
+    if iso:
+        moment = _utc(*(int(part) for part in iso.groups()))
+    else:
+        short = _LS_DATE.match(text)
+        moment = _short_ls_date(short, now) if short else None
+    return moment.timestamp() if moment else None
 
 
 class RemoteLoginRefusedError(RuntimeError):
@@ -84,7 +138,7 @@ class RemoteListing:
         logger.debug("Fetching directory contents: %s", path)
 
         flags = '-lab' if self.literal_paths else '-la'
-        command = f'ls {flags} {safe_path}'
+        command = f'{_C_TIME}ls {flags} {safe_path}'
         portable = False
         if self.literal_paths:
             stdout, error_msg, portable = self._read_literal_listing(safe_path)
@@ -108,7 +162,7 @@ class RemoteListing:
                 if self.literal_paths:
                     sudo_out, sudo_err, sudo_portable = self._read_literal_listing(safe_path, sudo=True)
                 else:
-                    sudo_out, sudo_err = self._run(f'sudo -n ls {flags} {safe_path}')
+                    sudo_out, sudo_err = self._run(f'{_C_TIME}sudo -n ls {flags} {safe_path}')
                     sudo_portable = False
                 if sudo_err is None:
                     stdout, error_msg = sudo_out, None
@@ -142,7 +196,7 @@ class RemoteListing:
     def _literal_listing_command(safe_path: str) -> str:
         """A successful ls of a file must never validate it as a folder."""
         return posix_command(
-            f'if [ -d {safe_path} ]; then cd {safe_path} && ls -lab .; '
+            f'if [ -d {safe_path} ]; then cd {safe_path} && LC_TIME=C ls -lab .; '
             f'elif [ -e {safe_path} ] || [ -L {safe_path} ]; then '
             'printf "%s\\n" "Not a directory" >&2; exit 1; '
             f'else ls -ld {safe_path} >&2; exit 1; fi'
@@ -241,6 +295,7 @@ class RemoteListing:
             List of entry dictionaries with keys: name, type, size, permissions, path.
         """
         entries = []
+        now = datetime.now(timezone.utc)
         lines = output.split('\n')
 
         for line in lines[1:]:  # Skip "total" line
@@ -278,7 +333,7 @@ class RemoteListing:
             # _resolve_symlinks retypes the ones that point at a file.
             entry_type = "directory" if (is_directory or is_link) else "file" if permissions.startswith('-') else "other"
 
-            entries.append({
+            entry = {
                 'name': name,
                 'type': entry_type,
                 'size': size,
@@ -286,7 +341,14 @@ class RemoteListing:
                 'modified': modified,
                 'path': full_path,
                 'symlink': is_link,
-            })
+            }
+            # Numeric twins of the display text, used only for sorting.
+            if size.isdigit():
+                entry['size_bytes'] = int(size)
+            mtime = parse_ls_mtime(modified, now)
+            if mtime is not None:
+                entry['mtime'] = mtime
+            entries.append(entry)
 
         # Sort: directories first, then files, both alphabetically
         entries.sort(key=lambda e: (e['type'] != 'directory', e['name'].lower()))

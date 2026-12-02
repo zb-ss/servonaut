@@ -710,6 +710,20 @@ def _classify_read_failure(
     return ProcessTreeError(f"control-stream-error:{exc}")
 
 
+def _classify_write_failure(
+    exc: OSError, poll_child: Callable[[], int | None]
+) -> ProcessTreeError:
+    """Report a start frame the child could not take, preferring its exit status.
+
+    A closed pipe usually means the child is exiting, so it gets the same short
+    grace as an end of stream on the read side.
+    """
+    exit_code = _wait_for_child_exit(poll_child, _CHILD_EXIT_GRACE_SECONDS)
+    if exit_code is not None:
+        return ProcessTreeError(f"child-exited-early:{exit_code}")
+    return ProcessTreeError(f"control-stream-error:{exc}")
+
+
 def _wait_for_child_exit(
     poll_child: Callable[[], int | None], timeout: float
 ) -> int | None:
@@ -762,8 +776,12 @@ def launch_and_handshake_desktop_child(
             raise ProcessTreeError("child-stdin-unavailable")
 
         encoded_frame = encode_control_frame(start_req)
-        tree.stdin.write(encoded_frame)
-        tree.stdin.flush()
+        try:
+            tree.stdin.write(encoded_frame)
+            tree.stdin.flush()
+        except OSError as exc:
+            # A child that ends before reading its start frame closes the pipe.
+            raise _classify_write_failure(exc, tree.poll) from exc
 
         if not tree.stdout:
             raise ProcessTreeError("child-stdout-unavailable")

@@ -1056,6 +1056,13 @@ class ConfigManager:
         # Build AppConfig with converted objects, filtering out unknown keys
         valid_fields = {f.name for f in fields(AppConfig)}
         config_dict = {k: v for k, v in raw_data.items() if k in valid_fields}
+        # A hand-edited files_sort that is not {side: "column direction"} must
+        # not fail the load; keep the readable entries only.
+        raw_sort = config_dict.get('files_sort')
+        config_dict['files_sort'] = (
+            {k: v for k, v in raw_sort.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(raw_sort, dict) else {}
+        )
         config_dict['scan_rules'] = scan_rules
         config_dict['connection_profiles'] = connection_profiles
         config_dict['connection_rules'] = connection_rules

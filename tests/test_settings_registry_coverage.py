@@ -58,6 +58,7 @@ _FIELD_TO_PANEL = {
     "command_history_path": "history_paths",
     "max_command_history": "history_paths",
     "theme": "appearance",
+    "files_sort": "_no_ui",  # each Files pane's order, saved when Files closes; changed by clicking a column header
     "log_viewer_default_paths": "log_viewer",
     "log_viewer_custom_paths": "log_viewer",
     "log_viewer_scan_directories": "log_viewer",

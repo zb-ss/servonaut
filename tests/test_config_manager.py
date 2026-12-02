@@ -106,6 +106,25 @@ class TestConfigManager:
         assert updated.cache_ttl_seconds == 1200
         assert updated.theme == 'light'
 
+    def test_files_sort_round_trips(self, config_manager):
+        config_manager.update(files_sort={"remote": "modified descending"})
+        config_manager._config = None
+        assert config_manager.load().files_sort == {"remote": "modified descending"}
+
+    @pytest.mark.parametrize("garbage", [["name ascending"], 7, "name", None, {"remote": 3}])
+    def test_files_sort_garbage_loads_as_empty(self, config_manager, garbage):
+        config_manager._config_path.write_text(
+            json.dumps({"version": CONFIG_VERSION, "files_sort": garbage})
+        )
+        assert config_manager.load().files_sort == {}
+
+    def test_files_sort_keeps_only_text_entries(self, config_manager):
+        config_manager._config_path.write_text(json.dumps({
+            "version": CONFIG_VERSION,
+            "files_sort": {"local": "size descending", "remote": ["x"]},
+        }))
+        assert config_manager.load().files_sort == {"local": "size descending"}
+
     def test_update_ignores_unknown_fields(self, config_manager):
         config_manager.get()
         updated = config_manager.update(nonexistent_field='value')

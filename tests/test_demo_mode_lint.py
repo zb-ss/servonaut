@@ -1080,6 +1080,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/files.py", "_refresh_names", "update",
                    "Redraws the same title built by _title_content, whose server name passes "
                    "display_text."),
+    AllowlistEntry("screens/files.py", "_save_sort", "update",
+                   "config_manager.update(files_sort=...) saves the panes' column order to "
+                   "config.json; nothing is drawn."),
     AllowlistEntry("screens/files_dialogs.py", "_refresh_preview", "update",
                    "The full resulting path passes _shown (display_text, single line, literal); "
                    "the problem text is one of two fixed messages."),

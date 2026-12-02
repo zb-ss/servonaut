@@ -54,6 +54,29 @@ def columns(t: Any, side: str) -> list[str]:
     return [str(column.label) for column in pane(t, side).table.columns.values()]
 
 
+def sort_state(t: Any, side: str) -> tuple:
+    p = pane(t, side)
+    return (p.sort_column, p.sort_descending)
+
+
+async def click_header(t: Any, side: str, key: str) -> None:
+    """Click the header cell of column *key* ("name", "size", "modified"), as a user sorts."""
+    table = pane(t, side).table
+    x = 0
+    for column in table.ordered_columns:
+        width = column.get_render_width(table)
+        if column.key.value == key:
+            before = sort_state(t, side)
+            await t.pilot.click(table, offset=(x + width // 2, 0))
+            await t.wait_until(
+                lambda: sort_state(t, side) != before and settled(t, side),
+                desc=f"{side} pane sorted by a click on {key!r}",
+            )
+            return
+        x += width
+    raise AssertionError(f"the {side} pane shows no {key!r} column")
+
+
 def settled(t: Any, side: str, path: Optional[str] = None) -> bool:
     p = pane(t, side)
     if not p.is_ready or p.is_loading or p.listing_error is not None:

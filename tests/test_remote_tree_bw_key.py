@@ -192,13 +192,13 @@ def test_remote_permission_error_still_retries_with_sudo():
 
     def _run(cmd, **kw):
         calls.append(cmd[-1])
-        if cmd[-1].startswith("sudo -n"):
+        if "sudo -n" in cmd[-1]:
             return _completed(0, _LS_OUTPUT)
         return _completed(2, stderr="ls: cannot open directory '/mnt/efs': Permission denied")
 
     with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run):
         tree._listing.list("/mnt/efs")
-    assert len(calls) == 2 and calls[1].startswith("sudo -n")
+    assert len(calls) == 2 and "sudo -n ls" in calls[1]
 
 
 # ---------------------------------------------------------------------------

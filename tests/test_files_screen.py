@@ -337,6 +337,51 @@ async def test_remote_path_request_starts_there(home, ops, opened):
         await wait_until(lambda: screen._pane("remote").path == "/srv")
 
 
+def sort_state(pane: FilePane) -> tuple:
+    return (pane.sort_column, pane.sort_descending)
+
+
+@pytest.mark.asyncio
+async def test_s_cycles_and_shift_s_reverses_the_active_pane_only(home, ops, opened):
+    app = FilesApp()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await open_files(app, pilot)
+        local, remote = screen._pane("local"), screen._pane("remote")
+        await pilot.press("s")
+        await pause(pilot)
+        assert sort_state(local) == ("modified", True)
+        assert sort_state(remote) == ("name", False)
+        await pilot.press("s")
+        await pilot.press("S")
+        await pause(pilot)
+        assert sort_state(local) == ("size", False)
+        await pilot.press("s")
+        await pause(pilot)
+        assert sort_state(local) == ("name", False)
+        await pilot.press("tab")
+        await pilot.press("s")
+        await pause(pilot)
+        assert sort_state(remote) == ("modified", True)
+        assert sort_state(local) == ("name", False)
+
+
+@pytest.mark.asyncio
+async def test_sort_survives_leaving_and_reopening_files(home, ops, opened):
+    app = FilesApp()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await open_files(app, pilot)
+        await pilot.press("tab")
+        await pilot.press("s", "s")
+        await pause(pilot)
+        assert sort_state(screen._pane("remote")) == ("size", True)
+        await app.pop_screen()
+        await wait_until(lambda: not isinstance(app.screen, FilesScreen))
+        again = await open_files(app, pilot)
+        assert sort_state(again._pane("remote")) == ("size", True)
+        assert sort_state(again._pane("local")) == ("name", False)
+        assert again._pane("remote").table.columns["size"].label.plain == "Size ▼"
+
+
 @pytest.mark.asyncio
 async def test_tab_switches_pane_and_border(home, ops, opened):
     app = FilesApp()
@@ -384,7 +429,7 @@ async def test_narrow_layout_two_columns_and_short_labels(home, ops, opened):
         await wait_until(lambda: screen._pane("local").narrow)
         for side in ("local", "remote"):
             table = screen._pane(side).table
-            assert [c.label.plain for c in table.columns.values()] == ["", "Name", "Size"]
+            assert [c.label.plain for c in table.columns.values()] == ["", "Name ▲", "Size"]
         await wait_until(lambda: label_of(screen, "files_move") == "Move F6"
                          or label_of(screen, "files_move").startswith("Move"))
         assert not screen.query_one("#files_hint").display
@@ -401,9 +446,9 @@ async def test_wide_layout_has_all_columns(home, ops, opened):
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_files(app, pilot)
         assert [c.label.plain for c in screen._pane("local").table.columns.values()] == \
-            ["", "Name", "Size", "Modified"]
+            ["", "Name ▲", "Size", "Modified"]
         assert [c.label.plain for c in screen._pane("remote").table.columns.values()] == \
-            ["", "Name", "Size", "Modified", "Perms"]
+            ["", "Name ▲", "Size", "Modified", "Perms"]
 
 
 # ------------------------------------------------------------------ transfers
@@ -1416,3 +1461,91 @@ def test_conflict_dates_show_seconds_only_when_the_minutes_match():
     other_minute = FilesScreen._compare_row(row(_local_time(23, 5), _local_time(24, 40)), upload=True)
     assert other_minute.here.endswith("2026-12-02 10:23")
     assert other_minute.there.endswith("2026-12-02 10:24")
+
+
+# ------------------------------------------------------------ saved sort order
+
+
+class SortConfig:
+    """Stands in for the config manager's saved order and counts the saves."""
+
+    def __init__(self, app: FilesApp, files_sort=None, fail=False) -> None:
+        self.config = AppConfig(
+            default_scan_paths=["/srv/", "/other/"], files_sort=dict(files_sort or {}),
+        )
+        self.saves: List[dict] = []
+        self.fail = fail
+        app.config_manager.get.return_value = self.config
+        app.config_manager.update.side_effect = self.update
+
+    def update(self, **changes):
+        if self.fail:
+            raise OSError("disk full")
+        self.saves.append(changes["files_sort"])
+        self.config.files_sort = changes["files_sort"]
+        return self.config
+
+
+def sort_app(**kwargs) -> tuple:
+    app = FilesApp()
+    return app, SortConfig(app, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_saved_order_is_used_when_files_opens(home, ops, opened):
+    app, _ = sort_app(files_sort={"remote": "modified descending", "local": "nonsense"})
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await open_files(app, pilot)
+        assert sort_state(screen._pane("remote")) == ("modified", True)
+        assert sort_state(screen._pane("local")) == ("name", False)
+
+
+@pytest.mark.asyncio
+async def test_leaving_files_saves_the_order_once(home, ops, opened):
+    app, config = sort_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await open_files(app, pilot)
+        await pilot.press("tab")
+        await pilot.press("s", "s", "S")
+        await pause(pilot)
+        assert config.saves == []
+        await app.pop_screen()
+        await wait_until(lambda: not isinstance(app.screen, FilesScreen))
+        assert config.saves == [{"remote": "size ascending"}]
+        await open_files(app, pilot)
+        await app.pop_screen()
+        await wait_until(lambda: not isinstance(app.screen, FilesScreen))
+        assert len(config.saves) == 1
+
+
+@pytest.mark.asyncio
+async def test_leaving_without_a_change_saves_nothing(home, ops, opened):
+    app, config = sort_app(files_sort={"remote": "size descending"})
+    async with app.run_test(size=(160, 50)) as pilot:
+        await open_files(app, pilot)
+        await app.pop_screen()
+        await wait_until(lambda: not isinstance(app.screen, FilesScreen))
+        assert config.saves == []
+
+
+@pytest.mark.asyncio
+async def test_quitting_on_files_saves_the_order(home, ops, opened):
+    app, config = sort_app()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await open_files(app, pilot)
+        await pilot.press("s")
+        await pause(pilot)
+        await app.action_quit()
+    assert config.saves == [{"local": "modified descending"}]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_save_is_logged_and_does_not_break_leaving(home, ops, opened, caplog):
+    app, config = sort_app(fail=True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await open_files(app, pilot)
+        await pilot.press("s")
+        await pause(pilot)
+        await app.pop_screen()
+        await wait_until(lambda: not isinstance(app.screen, FilesScreen))
+    assert "Could not save the Files order" in caplog.text
