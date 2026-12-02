@@ -199,7 +199,7 @@ not used. The hop still dials the bastion as `bastion_host` names it, so an
 ssh_config alias of that name keeps its HostName, Port or ProxyJump.
 
 This applies to `servonaut ssh`, the MCP server, the relay, and in the app to
-connecting, commands, file browsing, transfers and the log viewer. Server
+connecting, Console, Files and followed logs. Server
 memory probes and keyword scans still reach the bastion with your own SSH
 setup.
 
@@ -367,8 +367,7 @@ keep their host name. With `yes`, a cloud instance is accepted only when its
 key is recorded under that name.
 
 **Where it applies.** The setting covers every connection Servonaut makes:
-interactive sessions, commands, file transfers, the file browser, log
-viewing, scans, server memory probes, **Verify SSH**, the MCP server, the
+interactive sessions, Console, Files (listing and transfers), followed logs, scans, server memory probes, **Verify SSH**, the MCP server, the
 relay listener and bastion hops (see [How Proxy Works](#how-proxy-works)).
 These options come first on the command line, so neither `extra_ssh_options`
 nor your `~/.ssh/config` can override them. With `accept-new` and `yes`,
@@ -447,9 +446,19 @@ Existing configurations receive these defaults automatically. Choose a
 monitoring timeout long enough for the configured SSH `connect_timeout`
 and the remote command to complete.
 
-File browsers allow `ssh.connect_timeout` plus `ssh.listing_allowance_seconds`
+Files allows `ssh.connect_timeout` plus `ssh.listing_allowance_seconds`
 for each remote listing. The listing allowance defaults to `15.0` seconds;
 increase it for large or slow directories. It may be zero and must be finite.
+
+Files settings in the `ssh` object:
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `shared_connection_persist_seconds` | `60` | How long the shared connection Files keeps per open server stays alive after its last use (`ControlPersist`); minimum 1 |
+| `transfer_poll_seconds` | `1.0` | How often a running transfer's destination size is read to show progress; must be finite and above 0 |
+| `transfer_concurrency` | `1` | How many transfers run at once; whole number, minimum 1 |
+
+Where multiplexing is unsupported (Windows) Files opens one connection per action instead.
 
 ## Bitwarden SSH key timings
 
@@ -477,7 +486,7 @@ them.
 
 ## Custom Servers
 
-Non-AWS servers (DigitalOcean, Hetzner, bare-metal, shared hosting, etc.) live under `custom_servers`. They show up in the instance list alongside AWS instances and use the same SSH/SCP/log-viewer UI.
+Non-AWS servers (DigitalOcean, Hetzner, bare-metal, shared hosting, etc.) live under `custom_servers`. They show up in the instance list alongside AWS instances and use the same SSH, Files and Console screens.
 
 ```json
 {
@@ -536,7 +545,7 @@ Connection rules link profiles to instances via match conditions.
 | `match_conditions` | object | Conditions to match instances (see [Match Conditions](#match-conditions)) |
 | `profile_name` | string | Name of connection profile to apply |
 
-Rules are evaluated **in order** — the first matching rule wins. If the referenced profile doesn't exist, a warning is shown in the command overlay.
+Rules are evaluated **in order** — the first matching rule wins. If the referenced profile doesn't exist, a warning is shown in Console.
 
 ## AI Provider
 

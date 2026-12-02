@@ -1,0 +1,7 @@
+/* App-wide RichLog default. Loaded early (before the screen sheets and
+   base_containers) so any later same-specificity rule still wins. */
+RichLog {
+    background: $panel;
+    color: $text;
+    border: none;
+}

@@ -1,0 +1,48 @@
+/* Files/Console redesign: console_tab styles */
+ConsoleTab {
+    height: 1fr;
+}
+
+ConsoleTab .console-filter-bar {
+    height: 3;
+    padding: 0 1;
+}
+
+ConsoleTab .console-filter-label {
+    width: auto;
+    margin-right: 1;
+    height: 3;
+    content-align: left middle;
+}
+
+ConsoleTab .console-filter-input {
+    width: 1fr;
+}
+
+ConsoleTab .console-filter-only {
+    width: auto;
+    margin-left: 1;
+}
+
+ConsoleTab .console-filter-count {
+    width: 14;
+    height: 3;
+    content-align: right middle;
+    text-align: right;
+}
+
+ConsoleTab .console-output {
+    height: 1fr;
+    border: round $primary-darken-2;
+    padding: 0 1;
+}
+
+ConsoleTab .console-output:focus {
+    border: round $accent;
+}
+
+ConsoleTab .console-status {
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
+}

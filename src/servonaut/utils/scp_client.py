@@ -135,11 +135,6 @@ def local_operand(path: str) -> str:
     return expanded
 
 
-def local_source_name(path: str) -> str:
-    """Keep explicit dot components, whose SCP merge target differs from a name."""
-    return os.path.basename(os.path.expanduser(path).rstrip(os.sep + (os.altsep or ''))) or '.'
-
-
 def legacy_remote_path(path: str) -> str:
     """*path* escaped for a remote shell that reads it (the legacy protocol).
 

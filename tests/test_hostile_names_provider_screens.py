@@ -8,11 +8,11 @@ import pytest
 from rich.text import Text
 
 from servonaut.screens.aws_manager import AWSManagerScreen
-from servonaut.screens.command_overlay import CommandOverlay
+from servonaut.screens.console import RUN_TAB_ID, ConsoleScreen
 from servonaut.screens.hetzner_manager import HetznerManagerScreen
 from servonaut.screens.ovh_manager import OVHManagerScreen
-from tests._async_bounds import wait_until
-from tests.test_command_overlay_presentation import ROW, _Host
+from tests._console_support import ConsoleHost
+from tests.test_console_screen import SERVER, open_console
 from tests.test_workspace_reflow import _painted
 
 HOSTILE = ["a [link=", "a[/]b", "x\\", "[@click=app.quit]z[/]"]
@@ -60,26 +60,16 @@ def test_manager_table_cells_are_literal_text(screen_type: type, table_id: str, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", HOSTILE)
-async def test_command_overlay_shows_the_name_and_profile_literally(
+async def test_console_shows_the_name_and_profile_literally(
     monkeypatch: pytest.MonkeyPatch, name: str,
 ) -> None:
-    monkeypatch.setattr(CommandOverlay, "_detect_missing_profile", lambda self: name)
-    app = _Host()
+    monkeypatch.setattr(ConsoleScreen, "_detect_missing_profile", lambda self: name)
+    app = ConsoleHost({**SERVER, "name": name})
     async with app.run_test(size=(160, 50)) as pilot:
-        overlay = await _open_named(app, pilot, name)
-        header = _painted(app, overlay.query_one("#command_header"))
+        screen = await open_console(app, pilot)
+        header = _painted(app, screen.query_one("#console_title_row"))
         assert name in header
-        output = _painted(app, overlay.query_one("#command_output"))
-        assert f"Connected to {name}" in output
+        output = _painted(app, screen._panes[RUN_TAB_ID])
+        assert f"Run commands on {name}" in output
         assert f"'{name}' not found" in output
         assert app._exception is None
-
-
-async def _open_named(app: _Host, pilot, name: str) -> CommandOverlay:
-    from textual.widgets import Input
-
-    overlay = CommandOverlay({**ROW, "name": name})
-    await app.push_screen(overlay)
-    await wait_until(lambda: app.focused is overlay.query_one("#command_input", Input))
-    await pilot.pause()
-    return overlay

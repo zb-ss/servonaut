@@ -142,9 +142,9 @@ PANELS: List[PanelSpec] = [
     ),
     PanelSpec(
         id="log_viewer",
-        title="Log viewer",
+        title="Console logs",
         group="Monitor & logs",
-        keywords=["log", "viewer", "paths", "tail", "lines", "scan", "depth"],
+        keywords=["log", "viewer", "console", "paths", "tail", "lines", "scan", "depth"],
         factory=_panel("log_viewer", "LogViewerPanel"),
     ),
     PanelSpec(

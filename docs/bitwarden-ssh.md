@@ -85,8 +85,8 @@ The private key body is only ever read at connect time and is never rendered in
 the UI, written to a log, or sent anywhere.
 
 The same Bitwarden key is used everywhere the app connects to a server over
-SSH, not only the terminal: the file browser, file transfer (SCP), the command
-overlay, quick connect from the server list, log viewing, scans and server
+SSH, not only the terminal: Files, Console, quick connect from the server list,
+followed logs, scans and server
 memory.
 
 - **Precedence.** A Servonaut Vault key or SSH certificate always wins over a

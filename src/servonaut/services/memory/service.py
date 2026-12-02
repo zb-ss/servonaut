@@ -25,7 +25,7 @@ from .finding_rank import rank_findings
 from .interfaces import MemoryServiceInterface, MemoryModuleMissingError, ModuleProberInterface, ModuleResult
 from .provider import instance_provider
 from .redaction import default_redactor, noop_redactor, scan_for_secrets
-from .ssh_mux import DIRECT_OPTIONS, ControlMaster, multiplexing_supported
+from servonaut.services.ssh_mux import DIRECT_OPTIONS, ControlMaster, multiplexing_supported
 from .status import BUSY_BUILD_REASON, STOPPED_REASON, is_stopped_instance
 from .store import MemoryStore, RecordLockTimeout, _validate_finding_id
 from .team_merge import share_identity

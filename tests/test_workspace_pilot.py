@@ -449,7 +449,7 @@ async def test_suspend_navigation_preserves_origin_and_modal_focus(
         content_screen = app.screen
         origin = (content_screen.query_one("#search_input", Input)
                   if pilot_screen == "fleet"
-                  else content_screen.query_one("#btn_browse", Button))
+                  else content_screen.query_one("#btn_files", Button))
         origin.focus()
         await wait_until(lambda: app.focused is origin)
         await enter_navigation(pilot, content_screen)

@@ -420,17 +420,18 @@ def test_ssh_connect_without_a_vault_identity_says_how_to_get_one():
 
 
 def test_file_transfers_use_the_team_s_key(lease):
-    from servonaut.screens.scp_transfer import SCPTransferScreen
+    from servonaut.services import transfer_commands
 
-    screen = SCPTransferScreen.__new__(SCPTransferScreen)
-    screen._transfer_direction = "upload"
     app = _app(_runtime(team_lease=lease), [dict(OWN), _team_row()])
     app.scp_service.build_upload_command.return_value = ["scp"]
     app.config_manager.get.return_value.default_username = "ec2-user"
     app.connection_service.get_extra_options.return_value = []
 
-    with _with_app(screen, app):
-        asyncio.run(screen._vault_transfer_command(dict(OWN), "/tmp/a", "/srv/a"))
+    async def build():
+        resolved = await transfer_commands.resolved_transfer_options(app, dict(OWN))
+        return transfer_commands.command_for(app, "upload", resolved.options, "/tmp/a", "/srv/a")
+
+    asyncio.run(build())
 
     kwargs = app.scp_service.build_upload_command.call_args.kwargs
     assert kwargs["identity_agent"] == lease.identity_agent
@@ -467,18 +468,16 @@ def test_demo_mode_scrubs_the_team_s_name_from_messages():
 
 
 def test_run_command_uses_the_team_s_key(lease):
-    from servonaut.screens.command_overlay import CommandOverlay
+    from servonaut.screens.console import ConsoleScreen
 
-    overlay = CommandOverlay(dict(OWN))
+    screen = ConsoleScreen(dict(OWN))
     app = _app(_runtime(team_lease=lease), [dict(OWN), _team_row()])
-    overlay._connection = dict(OWN)
-    overlay._host, overlay._username, overlay._key_path = "9.9.9.9", "ec2-user", None
-    overlay._proxy_args, overlay._port, overlay._extra_options, overlay._profile = [], None, [], None
-    started = []
+    screen._connection = dict(OWN)
+    screen._host, screen._username, screen._key_path = "9.9.9.9", "ec2-user", None
+    screen._proxy_args, screen._port, screen._extra_options, screen._profile = [], None, [], None
 
-    with _with_app(overlay, app), \
-            patch.object(overlay, "run_worker", side_effect=lambda work, **_kw: started.append(work)):
-        asyncio.run(overlay._resolve_and_run("bash -ic uptime", MagicMock()))
+    with _with_app(screen, app):
+        asyncio.run(screen._build_run_argv("bash -ic uptime"))
 
     kwargs = app.ssh_service.build_ssh_command.call_args.kwargs
     assert kwargs["identity_agent"] == lease.identity_agent
@@ -490,13 +489,13 @@ def test_browsing_files_uses_the_team_s_key(lease):
 
     app = _app(_runtime(team_lease=lease), [dict(OWN), _team_row()])
     tree = RemoteTree(dict(OWN), app.ssh_service, app.connection_service, "ec2-user", ["/"])
-    tree._key_path = None
+    tree._session.key_path = None
 
     with _with_app(tree, app), \
-            patch("servonaut.widgets.remote_tree.run_ssh",
+            patch("servonaut.services.remote_session.run_ssh",
                   return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
-        asyncio.run(tree._apply_vault())
-        tree._run_ls("ls -la /")
+        asyncio.run(tree._session.ensure_resolved())
+        tree._session.run("ls -la /")
 
     kwargs = app.ssh_service.build_ssh_command.call_args.kwargs
     assert kwargs["identity_agent"] == lease.identity_agent

@@ -102,16 +102,15 @@ _LIVE_ALREADY_UPDATING = "Monitoring is already updating"
 _SAMPLE_ERROR_SECONDS = 6.0
 
 _ACTION_HELP: dict[str, str] = {
-    "btn_browse": "Browse the remote filesystem in a tree view (over SSH).",
-    "btn_command": "Run a one-off command on this server in an overlay panel.",
+    "btn_files": "Browse this computer and the server side by side, and copy files between them.",
+    "btn_console": "Run commands and follow logs on this server.",
     "btn_ssh": "Open a full SSH session in a new terminal window.",
     "btn_memory": "Build / view the AI-queryable fact cache, notes and agent findings for this server.",
     "btn_findings": "Open this server's findings inbox: proactive monitoring findings and their triage.",
-    "btn_logs": "Stream live log files via SSH (tail -f).",
+    "btn_logs": "Follow a log file in Console (tail -f).",
     "btn_scan": "View keyword scan results collected from this server.",
     "btn_db_creds": "Scan this server for DB credentials and store them in your secret vault.",
     "btn_ai_analysis": "Analyze log text with AI (OpenAI, Anthropic, or Ollama).",
-    "btn_scp": "Upload or download files via SCP.",
     "btn_ban_ip": "Ban or unban an offending IP address via WAF, security group, or NACL.",
     "btn_manage_ssh_ref": "Choose, edit, or remove the Bitwarden SSH key for this server.",
     "btn_use_vault_key": "Bind a verified native-vault SSH key to this server.",
@@ -1204,12 +1203,12 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
     """Screen displaying available actions for a selected EC2 instance.
 
     Shows server information and action buttons:
-    1. Browse Files - File browser with RemoteTree
-    2. Run Command - Command execution overlay
+    1. Files - this computer and the server side by side
+    2. Console - run commands on the server
     3. SSH Connect - Launch external SSH terminal
-    4. SCP Transfer - File transfer
+    4. Files (same as 1)
     5. View Scan Results - Show keyword scan results
-    6. View Logs - Real-time remote log viewer
+    6. Follow log - pick a log file to follow in Console
     7. AI Analysis - AI-powered log analysis
     8. Ban IP - Open IP ban manager
     9. Back - Return to instance list
@@ -1220,13 +1219,13 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
     # but stays out of the footer.
     BINDINGS = [
         Binding("s", "action_3", "SSH", show=True),
-        Binding("c", "action_2", "Command", show=True),
-        Binding("b", "action_1", "Browse", show=True),
-        Binding("t", "action_4", "SCP", show=True),
-        Binding("1", "action_1", "Browse", show=False),
-        Binding("2", "action_2", "Command", show=False),
+        Binding("c", "action_2", "Console", show=True),
+        Binding("b", "action_1", "Files", show=True),
+        Binding("t", "action_4", "Files", show=False),
+        Binding("1", "action_1", "Files", show=False),
+        Binding("2", "action_2", "Console", show=False),
         Binding("3", "action_3", "SSH", show=False),
-        Binding("4", "action_4", "SCP", show=False),
+        Binding("4", "action_4", "Files", show=False),
         Binding("5", "action_5", "Keyword scan", show=False),
         Binding("6", "action_6", "Logs", show=False),
         Binding("7", "action_7", "AI analysis", show=False),
@@ -1291,11 +1290,6 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         self._findings_count = 0
         # Whether the cards show their short form (two facts, no blank row).
         self._short_cards = False
-        # Which read-only view is mounted inline in the detail pane, if any:
-        # None | "browse" | "logs".
-        self._inline_view: Optional[str] = None
-        self._overview_scroll_y = 0.0
-        self._inline_return_focus = "btn_ssh"
         # Markup source of #server_info, so later additions (reverse DNS)
         # edit the text we wrote instead of reading it back from the widget.
         self._server_info_text: Content = Content("")
@@ -1456,7 +1450,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         """
         if event.key in ("up", "down"):
             # Only cycle the actions when one of them already has focus.
-            # When focus is inside the inline view (file tree) or elsewhere,
+            # When focus is elsewhere,
             # leave arrow keys alone so that widget can handle them.
             buttons = [button for button in self.query(ActionButton) if button.display]
             if not buttons:
@@ -1493,10 +1487,9 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                 yield ActionRow(
                     ActionButton("← Fleet", "esc", short="← Fleet", id="btn_back", tooltip=_tip("btn_back")),
                     Static("", classes="sa-toolbar-spacer"),
+                    ActionButton("Files", "b", id="btn_files", tooltip=_tip("btn_files")),
+                    ActionButton("Console", "c", id="btn_console", tooltip=_tip("btn_console")),
                     ActionButton("SSH connect", "s", id="btn_ssh", role="primary", tooltip=_tip("btn_ssh")),
-                    ActionButton("Run command", "c", short="Command", id="btn_command", tooltip=_tip("btn_command")),
-                    ActionButton("Browse files", "b", short="Browse", id="btn_browse", tooltip=_tip("btn_browse")),
-                    ActionButton("SCP transfer", "t", short="SCP", id="btn_scp", tooltip=_tip("btn_scp")),
                     id="action_buttons",
                     prefer_one_line=True,
                 )
@@ -1562,7 +1555,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                         Vertical(
                             Static("[bold]Diagnostics & security[/bold]", classes="sa-card-title"),
                             _card_actions(
-                                ActionButton("Stream logs", "l", short="Logs", id="btn_logs", tooltip=_tip("btn_logs")),
+                                ActionButton("Follow log", "l", short="Logs", id="btn_logs", tooltip=_tip("btn_logs")),
                                 ActionButton("AI log analysis", "7", short="AI analysis", id="btn_ai_analysis", tooltip=_tip("btn_ai_analysis")),
                                 ActionButton("Keyword scan", "5", short="Scan", id="btn_scan", tooltip=_tip("btn_scan")),
                                 ActionButton("Scan DB", "d", id="btn_db_creds", tooltip=_tip("btn_db_creds")),
@@ -1573,9 +1566,6 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                         ),
                         id="sa-overview",
                     ),
-                    # Mount target for inline read-only views (Browse / Logs).
-                    # Hidden until an action opens it (see _open_inline).
-                    Vertical(id="sa-inline"),
                     # Pinned to the pane's bottom; hidden while nothing runs.
                     BusyIndicator(id="sa_busy"),
                     id="sa-detail",
@@ -1907,84 +1897,13 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         text = render_memory_panel(modules, title="Memory")
         # Demo mode: the snapshot can embed paths / hostnames / versions from
         # the probed server — scrub before rendering, same posture as the
-        # Memory screen and log viewer.
+        # Memory screen and Console.
         if self.app.demo_mode and getattr(self.app, "redaction_service", None):
             text = scrub(text, self.app.redaction_service.scrub_stream)
         if self._short_cards:
             lines = [line for line in text.split("\n") if line.plain.strip()]
             text = Content("\n").join(lines[:3])
         panel.update(text)
-
-    # ------------------------------------------------------------------
-    # Inline read-only views (Browse / Logs) — mounted in #sa-inline
-    # ------------------------------------------------------------------
-
-    def _safe_focus(self, selector: str, *, scroll_visible: bool = True) -> None:
-        """Focus the widget matching *selector*, swallowing query failures."""
-        try:
-            self.query_one(selector).focus(scroll_visible=scroll_visible)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _clear_inline(self) -> None:
-        """Tear down whatever is mounted in the inline region and hide it."""
-        try:
-            inline = self.query_one("#sa-inline", Vertical)
-        except Exception:  # noqa: BLE001
-            self._inline_view = None
-            return
-        inline.remove_children()
-        inline.remove_class("visible")
-        self.remove_class("-inline-open")
-        self.query_one("#sa-detail").remove_class("-inline-open")
-        if self._inline_view is not None:
-            overview = self.query_one("#sa-overview", VerticalScroll)
-            self.call_after_refresh(
-                lambda: overview.scroll_to(y=self._overview_scroll_y, animate=False, force=True)
-            )
-        self._inline_view = None
-
-    def _open_inline_browse(self) -> None:
-        """Mount the remote file tree inline in the detail pane."""
-        from servonaut.screens.file_browser import build_remote_tree
-
-        if self._inline_view == "browse":
-            self._safe_focus("#remote_tree")
-            return
-        self._clear_inline()
-
-        try:
-            inline = self.query_one("#sa-inline", Vertical)
-        except Exception:  # noqa: BLE001
-            return
-
-        try:
-            tree = build_remote_tree(self.app, self._instance, tree_id="remote_tree")
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Could not build inline file tree: %s", exc, exc_info=True)
-            self.app.notify("Could not open file browser.", severity="error", markup=False)
-            return
-
-        self._overview_scroll_y = self.query_one("#sa-overview", VerticalScroll).scroll_y
-        focused = getattr(self.focused, "id", None)
-        self._inline_return_focus = focused if focused in _ACTION_HELP else "btn_browse"
-        self._inline_view = "browse"
-        inline.mount(
-            Static(
-                "[b]📁 Files[/b]  [dim]· Esc to close[/dim]",
-                classes="inline_title",
-            ),
-            tree,
-            Static(
-                "[dim]Root folders come from [b]Settings → Default Scan Paths[/b] "
-                "(plus any matching Scan Rule).[/dim]",
-                classes="inline_note",
-            ),
-        )
-        inline.add_class("visible")
-        self.add_class("-inline-open")
-        self.query_one("#sa-detail").add_class("-inline-open")
-        self.call_after_refresh(lambda: self._safe_focus("#remote_tree"))
 
     # ------------------------------------------------------------------
     # Live stats (opt-in, SSH-polled)
@@ -2341,14 +2260,12 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             self._stop_live_stats()
 
     def on_unmount(self) -> None:
-        """Ensure the poller is cancelled and inline views torn down on teardown."""
+        """Ensure the poller is cancelled on teardown."""
         self._live_on = False
         try:
             self.workers.cancel_group(self, "live_stats")
         except Exception:  # noqa: BLE001
             pass
-        if self._inline_view is not None:
-            self._clear_inline()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle button press events.
@@ -2358,14 +2275,12 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         """
         button_id = event.button.id
 
-        if button_id == "btn_browse":
+        if button_id == "btn_files":
             self.action_action_1()
-        elif button_id == "btn_command":
+        elif button_id == "btn_console":
             self.action_action_2()
         elif button_id == "btn_ssh":
             self.action_action_3()
-        elif button_id == "btn_scp":
-            self.action_action_4()
         elif button_id == "btn_scan":
             self.action_action_5()
         elif button_id == "btn_logs":
@@ -2468,17 +2383,18 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         return True
 
     def action_action_1(self) -> None:
-        """Browse Files — open the remote file tree inline in the detail pane."""
+        """Open Files for this server."""
         if not self._validate_instance_connection():
             return
-        self._open_inline_browse()
+        from servonaut.screens.server_tools import open_files
+        open_files(self.app, self._instance)
 
     def action_action_2(self) -> None:
-        """Open Command Overlay as modal."""
+        """Open Console (Run tab) for this server."""
         if not self._validate_instance_connection():
             return
-        from servonaut.screens.command_overlay import CommandOverlay
-        self.app.push_screen(CommandOverlay(self._instance))
+        from servonaut.screens.server_tools import open_console
+        open_console(self.app, self._instance)
 
     def action_action_3(self) -> None:
         """SSH Connect — walk SshRefResolver chain then launch in external terminal.
@@ -2977,11 +2893,11 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                 )
 
     def action_action_4(self) -> None:
-        """SCP Transfer."""
+        """Open Files (same as action 1; the old SCP key)."""
         if not self._validate_instance_connection():
             return
-        from servonaut.screens.scp_transfer import SCPTransferScreen
-        self.app.push_screen(SCPTransferScreen(self._instance))
+        from servonaut.screens.server_tools import open_files
+        open_files(self.app, self._instance)
 
     def action_action_5(self) -> None:
         """View Scan Results."""
@@ -2991,11 +2907,11 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         self.app.push_screen(ScanResultsScreen(self._instance))
 
     def action_action_6(self) -> None:
-        """View Logs — open real-time log viewer with tail -f."""
+        """Follow a log: open Console with the log picker."""
         if not self._validate_instance_connection():
             return
-        from servonaut.screens.log_viewer import LogViewerScreen
-        self.app.push_screen(LogViewerScreen(self._instance))
+        from servonaut.screens.server_tools import open_console
+        open_console(self.app, self._instance, pick_log=True)
 
     def action_action_7(self) -> None:
         """AI Analysis — open AI log analysis screen."""
@@ -4116,18 +4032,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                     pass
 
     def action_back(self) -> None:
-        """Close an open inline view, or navigate back to the instance list.
-
-        When a file tree / log view is open inline, Esc (and "9") first closes
-        it and returns focus to the rail; a second press leaves the screen.
-        """
-        if self._inline_view is not None:
-            self._clear_inline()
-            # The overview returns to its saved position after the next
-            # refresh. Scrolling the button into view as well would race that
-            # restore and could leave the overview somewhere else.
-            self._safe_focus(f"#{self._inline_return_focus}", scroll_visible=False)
-            return
+        """Navigate back to the instance list."""
         self.app.pop_screen()
 
 

@@ -164,14 +164,14 @@ async def test_there_is_no_click_to_run_help_line() -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _open_actions(app, pilot)
         assert not screen.query("#action_help")
-        assert "filesystem" in str(_button(screen, "btn_browse").tooltip)
+        assert "side by side" in str(_button(screen, "btn_files").tooltip)
 
 
 def _footer_keys(screen) -> set[str]:
     return {key for key, active in screen.active_bindings.items() if active.binding.show}
 
 
-async def test_the_footer_shows_four_keys_and_help_when_narrow() -> None:
+async def test_the_footer_shows_three_keys_and_help_when_narrow() -> None:
     app = _LayoutHost()
     async with app.run_test(size=(100, 30)) as pilot:
         screen = await _open_actions(app, pilot)
@@ -180,7 +180,7 @@ async def test_the_footer_shows_four_keys_and_help_when_narrow() -> None:
             "s", "c", "b", "t", "1", "2", "3", "4", "5", "6", "7", "8",
             "m", "d", "f", "l", "r", "v", "w", "u", "question_mark",
         }
-        assert keys == {"s", "c", "b", "t", "question_mark"}
+        assert keys == {"s", "c", "b", "question_mark"}
 
 
 async def test_the_footer_adds_logs_and_ban_ip_when_wide() -> None:

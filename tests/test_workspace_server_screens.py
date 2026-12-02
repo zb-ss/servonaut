@@ -13,12 +13,12 @@ from textual.widgets import Button, DataTable, Input, Static
 from servonaut.app import ServonautApp
 from servonaut.config.schema import AppConfig
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.screens.file_browser import FileBrowserScreen
+from servonaut.screens.console import ConsoleScreen
+from servonaut.screens.files import FilesScreen
 from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.screens.ovh_reinstall import OVHReinstallScreen
 from servonaut.screens.ovh_resize import OVHResizeScreen
 from servonaut.screens.scan_results import ScanResultsScreen
-from servonaut.screens.scp_transfer import SCPTransferScreen
 from servonaut.screens.server_actions import ServerActionsScreen
 from servonaut.services.connection_service import ConnectionService
 from servonaut.widgets.instance_table import InstanceTable
@@ -26,8 +26,21 @@ from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_for_click_target, wait_for_screen_ready, wait_until
 from tests._native_actions import enter_navigation, leave_navigation, press_inert_workspace_keys
+from tests.test_files_screen import FakeManager, FakePool
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
+
+
+@pytest.fixture(autouse=True)
+def _files_environment(tmp_path, monkeypatch) -> None:
+    """Files lists an empty home folder and the fake server; no SSH is run."""
+    from servonaut.services import remote_file_ops
+
+    async def resolve_folder(conn, path):
+        return path.rstrip("/") or "/"
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(remote_file_ops, "resolve_folder", resolve_folder)
 
 
 def _server(name: str) -> dict:
@@ -46,7 +59,7 @@ class _ServerWorkspaceApp(ServonautApp):
         self.workspace_state.navigation_visible = navigation_visible
         self.instances = [_server("web-1"), _server("db-1")]
         self.config_manager = Mock()
-        self.config_manager.get.return_value = AppConfig()
+        self.config_manager.get.return_value = AppConfig(default_scan_paths=["/srv/"])
         self.connection_service = ConnectionService(self.config_manager)
         self.ssh_service = Mock()
         self.ssh_service.get_key_path.return_value = None
@@ -64,6 +77,9 @@ class _ServerWorkspaceApp(ServonautApp):
             upgrade=AsyncMock(), reinstall=AsyncMock(),
         )
         self.ovh_audit = Mock()
+        # Files: one fake SSH connection per server and a fake transfer queue.
+        self.server_connections = FakePool()
+        self.transfer_manager = FakeManager()
 
     def on_mount(self, event: events.Mount) -> None:
         event.prevent_default()
@@ -74,9 +90,10 @@ class _ServerWorkspaceApp(ServonautApp):
 
 
 SCREEN_CASES = [
-    (FileBrowserScreen, "Files", "#remote_tree", ("#remote_tree",)),
-    (SCPTransferScreen, "Transfer · web-1", "#local_path_input",
-     ("#local_path_input", "#remote_path_input", "#transfer_button", "#cancel_button")),
+    (FilesScreen, "Files · web-1", "#pane_local .pane-table",
+     ("#pane_local .pane-table", "#pane_remote .pane-table")),
+    (ConsoleScreen, "Console · web-1", "#console_input",
+     ("#console_input", "#console_follow_log", "#console_open_files")),
     (ScanResultsScreen, "Keyword scan", "#scan_button", ("#scan_button", "#results_table")),
     (OVHResizeScreen, "Resize", "#resize_container", ("#models_table", "#btn_upgrade", "#btn_back")),
     (OVHReinstallScreen, "Reinstall", "#reinstall_container", ("#images_table", "#btn_reinstall", "#btn_back")),
@@ -153,7 +170,9 @@ async def test_server_tools_keep_initial_focus_and_reachable_controls(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 @pytest.mark.parametrize("visible", [False, True])
-@pytest.mark.parametrize("shortcut,screen_type", [("4", SCPTransferScreen), ("5", ScanResultsScreen)])
+@pytest.mark.parametrize("shortcut,screen_type", [
+    ("4", FilesScreen), ("2", ConsoleScreen), ("5", ScanResultsScreen),
+])
 async def test_deep_return_applies_navigation_preference_and_retains_selected_server(
     size: tuple[int, int], visible: bool, shortcut: str,
     screen_type: type[WorkspaceScreen],
@@ -175,6 +194,9 @@ async def test_deep_return_applies_navigation_preference_and_retains_selected_se
         await wait_until(lambda: tool.query_one(Sidebar).display is visible)
         assert tool.query_one(Sidebar).display is visible
         await _click_navigation(app, pilot)
+        if screen_type is ConsoleScreen:
+            # The first Escape leaves the command input for the output.
+            await pilot.press("escape")
         for expected in (actions, fleet):
             await pilot.press("escape")
             await wait_for_screen_ready(app, expected)
@@ -187,7 +209,7 @@ async def test_deep_return_applies_navigation_preference_and_retains_selected_se
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("screen_type,key", [(FileBrowserScreen, "r"), (ScanResultsScreen, "s")])
+@pytest.mark.parametrize("screen_type,key", [(FilesScreen, "r"), (ScanResultsScreen, "s")])
 async def test_navigation_letters_are_muted_and_escape_returns_without_popping(
     screen_type: type[WorkspaceScreen], key: str,
 ) -> None:
@@ -197,16 +219,18 @@ async def test_navigation_letters_are_muted_and_escape_returns_without_popping(
         await app.push_screen(screen)
         origin = screen.query_one(screen.AUTO_FOCUS)
         await wait_until(lambda: app.focused is origin)
+        if screen_type is FilesScreen:
+            await wait_until(lambda: screen._conn is not None and not screen._active_pane().is_loading)
+            listings = lambda: screen._active_pane()._generation  # noqa: E731
         sidebar = await enter_navigation(pilot, screen)
+        if screen_type is FilesScreen:
+            before = listings()
         await pilot.press(key)
         await pilot.pause()
         assert app.screen is screen and sidebar.navigation_mode
         app.scan_service.scan_server.assert_not_awaited()
-        if screen_type is FileBrowserScreen:
-            screen._remote_tree._cache["sentinel"] = []
-            await pilot.press("r")
-            await pilot.pause()
-            assert "sentinel" in screen._remote_tree._cache
+        if screen_type is FilesScreen:
+            assert listings() == before
         await leave_navigation(pilot, screen)
         await wait_until(
             lambda: app.screen is screen
@@ -214,11 +238,34 @@ async def test_navigation_letters_are_muted_and_escape_returns_without_popping(
             and not sidebar.display
         )
         await pilot.press(key)
-        if screen_type is FileBrowserScreen:
-            assert screen._remote_tree._cache == {}
+        if screen_type is FilesScreen:
+            await wait_until(lambda: listings() == before + 1)
         else:
             await wait_until(lambda: app.scan_service.scan_server.await_count == 1)
             app.scan_service.scan_server.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_files_binds_f2_to_rename_and_ctrl_g_still_toggles_chat(monkeypatch) -> None:
+    """F2 toggles chat on every workspace screen except Files, where it is Rename."""
+    from servonaut.widgets.chat_panel import ChatPanel
+
+    monkeypatch.setattr(ChatPanel, "on_mount", lambda self: None)
+    app = _ServerWorkspaceApp(False)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = FilesScreen(_server("web-1"))
+        await app.push_screen(screen)
+        await wait_until(lambda: screen._conn is not None)
+        bound = {binding.key: binding.action for binding in screen.BINDINGS}
+        assert bound["f2"] == "rename"
+        assert not screen.query(ChatPanel)
+        await pilot.press("f2")
+        await pilot.pause()
+        assert not screen.query(ChatPanel)
+        await pilot.press("ctrl+g")
+        await wait_until(lambda: bool(screen.query(ChatPanel)))
+        assert app._exception is None
+
 
 
 @pytest.mark.asyncio

@@ -702,6 +702,22 @@ class SSHConfig:
             block for minutes on an unreachable host.
         listing_allowance_seconds: Extra time for a file-browser listing after
             the initial connection deadline. May be zero; must be finite.
+        shared_connection_persist_seconds: ``ControlPersist`` of the shared
+            connection the Files screen keeps per open server. Minimum 1.
+        transfer_poll_seconds: How often a running transfer's destination
+            size is read to show its progress. Must be finite and above 0.
+        transfer_concurrency: How many transfers run at once. Minimum 1.
+        transfer_unshared_poll_factor: How many times longer the progress poll
+            waits when an upload has no shared connection (each read is then
+            a full login). Minimum 1.
+        transfer_failure_toast_window_seconds: Failed transfers within this
+            many seconds share one toast. May be zero (one toast each).
+        shared_connection_reopen_backoff_seconds: Shortest pause between two
+            attempts to reopen a lost shared connection. Must be finite and
+            above 0.
+        remote_delete_timeout_seconds: How long one remote delete may run
+            before the Files screen stops waiting (a large folder can take
+            minutes). Must be finite and above 0.
         bw_ref_memo_ttl_seconds: How long a server's SSH-ref lookup, hit or
             miss, is reused by the in-app Bitwarden key provider and the MCP
             tools. Only the opaque ref pointer is remembered, never key
@@ -738,6 +754,13 @@ class SSHConfig:
     tcp_keepalive: bool = True
     connect_timeout: int = 15
     listing_allowance_seconds: float = 15.0
+    shared_connection_persist_seconds: int = 60
+    transfer_poll_seconds: float = 1.0
+    transfer_concurrency: int = 1
+    transfer_unshared_poll_factor: int = 10
+    transfer_failure_toast_window_seconds: float = 1.0
+    shared_connection_reopen_backoff_seconds: float = 15.0
+    remote_delete_timeout_seconds: float = 600.0
     # Live monitoring needs time for both the handshake and the remote sample.
     live_stats_timeout_seconds: float = 20.0
     live_stats_interval_seconds: float = 3.0
@@ -757,11 +780,31 @@ class SSHConfig:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
             logger.warning('SSHConfig: invalid listing allowance; using the default')
             self.listing_allowance_seconds = self.__dataclass_fields__['listing_allowance_seconds'].default
+        self._validate_transfer_settings()
         for name, (minimum, maximum) in BW_SSH_TIMING_RANGES_SECONDS.items():
             timing = getattr(self, name)
             if timing is None and name == 'bw_superseded_key_grace_seconds':
                 continue
             if not _seconds_in_range(timing, minimum, maximum):
+                logger.warning('SSHConfig: invalid %s; using the default', name)
+                setattr(self, name, self.__dataclass_fields__[name].default)
+
+    def _validate_transfer_settings(self) -> None:
+        """Replace an unusable shared-connection or transfer value by its default."""
+        def is_number(value: object) -> bool:
+            return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+        checks = {
+            'shared_connection_persist_seconds': lambda v: is_number(v) and v >= 1,
+            'transfer_poll_seconds': lambda v: is_number(v) and v > 0,
+            'transfer_concurrency': lambda v: not isinstance(v, bool) and isinstance(v, int) and v >= 1,
+            'transfer_unshared_poll_factor': lambda v: not isinstance(v, bool) and isinstance(v, int) and v >= 1,
+            'transfer_failure_toast_window_seconds': lambda v: is_number(v) and v >= 0,
+            'shared_connection_reopen_backoff_seconds': lambda v: is_number(v) and v > 0,
+            'remote_delete_timeout_seconds': lambda v: is_number(v) and v > 0,
+        }
+        for name, is_valid in checks.items():
+            if not is_valid(getattr(self, name)):
                 logger.warning('SSHConfig: invalid %s; using the default', name)
                 setattr(self, name, self.__dataclass_fields__[name].default)
 

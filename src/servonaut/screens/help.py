@@ -87,9 +87,9 @@ def key_table(rows: Sequence[Row], header: Row = ("Key", "Action")) -> str:
 def build_help_text() -> str:
     """The help, with each key table taken from the bindings it describes."""
     from servonaut.app import ServonautApp
-    from servonaut.screens.command_overlay import CommandOverlay
+    from servonaut.screens.console import ConsoleScreen
+    from servonaut.screens.files import FilesScreen
     from servonaut.screens.instance_list import InstanceListScreen
-    from servonaut.screens.log_viewer import LogViewerScreen
     from servonaut.screens.server_actions import ServerActionsScreen
 
     tables = {
@@ -98,8 +98,8 @@ def build_help_text() -> str:
             + binding_rows(InstanceListScreen.BINDINGS)
         ),
         "<<server-action-keys>>": key_table(binding_rows(ServerActionsScreen.BINDINGS)),
-        "<<log-viewer-keys>>": key_table(binding_rows(LogViewerScreen.BINDINGS)),
-        "<<command-overlay-keys>>": key_table(binding_rows(CommandOverlay.BINDINGS)),
+        "<<files-keys>>": key_table(binding_rows(FilesScreen.BINDINGS)),
+        "<<console-keys>>": key_table(binding_rows(ConsoleScreen.BINDINGS)),
         "<<global-keys>>": key_table(
             binding_rows(ServonautApp.BINDINGS)
             + [
@@ -145,16 +145,15 @@ row. Highlighting part of a value with the mouse copies just that part.
 | Action | What it does |
 |--------|-------------|
 | **SSH Connect** | Opens a **new terminal window** with SSH session |
-| **Browse files** | Interactive remote filesystem tree via SSH |
-| **Run command** | Execute commands on the server (`Up`/`Down` history, `Ctrl+R` picker, `Ctrl+S` save) |
+| **Files** | This computer and the server side by side, with copy, move and a transfer queue (`b`) |
+| **Console** | Run commands and follow logs on the server (`c`; `l` follows a log) |
 | **Open memory** | View, refresh, pin, or annotate this server's fact cache (`m`) |
-| **SCP transfer** | Upload or download files via SCP |
 | **Use vault key** | Attach a Servonaut Vault SSH key to this server (`u`) |
 | **Bitwarden key** | Attach, edit, or remove a Bitwarden SSH item reference (`r` / `k`) |
 | **Local key…** | Bind an existing key in `~/.ssh/` to this server |
 | **Edit server…** | Edit custom server host, port, username, key, or options (`e`) |
 | **Start** / **Stop** / **Reboot** | Control power state for AWS EC2 or Hetzner Cloud servers |
-| **Stream logs** | Real-time log streaming via `tail -f` (`l`) |
+| **Follow log** | Follow a log file in Console via `tail -f` (`l`) |
 | **AI log analysis** | Send logs to AI for analysis (`7`, requires `httpx`) |
 | **Keyword scan** / **Scan DB** | Search configured log paths (`5`) or audit database credentials (`d`) |
 | **Ban IP…** | Open the IP ban manager (`8`) to block an offending external IP |
@@ -229,20 +228,52 @@ leaving the host. Configure memory defaults and opt-out overrides in
 
 Add non-AWS servers from any provider (bare-metal, VPS, on-prem, etc.).
 Custom servers appear alongside cloud instances with a **Provider** column.
-All features work transparently: SSH, SCP, file browsing, commands, log viewing, AI analysis.
+All features work transparently: SSH, Files, Console, AI analysis.
 
 Each custom server has: name, host, port, username, SSH key, provider label,
 group, and tags. Edit or rename a custom server from **Fleet → Custom servers**
 or `Edit server…` (`e`) inside **Server actions**.
 
-## Log viewer (tail -f)
+## Files
 
-Stream remote server logs in real-time via SSH.
+Two flat panes side by side: **this computer** on the left, the **server** on
+the right. Open it with `b` or `t` from the fleet list or the server page.
+The server button in the pane header switches to another managed server, and
+**Places** lists that server's scan paths. A narrow terminal shows only the
+Name and Size columns.
 
-<<log-viewer-keys>>
+<<files-keys>>
 
-The viewer auto-detects readable log files on the server (syslog, auth.log,
-nginx, apache, mysql, postgresql). Configure custom paths per instance in **Settings**.
+Marked entries (or the cursor row) are copied to the other pane with `F5` and
+moved with `F6`. Copies run in a queue at the bottom of the screen and keep
+going when you leave Files; other screens show a status line until they
+finish, and quitting asks first. Copying onto existing files shows a
+comparison and asks what to do. Deleting lists the exact paths and cannot be
+undone. Pressing `Enter` on a file offers a small menu, including
+**Follow in Console** for log files.
+
+## Console
+
+Run commands and follow logs on one server (`c` for the Run tab, `l` to pick a
+log to follow). The **Run** tab is always first; each followed log gets its
+own tab. Background tabs keep streaming and show a count of new lines.
+
+<<console-keys>>
+
+In the Run tab, `Enter` runs the command, `Up` / `Down` walk the history,
+`Ctrl+R` opens the saved commands, `Ctrl+S` saves the typed command and
+`Ctrl+T` runs it in its own tab (for commands that never end, such as
+`journalctl -f`). `cd` changes the working folder and every command runs
+there. Full-screen programs such as `vim` or `htop` are not run; use SSH
+connect (`s`) for those. `Ctrl+O` opens Files at the working folder.
+
+Copying text:
+
+| Method | Where copy works |
+|--------|---------------|
+| **Mouse highlight** | Static text, detail panels, `TextArea` widgets |
+| **`y` / `Y` keys** | Instance list (`y` row, `Y` pick field), Console tabs |
+| **`v` key (Copy Mode)** | Console tabs open a selectable `TextArea` |
 
 ## CloudTrail event browser
 
@@ -317,16 +348,6 @@ project key inline via **Pick from `~/.ssh/*.pub`** or
 - **Sync:** `~/.servonaut/config.json` stays updated when settings change.
 - **Encrypted backups:** Push or pull encrypted snapshots in **Vault & sync → Config sync** (or via **Account / login** and `Ctrl+P → Go to Config sync`); restore local backups in **Settings → Backups**.
 
-## Command overlay & copying
-
-<<command-overlay-keys>>
-
-| Method | Where copy works |
-|--------|---------------|
-| **Mouse highlight** | Static text, detail panels, `TextArea` widgets |
-| **`y` / `Y` keys** | Instance list (`y` row, `Y` pick field), log viewer, command output |
-| **`v` key (Copy Mode)** | Log viewer and command output open a selectable `TextArea` |
-
 ## Logging & debugging
 
 Logs: `~/.servonaut/logs/servonaut.log` (auto-rotated: 2 MB per file, 5 backups, max ~10 MB on disk).
@@ -342,9 +363,9 @@ _SCREEN_TOPICS: dict[str, Optional[str]] = {
     "InstanceListScreen": None,
     "MainMenuScreen": None,
     "ServerActionsScreen": "server-actions",
-    "FileBrowserScreen": "server-actions",
+    "FilesScreen": "files",
     "BrowseRemoteScreen": "server-actions",
-    "SCPTransferScreen": "server-actions",
+    "ConsoleScreen": "console",
     "ScanResultsScreen": "server-actions",
     "DbCredentialScanScreen": "server-actions",
     "DbFleetScanScreen": "server-actions",
@@ -389,7 +410,6 @@ _SCREEN_TOPICS: dict[str, Optional[str]] = {
     "FindingsScreen": "server-memory--fleet-sync",
     "FindingDetailScreen": "server-memory--fleet-sync",
     "CustomServersScreen": "custom-servers",
-    "LogViewerScreen": "log-viewer-tail--f",
     "CloudTrailBrowserScreen": "cloudtrail-event-browser",
     "CloudWatchBrowserScreen": "cloudtrail-event-browser",
     "IPBanScreen": "ip-ban-manager",
@@ -402,7 +422,6 @@ _SCREEN_TOPICS: dict[str, Optional[str]] = {
     "BackupRestoreScreen": "settings--config-snapshots",
     "LoginScreen": "settings--config-snapshots",
     "BugReportScreen": "settings--config-snapshots",
-    "CommandOverlay": "command-overlay--copying",
 }
 
 

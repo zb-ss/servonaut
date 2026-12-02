@@ -6,7 +6,7 @@ scan misses them. This screen lets the operator add explicit root paths —
 either by browsing the server's filesystem or by typing a path — and persists
 them per-instance so the choice sticks across sessions.
 
-Reuses :class:`RemoteTree` (the SSH-backed browser from the file browser) so
+Reuses :class:`RemoteTree` (the SSH-backed directory browser) so
 directory selection walks the *remote* box, not the local machine.
 """
 

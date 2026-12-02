@@ -741,7 +741,7 @@ async def test_the_preview_draws_outlined_buttons_with_the_apps_labels(manager: 
     async with app.run_test(size=(160, 50)) as pilot:
         panel = await _ready(app, pilot)
         preview = _text(panel.query_one("#appearance_preview", Static))
-        for label in ("SSH connect", "Browse files", "Ban IP…", "Terminate…"):
+        for label in ("SSH connect", "Files", "Ban IP…", "Terminate…"):
             assert f"│ {label} │" in preview
         assert preview.count("╭") == 4 and preview.count("╰") == 4
 

@@ -1,4 +1,4 @@
-"""Bitwarden keys on the command overlay, quick connect and the log viewer.
+"""Bitwarden keys on the Console Run and log tabs and on quick connect.
 
 Without a Bitwarden ref every screen builds the ssh command it builds today;
 with a readable key it uses the key file; the Bitwarden cause is shown only
@@ -7,19 +7,18 @@ when ssh then refuses the login.
 from __future__ import annotations
 
 import asyncio
-import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from servonaut.screens.command_overlay import CommandOverlay
+from servonaut.screens.console import ConsoleScreen
 from servonaut.screens.instance_list import InstanceListScreen
-from servonaut.screens.log_viewer import LogViewerScreen
 from servonaut.services.log_viewer_service import LogViewerService
 from servonaut.services.ssh_credentials import VaultLeaseCache
 from servonaut.utils.ssh_names import SSHRefusal
 from tests._bw_fixtures import key_provider, no_ref_provider, unavailable_provider
+from tests.test_ssh_host_keys import _run_stream, _ssh_popen
 
 BW_KEY = "/tmp/bw-test"
 LOCKED = (
@@ -107,18 +106,18 @@ def _built(app) -> dict:
 
 # --- the three callers -----------------------------------------------------
 
-def _overlay(conn):
-    screen = CommandOverlay(dict(OWN))
+def _console(conn):
+    screen = ConsoleScreen(dict(OWN))
     screen._connection = dict(OWN)
     screen._host, screen._username, screen._key_path = conn["host"], conn["username"], conn["key_path"]
     screen._proxy_args, screen._port, screen._extra_options = conn["proxy_args"], conn["port"], conn["extra_options"]
     return screen
 
 
-def _run_overlay(conn, app) -> CommandOverlay:
-    screen = _overlay(conn)
-    with _with_app(screen, app), patch.object(screen, "run_worker"):
-        asyncio.run(screen._resolve_and_run("uptime", MagicMock()))
+def _run_console(conn, app) -> ConsoleScreen:
+    screen = _console(conn)
+    with _with_app(screen, app):
+        asyncio.run(screen._build_run_argv("uptime"))
     return screen
 
 
@@ -143,7 +142,7 @@ def _log_service(runtime, provider, conn):
     return service, connection_service
 
 
-def _run_log_viewer(conn, runtime, provider, *, reason_app_attr=True):
+def _run_log_tab(conn, runtime, provider):
     service, connection_service = _log_service(runtime, provider, conn)
     app = _app(runtime)
     app.log_viewer_service = service
@@ -152,21 +151,20 @@ def _run_log_viewer(conn, runtime, provider, *, reason_app_attr=True):
     app.ssh_service.get_key_path.return_value = conn["key_path"]
     app.ssh_service.discover_key.return_value = conn["key_path"]
     app.ssh_service.build_ssh_command.side_effect = SSHRefusal("stop here")
-    screen = LogViewerScreen(dict(OWN))
-    screen._content_buffer = []
-    with _with_app(screen, app), patch.object(screen, "_stop_stream", AsyncMock()), \
-            patch.object(screen, "query_one", MagicMock()):
-        asyncio.run(screen._start_stream("/var/log/syslog"))
+    screen = ConsoleScreen(dict(OWN))
+    screen.notify = MagicMock()
+    with _with_app(screen, app):
+        asyncio.run(screen._start_log_stream(MagicMock(), "/var/log/syslog"))
     return screen, app
 
 
 class TestUnchangedWithoutARef:
-    def test_command_overlay(self, scenario):
+    def test_console_run(self, scenario):
         conn, runtime = scenario
         plain = _app(runtime)
         with_provider = _app(runtime, no_ref_provider())
-        _run_overlay(conn, plain)
-        _run_overlay(conn, with_provider)
+        _run_console(conn, plain)
+        _run_console(conn, with_provider)
         assert _built(plain) == _built(with_provider)
         assert not hasattr(plain, "bw_ssh_keys")
 
@@ -183,19 +181,19 @@ class TestUnchangedWithoutARef:
         _run_quick_connect(conn, with_empty_refs)
         assert _built(plain) == _built(with_provider) == _built(with_empty_refs)
 
-    def test_log_viewer(self, scenario):
+    def test_log_tab(self, scenario):
         conn, runtime = scenario
-        _, plain = _run_log_viewer(conn, runtime, None)
-        _, with_provider = _run_log_viewer(conn, runtime, no_ref_provider())
+        _, plain = _run_log_tab(conn, runtime, None)
+        _, with_provider = _run_log_tab(conn, runtime, no_ref_provider())
         assert _built(plain) == _built(with_provider)
 
 
 # --- a readable Bitwarden key ------------------------------------------------
 
 class TestBitwardenKey:
-    def test_command_overlay_uses_the_key(self):
+    def test_console_run_uses_the_key(self):
         app = _app(None, key_provider(BW_KEY))
-        _run_overlay(CONN, app)
+        _run_console(CONN, app)
         assert _built(app)["key_path"] == BW_KEY
 
     def test_quick_connect_uses_the_key(self):
@@ -213,16 +211,16 @@ class TestBitwardenKey:
             _run_quick_connect(CONN, app)
         assert _built(app)["key_path"] == BW_KEY
 
-    def test_log_viewer_uses_the_key(self):
-        _, app = _run_log_viewer(CONN, None, key_provider(BW_KEY))
+    def test_log_tab_uses_the_key(self):
+        _, app = _run_log_tab(CONN, None, key_provider(BW_KEY))
         assert _built(app)["key_path"] == BW_KEY
 
-    @pytest.mark.parametrize("run", ["overlay", "quick"])
+    @pytest.mark.parametrize("run", ["console", "quick"])
     def test_a_vault_lease_wins(self, tmp_path, run):
         lease = _lease(tmp_path)
         app = _app(_runtime(lease), key_provider(BW_KEY))
-        if run == "overlay":
-            _run_overlay(CONN, app)
+        if run == "console":
+            _run_console(CONN, app)
         else:
             app.bw_ssh_config_service = SimpleNamespace(
                 get_personal_instance_ref=AsyncMock(
@@ -237,91 +235,75 @@ class TestBitwardenKey:
         assert built["identity_agent"] == lease.identity_agent
         assert built["key_path"] != BW_KEY
 
-    def test_log_viewer_vault_lease_wins(self, tmp_path):
+    def test_log_tab_vault_lease_wins(self, tmp_path):
         lease = _lease(tmp_path)
-        _, app = _run_log_viewer(CONN, _runtime(lease), key_provider(BW_KEY))
+        _, app = _run_log_tab(CONN, _runtime(lease), key_provider(BW_KEY))
         assert _built(app)["identity_agent"] == lease.identity_agent
         assert _built(app)["key_path"] != BW_KEY
 
 
-# --- command overlay: the cause, only when ssh refuses ----------------------
-
-class _FinishedSsh:
-    def __init__(self, returncode):
-        self.stdout, self.stderr = io.BytesIO(b""), io.BytesIO(b"")
-        self.returncode, self._exit = None, returncode
-
-    def wait(self):
-        self.returncode = self._exit
-        return self._exit
-
+# --- Run tab: the cause, only when ssh refuses ----------------------------
 
 def _run_ssh(reason, log, returncode):
-    from pathlib import Path
-
-    def popen(argv, *args, **kwargs):
-        argv = [str(part) for part in argv]
-        Path(argv[argv.index("-E") + 1]).write_text(log + "\n" if log else "")
-        return _FinishedSsh(returncode)
-
-    screen = CommandOverlay(dict(OWN))
+    """Run a command whose ssh logs *log*; return the screen and what its tab shows."""
+    screen = ConsoleScreen(dict(OWN))
     screen._bw_key_reason = reason
-    output = MagicMock()
-    app = _app()
-    app.call_from_thread = lambda func, *args: func(*args)
-    with _with_app(screen, app), patch("servonaut.screens.command_overlay.subprocess.Popen", popen):
-        screen._run_ssh_command(["ssh", "deploy@web-1", "uptime"], output)
-    return screen, output, app
+    pane = MagicMock()
+    popen = _ssh_popen(log + "\n" if log else "", returncode)
+    controller, seen = _run_stream(popen, ["ssh", "deploy@web-1", "uptime"])
+    try:
+        with _with_app(screen, _app()):
+            screen._report_stderr(pane, controller, returncode, bool(seen))
+    finally:
+        controller.stop()
+    return screen, pane
 
 
-def _shown(output) -> list[str]:
-    return [call.args[0] for call in output.append_error.call_args_list]
+def _shown(pane) -> list[str]:
+    return [call.args[0] for call in pane.write_line.call_args_list]
 
 
-class TestOverlayNotice:
+class TestRunNotice:
     def test_refused_login_names_the_bitwarden_cause(self):
-        screen, output, _ = _run_ssh("BwSessionMissingError", REFUSED, 255)
-        assert LOCKED in screen._output_lines
-        assert LOCKED in _shown(output)
+        _, pane = _run_ssh("BwSessionMissingError", REFUSED, 255)
+        assert LOCKED in _shown(pane)
 
     def test_a_working_connection_shows_nothing(self):
-        screen, output, _ = _run_ssh("BwSessionMissingError", "", 0)
-        assert not any("Bitwarden" in line for line in screen._output_lines)
-        assert not any("Bitwarden" in str(part) for part in _shown(output))
+        _, pane = _run_ssh("BwSessionMissingError", "", 0)
+        assert not any("Bitwarden" in line for line in _shown(pane))
 
     def test_without_a_reason_a_refusal_is_as_today(self):
-        screen, _, _ = _run_ssh(None, REFUSED, 255)
-        assert not any("Bitwarden" in line for line in screen._output_lines)
-        assert REFUSED in screen._output_lines
+        _, pane = _run_ssh(None, REFUSED, 255)
+        assert not any("Bitwarden" in line for line in _shown(pane))
+        assert REFUSED in _shown(pane)
 
 
-# --- log viewer reader thread ------------------------------------------------
+# --- log tab: the notice follows the end of the stream -----------------------
 
-def _reader(reason, stderr):
-    screen = LogViewerScreen({"name": "web-1"})
+def _log_end(reason, stderr):
+    screen = ConsoleScreen({"name": "web-1"})
     screen._bw_key_reason = reason
-    screen._process = SimpleNamespace(stdout=io.BytesIO(b""), stderr=io.BytesIO(stderr))
-    screen._reader_thread_fn()
-    lines = []
-    while not screen._line_queue.empty():
-        lines.append(screen._line_queue.get_nowait())
-    return lines
+    pane = MagicMock()
+    controller = SimpleNamespace(diagnostics="", stderr_text=stderr)
+    with _with_app(screen, _app()):
+        screen._finish_log(pane, controller, False)
+    return _shown(pane)
 
 
-class TestLogViewerNotice:
+class TestLogTabNotice:
     def test_notice_follows_the_ssh_error_line(self):
-        lines = _reader("BwSessionMissingError", b"deploy@web-1: Permission denied (publickey).\n")
+        lines = _log_end("BwSessionMissingError", "deploy@web-1: Permission denied (publickey).")
         assert lines[0].startswith("SSH error:")
         assert lines[1] == LOCKED
 
     def test_no_notice_when_the_stream_works(self):
-        assert not any("Bitwarden" in str(line) for line in _reader("BwSessionMissingError", b""))
+        assert not any("Bitwarden" in str(line) for line in _log_end("BwSessionMissingError", ""))
 
     def test_no_notice_without_a_reason(self):
-        assert not any("Bitwarden" in str(line) for line in _reader(None, b"Permission denied (publickey).\n"))
+        assert not any("Bitwarden" in str(line) for line in _log_end(None, "Permission denied (publickey)."))
 
     def test_start_stream_keeps_the_reason(self):
-        screen, _ = _run_log_viewer(CONN, None, unavailable_provider())
+        screen, _ = _run_log_tab(CONN, None, unavailable_provider())
         assert screen._bw_key_reason == "BwSessionMissingError"
 
 
@@ -351,25 +333,22 @@ def test_quick_connect_with_locked_bitwarden_notifies_and_stops():
     assert app.notify.call_args.kwargs.get("severity") == "error"
 
 
-# --- the overlay's next command after unlocking --------------------------------
+# --- the Run tab's next command after unlocking --------------------------------
 
-def _apply_overlay(screen, app) -> None:
+def _apply_console(screen, app) -> None:
     with _with_app(screen, app):
         asyncio.run(screen._apply_vault())
 
 
-def _refuse_in_overlay(screen, app) -> None:
-    """ssh refuses the overlay's next command (its private log says so)."""
-    from pathlib import Path
-
-    def popen(argv, *args, **kwargs):
-        argv = [str(part) for part in argv]
-        Path(argv[argv.index("-E") + 1]).write_text(REFUSED + "\n")
-        return _FinishedSsh(255)
-
-    app.call_from_thread = lambda func, *args: func(*args)
-    with _with_app(screen, app), patch("servonaut.screens.command_overlay.subprocess.Popen", popen):
-        screen._run_ssh_command(["ssh", "deploy@web-1", "uptime"], MagicMock())
+def _refuse_in_console(screen, app) -> None:
+    """ssh refuses the Run tab's next command (its private log says so)."""
+    pane = MagicMock()
+    controller, seen = _run_stream(_ssh_popen(REFUSED + "\n", 255), ["ssh", "deploy@web-1", "uptime"])
+    try:
+        with _with_app(screen, app):
+            screen._report_stderr(pane, controller, 255, bool(seen))
+    finally:
+        controller.stop()
 
 
 def _bw_key_provider(key_path):
@@ -384,55 +363,55 @@ def _bw_key_provider(key_path):
     return provider
 
 
-def test_overlay_next_command_after_a_refusal_and_unlocking_uses_the_key():
-    screen = _overlay(CONN)
-    _apply_overlay(screen, _app(None, unavailable_provider()))
+def test_console_next_command_after_a_refusal_and_unlocking_uses_the_key():
+    screen = _console(CONN)
+    _apply_console(screen, _app(None, unavailable_provider()))
     assert screen._bw_key_reason == "BwSessionMissingError"
-    _refuse_in_overlay(screen, _app(None, unavailable_provider()))
+    _refuse_in_console(screen, _app(None, unavailable_provider()))
     provider = key_provider(BW_KEY)
-    _apply_overlay(screen, _app(None, provider))
+    _apply_console(screen, _app(None, provider))
     assert screen._key_path == BW_KEY and screen._bw_key_reason is None
     assert provider.apply.await_args.args[0]["key_path"] == KEY_FILE
 
 
-def test_overlay_does_not_resolve_before_every_command_while_a_reason_is_set():
-    screen = _overlay(CONN)
+def test_console_does_not_resolve_before_every_command_while_a_reason_is_set():
+    screen = _console(CONN)
     provider = unavailable_provider()
-    _apply_overlay(screen, _app(None, provider))
-    _apply_overlay(screen, _app(None, provider))
+    _apply_console(screen, _app(None, provider))
+    _apply_console(screen, _app(None, provider))
     assert provider.apply.await_count == 1
 
 
-def test_overlay_keeps_a_used_key_for_later_commands(tmp_path):
+def test_console_keeps_a_used_key_for_later_commands(tmp_path):
     key = tmp_path / "bw-test"
     key.write_text("key")
-    screen = _overlay(CONN)
+    screen = _console(CONN)
     provider = key_provider(str(key))
-    _apply_overlay(screen, _app(None, provider))
-    _apply_overlay(screen, _app(None, provider))
+    _apply_console(screen, _app(None, provider))
+    _apply_console(screen, _app(None, provider))
     assert provider.apply.await_count == 1
 
 
-def test_overlay_drops_a_refused_bitwarden_key_and_reads_it_again(tmp_path):
+def test_console_drops_a_refused_bitwarden_key_and_reads_it_again(tmp_path):
     key = tmp_path / "bw-key"
     key.write_text("key")
     provider = _bw_key_provider(str(key))
     app = _app(None, provider)
-    screen = _overlay(CONN)
-    _apply_overlay(screen, app)
-    _refuse_in_overlay(screen, app)
+    screen = _console(CONN)
+    _apply_console(screen, app)
+    _refuse_in_console(screen, app)
     provider.key_refused.assert_called_once()
     assert provider.key_refused.call_args.args[0]["bw_item_id"] == "33333333-3333-4333-8333-333333333333"
-    _apply_overlay(screen, app)
+    _apply_console(screen, app)
     assert provider.apply.await_count == 2
 
 
-def test_overlay_resolves_again_when_the_key_file_is_gone(tmp_path):
+def test_console_resolves_again_when_the_key_file_is_gone(tmp_path):
     key = tmp_path / "bw-key"
     key.write_text("key")
     provider = _bw_key_provider(str(key))
-    screen = _overlay(CONN)
-    _apply_overlay(screen, _app(None, provider))
+    screen = _console(CONN)
+    _apply_console(screen, _app(None, provider))
     key.unlink()  # forget_keys ran
-    _apply_overlay(screen, _app(None, provider))
+    _apply_console(screen, _app(None, provider))
     assert provider.apply.await_count == 2
