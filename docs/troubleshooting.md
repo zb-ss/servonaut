@@ -18,7 +18,7 @@ individual operations can require additional permissions. Existing consumer keys
 keep the permissions granted when they were created, even after upgrading
 Servonaut.
 
-If an operation reports a permission error, open `servonaut --setup-ovh`, request
+If an operation reports a permission error, open **Settings → OVHcloud → Setup OVHcloud**, request
 a new consumer key, and review and approve its permissions on OVH's validation
 page before saving it. Keep the previous key until the replacement is working.
 
