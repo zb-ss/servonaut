@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+import threading
+from typing import Callable, Optional
+
 from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.css.query import NoMatches
@@ -9,6 +13,9 @@ from textual.widgets import Button, Static
 
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.sidebar import Sidebar
+
+
+logger = logging.getLogger(__name__)
 
 
 class WorkspaceControls(Horizontal):
@@ -23,6 +30,10 @@ class WorkspaceControls(Horizontal):
         navigation.can_focus = False
         yield navigation
         yield Static(self._workspace_context, id="workspace_context", markup=False)
+        transfers = LinkButton("Transfers", id="workspace_transfers")
+        transfers.can_focus = False
+        transfers.display = False
+        yield transfers
         chat = LinkButton("Open chat", id="workspace_chat")
         chat.can_focus = False
         yield chat
@@ -32,7 +43,43 @@ class WorkspaceControls(Horizontal):
         yield end
 
     def on_mount(self) -> None:
+        self._unsubscribe_transfers: Optional[Callable[[], None]] = None
+        manager = getattr(self.app, "transfer_manager", None)
+        if manager is not None:
+            self._unsubscribe_transfers = manager.subscribe(self._on_transfers_changed)
         self.sync_state()
+
+    def on_unmount(self) -> None:
+        unsubscribe = getattr(self, "_unsubscribe_transfers", None)
+        self._unsubscribe_transfers = None
+        if unsubscribe is not None:
+            unsubscribe()
+
+    def _on_transfers_changed(self) -> None:
+        # The manager may notify from a worker thread.
+        try:
+            if threading.get_ident() == self.app._thread_id:
+                self.sync_state()
+            else:
+                self.app.call_from_thread(self.sync_state)
+        except Exception:  # noqa: BLE001 - app may be shutting down
+            logger.debug("Transfer indicator refresh skipped")
+
+    def _sync_transfers(self) -> None:
+        try:
+            button = self.query_one("#workspace_transfers", Button)
+        except NoMatches:
+            return
+        manager = getattr(self.app, "transfer_manager", None)
+        active = manager is not None and manager.has_active()
+        on_files = type(self.screen).__name__ == "FilesScreen"
+        button.display = active and not on_files
+        if not button.display:
+            return
+        label = transfers_label(manager.summary())
+        if button.label.plain != label:
+            button.label = label
+        button.tooltip = "Open Files with the transfer queue"
 
     def set_context(self, context: str) -> None:
         """Refresh the literal screen context without replacing its controls."""
@@ -43,6 +90,7 @@ class WorkspaceControls(Horizontal):
         """Read actual panes; collapse and explicit End have separate actions."""
         if not self.is_attached:
             return
+        self._sync_transfers()
         try:
             sidebar = self.screen.query_one(Sidebar)
             navigation = self.query_one("#workspace_navigation", Button)
@@ -75,7 +123,29 @@ class WorkspaceControls(Horizontal):
         event.stop()
         if event.button.id == "workspace_navigation":
             self.app.action_toggle_navigation()
+        elif event.button.id == "workspace_transfers":
+            self._open_transfers()
         elif event.button.id == "workspace_chat":
             self.app.action_toggle_chat()
         elif event.button.id == "workspace_chat_end":
             self.app.action_end_chat()
+
+    def _open_transfers(self) -> None:
+        from servonaut.screens.server_tools import open_files
+
+        instance = self.app.transfer_manager.latest_active_instance()
+        if instance is not None:
+            open_files(self.app, instance, show_transfers=True)
+
+
+_ARROWS = {"upload": "↑", "download": "↓", "mixed": "↕"}
+
+
+def transfers_label(summary) -> str:
+    """'↑ 2 transfers · 71%  Show' for the status control."""
+    count = summary.running + summary.queued
+    noun = "transfer" if count == 1 else "transfers"
+    arrow = _ARROWS.get(summary.direction or "mixed", "↕")
+    percent = "" if summary.percent is None else f" · {summary.percent}%"
+    held = " · paused" if getattr(summary, "paused", False) and summary.queued else ""
+    return f"{arrow} {count} {noun}{percent}{held}  Show"
