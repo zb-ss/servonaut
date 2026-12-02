@@ -81,6 +81,7 @@ from servonaut.widgets.dialogs import (
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.utils.instance_resolver import display_name
 from servonaut.utils.editor import editor_argv
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -580,7 +581,7 @@ class MemoryScreen(WorkspaceScreen):
                 Horizontal(
                     Container(
                         Static("Observed and declared memory", classes="memory-panel-heading"),
-                        DataTable(id="memory-table"),
+                        RedrawnTable(id="memory-table"),
                         id="memory-records",
                     ),
                     Container(
@@ -603,7 +604,7 @@ class MemoryScreen(WorkspaceScreen):
                     Static("", id="memory-notes"),
                     Static("", id="memory-findings-heading", classes="memory-section-heading"),
                     Static(FINDINGS_READER_NOTICE, id="memory-findings-notice", markup=False),
-                    DataTable(id="memory-findings-table"),
+                    RedrawnTable(id="memory-findings-table"),
                     Static("", id="memory-findings-empty", classes="hidden"),
                     id="memory-authored",
                 ),

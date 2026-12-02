@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from textual.containers import Horizontal
 from textual.widget import Widget
-from textual.widgets import Button
 
 
 class DialogActions(Horizontal):
@@ -23,7 +22,7 @@ class DialogActions(Horizontal):
 
     def __init__(
         self,
-        *buttons: Button | Widget,
+        *buttons: Widget,
         id: str | None = None,
         classes: str | None = None,
     ) -> None:

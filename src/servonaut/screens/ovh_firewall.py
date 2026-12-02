@@ -12,12 +12,14 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.content import Content
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.utils.markup import literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -108,7 +110,7 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 Horizontal(
                     Vertical(
                         Static("Rules", classes="resource-section-title"),
-                        DataTable(id="rules_table"),
+                        RedrawnTable(id="rules_table"),
                         classes="resource-panel provider-account-inventory",
                     ),
                     Vertical(
@@ -282,13 +284,13 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
             self._update_status_widget()
         except Exception as exc:
             logger.error("Error loading firewall state for %s: %s", self._ip, exc)
-            self.notify(f"Failed to load firewall state: {exc}", severity="error", markup=False)
+            self.notify(f"Failed to load firewall state: {describe_provider_error(exc)}", severity="error", markup=False)
 
         try:
             self._rules = await svc.list_firewall_rules(self._ip)
         except Exception as exc:
             logger.error("Error loading firewall rules for %s: %s", self._ip, exc)
-            self.notify(f"Failed to load firewall rules: {exc}", severity="error", markup=False)
+            self.notify(f"Failed to load firewall rules: {describe_provider_error(exc)}", severity="error", markup=False)
             self._rules = []
 
         self._populate_rules_table()
@@ -391,7 +393,7 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
             self.notify(f"Firewall {state_str} for {self._display_ip}.", severity="information", markup=False)
         except Exception as exc:
             logger.error("Error toggling firewall for %s: %s", self._ip, exc)
-            self.notify(f"Toggle failed: {exc}", severity="error", markup=False)
+            self.notify(f"Toggle failed: {describe_provider_error(exc)}", severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Add rule
@@ -481,7 +483,7 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
             await self._load_firewall()
         except Exception as exc:
             logger.error("Error adding firewall rule for %s: %s", self._ip, exc)
-            self.notify(f"Add rule failed: {exc}", severity="error", markup=False)
+            self.notify(f"Add rule failed: {describe_provider_error(exc)}", severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Delete rule
@@ -551,4 +553,4 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
             logger.error(
                 "Error deleting firewall rule #%s for %s: %s", sequence, self._ip, exc
             )
-            self.notify(f"Delete rule failed: {exc}", severity="error", markup=False)
+            self.notify(f"Delete rule failed: {describe_provider_error(exc)}", severity="error", markup=False)

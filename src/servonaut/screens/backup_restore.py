@@ -24,6 +24,7 @@ from servonaut.widgets.dialogs import (
 )
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,7 @@ class BackupRestoreScreen(WorkspaceScreen):
                     Container(
                         Static("Local backup history", classes="backup-panel-heading"),
                         Static("Loading local backup history…", id="backups_empty"),
-                        DataTable(id="backups_table", zebra_stripes=True, cursor_type="row"),
+                        RedrawnTable(id="backups_table", zebra_stripes=True, cursor_type="row"),
                         id="backups_records",
                     ),
                     id="backups_workspace",

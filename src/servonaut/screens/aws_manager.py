@@ -72,6 +72,7 @@ from servonaut.screens.power_confirm import PowerActionText, confirm_and_run_pow
 from servonaut.utils.instance_resolver import display_name
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -170,7 +171,7 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
                 Static("", id="aws_mgr_status"),
-                DataTable(
+                RedrawnTable(
                     id="aws_mgr_table",
                     zebra_stripes=True,
                     cursor_type="row",

@@ -17,6 +17,7 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._demo_resolve import connection_instance, real_instance_id
 from servonaut.services.scan_service import ScanConnectionError, is_scannable
 from servonaut.utils.instance_resolver import display_name
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 
 class ScanResultsScreen(WorkspaceScreen):
@@ -65,7 +66,7 @@ class ScanResultsScreen(WorkspaceScreen):
                     )
                     with Horizontal(id="scan_match_workspace"):
                         yield Container(
-                            DataTable(id="results_table"),
+                            RedrawnTable(id="results_table"),
                             id="scan_results_panel",
                         )
                         yield TextArea(

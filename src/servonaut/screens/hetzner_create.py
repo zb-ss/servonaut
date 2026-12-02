@@ -52,6 +52,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -154,7 +155,7 @@ class HetznerCreateScreen(WorkspaceScreen):
                                 "must match the image you select below.[/dim]",
                                 classes="note",
                             ),
-                            DataTable(id="hetzner_types_table"),
+                            RedrawnTable(id="hetzner_types_table"),
                             Static("[bold]Select image[/bold]", classes="section_header"),
                             Static(
                                 "[dim]Stock OS images only (snapshots and backups are "
@@ -162,14 +163,14 @@ class HetznerCreateScreen(WorkspaceScreen):
                                 "selected server type.[/dim]",
                                 classes="note",
                             ),
-                            DataTable(id="hetzner_images_table"),
+                            RedrawnTable(id="hetzner_images_table"),
                             classes="compute-form-section",
                         ),
                         Vertical(
                             Static("Location and access", classes="compute-section-title"),
                             Static("[bold]Select location[/bold]",
                                    classes="section_header"),
-                            DataTable(id="hetzner_locations_table"),
+                            RedrawnTable(id="hetzner_locations_table"),
                             Static(
                                 "[bold]SSH key (optional)[/bold]",
                                 classes="section_header",
@@ -182,7 +183,7 @@ class HetznerCreateScreen(WorkspaceScreen):
                                 "unreachable box.[/dim]",
                                 classes="note",
                             ),
-                            DataTable(id="hetzner_keys_table"),
+                            RedrawnTable(id="hetzner_keys_table"),
                             Button(
                                 "Register SSH key",
                                 id="btn_hetzner_register_key",

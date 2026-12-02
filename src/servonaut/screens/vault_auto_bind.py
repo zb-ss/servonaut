@@ -46,6 +46,7 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogContent, DialogFrame, DialogNotificationSpace,
 )
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -281,7 +282,7 @@ class VaultAutoBindScreen(WorkspaceScreen):
                     yield Static("", id="auto_bind_status", markup=False)
                     with Horizontal(id="auto_bind_workspace"):
                         records = Vertical(
-                            DataTable(id="auto_bind_table", cursor_type="row", zebra_stripes=True),
+                            RedrawnTable(id="auto_bind_table", cursor_type="row", zebra_stripes=True),
                             id="auto_bind_records",
                         )
                         records.border_title = "Server matches"

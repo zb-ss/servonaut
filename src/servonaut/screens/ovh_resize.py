@@ -11,6 +11,7 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import with_bold_values
 from servonaut.screens._demo_resolve import real_instance_id
@@ -18,6 +19,7 @@ from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAudit
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +83,7 @@ class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 Horizontal(
                     Container(
                         Static("[bold]Available upgrade plans[/bold]", classes="provider_catalog_heading"),
-                        DataTable(id="models_table"),
+                        RedrawnTable(id="models_table"),
                         classes="provider_maintenance_catalog",
                     ),
                     Vertical(
@@ -139,7 +141,7 @@ class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 self._models = await ovh_vps_service.list_upgrade_models(vps_name)
         except Exception as e:
             logger.error("Error loading VPS upgrade models: %s", e)
-            self.notify(f"Failed to load upgrade models: {e}", severity="error", markup=False)
+            self.notify(f"Failed to load upgrade models: {describe_provider_error(e)}", severity="error", markup=False)
             return
 
         table = self.query_one("#models_table", DataTable)
@@ -235,7 +237,7 @@ class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
             )
         except Exception as e:
             logger.error("VPS upgrade failed: %s", e)
-            self.notify(f"Upgrade failed: {e}", severity="error", markup=False)
+            self.notify(f"Upgrade failed: {describe_provider_error(e)}", severity="error", markup=False)
 
     def action_back(self) -> None:
         """Navigate back."""

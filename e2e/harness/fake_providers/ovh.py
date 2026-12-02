@@ -193,6 +193,8 @@ class CloudProject:
     ssh_keys: dict[str, dict] = field(default_factory=dict)
     snapshots: dict[str, dict] = field(default_factory=dict)
     volumes: dict[str, dict] = field(default_factory=dict)
+    # Only ever grows, so a deleted volume's id is never handed out again.
+    volume_serial: int = 0
 
 
 FLAVORS = (
@@ -1087,6 +1089,45 @@ def add_routes(app: web.Application, accounts: OvhAccounts) -> None:  # noqa: C9
 
         return handler
 
+    async def create_volume(request: web.Request, state: OvhState) -> web.Response:
+        body = await body_of(request)
+        with state._lock:
+            project = _project(request, state)
+            if project is None:
+                return _not_found()
+            name = str(body.get("name") or "")
+            project.volume_serial += 1
+            volume_id = runtime_uuid(f"volume:{project.project_id}:{name}:{project.volume_serial}")
+            volume = {
+                "id": volume_id, "name": name, "size": body.get("size"),
+                "region": body.get("region"), "status": "available",
+                "type": body.get("type") or "classic", "description": "",
+                "bootable": False, "attachedTo": [], "creationDate": CREATED_AT,
+            }
+            project.volumes[volume_id] = volume
+            return ok(volume)
+
+    def volume_attachment(attach: bool) -> Any:
+        async def handler(request: web.Request, state: OvhState) -> web.Response:
+            body = await body_of(request)
+            instance_id = str(body.get("instanceId") or "")
+            with state._lock:
+                project = _project(request, state)
+                volume = project.volumes.get(request.match_info["volume_id"]) if project else None
+                if volume is None:
+                    return _not_found()
+                if instance_id not in project.instances:
+                    return error_response(404, f"Instance {instance_id} not found")
+                attached = volume["attachedTo"]
+                if attach and instance_id not in attached:
+                    attached.append(instance_id)
+                elif not attach and instance_id in attached:
+                    attached.remove(instance_id)
+                volume["status"] = "in-use" if attached else "available"
+                return ok(volume)
+
+        return handler
+
     async def cloud_usage(request: web.Request, state: OvhState) -> web.Response:
         if _project(request, state) is None:
             return _not_found()
@@ -1344,6 +1385,11 @@ def add_routes(app: web.Application, accounts: OvhAccounts) -> None:  # noqa: C9
         ("DELETE", "/cloud/project/{project_id}/snapshot/{snapshot_id}",
          delete_project_item("snapshots", "snapshot_id")),
         ("GET", "/cloud/project/{project_id}/volume", project_collection("volumes")),
+        ("POST", "/cloud/project/{project_id}/volume", create_volume),
+        ("POST", "/cloud/project/{project_id}/volume/{volume_id}/attach",
+         volume_attachment(True)),
+        ("POST", "/cloud/project/{project_id}/volume/{volume_id}/detach",
+         volume_attachment(False)),
         ("DELETE", "/cloud/project/{project_id}/volume/{volume_id}",
          delete_project_item("volumes", "volume_id")),
         ("GET", "/cloud/project/{project_id}/usage/current", cloud_usage),

@@ -21,6 +21,7 @@ from textual.worker import Worker
 
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import real_fleet_rows
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 
 class KeyManagementScreen(WorkspaceScreen):
@@ -122,7 +123,7 @@ class KeyManagementScreen(WorkspaceScreen):
                                     yield Label("Key path")
                                     yield Input(placeholder="~/.ssh/server_key", id="input_mapping_key")
                                 yield Button("Add mapping", id="btn_add_mapping", variant="primary")
-                            yield DataTable(id="instance_keys_table", cursor_type="row")
+                            yield RedrawnTable(id="instance_keys_table", cursor_type="row")
                             yield ActionButton(
                                 "Remove override", "Del", role="error",
                                 id="btn_remove_mapping", disabled=True,
@@ -142,7 +143,7 @@ class KeyManagementScreen(WorkspaceScreen):
                         with Vertical(id="available_key_section", classes="key-section"):
                             yield Static("Available key files", classes="key-section-title")
                             yield Static("Discovered in ~/.ssh/ (select a row to fill a key input)", classes="key-section-note")
-                            yield DataTable(id="available_keys_table", cursor_type="row")
+                            yield RedrawnTable(id="available_keys_table", cursor_type="row")
         yield Footer()
 
     def on_mount(self) -> None:
