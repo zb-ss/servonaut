@@ -71,11 +71,15 @@ def read_session(home: Path) -> Optional[dict[str, Any]]:
 
 
 def seed_relay_config(
-    seeder: Any, *, heartbeat_interval: Optional[int] = None, **overrides: Any
+    seeder: Any, *, heartbeat_interval: Optional[int] = None,
+    ai_tool_auto_approve: Optional[str] = None, **overrides: Any
 ) -> Any:
     """Save a config (through *seeder*, a ``HomeSeeder``) whose relay points at
-    FakeCloud, optionally with a short heartbeat interval."""
+    FakeCloud, optionally with a short heartbeat interval and a headless tier
+    (``relay.ai_tool_auto_approve``; None keeps the default)."""
     relay_config = seeder.build_config().relay
     if heartbeat_interval is not None:
         relay_config.heartbeat_interval = heartbeat_interval
+    if ai_tool_auto_approve is not None:
+        relay_config.ai_tool_auto_approve = ai_tool_auto_approve
     return seeder.config(relay=relay_config, **overrides)

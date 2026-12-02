@@ -31,6 +31,8 @@ def make_listener(user_id="user-123", executors=None):
         executors.execute = AsyncMock(
             return_value=CommandResponse(request_id="req-1", status="success", output="ok")
         )
+    # These tests model an operator who allows agent commands to run.
+    executors._config_manager.get.return_value.relay.ai_tool_auto_approve = "dangerous"
     listener = RelayListener(
         executors=executors,
         base_url="https://app.example.com",
@@ -1328,3 +1330,156 @@ class TestHeartbeatRejectionOnValidSession:
         listener = _hub_listener(heartbeat_rejection_alert_after=configured)
 
         assert listener._rejection_alert_after >= 1
+
+
+# ---------------------------------------------------------------------------
+# Verb events are classified by their source
+# ---------------------------------------------------------------------------
+
+
+def _event(source=None, cmd_type="run_command", req_id="req-9"):
+    import json
+
+    raw = json.loads(make_event_payload(req_id=req_id, cmd_type=cmd_type))
+    if source is not None:
+        raw["source"] = source
+    return json.dumps(raw)
+
+
+def _posted(listener):
+    return [c.kwargs.get("json") or c.args for c in listener._client.post.call_args_list]
+
+
+def _with_policy(policy):
+    listener = make_listener()
+    listener._executors._config_manager.get.return_value.relay.ai_tool_auto_approve = policy
+    return listener
+
+
+@pytest.mark.parametrize("source", [None, "", "console", "something-else", 7])
+def test_a_verb_event_without_a_known_source_follows_the_headless_policy(source):
+    listener = _with_policy("readonly")
+    event = _event(source)
+    run(listener._handle_event(event))
+    listener._executors.execute.assert_not_called()
+    [body] = [b for b in _posted(listener) if isinstance(b, dict)]
+    assert body["status"] == "rejected"
+    assert "headless runs are read-only" in body["error_message"]
+    assert 'relay.ai_tool_auto_approve to "dangerous"' in body["error_message"]
+
+
+@pytest.mark.parametrize("policy", ["readonly", "standard", "bogus", ""])
+def test_a_verb_event_above_the_policy_is_refused_and_below_it_runs(policy):
+    listener = _with_policy(policy)
+    run(listener._handle_event(_event(None, "run_command")))
+    listener._executors.execute.assert_not_called()
+
+
+def test_a_verb_event_runs_when_the_policy_allows_its_tier():
+    listener = _with_policy("dangerous")
+    run(listener._handle_event(_event(None, "run_command")))
+    listener._executors.execute.assert_awaited_once()
+
+    standard = _with_policy("standard")
+    run(standard._handle_event(_event(None, "get_logs", req_id="req-10")))
+    standard._executors.execute.assert_awaited_once()
+
+
+def test_a_remediation_event_keeps_its_own_path():
+    listener = _with_policy("readonly")
+    listener._handle_proactive_remediation = AsyncMock()
+    run(listener._handle_event(_event("proactive_remediation")))
+    listener._handle_proactive_remediation.assert_awaited_once()
+    listener._executors.execute.assert_not_called()
+
+
+def test_a_probe_event_keeps_the_probe_path():
+    listener = _with_policy("readonly")
+    listener._handle_proactive_probe = AsyncMock()
+    run(listener._handle_event(_event("proactive", "fleet_health_snapshot")))
+    listener._handle_proactive_probe.assert_awaited_once()
+    listener._executors.execute.assert_not_called()
+
+
+def test_a_standard_tier_verb_without_a_source_is_refused_at_the_read_only_default():
+    listener = _with_policy("readonly")
+    run(listener._handle_event(_event(None, "get_logs")))
+    listener._executors.execute.assert_not_called()
+    standard = _with_policy("standard")
+    run(standard._handle_event(_event(None, "get_logs", req_id="req-11")))
+    standard._executors.execute.assert_awaited_once()
+
+
+@pytest.mark.parametrize("verb", [
+    "cost_report", "deploy", "provision_plan", "provision_apply", "security_scan",
+])
+@pytest.mark.parametrize("policy", ["readonly", "standard"])
+def test_a_verb_that_runs_a_command_has_the_tier_of_run_command(verb, policy):
+    listener = _with_policy(policy)
+    run(listener._handle_event(_event(None, verb)))
+    listener._executors.execute.assert_not_called()
+    allowed = _with_policy("dangerous")
+    run(allowed._handle_event(_event(None, verb, req_id="req-12")))
+    allowed._executors.execute.assert_awaited_once()
+
+
+def test_an_agent_verb_is_marked_as_an_agent_request():
+    listener = _with_policy("dangerous")
+    run(listener._handle_event(_event(None, "run_command")))
+    request = listener._executors.execute.await_args.args[0]
+    assert request.from_agent is True
+
+
+def test_a_refused_agent_verb_is_audited():
+    listener = _with_policy("readonly")
+    run(listener._handle_event(_event(None, "run_command")))
+    listener._executors._audit_refusal.assert_called_once()
+    assert listener._executors._audit_refusal.call_args.args[-1] == "headless_policy_denied"
+
+
+def _command_event(command, req_id="req-20", source=None):
+    import json
+
+    raw = json.loads(_event(source, "run_command", req_id=req_id))
+    raw["payload"] = {"command": command}
+    return json.dumps(raw)
+
+
+def _posix_listener(known):
+    from unittest.mock import AsyncMock
+
+    listener = _with_policy("readonly")
+    config = listener._executors._config_manager.get.return_value
+    config.ai_provider.readonly_command_allowlist = ["df", "ls", "uptime"]
+    listener._executors.is_posix_host = AsyncMock(return_value=known)
+    return listener
+
+
+def test_a_listed_command_runs_at_the_default_on_a_known_posix_host():
+    listener = _posix_listener(True)
+    run(listener._handle_event(_command_event("df -h")))
+    listener._executors.execute.assert_awaited_once()
+    assert listener._executors.execute.await_args.args[0].payload["command"] == "df -h"
+
+
+@pytest.mark.parametrize("command", ["systemctl restart app", "df -h; id", "ls /dev/tty0", "cat x"])
+def test_a_command_the_read_only_rules_do_not_allow_is_refused_at_the_default(command):
+    listener = _posix_listener(True)
+    run(listener._handle_event(_command_event(command)))
+    listener._executors.execute.assert_not_called()
+
+
+def test_a_listed_command_is_refused_at_the_default_on_an_unknown_host():
+    listener = _posix_listener(False)
+    run(listener._handle_event(_command_event("df -h")))
+    listener._executors.execute.assert_not_called()
+
+
+def test_only_run_command_may_use_the_read_only_list():
+    listener = _posix_listener(True)
+    import json
+
+    raw = json.loads(_command_event("df -h"))
+    raw["type"] = "deploy"
+    run(listener._handle_event(json.dumps(raw)))
+    listener._executors.execute.assert_not_called()

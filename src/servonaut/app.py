@@ -1771,6 +1771,7 @@ class ServonautApp(App):
                     vault_runtime=self.vault_command_service,
                     team_policy=self.team_policy,
                 )
+                relay.set_memory_service(self.memory_service)
                 self.ai_relay_executors = relay
                 cfg = self.config_manager.get()
                 ai_audit = AuditTrail(cfg.mcp.audit_path)

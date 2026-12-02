@@ -157,22 +157,27 @@ async def test_tool_round_runs_the_tool_and_answers_the_service(tui, seed, fake_
     async with tui() as t:
         await open_chat(t)
         await send(t, "Why is nginx failing?")
+        # The log read names no server whose shell is known, so it needs the
+        # approval of a command; this account has no dangerous tools, so it
+        # is not run and no dialog opens.
         shown = await wait_for_reply(t)
         assert await _ended(t, fake_cloud) == "completed"
 
         assert shown == ["Let me check the logs.The errors point to upstream timeout."]
         assert ("tool", "Tool result tc_abc123 (ok)\n50 lines tailed") in bubbles(t)
         assert "Tokens: 5,042" in stats(t)
-        # A read-only tool runs without asking; its outcome went back to the
-        # service on the conversation the stream announced.
+        # The outcome went back to the service on the conversation the
+        # stream announced.
         assert t.stack_names()[-1] == "InstanceListScreen"
         [posted] = fake_cloud.ai.tool_results("tc_abc123")
         conversation_id = _chat(fake_cloud)["conversation_id"]
         assert posted["conversation_id"] == conversation_id
-        [row] = audit_rows(seed.home, source="ai_chat")
-        assert row["tool"] == "tail_log" and row["guard_level"] == "readonly"
-        assert row["tool_call_id"] == "tc_abc123" and row["conversation_id"] == conversation_id
-        assert row["status"] == posted["status"]
+        assert posted["status"] == "denied"
+        rows = audit_rows(seed.home, source="ai_chat")
+        assert [r["reason"] for r in rows] == [
+            "readonly_command_not_allowlisted", "readonly_command_dangerous_disallowed",
+        ]
+        assert all(r["tool"] == "tail_log" and r["conversation_id"] == conversation_id for r in rows)
 
         # The configured cap on tool rounds goes with each request, and a
         # change (as the AI Chat settings save it) applies to the next one.
@@ -303,7 +308,7 @@ async def test_markup_in_streamed_content_is_shown_literally(tui, seed, fake_clo
         prompt = await t.wait_for_screen("ToolConfirmModal")
         assert any(kind == "thinking" and streamed in text for kind, text in bubbles(t))
         assert plain(prompt.query_one("#tool_confirm_args")) == (
-            "instance_id: web-1\ntitle: [b]Disk[/b] [/]\nbody: [red]full[/red]"
+            'instance_id: "web-1"\ntitle: "[b]Disk[/b] [/]"\nbody: "[red]full[/red]"'
         )
         await t.press("n")
         # An unknown tool is asked about too, under its literal name, and

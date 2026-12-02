@@ -2880,3 +2880,23 @@ class TestTeamKeyFallback:
 
         assert error is None
         assert instance["id"] == "i-abc123" and instance.get("is_shared") is not True
+
+
+class TestBooleanArgumentsOfMutatingTools:
+    """A text value where a boolean is declared is a validation error."""
+
+    def test_db_setup_remove_requires_a_boolean_delete_secret(self):
+        tools = make_tools()
+        result = asyncio.run(tools.db_setup_remove("web-1", delete_secret="false"))
+        assert result.startswith("validation:")
+        args = tools._audit.log.call_args.args
+        assert args[0] == "db_setup_remove" and args[3] is False
+        assert args[4] == "validation: delete_secret must be a boolean"
+
+    def test_waf_rate_rule_set_requires_a_boolean_remove(self):
+        tools = make_tools(guard_level=GuardLevel.DANGEROUS)
+        result = asyncio.run(tools.waf_rate_rule_set("shop-tg", remove="false"))
+        assert result.startswith("validation:")
+        args = tools._audit.log.call_args.args
+        assert args[0] == "waf_rate_rule_set" and args[3] is False
+        assert args[4] == "validation: remove must be a boolean"

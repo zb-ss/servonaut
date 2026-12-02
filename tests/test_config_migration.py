@@ -1,5 +1,7 @@
 """Tests for configuration migration."""
 
+import pytest
+
 from servonaut.config.migration import migrate_v1_to_v2, migrate_to_latest
 from servonaut.config.schema import (
     AppConfig,
@@ -264,3 +266,52 @@ class TestMigrateV5ToV6:
         out = migrate_to_latest({'version': 2, 'cloudtrail_max_events': 100})
         assert out['version'] == CONFIG_VERSION
         assert out['cloudtrail_max_events'] == 500
+
+
+class TestHeadlessToolTierMigration:
+    """v7 -> v8 sets relay.ai_tool_auto_approve to read-only, once."""
+
+    def test_a_stored_standard_tier_becomes_read_only(self):
+        out = migrate_to_latest({
+            'version': 7,
+            'relay': {'ai_tool_auto_approve': 'standard', 'heartbeat_interval': 45},
+        })
+        assert out['version'] == CONFIG_VERSION
+        assert out['relay']['ai_tool_auto_approve'] == 'readonly'
+        assert out['relay']['heartbeat_interval'] == 45
+
+    @pytest.mark.parametrize('relay', [None, {}, 'invalid', {'ai_tool_auto_approve': 'dangerous'}])
+    def test_every_older_shape_ends_read_only(self, relay):
+        data = {'version': 7}
+        if relay is not None:
+            data['relay'] = relay
+        assert migrate_to_latest(data)['relay']['ai_tool_auto_approve'] == 'readonly'
+
+    def test_an_old_version_chain_reaches_it_too(self):
+        out = migrate_to_latest({'version': 5, 'relay': {'ai_tool_auto_approve': 'standard'}})
+        assert out['version'] == CONFIG_VERSION
+        assert out['relay']['ai_tool_auto_approve'] == 'readonly'
+
+    def test_a_current_config_is_left_as_it_is(self):
+        data = {'version': CONFIG_VERSION, 'relay': {'ai_tool_auto_approve': 'standard'}}
+        assert migrate_to_latest(dict(data)) == data
+
+    def test_an_old_file_migrates_once_and_a_later_choice_survives_reload(self, tmp_path):
+        import json
+
+        from servonaut.config.manager import ConfigManager
+
+        path = tmp_path / 'config.json'
+        path.write_text(json.dumps({
+            'version': 7, 'relay': {'ai_tool_auto_approve': 'standard'},
+        }))
+        manager = ConfigManager(config_path=path)
+        assert manager.get().relay.ai_tool_auto_approve == 'readonly'
+        assert json.loads(path.read_text())['version'] == CONFIG_VERSION
+
+        config = manager.get()
+        config.relay.ai_tool_auto_approve = 'standard'
+        manager.save(config)
+        reloaded = ConfigManager(config_path=path)
+        assert reloaded.get().relay.ai_tool_auto_approve == 'standard'
+        assert ConfigManager(config_path=path).get().relay.ai_tool_auto_approve == 'standard'

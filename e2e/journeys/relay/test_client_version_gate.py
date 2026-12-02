@@ -30,6 +30,11 @@ def test_relay_reports_vault_refusals_for_commands_and_agent_tools(
     journey, fake_cloud, relay, version_gate_vault, monkeypatch,
 ):
     home, target, binding_path = version_gate_vault
+    # The server's OS memory shows a POSIX shell, so the listed command is
+    # read without asking and reaches the credential read.
+    from e2e.harness.memory_seed import seed_posix_os
+
+    seed_posix_os(home.home, f"custom-{target}", "DigitalOcean")
     # Keep the already connected transport and result routes available while
     # the Vault API refuses the credential read with a real HTTP 426.
     monkeypatch.setattr(routes_version_policy, "is_gated_path", lambda path: path == binding_path)

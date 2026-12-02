@@ -739,6 +739,7 @@ class RelayManager:
         # The app fetches and refreshes the teams' agent rules for the whole
         # process; the relay only asks it to before an agent's request.
         executors.set_team_policy(getattr(app, "team_policy", None))
+        executors.set_memory_service(getattr(app, "memory_service", None))
         probe_bridge = self._build_probe_bridge(executors)
         return RelayListener(
             executors=executors,

@@ -77,6 +77,7 @@ def _make_bridge(
     api.post = AsyncMock(return_value={})
 
     relay = MagicMock()
+    relay.is_posix_host = AsyncMock(return_value=True)
 
     async def _execute(req):
         if relay_raises is not None:
