@@ -1321,7 +1321,7 @@ class TestRemoteCommandParsing:
             ["ssh", "web-1", "sudo", "-u", "www-data", "--", "id"],
         ],
     )
-    def test_option_after_the_command_without_separator_is_refused(self, argv, capsys):
+    def test_option_after_the_command_is_refused(self, argv, capsys):
         with pytest.raises(SystemExit) as exc:
             _ssh_parser().parse_args(argv)
         assert exc.value.code == 2

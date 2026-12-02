@@ -36,6 +36,7 @@ from servonaut.screens._provider_accounts import (
 from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.settings.forms import setting_row
 from servonaut.services.accounts.aws_account import aws_client
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +144,7 @@ class IpBanPanel(SettingsPanel):
                 "WAF IP sets are the recommended method.",
                 classes="note",
             )
-            yield DataTable(id="ipban_table")
+            yield RedrawnTable(id="ipban_table")
             yield Horizontal(
                 Button("Add", id="btn_ipban_add", variant="primary"),
                 Button("Edit", id="btn_ipban_edit"),

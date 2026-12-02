@@ -27,6 +27,7 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.services import config_crypto
 from servonaut.services.memory.custody_errors import custody_error_message
 from servonaut.services.memory.custody_move import MoveAborted, prove_recovery_key
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -235,7 +236,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
                     Container(
                         Static("Encrypted cloud history", classes="backup-panel-heading"),
                         Static("Loading snapshots…", id="snapshots_empty"),
-                        DataTable(id="snapshots_table", zebra_stripes=True, cursor_type="row"),
+                        RedrawnTable(id="snapshots_table", zebra_stripes=True, cursor_type="row"),
                         id="snapshots_records",
                     ),
                     id="snapshots_workspace",

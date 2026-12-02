@@ -11,6 +11,7 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import with_bold_values
 from servonaut.screens._demo_resolve import real_instance_id
@@ -18,6 +19,7 @@ from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAudit
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +83,7 @@ class OVHReinstallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 Horizontal(
                     Container(
                         Static("[bold]Available OS images[/bold]", classes="provider_catalog_heading"),
-                        DataTable(id="images_table"),
+                        RedrawnTable(id="images_table"),
                         classes="provider_maintenance_catalog",
                     ),
                     Vertical(
@@ -139,7 +141,7 @@ class OVHReinstallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                 self._images = await ovh_vps_service.list_images(vps_name)
         except Exception as e:
             logger.error("Error loading VPS images: %s", e)
-            self.notify(f"Failed to load images: {e}", severity="error", markup=False)
+            self.notify(f"Failed to load images: {describe_provider_error(e)}", severity="error", markup=False)
             return
 
         table = self.query_one("#images_table", DataTable)
@@ -246,7 +248,7 @@ class OVHReinstallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
             await ovh_vps_service.reinstall(vps_name, image.get('id', ''))
         except Exception as e:
             logger.error("VPS reinstall failed: %s", e)
-            self.notify(f"Reinstall failed: {e}", severity="error", markup=False)
+            self.notify(f"Reinstall failed: {describe_provider_error(e)}", severity="error", markup=False)
             return False
         self.notify(
             f"Reinstall of {instance_name} with {image_name} has been queued.",

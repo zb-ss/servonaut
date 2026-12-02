@@ -55,9 +55,12 @@ from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import (
+    DIALOG_MINIMAL,
+    DIALOG_ROOMY,
     DialogActions, DialogBody, DialogContent, DialogFrame, DialogNotificationSpace,
 )
 from servonaut.widgets.secret_input import SecretInput
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +223,11 @@ class VaultRecoveryConfirmModal(ModalScreen[bool]):
     """Show a recovery key once and require two randomly selected groups."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    # The key, two re-entry fields and the buttons need more rows than a bare
+    # 24-row terminal leaves under the toast lane and frame padding, so only
+    # the shortest terminals take the shared compact chrome; from 29 rows the
+    # dialog is laid out as before.
+    VERTICAL_BREAKPOINTS = [(0, DIALOG_MINIMAL), (29, DIALOG_ROOMY)]
 
     def __init__(self, recovery_key: str, *, cancel_hint: str = "") -> None:
         super().__init__()
@@ -1239,7 +1247,7 @@ class VaultScreen(WorkspaceScreen):
                                 id="vault_records_hint",
                             )
                             yield Static("", id="vault_records_empty", markup=False)
-                            yield DataTable(id="vault_table", cursor_type="row", zebra_stripes=True)
+                            yield RedrawnTable(id="vault_table", cursor_type="row", zebra_stripes=True)
                         with VerticalScroll(id="vault_action_scroll"):
                             with Vertical(id="vault_inspector", classes="vault_action_group"):
                                 yield Static("Selected vault", id="vault_inspector_heading", classes="vault_group_heading")

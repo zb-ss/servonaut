@@ -32,6 +32,7 @@ from servonaut.config.accounts import (
     primary_label_problems,
 )
 from servonaut.screens._provider_accounts import shown_label
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -452,7 +453,7 @@ class AccountsSection(Vertical):
             yield Static(self.HEADING, classes=f"accounts-heading {self._heading_classes}".strip())
             yield Static(self.HELP, classes="accounts-help")
         with Vertical(classes="accounts-records"):
-            yield DataTable(id=f"{p}_accounts_table", classes="accounts-table")
+            yield RedrawnTable(id=f"{p}_accounts_table", classes="accounts-table")
             yield Static("", id=f"{p}_accounts_problems", classes="accounts-problems")
             yield Horizontal(*self.action_buttons(), classes="accounts-actions")
         yield from self.form_rows()

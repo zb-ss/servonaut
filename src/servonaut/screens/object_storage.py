@@ -64,6 +64,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -159,7 +160,7 @@ class ObjectStorageScreen(WorkspaceScreen):
             inventory_panel = Vertical(
                 Static("", id="s3_breadcrumb"),
                 Static("", id="s3_status"),
-                DataTable(id="s3_table", cursor_type="row", zebra_stripes=True),
+                RedrawnTable(id="s3_table", cursor_type="row", zebra_stripes=True),
                 classes="resource-panel provider-aux-inventory",
             )
             actions = Vertical(
