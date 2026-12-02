@@ -24,15 +24,18 @@ BUTTON_SCREENS = (
     "screens/ai_conversations_screen.py",
     "screens/object_storage.py",
     "screens/vault_auto_bind.py",
+    "screens/files.py",
+    "screens/console.py",
+    "screens/files_dialogs.py",
+    "widgets/file_pane.py",
+    "widgets/console_tab.py",
+    "widgets/transfer_queue_panel.py",
 )
 COLOUR_FILES = BUTTON_SCREENS + (
     "screens/fleet_memory.py",
-    "screens/log_viewer.py",
     "screens/ovh_manager.py",
     "screens/hetzner_manager.py",
     "screens/aws_manager.py",
-    "widgets/command_output.py",
-    "screens/command_overlay.py",
     "screens/ai_topup_modal.py",
 )
 

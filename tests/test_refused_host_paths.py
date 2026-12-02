@@ -154,77 +154,57 @@ async def _drive(monkeypatch, tmp_path, action):
         return app.is_running, errors, toasts, shown
 
 
-async def _log_viewer_pick(app, pilot, row):
-    from servonaut.screens.log_viewer import LogViewerScreen
+async def _console_follow_log(app, pilot, row):
+    from servonaut.screens.console import ConsoleScreen
 
-    screen = LogViewerScreen(row)
+    screen = ConsoleScreen(row, follow_path="/var/log/syslog")
     app.push_screen(screen)
     await wait_until(lambda: app.screen is screen and _refusal_visible(app))
-    app._notifications.clear()
-    screen._switch_to_log("/var/log/syslog")
 
 
-async def _log_viewer_open(app, pilot, row):
-    from servonaut.screens.log_viewer import LogViewerScreen
+async def _console_open_log_picker(app, pilot, row):
+    from servonaut.screens.console import ConsoleScreen
 
-    screen = LogViewerScreen(row)
+    screen = ConsoleScreen(row, pick_log=True)
     app.push_screen(screen)
     await wait_until(lambda: app.screen is screen)
 
 
-async def _file_browser(app, pilot, row):
-    from servonaut.screens.file_browser import FileBrowserScreen
+async def _files_remote_listing(app, pilot, row):
+    from servonaut.screens.files import FilesScreen
 
-    screen = FileBrowserScreen(row)
+    screen = FilesScreen(row)
     app.push_screen(screen)
-    await wait_until(
-        lambda: app.screen is screen
-        and bool(screen.query("#remote_tree"))
-        and len(screen.query_one("#remote_tree").root.children) > 0
-        and screen.focused is not None,
-    )
-    await pilot.press("down", "enter")
+    await wait_until(lambda: app.screen is screen and screen.focused is not None)
 
 
-async def _command_overlay(app, pilot, row):
-    from servonaut.screens.command_overlay import CommandOverlay
+async def _console_run(app, pilot, row):
+    from textual.widgets import Input
 
-    overlay = CommandOverlay(row)
-    app.push_screen(overlay)
-    await wait_until(
-        lambda: app.screen is overlay and getattr(overlay, "_host", None) is not None,
-    )
-    overlay._execute_command("uptime")
+    from servonaut.screens.console import ConsoleScreen
 
-
-async def _scp_upload(app, pilot, row):
-    from textual.errors import NoWidget
-    from textual.widgets import Button
-
-    from servonaut.screens.scp_transfer import SCPTransferScreen
-
-    screen = SCPTransferScreen(row)
+    screen = ConsoleScreen(row)
     app.push_screen(screen)
-    await wait_until(
-        lambda: app.screen is screen
-        and bool(screen.query("#local_path_input"))
-        and bool(screen.query("#transfer_button"))
-        and screen.focused is not None,
-    )
-    screen.query_one("#local_path_input").value = str(Path.home() / ".servonaut" / "config.json")
-    screen.query_one("#remote_path_input").value = "/tmp/x"
-    button = screen.query_one("#transfer_button", Button)
+    await wait_until(lambda: app.screen is screen and bool(screen.query("#console_input")))
+    field = screen.query_one("#console_input", Input)
+    field.focus()
+    field.value = "uptime"
+    await pilot.press("enter")
 
-    def _transfer_button_clickable() -> bool:
-        if button.disabled or button.region.width <= 0 or button.region.height <= 0:
-            return False
-        try:
-            return app.get_widget_at(*button.region.center)[0] is button
-        except NoWidget:
-            return False
 
-    await wait_until(_transfer_button_clickable)
-    assert await pilot.click("#transfer_button")
+async def _files_upload(app, pilot, row):
+    from servonaut.screens.files import FilesScreen
+    from servonaut.services.transfer_queue import TransferRequest
+
+    screen = FilesScreen(row)
+    app.push_screen(screen)
+    await wait_until(lambda: app.screen is screen and screen.focused is not None)
+    source = Path.home() / ".servonaut" / "config.json"
+    app.transfer_manager.enqueue([TransferRequest(
+        "upload", row, "bad-1", str(source), "/tmp", source.name, size=source.stat().st_size,
+    )])
+    await wait_until(lambda: any(item.state == "failed" for item in app.transfer_manager.items))
+    assert MESSAGE in app.transfer_manager.items[0].error
 
 
 async def _server_actions_connect(app, pilot, row):
@@ -241,11 +221,11 @@ async def _server_actions_connect(app, pilot, row):
 
 
 PATHS = {
-    "log_viewer_pick_log": _log_viewer_pick,
-    "log_viewer_open": _log_viewer_open,
-    "file_browser_expand": _file_browser,
-    "command_overlay_run": _command_overlay,
-    "scp_upload": _scp_upload,
+    "console_follow_log": _console_follow_log,
+    "console_open_log_picker": _console_open_log_picker,
+    "files_remote_listing": _files_remote_listing,
+    "console_run": _console_run,
+    "files_upload": _files_upload,
     "server_actions_ssh": _server_actions_connect,
 }
 

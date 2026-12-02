@@ -18,6 +18,7 @@ from textual.widgets import DataTable, OptionList, Select, Static
 
 from servonaut.app import ServonautApp
 from servonaut.config.schema import AppConfig, CustomServer
+from tests._async_bounds import wait_until
 from tests._literal_probe import (  # noqa: F401 - no_backstop is a fixture
     PAYLOADS, assert_literal, clickable_cells, no_backstop, screen_text,
 )
@@ -105,25 +106,25 @@ async def test_log_picker_options(no_backstop, kind) -> None:  # noqa: F811
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", KINDS)
-async def test_log_viewer_header(no_backstop, kind) -> None:  # noqa: F811
-    from servonaut.screens.log_viewer import LogViewerScreen
+async def test_console_log_tab_and_header(no_backstop, kind) -> None:  # noqa: F811
+    from tests._console_support import ConsoleHost
+    from tests.test_console_screen import FakeController, SERVER, open_console
 
     payload = PAYLOADS[kind]
-    screen = LogViewerScreen({"id": "i-1", "name": payload})
-    screen._current_log = f"/var/log/{payload}.log"
-    service = SimpleNamespace(
-        classify_log_file=lambda path: "active", last_probe_source=None, last_probe_probed_at=None,
-        probe_log_paths=AsyncMock(return_value=[]),
-        scan_log_directories=AsyncMock(return_value=[]),
+    log_path = f"/var/log/{payload}.log"
+    app = ConsoleHost(
+        {**SERVER, "id": "i-1", "name": payload},
+        factory=lambda argv, scrub=None: FakeController(argv, scrub=scrub, ended=False, lines=[payload]),
     )
-    app = _Host(lambda: screen, log_viewer_service=service)
     async with app.run_test(size=(160, 48)) as pilot:
+        screen = await open_console(app, pilot)
+        screen.apply_request(follow_path=log_path)
+        await wait_until(lambda: log_path in screen._follow_tabs)
         await _settle(pilot)
-        screen._update_header()
-        await pilot.pause()
-        header = str(screen.query_one("#log_header", Static).render())
-        assert payload in header
-        assert f"/var/log/{payload}.log" in header
+        assert payload in str(screen.query_one("#console_server").label)
+        tab = screen._panes[screen._follow_tabs[log_path]]
+        assert tab.full_path == log_path
+        assert payload in screen_text(app)
         assert clickable_cells(app) == []
 
 

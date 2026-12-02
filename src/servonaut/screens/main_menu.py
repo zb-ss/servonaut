@@ -172,7 +172,7 @@ class MainMenuScreen(WorkspaceScreen):
         elif target_id == "nav_update":
             self.action_update()
         elif target_id == "nav_quit":
-            self.action_quit()
+            self.call_later(self.action_quit)
 
     # --- Actions (Same as before, just triggered differently) ---
 
@@ -286,8 +286,9 @@ class MainMenuScreen(WorkspaceScreen):
         severity = "information" if success else "error"
         self.app.notify(message, severity=severity, timeout=10, markup=False)
 
-    def action_quit(self) -> None:
-        self.app.exit()
+    async def action_quit(self) -> None:
+        # The app's own quit asks first when transfers are still running.
+        await self.app.action_quit()
 
     def action_show_help(self) -> None:
         from servonaut.screens.help import HelpScreen

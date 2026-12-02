@@ -686,7 +686,7 @@ def _preview_content(theme: Theme) -> Content:
         return [Content.assemble(*_join_with_gap(line_parts)) for line_parts in zip(*boxes)]
 
     return Content("\n").join([
-        *button_row(("SSH connect", colours["primary"], True), ("Browse files", muted, False)),
+        *button_row(("SSH connect", colours["primary"], True), ("Files", muted, False)),
         *button_row(("Ban IP…", colours["warning"], False), ("Terminate…", colours["error"], False)),
         Content(""),
         Content.assemble(paint(f" {'Name':<9} {'State':<8} {'Provider':<9}", on_primary, colours["primary"], True)),

@@ -25,7 +25,7 @@ A notification confirms the mode change. The status bar shows a
 `[DEMO]` badge while active. Toggle again to restore real data.
 
 > **Recording tip:** toggle, wait one second for any in-flight flushes to
-> complete, then start recording. Mid-stream flushes from the log viewer or
+> complete, then start recording. Mid-stream flushes from a Console log tab or
 > CloudWatch events table may land a partial frame of real data during the
 > ~100 ms flush tick immediately after the toggle.
 
@@ -119,9 +119,8 @@ fake the fleet table shows for that instance.
 | OVH snapshots | Snapshot names, IDs and descriptions stay redacted in the table and confirmations; restore and delete retain the original resource targets |
 | OVH IP Management | Address, routed-to service name, reverse |
 | OVH Billing | Service names (domains and dashed-IP hostnames) |
-| Log viewer | Every SSH `tail -f` line via `scrub_stream` |
-| Terminal overlay (command output) | `append_output` and `append_error` |
-| SCP transfer and path pickers | Editable paths are masked; selection summaries, listing labels and errors use display redaction. Copies keep using the original paths. Local home paths appear as `~`. Arbitrary file and folder names can remain visible when they do not match a redaction rule |
+| Console (Run and log tabs) | Every streamed line is scrubbed with `scrub_stream` before it is stored or shown; filter, copy and Send to AI use the scrubbed text |
+| Files | Pane headers, paths, the transfer queue and dialogs use display redaction; editable paths are masked. Transfers keep using the original paths. Local home paths appear as `~`. Arbitrary file and folder names can remain visible when they do not match a redaction rule |
 | CloudWatch events table | `message` and `log_stream` columns |
 | CloudWatch event detail | Full message text |
 | CloudWatch top-IPs table | IP column (`display_ip`, raw used for network calls) |
@@ -137,7 +136,6 @@ fake the fleet table shows for that instance.
 | AI analysis screen | Log text, `_raw_text` buffer, AI output, and error messages scrubbed |
 | CloudTrail copy buffer | `action_copy_output` payload scrubbed (IPs, ARNs, email usernames, raw event JSON) |
 | CloudWatch copy buffer | `action_copy_output` payload scrubbed (messages, selected IP) |
-| Command overlay copy buffer | `_output_lines` scrubbed before append so copy is safe |
 | CloudWatch IP geo panel | Entire geolocation block hidden in demo mode (`[redacted in demo mode]`) |
 | CloudWatch AbuseIPDB panel | Entire AbuseIPDB block hidden in demo mode (`[redacted in demo mode]`) |
 | Fleet scan summary modal | Failure `reason` and module `message` fields scrubbed |
@@ -157,8 +155,8 @@ findings store. To keep those working while the screen stays fake:
 
 - `ServonautApp.connection_instance(row)` returns a copy of the record from
   the snapshot taken before redaction, found by the row's fake id. Every
-  place that opens a connection (SSH from the table or the dashboard, run
-  command, browse files, transfer, logs, AI analysis, keyword scan, DB
+  place that opens a connection (SSH from the table or the dashboard, Console,
+  Files, followed logs, AI analysis, keyword scan, DB
   credential scan, SSH-ref editor) hands that copy to the connection
   services and keeps the redacted dict for anything it displays.
 - `ServonautApp.real_instance_id(id)` does the same for bare ids. The

@@ -11,7 +11,6 @@ from textual.widgets import Button, Checkbox, Input, RadioButton, RadioSet, Stat
 from servonaut.screens.bug_report import BugReportScreen
 from servonaut.screens.bug_report_consent_modal import BugReportConsentModal
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.screens.scp_transfer import SCPTransferScreen
 from servonaut.services.bug_report_service import (
     BugReportConsent,
     BugReportPayload,
@@ -434,44 +433,3 @@ async def test_privacy_copy_and_all_choices_are_simultaneously_painted(
         await pilot.press("escape")
         await pilot.pause()
         assert results == [None]
-
-
-@pytest.mark.asyncio
-async def test_scoped_scp_radio_rules_preserve_compact_direction_appearance(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Compact native radios retain keyboard direction changes and path values."""
-    def navigation_stub(_screen: SCPTransferScreen) -> Static:
-        sidebar = Static("Navigation")
-        # Preserve the current rail allocation without constructing its services.
-        sidebar.styles.width = 25
-        return sidebar
-
-    monkeypatch.setattr(SCPTransferScreen, "workspace_sidebar", navigation_stub)
-    app = BasicDialogHost()
-    screen = SCPTransferScreen({"id": "web-1", "name": "Example server"})
-    async with app.run_test(size=(160, 50)) as pilot:
-        app.push_screen(screen)
-        await pilot.pause()
-        selector = screen.query_one("#direction_selector", RadioSet)
-        assert tuple(selector.styles.padding) == (0, 0, 0, 0)
-        assert selector.styles.border_top[0] == ""
-        for radio in selector.query(RadioButton):
-            assert tuple(radio.styles.padding) == (0, 1, 0, 1)
-            assert radio.region.width > 0 and radio.region.height == 1
-            rendered = "\n".join(radio.render_line(y).text for y in range(radio.size.height))
-            assert str(radio.label) in rendered
-        assert selector.pressed_index == 0 and screen._transfer_direction == "upload"
-        local = screen.query_one("#local_path_input", Input)
-        remote = screen.query_one("#remote_path_input", Input)
-        local.value, remote.value = "/tmp/report.txt", "/srv/report.txt"
-        await pilot.press("shift+tab", "down", "space")
-        await pilot.pause()
-        assert selector.pressed_index == 1 and screen._transfer_direction == "download"
-        assert all(tuple(radio.styles.padding) == (0, 1, 0, 1) for radio in selector.query(RadioButton))
-        assert screen.query_one("#local_path_role", Static).render().plain == "Destination · This computer"
-        assert screen.query_one("#remote_path_role", Static).render().plain == "Source · Remote server"
-        assert (local.value, remote.value) == ("/tmp/report.txt", "/srv/report.txt")
-        painted = "\n".join(strip.text for strip in screen._compositor.render_strips())
-        assert all(str(radio.label) in painted for radio in selector.query(RadioButton))
-        await pilot.press("escape")

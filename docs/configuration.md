@@ -199,7 +199,7 @@ not used. The hop still dials the bastion as `bastion_host` names it, so an
 ssh_config alias of that name keeps its HostName, Port or ProxyJump.
 
 This applies to `servonaut ssh`, the MCP server, the relay, and in the app to
-connecting, commands, file browsing, transfers and the log viewer. Server
+connecting, Console, Files and followed logs. Server
 memory probes and keyword scans still reach the bastion with your own SSH
 setup.
 
@@ -367,8 +367,7 @@ keep their host name. With `yes`, a cloud instance is accepted only when its
 key is recorded under that name.
 
 **Where it applies.** The setting covers every connection Servonaut makes:
-interactive sessions, commands, file transfers, the file browser, log
-viewing, scans, server memory probes, **Verify SSH**, the MCP server, the
+interactive sessions, Console, Files (listing and transfers), followed logs, scans, server memory probes, **Verify SSH**, the MCP server, the
 relay listener and bastion hops (see [How Proxy Works](#how-proxy-works)).
 These options come first on the command line, so neither `extra_ssh_options`
 nor your `~/.ssh/config` can override them. With `accept-new` and `yes`,
@@ -447,9 +446,19 @@ Existing configurations receive these defaults automatically. Choose a
 monitoring timeout long enough for the configured SSH `connect_timeout`
 and the remote command to complete.
 
-File browsers allow `ssh.connect_timeout` plus `ssh.listing_allowance_seconds`
+Files allows `ssh.connect_timeout` plus `ssh.listing_allowance_seconds`
 for each remote listing. The listing allowance defaults to `15.0` seconds;
 increase it for large or slow directories. It may be zero and must be finite.
+
+Files settings in the `ssh` object:
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `shared_connection_persist_seconds` | `60` | How long the shared connection Files keeps per open server stays alive after its last use (`ControlPersist`); minimum 1 |
+| `transfer_poll_seconds` | `1.0` | How often a running transfer's destination size is read to show progress; must be finite and above 0 |
+| `transfer_concurrency` | `1` | How many transfers run at once; whole number, minimum 1 |
+
+Where multiplexing is unsupported (Windows) Files opens one connection per action instead.
 
 ## Bitwarden SSH key timings
 
@@ -477,7 +486,7 @@ them.
 
 ## Custom Servers
 
-Non-AWS servers (DigitalOcean, Hetzner, bare-metal, shared hosting, etc.) live under `custom_servers`. They show up in the instance list alongside AWS instances and use the same SSH/SCP/log-viewer UI.
+Non-AWS servers (DigitalOcean, Hetzner, bare-metal, shared hosting, etc.) live under `custom_servers`. They show up in the instance list alongside AWS instances and use the same SSH, Files and Console screens.
 
 ```json
 {
@@ -536,7 +545,7 @@ Connection rules link profiles to instances via match conditions.
 | `match_conditions` | object | Conditions to match instances (see [Match Conditions](#match-conditions)) |
 | `profile_name` | string | Name of connection profile to apply |
 
-Rules are evaluated **in order** — the first matching rule wins. If the referenced profile doesn't exist, a warning is shown in the command overlay.
+Rules are evaluated **in order** — the first matching rule wins. If the referenced profile doesn't exist, a warning is shown in Console.
 
 ## AI Provider
 
@@ -572,7 +581,7 @@ Configure AI log analysis under the `ai_provider` key. Each provider has its own
 | `temperature` | float | `0.3` | Sampling temperature |
 | `stream_silence_timeout_seconds` | float | `35.0` | Servonaut AI only: how long a streamed reply may go without any data (the service sends a keep-alive about every 15 s) before the connection counts as lost. Accepted range 20–600; values outside it are clamped. Time spent answering a tool prompt or running a tool does not count |
 | `tool_confirm_timeout_seconds` | float | `50.0` | How long a tool confirmation prompt stays open, in the Servonaut AI chat and in the chat with your own provider keys. When it passes, the prompt closes and the tool is not run. The service waits about 60 s for a tool result by default, so keep this below that. When the service pauses the reply while your tools run, its own time limit applies instead, which leaves longer to decide |
-| `readonly_command_allowlist` | array | `ls`, `cat`, `grep`, `ps`, `df`, `du`, `top`, `free`, `uptime`, `whoami`, `hostname`, `uname`, `date`, `w`, `netstat`, `ss`, `ip`, `ifconfig`, `head`, `tail`, `wc`, `sort`, `find`, `file`, `stat` | Servonaut AI only: the commands the AI may run through `ssh_exec_readonly` without asking, alone or piped into each other. Anything else (`sudo`, `&&`, `;`, redirects, `$(...)`, or a command not on the list such as `systemctl status`, `journalctl`, `docker ps`, `dig`, `nslookup` or `ping`) asks first in the app, with "This command is not on the read-only command list, so Servonaut asks before running it." In a `servonaut connect` session, such a command is refused unless `relay.ai_tool_auto_approve` is `"dangerous"` and the account allows dangerous AI tools; on an account without dangerous AI tools it is refused in the app too. The argument rules of the [MCP standard level](mcp-tools.md#guard-levels) apply to the listed commands too. A name you add runs with any arguments, so do not add shells or tools that change the system. A value that is not a list of strings counts as empty, so every command asks. There is no Settings field for it yet |
+| `readonly_command_allowlist` | array | `ls`, `cat`, `grep`, `ps`, `df`, `du`, `top`, `free`, `uptime`, `whoami`, `hostname`, `uname`, `date`, `w`, `netstat`, `ss`, `ip`, `ifconfig`, `head`, `tail`, `wc`, `sort`, `find`, `file`, `stat` | Servonaut AI only: the commands the AI may run through `ssh_exec_readonly` without asking, alone or piped into each other. Anything else (`sudo`, `&&`, `;`, redirects, `$(...)`, or a command not on the list such as `systemctl status`, `journalctl`, `docker ps`, `dig`, `nslookup` or `ping`) asks first in the app, with a note that says why (the command, an option or a path needs approval, or Servonaut does not know the server's shell yet). A listed command runs without asking only on a server whose server memory (built within its time to live) shows a Linux, macOS, BSD or other Unix system; for any other server it asks, and the note says to build the server's memory. In a `servonaut connect` session, such a command is refused unless `relay.ai_tool_auto_approve` is `"dangerous"` and the account allows dangerous AI tools; on an account without dangerous AI tools it is refused in the app too. The argument rules of the [MCP standard level](mcp-tools.md#guard-levels) apply to the listed commands too. A name you add runs with any arguments, so do not add shells or tools that change the system. A value that is not a list of strings counts as empty, so every command asks. There is no Settings field for it yet |
 
 Default models per provider: OpenAI → `gpt-4o-mini`, Anthropic → `claude-sonnet-4-20250514`, Gemini → `gemini-2.0-flash`, Ollama → `llama3`. When using Ollama Cloud, model names take **no `-cloud` suffix** (e.g. `gpt-oss:120b`); the suffix is only used by local Ollama proxying to a cloud model.
 
@@ -775,7 +784,7 @@ TUI's in-process listener:
     "mercure_url": "https://servonaut.dev/.well-known/mercure",
     "heartbeat_interval": 30,
     "heartbeat_rejection_alert_after": 3,
-    "ai_tool_auto_approve": "standard"
+    "ai_tool_auto_approve": "readonly"
   }
 }
 ```
@@ -786,7 +795,7 @@ TUI's in-process listener:
 | `mercure_url` | _(derived from API base)_ | The Mercure hub URL |
 | `heartbeat_interval` | `30` | Seconds between heartbeats |
 | `heartbeat_rejection_alert_after` | `3` | Rejected heartbeats (while your session is still valid) before the listener reports that commands are not being delivered: one `heartbeat_rejected` line in `~/.servonaut/logs/relay.log` and the TUI indicator changes from "connected" to "connecting…". The listener keeps retrying and returns to "connected" once a heartbeat is accepted; until then it renews the session on every Nth rejected heartbeat only. Minimum `1`; lower or non-numeric values are treated as `1` and the default respectively. |
-| `ai_tool_auto_approve` | `"standard"` | Max guard tier a headless listener auto-approves for AI chat tool calls: `"readonly"`, `"standard"`, or `"dangerous"`. `"dangerous"` additionally requires the dangerous-AI-tools entitlement. Tools above the tier are denied with an explanatory message. |
+| `ai_tool_auto_approve` | `"readonly"` | Max guard tier a headless listener (`servonaut connect`) runs for actions of AI agents without anyone confirming: `"readonly"`, `"standard"`, or `"dangerous"`. The default is read-only: it runs the reading tools, and listed commands on servers whose shell is known. `"standard"` adds the tools that change state without destroying anything: power-state changes of servers, removing a database profile, reading a log by any path, and the other standard tools. `"dangerous"` adds the rest (for AI chat tool calls the account must also allow dangerous AI tools). A call above the tier is refused with a message that names the setting. Existing configs are moved to `"readonly"` once, when you update; a value you set afterwards is kept. Monitoring probes only read, and a remediation you approve yourself is not governed by this setting. |
 
 `base_url` receives your login token and `mercure_url` the relay subscription token, so both follow the same rule as the endpoint variables above: `https://`, or `http://` only for `127.0.0.1`, `::1` and `localhost`, with no embedded credentials, query, fragment, spaces or backslashes. With any other value `servonaut connect` (and `connect --bg`, before it starts anything) exits with an error naming the key (for example `Error: relay.base_url must be an https:// URL ...`), the TUI reports that the relay failed to start and shows the reason on the relay status screen, and Settings refuses to save it. Previously the TUI listener accepted any URL, and `servonaut connect` refused `http://` even for a loopback test server. If you saved an `http://` address on your network here, change it to `https://`, or clear both fields to use the defaults derived from the API base.
 

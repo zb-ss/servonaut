@@ -26,7 +26,7 @@ from scripts.desktop_probe.diagnostics import (
 )
 from scripts.desktop_probe.renderer import WEBGL_REGISTRATION, canvas_renderer
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.widgets.command_output import CommandOutput
+from scripts.desktop_probe.child import ProbeOutput
 from tests._async_bounds import wait_until
 
 
@@ -312,7 +312,7 @@ async def test_probe_stream_uses_a_richlog_and_starts_updates() -> None:
         app.action_show_probe_stream()
         await pilot.pause()
         assert isinstance(app.screen, ProbeStreamScreen)
-        assert app.screen.query_one("#probe_stream_output", CommandOutput)
+        assert app.screen.query_one("#probe_stream_output", ProbeOutput)
         assert app.screen.query_one("#probe_paste_input", Input).has_focus
         await pilot.pause(delay=0.12)
         assert app.screen._stream_index > 0

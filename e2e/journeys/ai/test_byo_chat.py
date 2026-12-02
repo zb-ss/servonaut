@@ -39,6 +39,7 @@ import json
 import pytest
 
 from e2e.harness import fleet
+from e2e.harness.memory_seed import seed_posix_os
 from e2e.harness.ai_chat import (
     busy,
     open_chat,
@@ -195,6 +196,7 @@ async def test_commands_from_your_own_model_stay_read_only(
         custom_servers=[web_1_server()],
     )
     web_1 = fleet.WEB_1
+    seed_posix_os(seed.home, f"custom-{web_1.name}", web_1.provider)
     journey.shims.when("ssh", rf"{web_1.username}@{web_1.host} .*uptime", stdout=" up 3 days\n")
     fake_ai.script(
         "openai",
@@ -229,6 +231,7 @@ async def test_the_tool_level_is_shown_and_a_change_applies_to_the_next_call(
         custom_servers=[web_1_server()],
     )
     web_1 = fleet.WEB_1
+    seed_posix_os(seed.home, f"custom-{web_1.name}", web_1.provider)
     journey.shims.when("ssh", rf"{web_1.username}@{web_1.host} .*uptime", stdout=" up 3 days\n")
     uptime = tool_call("run_command", instance_id=web_1.name, command="uptime")
     fake_ai.script("openai", uptime, reply("Up 3 days."), uptime, reply("Not allowed now."))

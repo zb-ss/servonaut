@@ -109,18 +109,6 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "browser URL."),
     AllowlistEntry("screens/login.py", "_show_no_httpx_state", "update",
                    "Writes only the fixed authentication-unavailable label."),
-    AllowlistEntry("screens/scp_transfer.py", "_update_path_roles", "update",
-                   "Both role labels select fixed Source/Destination and This computer/Remote "
-                   "server phrases; no paths or identifiers."),
-    AllowlistEntry("screens/scp_transfer.py", "_render_path_summaries", "update",
-                   "Display-only paths pass _display_identity (display_text and demo "
-                   "scrub_stream); raw inputs are masked and operational values stay intact."),
-    AllowlistEntry("screens/scp_transfer.py", "_render_status", "update",
-                   "Raw status and paths pass local_display_text, _display_identity "
-                   "(display_text and demo scrub_stream), then inert_text and literal Content."),
-    AllowlistEntry("screens/scp_folder_confirm.py", "refresh_after_demo_toggle", "update",
-                   "The target uses _target_text: home-relative display_text, demo "
-                   "scrub_stream and single_line_text; the raw operational path stays intact."),
     AllowlistEntry("screens/team_management.py", "_show_no_auth_state", "update",
                    "Writes only fixed sign-in guidance, without team names or account data."),
     AllowlistEntry("screens/team_management.py", "_load_teams", "update",
@@ -153,10 +141,6 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/vault_rename_key_modal.py", "_submit", "update",
                    "Only fixed required-name and length-validation messages; "
                    "no key name, secret or server data is interpolated."),
-    # Demo-toggle redraw helpers (refresh_after_demo_toggle hooks).
-    AllowlistEntry("screens/scp_transfer.py", "refresh_after_demo_toggle", "update",
-                   "_banner_text passes displayed identity through _display_identity "
-                   "(display_text and demo scrub_stream), then escapes its markup."),
     AllowlistEntry("screens/key_management.py", "refresh_after_demo_toggle", "update",
                    "Clears the ssh-add listing with an empty string constant."),
     AllowlistEntry("screens/bw_vault_manager.py", "refresh_after_demo_toggle", "update",
@@ -211,28 +195,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Renders the code-controlled app and screen titles, the same "
                    "text Textual's Header shows — no user/server-origin data."),
 
-    # command_output.py — append_command writes the command line typed by the
-    # user (echo back) which is not a secret leak; the user typed it.
-    AllowlistEntry("widgets/command_output.py", "append_command", "write",
-                   "Echoes the command the user explicitly typed; not a "
-                   "server-origin secret that needs redaction."),
 
-    # command_output.py — clear_output just calls self.clear() which does not
-    # write any user data. (clear_output body calls self.clear(), not write/update).
-    AllowlistEntry("widgets/command_output.py", "clear_output", "write",
-                   "No-op placeholder: clear_output calls self.clear(), "
-                   "not write(). Listed in case AST walk traverses the body."),
 
-    # log_viewer.py — _on_stream_ended writes static marker strings
-    # ("--- End of file ---", "File is empty") — not user data.
-    AllowlistEntry("screens/log_viewer.py", "_on_stream_ended", "write",
-                   "Writes static marker strings (EOF / empty file) — "
-                   "these are code-controlled constants, not streamed data."),
 
-    # log_viewer.py — _check_empty_output writes a static hint message.
-    AllowlistEntry("screens/log_viewer.py", "_check_empty_output", "write",
-                   "Writes a static UI hint ('No output yet') — "
-                   "no user/server data involved."),
 
     # tool_confirm_modal.py — _confirm_or_reprompt updates the error Static
     # with a fixed 'Type RUN to confirm' hint. The string is a code constant
@@ -280,10 +245,6 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Renders instance dict fields (name, IP) that are already "
                    "redacted in-place by on_mount redact_instances()."),
 
-    AllowlistEntry("screens/scp_transfer.py", "_update_banner", "update",
-                   "SCP transfer banner shows instance name from already-redacted "
-                   "dict. No file-tree exists; status_output echoes user-typed "
-                   "paths (spec non-goal §1 drift note)."),
 
     # Memory screen — module-name and key columns are taxonomy (scrub is intentionally
     # skipped for those). obs_str and decl_str ARE scrubbed inside _render_table.
@@ -356,31 +317,8 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Clears the status widget with an empty string before analysis "
                    "starts — no user data involved."),
 
-    # command_overlay.py — on_mount writes welcome and hint strings.
-    # The instance name inside `welcome` is already redacted in-place by
-    # on_mount/redact_instances() before CommandOverlay is pushed.
-    AllowlistEntry("screens/command_overlay.py", "on_mount", "append_output",
-                   "Welcome string uses instance name from already-redacted dict; "
-                   "hint strings are code-controlled constants."),
-    AllowlistEntry("screens/command_overlay.py", "on_mount", "append_error",
-                   "Warning about missing connection profile uses profile name from "
-                   "config (not a server secret) — code-controlled string."),
 
-    # command_overlay.py — _execute_command: the append_error and append_output
-    # calls on lines 247–256 write static/code-controlled interactive-command
-    # error strings and the 'Ctrl+C to stop' hint — not SSH output.
-    # SSH output lines are scrubbed in _run_ssh_process before append_*.
-    AllowlistEntry("screens/command_overlay.py", "_execute_command", "append_error",
-                   "Writes a static 'requires interactive terminal' error for "
-                   "blocked commands — hard-coded string, not SSH output."),
-    AllowlistEntry("screens/command_overlay.py", "_execute_command", "append_output",
-                   "Writes static hint strings ('press Escape...', 'Ctrl+C to stop') "
-                   "— code-controlled constants, not SSH stdout."),
 
-    # command_overlay.py — _stop_running_process writes a static '[dim]Stopped.[/dim]'.
-    AllowlistEntry("screens/command_overlay.py", "_stop_running_process", "append_output",
-                   "Writes a hard-coded '[dim]Stopped.[/dim]' marker — "
-                   "not SSH output data."),
 
     # fleet_memory.py — _populate_table (local path) uses already-redacted
     # instance dicts from self.app.instances (in-place redacted by on_mount).
@@ -438,18 +376,6 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Resets the detail pane to its hard-coded placeholder when the "
                    "account changes — no user data."),
 
-    # log_viewer.py — probe/start writes hard-coded status and error strings.
-    AllowlistEntry("screens/log_viewer.py", "_probe_and_start", "write",
-                   "Writes hard-coded status messages (connecting, error) and "
-                   "exception strings from SSH probing — not streamed log content."),
-    AllowlistEntry("screens/log_viewer.py", "_update_header", "update",
-                   "Updates a header label with the instance name (already redacted "
-                   "in-place by on_mount redact_instances()) and log path from config."),
-    AllowlistEntry("screens/log_viewer.py", "_start_stream", "write",
-                   "Writes a hard-coded 'Starting stream...' marker — not log data."),
-    AllowlistEntry("screens/log_viewer.py", "_switch_to_log", "write",
-                   "Writes a hard-coded '--- Switching to log: <path> ---' banner "
-                   "where path comes from the config, not live server output."),
 
     # team_management.py — the Shared Configs pull preview Static contains
     # counts, code-controlled text and entry names that go through
@@ -1131,6 +1057,46 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/agent_activity.py", "_set_loading_state", "update",
                    "Writes static 'Loading activity...' status text only — "
                    "no user or server data."),
+
+    # Console and Files (the screens that replaced the command overlay, the
+    # log viewer, the file browser and the transfer screen).
+    AllowlistEntry("screens/console.py", "_apply_narrow_labels", "update",
+                   "Switches the Run hint between two fixed strings for the width class."),
+    AllowlistEntry("screens/console.py", "_update_prompt", "update",
+                   "_prompt shows the server label and working folder through display_text "
+                   "(known identifiers and stream scrubbing) before the literal update."),
+    AllowlistEntry("widgets/console_tab.py", "_write_entry", "write",
+                   "Writes entries of the tab's own buffer: stream lines are scrubbed on the "
+                   "reader thread before they are stored, local lines in write_line, and "
+                   "refresh_after_demo_toggle scrubs the buffer again before it redraws."),
+    AllowlistEntry("widgets/console_tab.py", "_update_count", "update",
+                   "Writes the filter's 'N of M' counts, never a line."),
+    AllowlistEntry("widgets/console_tab.py", "_update_status", "update",
+                   "The followed path passes display_text; the other parts are fixed state "
+                   "words, an exit code and the filter's hidden-line count."),
+    AllowlistEntry("screens/files.py", "_set_state", "update",
+                   "The title carries the server name through _shown_server (display_text) "
+                   "and a fixed connection state word."),
+    AllowlistEntry("screens/files.py", "_refresh_names", "update",
+                   "Redraws the same title built by _title_content, whose server name passes "
+                   "display_text."),
+    AllowlistEntry("screens/files_dialogs.py", "_refresh_preview", "update",
+                   "The full resulting path passes _shown (display_text, single line, literal); "
+                   "the problem text is one of two fixed messages."),
+    AllowlistEntry("screens/files_dialogs.py", "_submit", "update",
+                   "Shows a fixed validation message; the typed value is not echoed."),
+    AllowlistEntry("widgets/file_pane.py", "_render_all", "add_row",
+                   "Row names pass _display (display_text) in _row_cells; size, date and "
+                   "permission cells are not identifiers."),
+    AllowlistEntry("widgets/file_pane.py", "_render_chrome", "update",
+                   "The path, source label and listing error pass _display; the marks and "
+                   "item counts are numbers."),
+    AllowlistEntry("widgets/transfer_queue_panel.py", "_draw", "update",
+                   "File name, destination and status text all pass display_text (single "
+                   "line, literal) before they are drawn."),
+    AllowlistEntry("widgets/transfer_queue_panel.py", "_sync_chrome", "update",
+                   "Writes transfer counts, and the one-line summary whose running file name "
+                   "passes display_text."),
 ]
 
 # Build a fast lookup set: (relative_file_path, func_name, attr_name)
@@ -1330,7 +1296,6 @@ _TOGGLE_HOOK_ALLOWLIST = {
         "mode, so nothing on it depends on the toggle.",
     ("screens/bw_dir_picker.py", "BwDirPickerModal"): _REOPEN,
     ("screens/bw_item_picker.py", "BwItemPickerModal"): _REOPEN,
-    ("screens/command_overlay.py", "CommandOverlay"): _REOPEN,
     ("screens/db_coverage_view.py", "DbCoverageScreen"): _REOPEN,
     ("screens/db_credential_scan.py", "DbCredentialScanScreen"): _REOPEN,
     ("screens/db_fleet_scan.py", "DbFleetScanScreen"): _REOPEN,

@@ -6,25 +6,25 @@ import asyncio
 import json
 import subprocess
 import webbrowser
-from unittest.mock import Mock, create_autospec
+from unittest.mock import Mock
 
 import keyring
 import pytest
 from rich.cells import cell_len
 from textual import constants
-from textual.widgets import Button, Input, RadioButton, RadioSet, Tree
+from textual.widgets import Button
 
-from servonaut.screens.file_browser import FileBrowserScreen
-from servonaut.screens.scp_transfer import SCPTransferScreen
+from servonaut.screens.files import FilesScreen
 from servonaut.screens.server_actions import ServerActionsScreen
-from servonaut.services.scp_service import SCPService
-from servonaut.widgets.remote_tree import RemoteTree
+from servonaut.widgets.file_pane import FilePane
 from tests._async_bounds import wait_until
 from tests.test_navigation_dialog_contrast import _contrast, _paint_colours
 from tests.test_selection_copy import _SelectionScreen, _drag, clipboard  # noqa: F401
 from tests.test_server_tool_identity_contrast import _no_external_operations  # noqa: F401
 from tests.test_settings_presentation import _tab_to
-from tests.test_workspace_server_screens import _ServerWorkspaceApp
+from tests.test_workspace_server_screens import (  # noqa: F401
+    _files_environment, _ServerWorkspaceApp,
+)
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -198,39 +198,41 @@ async def test_vault_focus_dispatch_keeps_native_action(theme, clipboard, record
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('theme', THEMES)
-async def test_remote_tree_cursor_navigation_and_copy_remain_native(theme, clipboard, record_property):
+async def test_file_pane_cursor_navigation_and_copy_remain_native(theme, clipboard, record_property):
     app = _ServerWorkspaceApp(False)
     app.theme = theme
-    app.config_manager.get().default_scan_paths = ['/example']
-    rows, failures, messages = [], [], {}
+    rows, failures = [], []
     try:
-        async with app.run_test(size=(160, 50), message_hook=lambda m: messages.setdefault(id(m), m)) as pilot:
+        async with app.run_test(size=(160, 50)) as pilot:
             palette = _palette(app)
-            screen = FileBrowserScreen(app.instances[0])
+            screen = FilesScreen(app.instances[0])
             await app.push_screen(screen)
+            remote = screen.query_one('#pane_remote', FilePane)
+            await wait_until(lambda: screen._conn is not None and not remote.is_loading
+                             and any(e['name'] == 'notes.txt' for e in remote.entries))
+            table = remote.table
+            table.focus()
             await pilot.pause()
-            tree = screen.query_one(RemoteTree)
-            assert app.focused is tree
-            branch = tree.root.children[0]
-            tree._cache[branch.data['path']] = [
-                {'name': 'readme Ω.txt', 'path': '/example/readme Ω.txt', 'type': 'file', 'size': '128'},
-            ]
-            await pilot.press('down', 'space')
-            await wait_until(lambda: branch.is_expanded and len(branch.children) == 1)
-            await pilot.press('down')
+            assert app.focused is table
+            for _ in range(len(remote.entries) + 1):
+                entry = remote.cursor_entry()
+                if entry and entry['name'] == 'notes.txt':
+                    break
+                await pilot.press('down')
+                await pilot.pause()
+            assert remote.cursor_entry()['name'] == 'notes.txt'
+            row = table.cursor_row
+            geometry = table.region, table.content_region
+            point = _paint(app, table, 'notes.txt', palette, 'pane-cursor', rows, failures)
+            marks = set(remote.marked)
+            # A click on the cursor row keeps the cursor there and acts on nothing.
+            assert await pilot.click(table, offset=(point[0] - table.region.x, point[1] - table.region.y))
             await pilot.pause()
-            selected = branch.children[0]
-            assert tree.cursor_node is selected
-            geometry = tree.region, tree.content_region
-            point = _paint(app, tree, 'readme Ω.txt', palette, 'tree-cursor', rows, failures)
-            await pilot.press('enter')
-            await pilot.pause()
-            assert await pilot.click(tree, offset=(point[0] - tree.region.x, point[1] - tree.region.y))
-            events = [m for m in messages.values() if isinstance(m, Tree.NodeSelected)
-                      and m.control is tree and m.node is selected]
-            assert len(events) == 2 and tree.cursor_node is selected
-            assert (tree.region, tree.content_region) == geometry
-            assert clipboard.calls == []  # Tree deliberately has ALLOW_SELECT=False.
+            assert table.cursor_row == row and remote.cursor_entry()['name'] == 'notes.txt'
+            assert set(remote.marked) == marks and app.screen is screen
+            assert (table.region, table.content_region) == geometry
+            assert app.transfer_manager.requests == []
+            assert clipboard.calls == []  # A table deliberately has ALLOW_SELECT=False.
             # A neighboring real editor still copies the fresh native gesture.
             clipboard.succeeds = False
             await app.push_screen(_SelectionScreen())
@@ -241,66 +243,10 @@ async def test_remote_tree_cursor_navigation_and_copy_remain_native(theme, clipb
             assert clipboard.calls == ['café\nfirst'] and app.clipboard == 'café\nfirst'
             app.pop_screen()
             await pilot.pause()
-            assert app.screen is screen and tree.cursor_node is selected
+            assert app.screen is screen and table.cursor_row == row
             assert app._exception is None
     finally:
-        record_property('scoped_native_tree_focus', json.dumps({'rows': rows, 'failures': failures}))
-    assert not failures, json.dumps(failures)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('theme', THEMES)
-async def test_scp_native_radioset_focus_direction_and_enter_do_not_transfer(
-    theme, clipboard, record_property, tmp_path,
-):
-    app = _ServerWorkspaceApp(False)
-    app.theme = theme
-    app.scp_service = create_autospec(SCPService, instance=True, spec_set=True)
-    rows, failures, messages = [], [], {}
-    try:
-        async with app.run_test(size=(160, 50), message_hook=lambda m: messages.setdefault(id(m), m)) as pilot:
-            palette = _palette(app)
-            screen = SCPTransferScreen(app.instances[0])
-            await app.push_screen(screen)
-            await pilot.pause()
-            start_transfer = Mock(wraps=screen._start_transfer)
-            screen._start_transfer = start_transfer
-            radio = screen.query_one('#direction_selector', RadioSet)
-            upload = screen.query_one('#radio_upload', RadioButton)
-            download = screen.query_one('#radio_download', RadioButton)
-            local = screen.query_one('#local_path_input', Input)
-            remote = screen.query_one('#remote_path_input', Input)
-            source = tmp_path / 'example.txt'
-            source.write_text('Local fixture payload')
-            local.value, remote.value = str(source), '/example/example.txt'
-            await _tab_to(pilot, radio)
-            await pilot.pause()
-            assert radio.has_focus and not upload.can_focus and not download.can_focus
-            geometry = radio.region, upload.region, download.region
-            _paint(app, upload, 'Upload (local → remote)', palette, 'radio-upload-selected', rows, failures)
-            await pilot.press('right')
-            await pilot.pause()
-            assert screen._transfer_direction == 'upload' and download.has_class('-selected')
-            _paint(app, download, 'Download (remote → local)', palette, 'radio-download-selected', rows, failures)
-            await pilot.press('space')
-            await wait_until(lambda: screen._transfer_direction == 'download')
-            await pilot.press('up', 'enter')
-            await wait_until(lambda: screen._transfer_direction == 'upload')
-            assert await pilot.click(download)
-            await wait_until(lambda: screen._transfer_direction == 'download')
-            changed = [m for m in messages.values() if isinstance(m, RadioSet.Changed)
-                       and m.radio_set is radio]
-            assert [m.pressed.id for m in changed] == ['radio_download', 'radio_upload', 'radio_download']
-            assert radio.has_focus and not upload.has_focus and not download.has_focus
-            assert not upload.value and download.value
-            assert (radio.region, upload.region, download.region) == geometry
-            assert (local.value, remote.value) == (str(source), '/example/example.txt')
-            start_transfer.assert_not_called()
-            for name in ('build_upload_command', 'build_download_command', 'execute_transfer'):
-                getattr(app.scp_service, name).assert_not_called()
-            assert clipboard.calls == [] and app._exception is None
-    finally:
-        record_property('scoped_native_scp_focus', json.dumps({'rows': rows, 'failures': failures}))
+        record_property('scoped_native_pane_focus', json.dumps({'rows': rows, 'failures': failures}))
     assert not failures, json.dumps(failures)
 
 

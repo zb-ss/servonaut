@@ -14,6 +14,8 @@ readable by the owner only, and offers it for restore like any other backup.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from e2e.harness import fleet
@@ -109,6 +111,8 @@ def test_the_pre_upgrade_config_is_kept_and_can_be_restored(
     assert backup.parent == support.backups_dir(sandbox)
     assert backup.name.startswith(f"pre-upgrade-v{CONFIG_VERSION - 1}-")
     assert support.is_private(backup)
+    # The kept copy is the config as the previous release saved it.
+    assert json.loads(backup.read_text(encoding="utf-8"))["relay"]["ai_tool_auto_approve"] == "standard"
 
     pre_upgrade = (f"pre-upgrade v{CONFIG_VERSION - 1}", backup)
     assert support.listed_backups(venv, sandbox) == [pre_upgrade]

@@ -73,15 +73,6 @@ async def _fleet(pilot: Any) -> None:
     del pilot
 
 
-async def _copy_paths(pilot: Any) -> None:
-    await _open_focus_server(pilot, 't', 'SCPTransferScreen')
-
-
-@sizes
-def test_copy_paths(screen_snapshot: Any, size: str) -> None:
-    _capture(screen_snapshot, size, _copy_paths)
-
-
 async def _fleet_selected_stopped(pilot: Any) -> None:
     """A stopped server selected: the inspector shows its state and address."""
     await _harness.select_fleet_row(pilot, "db-1")
@@ -492,3 +483,386 @@ def test_manager_hetzner(screen_snapshot, size: str) -> None:
     _capture(screen_snapshot, size, _manager_of(
         "nav_hetzner_manage", "HetznerManagerScreen", "hetzner_mgr_table", len(_harness.HETZNER_ROWS), 0,
     ))
+
+
+# ---------------------------------------------------------------------------
+# Files and Console
+# ---------------------------------------------------------------------------
+#
+# Both screens are drawn by the real app and stylesheet. Only what would reach
+# a server is replaced: the shared connection pool, the transfer manager, the
+# remote file operations and the Console's stream controller. Every number and
+# date on screen is fixed here: file times are set with os.utime and read in
+# UTC (see _pin_time_zone), and progress, speed and durations are plain values.
+
+_SHOWN_SERVER = "web-1"
+_LOCAL_FILES = (
+    # (name, size in bytes, modified as 'YYYY-MM-DD HH:MM' UTC)
+    ("report.txt", 1536, "2026-02-26 14:05"),
+    ("data.bin", 2_411_724, "2026-02-27 08:30"),
+    ("archive.tar.gz", 52_428_800, "2026-02-20 17:45"),
+)
+_LOCAL_FOLDER_TIME = "2026-02-18 11:00"
+
+
+def _epoch(text: str) -> float:
+    """Seconds since the epoch of *text* read as UTC."""
+    import calendar
+    import time
+
+    return float(calendar.timegm(time.strptime(text, "%Y-%m-%d %H:%M")))
+
+
+def _remote_tree() -> dict:
+    from tests.test_files_screen import remote_entry
+
+    def folder(name: str) -> dict:
+        return dict(remote_entry(name, "directory"), permissions="drwxr-xr-x")
+
+    return {
+        "/srv": [
+            remote_entry("app.log", size="2097152"),
+            remote_entry("notes.txt", size="12288"),
+            remote_entry("report.txt", size="1024"),
+            folder("backups"),
+            folder("site"),
+        ],
+        "/srv/backups": [],
+        "/srv/site": [],
+    }
+
+
+def _fake_transfer_items() -> list:
+    """One done, one running, one queued and one failed transfer."""
+    from servonaut.services.transfer_queue import TransferItem
+
+    instance = {"id": "web-1", "name": _SHOWN_SERVER}
+
+    def item(number: int, direction: str, name: str, **fields: Any) -> TransferItem:
+        upload = direction == "upload"
+        return TransferItem(
+            id=f"t-{number}", direction=direction, instance=instance,
+            server_name=_SHOWN_SERVER,
+            source=f"~/Downloads/{name}" if upload else f"/srv/{name}",
+            destination_dir="/srv" if upload else "~/Downloads", name=name, is_dir=False, **fields,
+        )
+
+    return [
+        item(1, "upload", "notes.txt", total_bytes=12288, bytes_done=12288, state="done"),
+        item(2, "download", "app.log", total_bytes=2_097_152, bytes_done=1_048_576,
+             speed_bps=1_258_291.0, state="running"),
+        item(3, "upload", "data.bin", total_bytes=2_411_724, state="queued"),
+        item(4, "upload", "archive.tar.gz", total_bytes=52_428_800, state="failed",
+             error="Permission denied", error_details="scp: /srv/archive.tar.gz: Permission denied"),
+    ]
+
+
+def _files_app_class() -> type:
+    from tests.test_files_screen import FakeManager, FakePool
+
+    class _Pool(FakePool):
+        async def close_all(self) -> None:
+            return None
+
+    class _Manager(FakeManager):
+        def __init__(self) -> None:
+            super().__init__()
+            self.items = _fake_transfer_items()
+
+        async def shutdown(self) -> None:
+            return None
+
+    class FilesSnapshotApp(_harness.SnapshotApp):
+        """The snapshot app with a fake pool and a manager holding fixed transfers."""
+
+        def _init_services(self) -> None:
+            super()._init_services()
+            self.server_connections = _Pool()
+            self.transfer_manager = _Manager()
+
+    return FilesSnapshotApp
+
+
+def _fake_remote(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fixed remote folders and a no-op folder resolver instead of SSH."""
+    from types import SimpleNamespace
+
+    from servonaut.services import remote_file_ops
+    from tests import test_files_screen
+
+    async def resolve_folder(conn: Any, path: str) -> str:
+        return path.rstrip("/") or "/"
+
+    tree = _remote_tree()
+
+    def conn_init(self: Any, name: str = _SHOWN_SERVER) -> None:
+        self.tree = tree
+        self.session = SimpleNamespace(instance={"id": f"id-{name}", "name": name})
+        self.listing = SimpleNamespace(list_async=self._list)
+
+    monkeypatch.setattr(remote_file_ops, "resolve_folder", resolve_folder)
+    monkeypatch.setattr(test_files_screen.FakeConn, "__init__", conn_init)
+
+
+def _make_local_files(home: Any) -> None:
+    """Create ~/Downloads with fixed files and modification times."""
+    import os
+
+    downloads = home / "Downloads"
+    (downloads / "photos").mkdir(parents=True)
+    for name, size, stamp in _LOCAL_FILES:
+        path = downloads / name
+        path.write_bytes(b"x" * size)
+        os.utime(path, (_epoch(stamp), _epoch(stamp)))
+    folder = _epoch(_LOCAL_FOLDER_TIME)
+    os.utime(downloads / "photos", (folder, folder))
+    os.utime(downloads, (folder, folder))
+
+
+def _server_row(pilot: Any) -> dict:
+    return next(row for row in pilot.app.instances if row.get("name") == _SHOWN_SERVER)
+
+
+def _pin_time_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Show every 'Modified' time in UTC, whatever the machine's zone is."""
+    import time
+
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+
+
+async def _open_files(pilot: Any) -> Any:
+    from servonaut.screens.files import FilesScreen
+
+    screen = FilesScreen(_server_row(pilot), remote_path="/srv")
+    await pilot.app.push_screen(screen)
+    await _harness.wait_for_screen(pilot, "FilesScreen")
+    local, remote = screen._pane("local"), screen._pane("remote")
+    await _harness.wait_until(
+        pilot, lambda: screen._conn is not None and local.entries and remote.entries,
+        "both Files panes",
+    )
+    await pilot.pause()
+    return screen
+
+
+def _mark_local(screen: Any, *names: str) -> None:
+    from servonaut.widgets.file_pane import FilePane
+
+    pane = screen._pane("local")
+    pane.marked = {e["path"] for e in pane.entries if e["name"] in names}
+    pane.post_message(FilePane.Changed(pane))
+    pane.start_listing(pane.path, keep_cursor=True)
+
+
+def _capture_files(
+    screen_snapshot: Any, monkeypatch: pytest.MonkeyPatch, home: Any, size: str, after: Scenario,
+) -> None:
+    """Files open for web-1 with one marked local file; *after* adds a dialog."""
+    _pin_time_zone(monkeypatch)
+    _fake_remote(monkeypatch)
+    _make_local_files(home)
+
+    async def scenario(pilot: Any) -> None:
+        screen = await _open_files(pilot)
+        _mark_local(screen, "report.txt")
+        await pilot.pause()
+        await after(pilot)
+
+    screen_snapshot(_files_app_class()(), _harness.SIZES[size], _run(scenario))
+
+
+async def _nothing(pilot: Any) -> None:
+    del pilot
+
+
+@sizes
+def test_files_screen(
+    screen_snapshot: Any, monkeypatch: pytest.MonkeyPatch, empty_home: Any, size: str,
+) -> None:
+    """Files for web-1: both panes, one marked file, a queue in all four states."""
+    _capture_files(screen_snapshot, monkeypatch, empty_home, size, _nothing)
+
+
+@sizes
+def test_files_copy_conflict(
+    screen_snapshot: Any, monkeypatch: pytest.MonkeyPatch, empty_home: Any, size: str,
+) -> None:
+    """The compare dialog: two files exist on the server, one is new."""
+    from servonaut.screens.files_dialogs import CompareRow, CopyConflictModal
+
+    async def after(pilot: Any) -> None:
+        rows = [
+            CompareRow("report.txt", "1.5 KB · 2026-02-26 14:05", "1.0 KB · 2026-02-20 09:00", "here"),
+            CompareRow("data.bin", "2.3 MB · 2026-02-27 08:30", "2.3 MB · 2026-02-28 10:15", "there"),
+        ]
+        modal = CopyConflictModal(f"Copy 3 items to {_SHOWN_SERVER}?", rows, ["archive.tar.gz"])
+        await pilot.app.push_screen(modal)
+        await _harness.wait_for_screen(pilot, "CopyConflictModal")
+
+    _capture_files(screen_snapshot, monkeypatch, empty_home, size, after)
+
+
+@sizes
+def test_files_delete_confirm(
+    screen_snapshot: Any, monkeypatch: pytest.MonkeyPatch, empty_home: Any, size: str,
+) -> None:
+    """The delete dialog: one folder and one file on the server, Cancel focused."""
+    from servonaut.screens.files_dialogs import DeleteConfirmModal, DeleteRow
+
+    async def after(pilot: Any) -> None:
+        rows = [
+            DeleteRow("/srv/backups", "folder · 41 files · 212.0 MB"),
+            DeleteRow("/srv/notes.txt", "12.0 KB"),
+        ]
+        await pilot.app.push_screen(DeleteConfirmModal(rows, _SHOWN_SERVER))
+        await _harness.wait_for_screen(pilot, "DeleteConfirmModal")
+
+    _capture_files(screen_snapshot, monkeypatch, empty_home, size, after)
+
+
+@sizes
+def test_files_name_prompt(
+    screen_snapshot: Any, monkeypatch: pytest.MonkeyPatch, empty_home: Any, size: str,
+) -> None:
+    """The rename prompt, showing the full resulting path."""
+    from servonaut.screens.files_dialogs import NameInputModal
+
+    async def after(pilot: Any) -> None:
+        modal = NameInputModal("Rename", initial="notes-2026.txt", parent="/srv")
+        await pilot.app.push_screen(modal)
+        await _harness.wait_for_screen(pilot, "NameInputModal")
+
+    _capture_files(screen_snapshot, monkeypatch, empty_home, size, after)
+
+
+# --- Console ---------------------------------------------------------------
+
+_SYSLOG = [
+    "Mar  2 09:29:41 web-1 CRON[2210]: (root) CMD (run-parts /etc/cron.hourly)",
+    "Mar  2 09:29:58 web-1 systemd[1]: Started Daily apt download activities.",
+    "Mar  2 09:30:00 web-1 systemd[1]: Reached target Timer Units.",
+]
+_AUTH_LOG = ["Mar  2 09:28:12 web-1 sshd[411]: Accepted publickey for deploy"]
+_APP_LOG = [
+    "2026-03-02 09:29:01 INFO  request served in 12 ms",
+    "2026-03-02 09:29:07 ERROR upstream timed out after 30 s",
+    "2026-03-02 09:29:15 INFO  request served in 9 ms",
+    "2026-03-02 09:29:44 error: cache miss storm on /api/items",
+    "2026-03-02 09:30:00 INFO  request served in 14 ms",
+]
+_LOG_PATHS = ("/var/log/syslog", "/var/log/auth.log", "/var/log/app.log")
+
+
+def _console_script(command: str) -> dict:
+    """What the fake stream prints for the remote command *command*."""
+    if "pwd" in command:
+        return {"lines": ["/srv/app"]}
+    if "uptime" in command:
+        return {"lines": [" 09:30:00 up 3 days,  2:11,  1 user,  load average: 0.10, 0.08, 0.05"]}
+    if "cat missing.txt" in command:
+        return {"returncode": 1, "stderr": "cat: missing.txt: No such file or directory"}
+    for path, lines in zip(_LOG_PATHS, (_SYSLOG, _AUTH_LOG, _APP_LOG)):
+        if path in command:
+            return {"ended": False, "lines": lines}
+    if "ls" in command:
+        return {"lines": ["current  releases  shared"]}
+    return {}
+
+
+async def _open_console_screen(pilot: Any) -> tuple:
+    """Console for web-1 on a fake stream factory; returns (screen, factory)."""
+    from servonaut.screens.console import ConsoleScreen
+    from tests.test_console_screen import Factory, FakeHistory, FakeLogs
+
+    app = pilot.app
+    app.log_viewer_service = FakeLogs()
+    app.command_history = FakeHistory()
+    app.vault_command_service = None
+    app.vault_lease_cache = None
+    app.bw_ssh_keys = None
+    factory = Factory(_console_script)
+    screen = ConsoleScreen(_server_row(pilot), stream_factory=factory)
+    await app.push_screen(screen)
+    await _harness.wait_for_screen(pilot, "ConsoleScreen")
+    await _harness.wait_until(pilot, lambda: screen.query("#console_input"), "the command input")
+    return screen, factory
+
+
+async def _run_command(pilot: Any, screen: Any, command: str, lines_before: int) -> None:
+    """Type *command*, press Enter and wait until its output has been written."""
+    from textual.widgets import Input
+
+    from servonaut.screens.console import RUN_TAB_ID
+
+    run = screen._panes[RUN_TAB_ID]
+    field = screen.query_one("#console_input", Input)
+    field.focus()
+    field.value = command
+    await pilot.press("enter")
+    await _harness.wait_until(
+        pilot, lambda: len(run.lines) > lines_before and not screen._run_busy,
+        f"the output of {command!r}",
+    )
+
+
+async def _console_run(pilot: Any) -> None:
+    from servonaut.screens.console import RUN_TAB_ID
+
+    screen, _factory = await _open_console_screen(pilot)
+    run = screen._panes[RUN_TAB_ID]
+    for command in ("uptime", "cd /srv/app", "ls", "cat missing.txt"):
+        await _run_command(pilot, screen, command, len(run.lines))
+    await pilot.pause()
+
+
+@sizes
+def test_console_run(
+    screen_snapshot: Any, monkeypatch: pytest.MonkeyPatch, empty_home: Any, size: str,
+) -> None:
+    """The Run tab after four commands, with exit lines and a changed folder."""
+    del empty_home
+    _pin_time_zone(monkeypatch)
+    _capture(screen_snapshot, size, _console_run)
+
+
+async def _console_log_tab_filtered(pilot: Any) -> None:
+    screen, factory = await _open_console_screen(pilot)
+    panes = []
+    for path in _LOG_PATHS:
+        screen.apply_request(follow_path=path)
+        await _harness.wait_until(
+            pilot,
+            lambda: path in screen._follow_tabs
+            and screen._active_tab_id() == screen._follow_tabs[path],
+            f"the tab of {path}",
+        )
+        pane = screen._panes[screen._follow_tabs[path]]
+        await _harness.wait_until(pilot, lambda: bool(pane.lines), f"the lines of {path}")
+        panes.append(pane)
+    syslog, auth, app_log = panes
+    # The syslog tab is paused; the auth tab gets new lines in the background.
+    syslog.toggle_pause()
+    factory.created[1].push(*[f"Mar  2 09:30:0{i} web-1 sshd[420]: session {i}" for i in range(7)])
+    await _harness.wait_until(pilot, lambda: auth.unread == 7, "the badge of the auth tab")
+    await _harness.wait_until(pilot, lambda: syslog.paused, "the paused syslog tab")
+    # Drive the filter bar's own widgets, as typing and clicking would.
+    from textual.widgets import Checkbox, Input
+
+    app_log.open_filter()
+    app_log.query_one(".console-filter-input", Input).value = "error"
+    app_log.query_one(".console-filter-only", Checkbox).value = True
+    await _harness.wait_until(
+        pilot, lambda: app_log.visible_text().count("\n") == 1, "the filtered lines",
+    )
+    await pilot.pause()
+
+
+@sizes
+def test_console_log_tab_filtered(
+    screen_snapshot: Any, monkeypatch: pytest.MonkeyPatch, empty_home: Any, size: str,
+) -> None:
+    """A filtered log tab ('only matching lines'), a tab with a badge and a paused tab."""
+    del empty_home
+    _pin_time_zone(monkeypatch)
+    _capture(screen_snapshot, size, _console_log_tab_filtered)

@@ -1,0 +1,135 @@
+/* Console: title row, tab row with tools, output switcher and the Run input */
+
+#console_container {
+    width: 1fr;
+    height: 100%;
+    padding: 0 1;
+}
+
+#console_title_row {
+    height: 1;
+    margin-bottom: 1;
+}
+
+#console_title {
+    width: auto;
+    margin-right: 2;
+    color: $text;
+    text-style: bold;
+}
+
+#console_server {
+    width: auto;
+    min-width: 0;
+    max-width: 40;
+}
+
+#console_title_gap {
+    width: 1fr;
+}
+
+#console_open_files {
+    width: auto;
+    min-width: 0;
+}
+
+#console_open_files_hint {
+    width: auto;
+    margin-left: 1;
+    color: $text-muted;
+}
+
+#console_tab_row {
+    height: 2;
+}
+
+#console_tabs {
+    width: 1fr;
+    min-width: 12;
+}
+
+#console_follow_log {
+    width: auto;
+    min-width: 0;
+    margin: 0 1;
+}
+
+#console_tools {
+    width: auto;
+    height: 1;
+}
+
+#console_tools Button,
+#console_follow_log,
+#console_server,
+#console_open_files,
+#console_ssh_connect {
+    min-width: 0;
+}
+
+#console_tools .console-tool {
+    width: auto;
+    margin-left: 1;
+}
+
+#console_pause,
+#console_copy,
+#console_select,
+#console_send_ai,
+#console_clear,
+#console_close_tab {
+    width: auto;
+}
+
+#console_switcher {
+    height: 1fr;
+}
+
+#console_run_area {
+    height: auto;
+}
+
+#console_input_row {
+    height: 3;
+}
+
+#console_prompt {
+    width: auto;
+    max-width: 50%;
+    height: 3;
+    margin-right: 1;
+    content-align: left middle;
+    color: $text;
+}
+
+#console_input {
+    width: 1fr;
+}
+
+#console_ssh_connect {
+    width: auto;
+    margin-left: 1;
+}
+
+#console_run_hint {
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+
+/* Narrow content area (short labels are set in code): no key hints, tighter rows */
+ConsoleScreen.-content-narrow #console_open_files_hint {
+    display: none;
+}
+
+ConsoleScreen.-content-narrow #console_title {
+    margin-right: 1;
+}
+
+ConsoleScreen.-content-narrow #console_follow_log {
+    margin: 0;
+}
+
+ConsoleScreen.-content-narrow #console_tools .console-tool {
+    margin-left: 0;
+}

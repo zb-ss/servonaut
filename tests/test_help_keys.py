@@ -13,15 +13,15 @@ import pytest
 from textual.binding import Binding
 
 from servonaut.app import ServonautApp
-from servonaut.screens.command_overlay import CommandOverlay
+from servonaut.screens.console import ConsoleScreen
+from servonaut.screens.files import FilesScreen
 from servonaut.screens.fleet_memory import FleetMemoryScreen
 from servonaut.screens.help import binding_rows, build_help_text, key_label
 from servonaut.screens.instance_list import InstanceListScreen
-from servonaut.screens.log_viewer import LogViewerScreen
 from servonaut.screens.server_actions import ServerActionsScreen
 
 # Screens whose keys the help tables list.
-_TABLED = (InstanceListScreen, ServerActionsScreen, LogViewerScreen, CommandOverlay, ServonautApp)
+_TABLED = (InstanceListScreen, ServerActionsScreen, FilesScreen, ConsoleScreen, ServonautApp)
 # Screens the help's prose mentions keys of.
 _MENTIONED = _TABLED + (FleetMemoryScreen,)
 
@@ -48,7 +48,8 @@ def test_every_binding_is_listed(owner, help_text: str) -> None:
 def test_the_fleet_keys_are_listed_in_the_case_they_are_bound(help_text: str) -> None:
     fleet = help_text.split("## Instance list", 1)[1].split("\n## ", 1)[0]
     for key in ("s", "b", "c", "t", "l", "a", "r", "y", "Y", "o", "m", "k", "v", "D"):
-        assert f"| `{key}` |" in fleet or f"/ `{key}` |" in fleet, key
+        # Keys bound to one action share a row ("`b` / `t`").
+        assert any(f"{head}`{key}`{tail}" in fleet for head in ("| ", "/ ") for tail in (" |", " /")), key
     for wrong in ("`S`", "`B`", "`R`", "`d`"):
         assert wrong not in fleet, wrong
 
@@ -85,3 +86,9 @@ def test_keys_of_one_action_share_a_row_described_by_the_tooltip() -> None:
         Binding("x", "close", "Close"),
     ])
     assert rows == [("`Enter` / `o`", "Open the thing"), ("`x`", "Close")]
+
+
+def test_files_and_console_have_their_own_sections(help_text: str) -> None:
+    assert "## Files" in help_text and "## Console" in help_text
+    for gone in ("<<files-keys>>", "<<console-keys>>", "Log viewer", "Command overlay", "SCP transfer"):
+        assert gone not in help_text, gone

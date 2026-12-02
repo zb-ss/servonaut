@@ -1125,6 +1125,7 @@ class TestTeamRulesOnRelay:
         executor._config_manager.get.return_value.ai_provider = AIProviderConfig(
             readonly_command_allowlist=["ls", "uptime"],
         )
+        executor.is_posix_host = AsyncMock(return_value=True)
 
         def call(command):
             return ToolCall(
@@ -1136,7 +1137,7 @@ class TestTeamRulesOnRelay:
         refused = run(executor.execute_for_ai(call("ls; id")))
         assert refused.status == "error"
         assert refused.result.startswith(
-            "Not run: this command is not on the read-only command list ("
+            "Not run: this command needs approval ("
         )
         executor._ssh_service.build_ssh_command.assert_not_called()
 
@@ -1150,6 +1151,61 @@ class TestTeamRulesOnRelay:
         reasons = [c.args[4] for c in executor._audit.log.call_args_list]
         assert reasons == ["readonly_command_refused", "readonly_command_missing"]
         assert executor._audit.log.call_args_list[0].kwargs["source"] == "ai_chat"
+
+    def test_the_hosted_ai_path_asks_for_a_server_whose_shell_is_not_known(self):
+        from servonaut.services.ai_tool_bridge import ToolCall
+
+        executor = self._executor()
+        executor._config_manager.get.return_value.ai_provider = AIProviderConfig(
+            readonly_command_allowlist=["ls", "uptime", "tail"],
+        )
+        executor.is_posix_host = AsyncMock(return_value=False)
+        refused = run(executor.execute_for_ai(ToolCall(
+            tool_call_id="tc-1", tool="ssh_exec_readonly",
+            args={"instance_id": "srv-1", "command": "uptime"},
+            guard_level="readonly", conversation_id="conv-1",
+        )))
+        assert refused.status == "error"
+        assert "does not know this server's shell" in refused.result
+        executor._ssh_service.build_ssh_command.assert_not_called()
+
+        executor.is_posix_host = AsyncMock(return_value=True)
+        for path in ("/dev/tty0", "var/log/syslog"):
+            refused = run(executor.execute_for_ai(ToolCall(
+                tool_call_id="tc-2", tool="tail_log",
+                args={"instance_id": "srv-1", "log_path": path, "lines": 5},
+                guard_level="readonly", conversation_id="conv-1",
+            )))
+            assert refused.status == "error"
+        executor._ssh_service.build_ssh_command.assert_not_called()
+
+    def test_is_posix_host_reads_the_os_memory_of_the_resolved_server(self):
+        executor = make_executors()
+        memory = MagicMock()
+        memory.is_memory_disabled.return_value = False
+        memory.stale_modules.return_value = []
+        memory.get_all_modules.return_value = {"os": {"observed": {"kernel": "Linux"}}}
+        executor._find_instance = AsyncMock(return_value={"id": "srv-1", "name": "web-1"})
+        assert run(executor.is_posix_host("srv-1")) is False  # no memory service yet
+        executor.set_memory_service(memory)
+        assert run(executor.is_posix_host("srv-1")) is True
+        executor._find_instance = AsyncMock(return_value=None)
+        assert run(executor.is_posix_host("srv-1")) is False
+        executor._find_instance = AsyncMock(side_effect=RuntimeError("ambiguous"))
+        assert run(executor.is_posix_host("srv-1")) is False
+
+    @pytest.mark.parametrize("path", [
+        "/etc/../dev/tty0", "/dev/tty0", "var/log/x", "/proc/kmsg", "/var/log/*.log", "/a b",
+    ])
+    def test_a_log_read_follows_the_shared_log_path_rule(self, path):
+        executor = self._executor()
+        response = run(executor.execute(make_request(
+            from_agent=True, cmd_type=CommandType.GET_LOGS, target="srv-1",
+            payload={"log_path": path, "lines": 5},
+        )))
+        assert response.status == "rejected"
+        assert "Invalid log path" in response.error_message
+        executor._ssh_service.build_ssh_command.assert_not_called()
 
     def test_a_local_blocklist_addition_made_after_start_applies(self):
         # The executor compiled its own blocklist when it was built, so only

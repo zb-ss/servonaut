@@ -580,25 +580,28 @@ def test_the_cli_closes_the_targets_lease_when_the_bastion_key_is_refused(monkey
 def test_a_transfer_without_a_vault_key_keeps_the_bastions_hop(tmp_path, known_hosts, posix_hop):
     # Review finding: the transfer fell back to its own options (and their
     # hop) whenever the target had no vault lease.
-    from servonaut.screens.scp_transfer import SCPTransferScreen
+    from servonaut.services import transfer_commands
 
     service = _service(APP_RULE)
+    sent: list = []
+    scp_service = SimpleNamespace(
+        build_upload_command=lambda **kwargs: sent.append(kwargs) or ["scp"],
+    )
     app = SimpleNamespace(
         vault_command_service=_Runtime({"i-0b": _hop(tmp_path)}), connection_service=service,
         vault_lease_cache=None, instances=[APP, BASTION], demo_mode=False, redaction_service=None,
+        config_manager=_config_manager("accept-new"),
+        ssh_service=SimpleNamespace(
+            get_key_path=lambda _id: "/keys/app.pem", discover_key=lambda _name: None,
+        ),
+        scp_service=scp_service, bw_ssh_keys=None,
     )
-    sent: list = []
-    screen = SimpleNamespace(
-        app=app,
-        _transfer_options=lambda conn: {"host": "10.0.1.21", "username": "ec2-user", "key_path": "/keys/app.pem",
-                                        "proxy_args": service.get_proxy_args(PROFILE), "port": None},
-        _command_for=lambda options, local, remote: sent.append(options) or ["scp"],
-    )
-    # Browse, preflight and copy now share this extracted resolver; retain the
-    # real resolution path in this focused command-builder fixture.
-    screen._resolved_transfer_options = lambda conn: SCPTransferScreen._resolved_transfer_options(screen, conn)
 
-    asyncio.run(SCPTransferScreen._vault_transfer_command(screen, dict(APP), "/tmp/a", "/tmp/b"))
+    async def build():
+        resolved = await transfer_commands.resolved_transfer_options(app, dict(APP))
+        return transfer_commands.command_for(app, "upload", resolved.options, "/tmp/a", "/tmp/b")
+
+    asyncio.run(build())
 
     assert "IdentityAgent=" in _proxy_command(sent[0]["proxy_args"])
     assert sent[0]["key_path"] == "/keys/app.pem"

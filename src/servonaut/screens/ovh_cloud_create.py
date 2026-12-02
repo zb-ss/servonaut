@@ -19,6 +19,7 @@ from textual.widgets import (
     Button, DataTable, Footer, Input, Select, Static,
 )
 
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
@@ -38,11 +39,25 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
 
 logger = logging.getLogger(__name__)
+
+
+def _price_label(price: str, currency: str) -> str:
+    """Return a price cell, adding the currency code only when it is missing."""
+    if not price:
+        return "—"
+    if not currency:
+        return price
+    if any(c in price for c in "€$£¥"):
+        return price
+    if currency.lower() in price.lower():
+        return price
+    return f"{price} {currency}"
 
 
 class OVHCloudCreateScreen(WorkspaceScreen):
@@ -146,16 +161,16 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                         Vertical(
                             Static("Compute and image", classes="compute-section-title"),
                             Static("[bold]Select flavor[/bold]", classes="section_header"),
-                            DataTable(id="flavors_table"),
+                            RedrawnTable(id="flavors_table"),
                             Static("[bold]Select image[/bold]", classes="section_header"),
-                            DataTable(id="images_table"),
+                            RedrawnTable(id="images_table"),
                             classes="compute-form-section",
                         ),
                         Vertical(
                             Static("Server access", classes="compute-section-title"),
                             Static("[bold]SSH key (optional)[/bold]", classes="section_header"),
                             Static("", id="keys_hint", classes="note hidden"),
-                            DataTable(id="keys_table"),
+                            RedrawnTable(id="keys_table"),
                             Button(
                                 "Register SSH key",
                                 id="btn_ovh_register_key",
@@ -301,7 +316,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to load regions: %s", exc)
             self.notify(
-                f"Error loading regions: {exc}",
+                f"Error loading regions: {describe_provider_error(exc)}",
                 severity="error", markup=False,
             )
             return
@@ -378,18 +393,8 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                 # ``text`` from OVH is pre-formatted (e.g. "0.0086€");
                 # bare numerics get a currency suffix here so the
                 # column is unambiguous regardless of API shape.
-                hourly_label = (
-                    hourly if (hourly and not currency) or (
-                        hourly and any(c in hourly for c in "€$£¥")
-                    )
-                    else (f"{hourly} {currency}" if hourly else "—")
-                )
-                monthly_label = (
-                    monthly if (monthly and not currency) or (
-                        monthly and any(c in monthly for c in "€$£¥")
-                    )
-                    else (f"{monthly} {currency}" if monthly else "—")
-                )
+                hourly_label = _price_label(hourly, currency)
+                monthly_label = _price_label(monthly, currency)
                 tbl.add_row(
                     flavor.get("name", ""),
                     str(flavor.get("vcpus", "")),
@@ -407,7 +412,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                 tbl.move_cursor(row=0)
         except Exception as exc:
             logger.error("Failed to load flavors: %s", exc)
-            self.notify(f"Error loading flavors: {exc}", severity="error", markup=False)
+            self.notify(f"Error loading flavors: {describe_provider_error(exc)}", severity="error", markup=False)
 
     async def _load_images(self, region: str) -> None:
         svc = self._cloud_service()
@@ -440,7 +445,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                 tbl.move_cursor(row=0)
         except Exception as exc:
             logger.error("Failed to load images: %s", exc)
-            self.notify(f"Error loading images: {exc}", severity="error", markup=False)
+            self.notify(f"Error loading images: {describe_provider_error(exc)}", severity="error", markup=False)
 
     async def _load_keys(self, *, preferred_key: str = "") -> None:
         svc = self._cloud_service()
@@ -493,7 +498,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                             break
         except Exception as exc:
             logger.error("Failed to load SSH keys: %s", exc)
-            self.notify(f"Error loading SSH keys: {exc}", severity="error", markup=False)
+            self.notify(f"Error loading SSH keys: {describe_provider_error(exc)}", severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Region change → reload flavors + images filtered for that region.
@@ -744,7 +749,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Cloud instance creation failed: %s", exc)
             error = "Provider request failed. See logs for details." if self.app.demo_mode else str(exc)
-            self.notify(f"Creation failed: {error}", severity="error", markup=False)
+            self.notify(f"Creation failed: {describe_provider_error(error)}", severity="error", markup=False)
             return
 
         # List the new instance without the user having to refresh.

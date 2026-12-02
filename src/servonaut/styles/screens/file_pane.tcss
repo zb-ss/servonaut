@@ -1,0 +1,68 @@
+/* FilePane: one flat folder listing (Files screen) */
+FilePane {
+    width: 1fr;
+    height: 1fr;
+    border: round $primary 50%;
+}
+
+FilePane.-active {
+    border: round $accent;
+}
+
+FilePane .pane-header {
+    height: 1;
+}
+
+FilePane .pane-source {
+    max-width: 24;
+    min-width: 8;
+}
+
+FilePane .pane-path {
+    width: 1fr;
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+
+FilePane .pane-places {
+    width: auto;
+}
+
+/* SSH errors and vault notices run past one line: wrap them, up to four. */
+FilePane .pane-error-row {
+    height: auto;
+    max-height: 4;
+    display: none;
+}
+
+FilePane .pane-error {
+    width: 1fr;
+    height: auto;
+    max-height: 4;
+}
+
+FilePane .pane-retry {
+    width: auto;
+}
+
+FilePane .pane-table {
+    height: 1fr;
+    background: transparent;
+}
+
+FilePane .pane-footer {
+    height: 1;
+}
+
+FilePane .pane-marks {
+    width: 1fr;
+    height: 1;
+    padding: 0 1;
+}
+
+FilePane .pane-count {
+    width: auto;
+    height: 1;
+    padding: 0 1;
+}

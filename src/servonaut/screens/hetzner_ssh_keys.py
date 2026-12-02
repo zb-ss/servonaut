@@ -48,6 +48,7 @@ from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -128,7 +129,7 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
                         Container(
                             Static("[bold]Registered project keys[/bold]", classes="provider_catalog_heading"),
                             Static("", id="hetzner_ssh_keys_status"),
-                            DataTable(id="hetzner_ssh_keys_table"),
+                            RedrawnTable(id="hetzner_ssh_keys_table"),
                             classes="provider_key_catalog",
                         ),
                         Vertical(

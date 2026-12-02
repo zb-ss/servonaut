@@ -30,6 +30,7 @@ from .interfaces import ModuleResult
 from .notes import has_notes, strip_comments
 from .provider import instance_provider
 from .trust_notices import FINDINGS_PROVENANCE_NOTICE
+from servonaut.utils.formatting import value_text
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -102,8 +103,10 @@ def _render_value(
         return str(observed) if observed is not None else ""
 
     declared_value = declared_entry.get("value")
-    # Compare as strings to avoid type mismatch false-positives.
-    if str(declared_value) == str(observed):
+    # Compare as strings to avoid type mismatch false-positives. A pin matches
+    # the text the memory screen shows ("nginx, ssh") as well as the older
+    # Python-repr form ("['nginx', 'ssh']") that existing pins were typed in.
+    if str(declared_value) in (str(observed), value_text(observed)):
         return str(observed) if observed is not None else ""
 
     pinned_by = declared_entry.get("pinned_by", "?")

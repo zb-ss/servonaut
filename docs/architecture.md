@@ -35,6 +35,11 @@ All services implement abstract interfaces from `interfaces.py`. Services are st
 | `ScanService` | `ScanServiceInterface` | Keyword scanning via SSH across matching instances |
 | `KeywordStore` | `KeywordStoreInterface` | Persistent JSON storage for scan results |
 | `SCPService` | `SCPServiceInterface` | SCP upload/download command building and execution |
+| `RemoteSession` | — | Resolves the login, key (including vault and Bitwarden keys), host-key and bastion options for one server and runs remote commands |
+| `RemoteListing` | — | Directory listing over SSH (sudo retry, symlink resolution, literal paths, refusal classification); used by the Files panes and `RemoteTree` |
+| `ServerConnectionPool` / `ControlMaster` | — | One shared SSH connection per open server for Files; falls back to one connection per command where multiplexing is unavailable |
+| `TransferManager` | — | App-level transfer queue; progress comes from polling the destination file size, so transfers keep running after Files is closed |
+| `StreamController` | — | Streaming SSH process, reader thread, queue, flush timer, pause and stop, with demo-mode scrubbing; shared by Run commands and log tabs |
 | `TerminalService` | `TerminalServiceInterface` | Terminal emulator detection and SSH session launching |
 
 ### screens/
@@ -46,9 +51,8 @@ Each screen is a `textual.screen.Screen` (or `ModalScreen`) subclass:
 | `MainMenuScreen` | Screen | Main menu with 6 options |
 | `InstanceListScreen` | Screen | Instance DataTable with search, status bar, progress indicator |
 | `ServerActionsScreen` | Screen | Actions menu for selected instance |
-| `CommandOverlay` | ModalScreen | Remote command execution with streaming output |
-| `FileBrowserScreen` | Screen | Remote filesystem tree via SSH |
-| `SCPTransferScreen` | Screen | File upload/download with direction selector |
+| `FilesScreen` | Screen | This computer and the server in two flat panes, with the transfer queue |
+| `ConsoleScreen` | Screen | Run tab with a working folder, plus one tab per followed log |
 | `ScanResultsScreen` | Screen | Keyword scan results viewer |
 | `SearchScreen` | Screen | Search across instances and scan results |
 | `SettingsScreen` | Screen | Configuration editor |
@@ -58,10 +62,11 @@ Each screen is a `textual.screen.Screen` (or `ModalScreen`) subclass:
 ### widgets/
 
 - **`InstanceTable`** — Textual `DataTable` subclass for the instance list
-- **`RemoteTree`** — Textual `Tree` subclass for remote filesystem browsing
+- **`RemoteTree`** — Textual `Tree` subclass for remote filesystem browsing (path pickers, log picker); lists through `RemoteListing`
+- **`FilePane`** — one flat file list of the Files screen (local or remote)
 - **`StatusBar`** — Bottom bar showing instance count, cache status
 - **`ProgressIndicator`** — Togglable progress display for async operations
-- **`CommandOutput`** — `RichLog` wrapper for command overlay output
+- **`ConsoleTab`** — output area of a Console tab (Run or a followed log) with filter and copy support
 
 ### utils/
 
@@ -97,7 +102,8 @@ Screens use `self.app.push_screen()` and `self.app.pop_screen()` for stack-based
 - AWS API calls and cache operations are `async def` methods
 - Long-running tasks use `self.run_worker()` to avoid blocking the event loop
 - Workers notify the UI via `self.notify()` or `self.app.call_from_thread()`
-- The command overlay uses `subprocess.Popen` in a threaded worker with line-by-line streaming, plus a daemon thread for stderr
+- Console tabs stream through one `StreamController`: a `subprocess.Popen`, a reader thread and a flush timer. Closing a tab or leaving Console stops the process and joins the thread
+- Transfers run in background workers owned by the app's `TransferManager`
 
 ## Styling
 
@@ -110,15 +116,24 @@ All CSS lives in a single `app.css` file using Textual's CSS-like syntax with de
 3. `ConnectionService.get_proxy_args(profile)` — builds `-J` or `-o ProxyCommand` args
 4. `SSHService.build_ssh_command(host, username, key_path, proxy_args)` — assembles the full SSH command
 5. For terminal sessions: `TerminalService.launch_ssh_in_terminal(ssh_cmd)` — wraps in a shell script and launches in detected terminal
-6. For command overlay: `subprocess.Popen` in a threaded worker with streaming I/O
+6. For Console: `StreamController` runs the command as its own SSH process with streaming I/O
+7. For Files: listing, size polling and remote operations share one `ControlMaster` connection per server
 
-## Command Overlay Details
+## Console Details
 
+- Run keeps a working folder: `cd X` is validated on the server, and every command runs as its own SSH run prefixed with a `cd` to that folder
 - Commands are wrapped in `bash -ic` so `.bashrc` is sourced (nvm, rbenv, pyenv work)
-- Interactive commands (`vim`, `htop`, `tmux`, etc.) are detected and blocked with guidance to use SSH terminal
+- Full-screen programs (`vim`, `htop`, `tmux`, etc.) are not run; the tab offers SSH connect instead
+- Each finished command prints its exit code and duration
 - Missing connection profiles are detected and warned about on mount
-- Ctrl+C terminates the running subprocess without closing the overlay
+- Ctrl+C stops the running command without leaving Console
 - Command history navigable with Up/Down arrows
+
+## Files Details
+
+- One `ControlMaster` connection per open server, reference counted and closed when the last user releases it; where multiplexing is unsupported (Windows) each action opens its own connection
+- Remote write operations (new folder, rename, move, delete) build their commands with the quoting helpers in `utils/remote_shell.py`
+- Progress is the size of the destination file, polled about once a second (remote through the shared connection, local with `os.stat`)
 
 ## Config Migration
 

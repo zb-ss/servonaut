@@ -1,4 +1,4 @@
-"""Log Viewer settings panel.
+"""Console log settings panel.
 
 Covers all log-viewer tunables in :class:`~servonaut.config.schema.AppConfig`:
 
@@ -46,7 +46,7 @@ class LogViewerPanel(SettingsPanel):
     """
 
     PANEL_ID = "log_viewer"
-    TITLE = "Log viewer"
+    TITLE = "Console logs"
     DESCRIPTION = "Reading limits and paths used for remote log discovery."
 
     DEFAULT_CSS = """

@@ -40,6 +40,7 @@ from servonaut.screens._demo_resolve import (
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
 from servonaut.services.ssh_ref_keying import read_ref, ref_target
 from servonaut.utils.markup import cell
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +228,7 @@ class CustomServersScreen(WorkspaceScreen):
                                     "Remove selected", "d", short="Remove", role="error", id="btn_remove_server"
                                 )
                                 yield ActionButton("Back", "esc", id="btn_back")
-                        yield DataTable(id="custom_servers_table")
+                        yield RedrawnTable(id="custom_servers_table")
                         yield Static(
                             "Use the arrow keys to choose a host, or press e / Enter to edit. Scroll sideways for all connection fields.",
                             classes="custom-record-note",

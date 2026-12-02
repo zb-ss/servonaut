@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-from unittest.mock import AsyncMock
 
 import pytest
 from textual.app import App, ComposeResult
@@ -103,26 +102,9 @@ async def test_failure_retry_and_empty_folder_are_settled_states(monkeypatch):
     async with app.run_test() as pilot:
         tree.navigate('/folder')
         await wait_until(lambda: calls and not tree.is_listing)
-        assert not tree.selection_ready()
         tree.retry('/folder')
         await wait_until(lambda: len(calls) == 2 and not tree.is_listing and tree.cursor_node is tree.root.children[0])
-        assert tree.selection_ready()
         assert tree.root.children[0].children[0].label.plain == '📭 Empty directory'
-
-
-@pytest.mark.asyncio
-async def test_configured_root_must_load_before_it_can_be_confirmed(monkeypatch):
-    tree = _make_tree()
-    monkeypatch.setattr(tree, '_fetch_directory_async', AsyncMock(return_value=[]))
-    app = TreeApp(tree)
-    async with app.run_test() as pilot:
-        node = tree.root.children[0]
-        tree.move_cursor(node)
-        await pilot.pause()
-        assert not tree.selection_ready()
-        node.expand()
-        await wait_until(lambda: not tree.is_listing and bool(node.children))
-        assert tree.selection_ready()
 
 
 @pytest.mark.parametrize(('escaped', 'raw'), [
@@ -134,9 +116,9 @@ async def test_configured_root_must_load_before_it_can_be_confirmed(monkeypatch)
 ])
 def test_literal_listing_decodes_escapes_without_changing_operational_paths(escaped, raw):
     tree = _make_tree()
-    tree._literal_paths = True
+    tree._literal_paths = tree._listing.literal_paths = True
     output = f'total 1\n-rw-r--r-- 1 root root 4 Jan 1 00:00 {escaped}\n'
-    rows = tree._parse_ls_output(output, '/srv')
+    rows = tree._listing._parse_ls_output(output, '/srv')
     assert rows[0]['path'] == '/srv/' + raw
     assert '\x1b' not in tree._label(rows[0]['name']).plain
     assert '\n' not in tree._label(rows[0]['name']).plain
@@ -145,7 +127,7 @@ def test_literal_listing_decodes_escapes_without_changing_operational_paths(esca
 
 def test_literal_symlink_types_use_nul_delimited_names(monkeypatch):
     tree = _make_tree()
-    tree._literal_paths = True
+    tree._literal_paths = tree._listing.literal_paths = True
     rows = [
         {'name': 'file\nlink', 'type': 'directory', 'symlink': True},
         {'name': 'folder link', 'type': 'directory', 'symlink': True},
@@ -153,19 +135,19 @@ def test_literal_symlink_types_use_nul_delimited_names(monkeypatch):
     ]
     commands = []
 
-    def run(command):
+    def run(command, **kwargs):
         commands.append(command)
         return 'file\0file\nlink\0directory\0folder link\0other\0broken\0', None
 
-    monkeypatch.setattr(tree, '_run_ls', run)
-    typed = tree._resolve_symlinks(rows, '/srv')
+    monkeypatch.setattr(tree._session, 'run', run)
+    typed = tree._listing._resolve_symlinks(rows, '/srv')
     assert {row['name']: row['type'] for row in typed} == {'file\nlink': 'file', 'folder link': 'directory', 'broken': 'other'}
     assert '\\0' in shlex.split(commands[0])[2]
 
 
 def test_a_typed_file_location_is_not_an_empty_selectable_folder(monkeypatch):
     tree = _make_tree()
-    tree._literal_paths = True
-    monkeypatch.setattr(tree, '_run_ls', lambda command: ('-rw-r--r-- 1 root root 4 Jan 1 00:00 /srv/file\n', None))
+    tree._literal_paths = tree._listing.literal_paths = True
+    monkeypatch.setattr(tree._session, 'run', lambda command, **kwargs: ('-rw-r--r-- 1 root root 4 Jan 1 00:00 /srv/file\n', None))
     with pytest.raises(RuntimeError, match='Not a directory'):
-        tree._fetch_directory_contents('/srv/file')
+        tree._listing.list('/srv/file')

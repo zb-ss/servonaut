@@ -79,18 +79,6 @@ def bw_key_notice(reason: Optional[str], *, headless: bool = False) -> Optional[
     return f"{_CAUSES[code]} {fixes[code]}"
 
 
-_ALL_NOTICES: Final = frozenset(
-    f"{_CAUSES[code]} {fixes[code]}"
-    for fixes in (_IN_APP_FIXES, _HEADLESS_FIXES)
-    for code in _CAUSES
-)
-
-
-def is_bw_key_notice(text: str) -> bool:
-    """Whether *text* is exactly one of the notices."""
-    return (text or "").strip() in _ALL_NOTICES
-
-
 def uses_bw_key(conn: Mapping[str, Any]) -> bool:
     """Whether *conn* authenticates with a Bitwarden key file."""
     return str(conn.get("key_source") or "").startswith("bw_")

@@ -154,8 +154,8 @@ servers join the fleet as `label/name`, and `servonaut hetzner … --account
 
 When `hetzner.enabled = true` and a token resolves, the instance list
 shows Hetzner servers alongside AWS / OVH / custom. The Provider column
-displays `hetzner`. SSH connect, command overlay, file browser, log
-viewer — all of these work transparently against Hetzner servers using
+displays `hetzner`. SSH connect, Files and Console
+— all of these work transparently against Hetzner servers using
 the configured `default_local_ssh_key` and `default_username` (root by
 default — Hetzner's stock images don't ship a non-root user).
 

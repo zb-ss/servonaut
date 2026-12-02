@@ -38,6 +38,7 @@ from textual.widgets import Button, DataTable, Footer, Static
 
 
 from servonaut.utils.markup import inert_text, literal, with_bold_values
+from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_actions import (
@@ -833,5 +834,5 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
 
     @staticmethod
     def _short_err(exc: Exception) -> str:
-        msg = str(exc)
+        msg = describe_provider_error(exc)
         return msg if len(msg) <= 200 else msg[:197] + "…"

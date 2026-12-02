@@ -222,6 +222,8 @@ class ServonautApp(App):
     keyword_store = None
     terminal_service = None
     scp_service = None
+    server_connections = None  # one shared SSH master per open server (Files)
+    transfer_manager = None  # background Files transfers
     command_history = None
     custom_server_service = None
     log_viewer_service = None
@@ -790,6 +792,10 @@ class ServonautApp(App):
             ssh_config=config.ssh,
             transfer_timeout_seconds=config.mcp.transfer_timeout_seconds,
         )
+        from servonaut.services.server_connections import ServerConnectionPool
+        from servonaut.services.transfer_queue import TransferManager
+        self.server_connections = ServerConnectionPool(self)
+        self.transfer_manager = TransferManager(self)
         self.command_history = CommandHistoryService(config.command_history_path)
         self.custom_server_service = CustomServerService(self.config_manager)
         self.log_viewer_service = LogViewerService(self.config_manager)
@@ -1406,11 +1412,24 @@ class ServonautApp(App):
             self.team_policy.close()
         if self.vault_command_service is not None:
             self.vault_command_service.close()
+        await self._close_file_transfers()
         if self.relay_manager is not None:
             try:
                 await self.relay_manager.stop(grace_seconds=1.0)
             except Exception:  # pragma: no cover - defensive
                 logger.exception("Error stopping relay manager on exit")
+
+    async def _close_file_transfers(self) -> None:
+        """Stop transfers, then close the shared SSH masters. Never raises."""
+        for owner, method in (
+            (self.transfer_manager, "shutdown"), (self.server_connections, "close_all"),
+        ):
+            if owner is None:
+                continue
+            try:
+                await getattr(owner, method)()
+            except Exception:  # noqa: BLE001 - exit must finish
+                logger.exception("Error closing file transfers on exit")
 
     async def _refresh_secrets_configs_on_boot(self) -> None:
         """Background: refresh personal + team secrets-config, re-bind provider.
@@ -1771,6 +1790,7 @@ class ServonautApp(App):
                     vault_runtime=self.vault_command_service,
                     team_policy=self.team_policy,
                 )
+                relay.set_memory_service(self.memory_service)
                 self.ai_relay_executors = relay
                 cfg = self.config_manager.get()
                 ai_audit = AuditTrail(cfg.mcp.audit_path)
@@ -3398,7 +3418,7 @@ class ServonautApp(App):
               (warning — "real data restored").
 
         Both directions work in place, so a screen holding an instance dict
-        (server actions, log viewer, SCP …) sees the change without being
+        (server actions, Files, Console …) sees the change without being
         rebuilt. Every screen on the stack then re-renders through its
         ``refresh_after_demo_toggle()`` hook; screens that show redactable
         data implement it (enforced by tests/test_demo_mode_lint.py).
@@ -3568,6 +3588,12 @@ class ServonautApp(App):
         from servonaut.widgets.sidebar import Sidebar, _aws_switched_on, is_nav_route_visible
 
         yield from super().get_system_commands(screen)
+        if (self._transfers_active() and type(screen).__name__ != "FilesScreen"
+                and not isinstance(screen, ModalScreen)):
+            yield SystemCommand(
+                "Show transfers", "Open Files with the transfer queue",
+                self._show_transfers,
+            )
         if (not isinstance(screen, ModalScreen) and not self._navigation_hold_reason()
                 and screen.query("#chat-panel")):
             yield SystemCommand(
@@ -3888,14 +3914,63 @@ class ServonautApp(App):
             return False
         return _is_generic_framework_action(name, params)
 
+    def _show_transfers(self) -> None:
+        from servonaut.screens.server_tools import open_files
+
+        instance = self.transfer_manager.latest_active_instance()
+        if instance is not None:
+            open_files(self, instance, show_transfers=True)
+
+    def _transfers_active(self) -> bool:
+        manager = self.transfer_manager
+        return manager is not None and manager.has_active()
+
     async def action_quit(self) -> None:
         if self._refuse_navigation():
+            return
+        if self._transfers_active() and not getattr(self, "_quit_confirmed", False):
+            self._ask_quit_with_transfers()
             return
         requested_exit = getattr(self, "_macos_update_quit_code", None)
         if requested_exit is None:
             await super().action_quit()
         else:
             self.exit(return_code=requested_exit)
+
+    def _ask_quit_with_transfers(self) -> None:
+        from servonaut.screens.confirm_action import ConfirmActionScreen
+        from servonaut.widgets.transfer_queue_panel import queued_text
+
+        if isinstance(self.screen, ConfirmActionScreen):
+            return
+        summary = self.transfer_manager.summary()
+        unfinished = [
+            text for count, text in (
+                (summary.running, f"{summary.running} running"),
+                (summary.queued, queued_text(summary)),
+            ) if count
+        ]
+
+        async def _answer(confirmed: Optional[bool]) -> None:
+            if not confirmed:
+                return
+            self._quit_confirmed = True
+            try:
+                await self.action_quit()
+            finally:
+                self._quit_confirmed = False
+
+        self.push_screen(
+            ConfirmActionScreen(
+                title="Quit with unfinished transfers",
+                description=f"Transfers are not finished: {' · '.join(unfinished)}. Quit and stop them?",
+                consequences=["Stop every running and queued transfer"],
+                confirm_text="quit",
+                action_label="Quit",
+                severity="warning",
+            ),
+            callback=_answer,
+        )
 
     async def _acknowledge_macos_startup(self) -> None:
         from servonaut.updates.macos_install import acknowledge_startup, consume_result, sweep_startup

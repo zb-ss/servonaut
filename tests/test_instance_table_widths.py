@@ -58,7 +58,7 @@ async def test_rows_drawn_before_the_width_pass_are_redrawn_at_full_width() -> N
         # A frame drawn before the table's idle pass has measured the new row.
         assert LONG_NAME not in _drawn_text(table), (
             "DataTable now sizes rows as they are added; "
-            "InstanceTable._update_dimensions is no longer needed"
+            "RedrawnTable._update_dimensions is no longer needed"
         )
         for _ in range(3):
             await pilot.pause()
@@ -101,7 +101,7 @@ async def test_a_missing_cache_hook_skips_the_redraw_without_crashing() -> None:
 # The override relies on three DataTable internals. Should an upgrade change
 # any of them, these fail with a pointer to the code to revisit instead of
 # letting the fix go quiet.
-_REVISIT = "revisit InstanceTable._update_dimensions for this Textual version"
+_REVISIT = "revisit RedrawnTable._update_dimensions for this Textual version"
 
 
 def test_datatable_still_measures_new_rows_in_update_dimensions() -> None:

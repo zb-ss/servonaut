@@ -44,9 +44,9 @@ def _completed(returncode: int, stdout: str = "", stderr: str = ""):
 
 def test_plain_ls_success_parses_entries():
     tree = _make_tree()
-    with patch("servonaut.widgets.remote_tree.subprocess.run",
+    with patch("servonaut.services.remote_session.subprocess.run",
                return_value=_completed(0, _LS_OUTPUT)) as run:
-        entries = tree._fetch_directory_contents("/mnt/efs")
+        entries = tree._listing.list("/mnt/efs")
     assert run.call_count == 1  # no sudo retry when the first ls succeeds
     names = {e["name"] for e in entries}
     assert names == {"shared", "note.txt"}
@@ -62,8 +62,8 @@ def test_permission_denied_retries_with_sudo():
             return _completed(0, _LS_OUTPUT)
         return _completed(2, stderr="ls: cannot open directory '/mnt/efs': Permission denied")
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run):
-        entries = tree._fetch_directory_contents("/mnt/efs")
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run):
+        entries = tree._listing.list("/mnt/efs")
 
     assert len(calls) == 2
     assert calls[0].startswith("ls -la")
@@ -80,9 +80,9 @@ def test_permission_denied_and_sudo_unavailable_raises_original():
             return _completed(1, stderr="sudo: a password is required")
         return _completed(2, stderr="ls: cannot open directory '/mnt/efs': Permission denied")
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run):
         with pytest.raises(RuntimeError) as exc:
-            tree._fetch_directory_contents("/mnt/efs")
+            tree._listing.list("/mnt/efs")
     # The user-facing error is the original permission message, not the sudo one.
     assert "Permission denied" in str(exc.value)
 
@@ -95,9 +95,9 @@ def test_non_permission_error_does_not_try_sudo():
         calls.append(cmd[-1])
         return _completed(2, stderr="ls: cannot access '/mnt/efs': No such file or directory")
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run):
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run):
         with pytest.raises(RuntimeError) as exc:
-            tree._fetch_directory_contents("/mnt/efs")
+            tree._listing.list("/mnt/efs")
     assert len(calls) == 1  # no sudo retry for a non-permission failure
     assert "No such file" in str(exc.value)
 
@@ -105,10 +105,10 @@ def test_non_permission_error_does_not_try_sudo():
 def test_timeout_surfaces_as_timeout():
     import subprocess as _sp
     tree = _make_tree()
-    with patch("servonaut.widgets.remote_tree.subprocess.run",
+    with patch("servonaut.services.remote_session.subprocess.run",
                side_effect=_sp.TimeoutExpired(cmd="ssh", timeout=30)):
         with pytest.raises(RuntimeError) as exc:
-            tree._fetch_directory_contents("/mnt/efs")
+            tree._listing.list("/mnt/efs")
     assert "timed out" in str(exc.value).lower()
 
 
@@ -136,8 +136,8 @@ def test_symlink_to_a_file_is_a_file_and_to_a_directory_stays_expandable():
             return _completed(0, _LS_WITH_LINKS)
         return _completed(0, "current.log\n")  # only the file link
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=_run):
-        entries = tree._fetch_directory_contents("/var/log/app")
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=_run):
+        entries = tree._listing.list("/var/log/app")
 
     types = {e["name"]: e["type"] for e in entries}
     assert types == {"current.log": "file", "archive": "directory", "app-01.log": "file"}
@@ -149,8 +149,8 @@ def test_symlink_lookup_failure_keeps_links_expandable():
     tree = _make_tree()
     results = [_completed(0, _LS_WITH_LINKS), _completed(1, "", "sh: cd: denied")]
 
-    with patch("servonaut.widgets.remote_tree.subprocess.run", side_effect=results):
-        entries = tree._fetch_directory_contents("/var/log/app")
+    with patch("servonaut.services.remote_session.subprocess.run", side_effect=results):
+        entries = tree._listing.list("/var/log/app")
 
     types = {e["name"]: e["type"] for e in entries}
     assert types["current.log"] == "directory"
@@ -159,7 +159,7 @@ def test_symlink_lookup_failure_keeps_links_expandable():
 
 def test_listing_without_symlinks_makes_no_extra_call():
     tree = _make_tree()
-    with patch("servonaut.widgets.remote_tree.subprocess.run",
+    with patch("servonaut.services.remote_session.subprocess.run",
                return_value=_completed(0, _LS_OUTPUT)) as run:
-        tree._fetch_directory_contents("/mnt/efs")
+        tree._listing.list("/mnt/efs")
     assert run.call_count == 1

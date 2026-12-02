@@ -20,14 +20,13 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterator, List, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from textual.content import Content
-from textual.app import App
 
 from servonaut.cli import servers as cli_servers
 from servonaut.config.manager import ConfigManager
@@ -39,7 +38,7 @@ from servonaut.config.schema import (
     ScanRule,
     SSHConfig,
 )
-from servonaut.screens.command_overlay import CommandOverlay
+from servonaut.screens.console import ConsoleScreen
 from servonaut.screens.server_actions import ServerActionsScreen
 from servonaut.services import ssh_host_keys
 from servonaut.services.connection_service import ConnectionService
@@ -60,7 +59,9 @@ from servonaut.services.ssh_host_keys import (
     host_key_alias,
 )
 from servonaut.services.ssh_service import SSHService
+from servonaut.services.ssh_stream import StreamController
 from servonaut.utils.ssh_utils import SSHOutput, run_ssh_subprocess
+from tests._console_support import console_argv
 
 # Captured before the autouse fixture in conftest replaces it per test.
 _REAL_SERVONAUT_KNOWN_HOSTS_PATH = ssh_host_keys.servonaut_known_hosts_path
@@ -685,45 +686,28 @@ class TestCliVerifyProbe:
         ]
 
 
-class _OverlayHost(App):
-    def __init__(self, mode: str, instance: Optional[dict] = None) -> None:
-        super().__init__()
-        self.config_manager = _config_manager(mode, default_username="deploy")
-        self.connection_service = ConnectionService(self.config_manager)
-        self.ssh_service = SSHService(self.config_manager)
-        self.command_history = None
-        self.demo_mode = False
-        self.redaction_service = None
-        self._instance = instance or {
+async def _console_argv(mode: str, instance: Optional[dict] = None) -> List[str]:
+    """The ssh argv the Console Run tab builds for ``uptime`` under *mode*."""
+    return await console_argv(
+        instance or {
             "id": "custom-web-1", "name": "web-1", "state": "running",
             "public_ip": "10.0.0.5", "private_ip": "10.0.0.5", "key_name": "",
-        }
-
-    def on_mount(self) -> None:
-        self.push_screen(CommandOverlay(self._instance))
-
-
-async def _overlay_argv(mode: str, instance: Optional[dict] = None) -> List[str]:
-    app = _OverlayHost(mode, instance)
-    with patch.object(CommandOverlay, "_run_ssh_command") as run:
-        async with app.run_test(headless=True) as pilot:
-            await pilot.pause()
-            app.screen._execute_command("uptime")
-            await app.screen.workers.wait_for_complete()
-    return run.call_args.args[0]
+        },
+        config_manager=_config_manager(mode, default_username="deploy"),
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
-async def test_command_overlay_argv_carries_host_key_options(known_hosts, mode):
-    argv = await _overlay_argv(mode)
+async def test_console_argv_carries_host_key_options(known_hosts, mode):
+    argv = await _console_argv(mode)
     expected = _expected_options(mode, known_hosts)
     assert argv[1:1 + len(expected)] == expected
 
 
 @pytest.mark.asyncio
-async def test_command_overlay_pins_a_cloud_instance_by_alias(known_hosts):
-    argv = await _overlay_argv("accept-new", AWS_INSTANCE)
+async def test_console_pins_a_cloud_instance_by_alias(known_hosts):
+    argv = await _console_argv("accept-new", AWS_INSTANCE)
     assert _contains_run(argv, ["-o", f"HostKeyAlias={AWS_ALIAS}"])
 
 
@@ -1083,59 +1067,62 @@ def test_relay_run_command_reports_changed_key(known_hosts):
     assert extra[0] == "BatchMode=yes"
 
 
-class _OverlayApp:
+class _ConsoleApp:
     def __init__(self) -> None:
         self.demo_mode = False
         self.redaction_service = None
         self.config_manager = _config_manager()
+        self.bw_ssh_keys = None
 
     @staticmethod
     def call_from_thread(callback, *args):
         return callback(*args)
 
 
-def _overlay(host: str, port: Optional[int]) -> CommandOverlay:
-    app = _OverlayApp()
-    patched = type("Overlay", (CommandOverlay,), {"app": property(lambda self: app)})
-    overlay = patched.__new__(patched)
-    overlay._host, overlay._port, overlay._output_lines = host, port, []
-    overlay._connection, overlay._profile, overlay._running_process = None, None, None
-    overlay._username = "deploy"
-    return overlay
+def _console(host: str, port: Optional[int]) -> ConsoleScreen:
+    app = _ConsoleApp()
+    patched = type("Console", (ConsoleScreen,), {"app": property(lambda self: app)})
+    screen = patched({"id": "custom-web-1", "name": "web-1"})
+    screen._host, screen._port = host, port
+    screen._connection, screen._profile, screen._username = None, None, "deploy"
+    return screen
 
 
-def test_command_overlay_explains_a_changed_key(known_hosts):
-    overlay = _overlay("web-1.example.com", 2222)
-    widget = MagicMock()
+def _written(pane: MagicMock) -> List[str]:
+    return [call.args[0] for call in pane.write_line.call_args_list]
 
-    overlay._report_host_key_problem(
-        _changed_stderr("[web-1.example.com]:2222", str(known_hosts.servonaut)),
-        255, False, widget, lambda t: t,
+
+def test_console_explains_a_changed_key(known_hosts):
+    screen = _console("web-1.example.com", 2222)
+    pane = MagicMock()
+
+    screen._report_host_key_problem(
+        pane, _changed_stderr("[web-1.example.com]:2222", str(known_hosts.servonaut)), 255, False,
     )
 
-    shown = widget.append_error.call_args.args[0]
-    # Escaped: Rich would otherwise read "[web-1.example.com]" as a style tag.
-    assert "\\[web-1.example.com]:2222 has changed" in shown
-    assert Content.from_markup(shown).plain.startswith(
-        "SSH host key for [web-1.example.com]:2222 has changed"
-    )
-    assert overlay._output_lines[-1].startswith(
-        "SSH host key for [web-1.example.com]:2222 has changed"
-    )
+    shown = pane.write_line.call_args.args[0]
+    # Written as literal text: Rich would otherwise read "[web-1.example.com]" as a style tag.
+    assert shown.startswith("SSH host key for [web-1.example.com]:2222 has changed")
+    assert pane.write_line.call_args.kwargs["kind"] == "error"
+    assert "@@@" not in shown
 
 
 class _FakeProcess:
-    """A finished ssh process for CommandOverlay._run_ssh_command."""
+    """A finished ssh process for a StreamController."""
 
     def __init__(self, stderr: str, returncode: int, stdout: bytes = b"") -> None:
         self.stdout = io.BytesIO(stdout)
         self.stderr = io.BytesIO(stderr.encode())
+        self.stdin = None
         self.returncode = None
         self._exit = returncode
 
-    def wait(self) -> int:
+    def wait(self, timeout=None) -> int:
         self.returncode = self._exit
         return self._exit
+
+    def poll(self):
+        return self.returncode
 
 
 def _ssh_popen(diagnostics: str, returncode: int, *, stdout: bytes = b"", stderr: str = ""):
@@ -1146,49 +1133,76 @@ def _ssh_popen(diagnostics: str, returncode: int, *, stdout: bytes = b"", stderr
     return MagicMock(side_effect=popen)
 
 
-def test_command_overlay_run_reports_a_refused_key(known_hosts):
-    overlay = _overlay("10.0.0.5", None)
-    widget = MagicMock()
+def _run_stream(popen: MagicMock, argv: List[str]):
+    """Run *argv* on a StreamController over the fake *popen* until it ended."""
+    controller = StreamController(argv, spawn=popen)
+    controller.start()
+    seen: List[str] = []
+    deadline = 100
+    while deadline:
+        batch = controller.drain()
+        seen.extend(batch.lines)
+        if batch.ended:
+            break
+        deadline -= 1
+        threading.Event().wait(0.02)
+    assert deadline, "the stream did not end"
+    return controller, seen
+
+
+def test_console_run_reports_a_refused_key(known_hosts):
+    screen = _console("10.0.0.5", None)
+    pane = MagicMock()
+    banner = _changed_stderr("10.0.0.5", str(known_hosts.servonaut))
+    popen = _ssh_popen(banner, 255)
+
+    controller, seen = _run_stream(popen, ["ssh", "--", "deploy@10.0.0.5", "uptime"])
+    try:
+        screen._report_stderr(pane, controller, 255, bool(seen))
+        errors = _written(pane)
+        # ssh's own messages still reach the screen, from the private log.
+        assert any("Host key verification failed." in e for e in errors)
+        assert any(e.startswith("SSH host key for 10.0.0.5 has changed") for e in errors)
+        assert "ssh-keygen -R 10.0.0.5 -f ~/.servonaut/known_hosts" in errors[-1]
+        assert popen.call_args.kwargs["start_new_session"] is True
+        log_path = popen.call_args.args[0][2]
+        assert popen.call_args.args[0][1] == "-E"
+    finally:
+        controller.stop()
+    assert not Path(log_path).exists()
+
+
+def test_console_ignores_the_text_from_a_command_that_ran(known_hosts):
+    screen = _console("10.0.0.5", None)
+    pane = MagicMock()
     banner = _changed_stderr("10.0.0.5", str(known_hosts.servonaut))
 
-    with patch("servonaut.screens.command_overlay.subprocess.Popen",
-               _ssh_popen(banner, 255)) as popen:
-        overlay._run_ssh_command(["ssh", "--", "deploy@10.0.0.5", "uptime"], widget)
+    controller, seen = _run_stream(
+        _ssh_popen(banner, 255, stdout=b"deploying\n"), ["ssh", "--", "deploy@10.0.0.5", "deploy.sh"],
+    )
+    try:
+        assert seen == ["deploying"]
+        screen._report_stderr(pane, controller, 255, True)
+    finally:
+        controller.stop()
 
-    errors = [c.args[0] for c in widget.append_error.call_args_list]
-    # ssh's own messages still reach the screen, from the private log.
-    assert any("Host key verification failed." in e for e in errors)
-    assert any(e.startswith("SSH host key for 10.0.0.5 has changed") for e in errors)
-    assert "ssh-keygen -R 10.0.0.5 -f ~/.servonaut/known_hosts" in overlay._output_lines[-1]
-    assert popen.call_args.kwargs["start_new_session"] is True
-    log_path = popen.call_args.args[0][2]
-    assert popen.call_args.args[0][1] == "-E" and not Path(log_path).exists()
+    assert not any(e.startswith("SSH host key for") for e in _written(pane))
 
 
-def test_command_overlay_ignores_the_text_from_a_command_that_ran(known_hosts):
-    overlay = _overlay("10.0.0.5", None)
-    widget = MagicMock()
-    banner = _changed_stderr("10.0.0.5", str(known_hosts.servonaut))
-
-    with patch("servonaut.screens.command_overlay.subprocess.Popen",
-               _ssh_popen(banner, 255, stdout=b"deploying\n")):
-        overlay._run_ssh_command(["ssh", "--", "deploy@10.0.0.5", "deploy.sh"], widget)
-
-    errors = [c.args[0] for c in widget.append_error.call_args_list]
-    assert not any(e.startswith("SSH host key for") for e in errors)
-
-
-def test_command_overlay_ignores_refusal_text_a_remote_command_printed(known_hosts):
-    overlay = _overlay("10.0.0.5", None)
-    widget = MagicMock()
+def test_console_ignores_refusal_text_a_remote_command_printed(known_hosts):
+    screen = _console("10.0.0.5", None)
+    pane = MagicMock()
     forged = _changed_stderr("10.0.0.5", str(known_hosts.servonaut))
 
-    with patch("servonaut.screens.command_overlay.subprocess.Popen",
-               _ssh_popen("", 255, stderr=forged)):
-        overlay._run_ssh_command(["ssh", "--", "deploy@10.0.0.5", "exit 255"], widget)
+    controller, seen = _run_stream(
+        _ssh_popen("", 255, stderr=forged), ["ssh", "--", "deploy@10.0.0.5", "exit 255"],
+    )
+    try:
+        screen._report_stderr(pane, controller, 255, bool(seen))
+    finally:
+        controller.stop()
 
-    errors = [c.args[0] for c in widget.append_error.call_args_list]
-    assert not any(e.startswith("SSH host key for") for e in errors)
+    assert not any(e.startswith("SSH host key for") for e in _written(pane))
 
 
 @pytest.mark.asyncio
@@ -1301,32 +1315,23 @@ def test_cli_probe_prints_the_recovery_command(known_hosts, capsys):
     assert "ssh-keygen -R 10.0.0.5 -f ~/.servonaut/known_hosts" in capsys.readouterr().err
 
 
-def test_transfer_screen_explains_a_changed_key(known_hosts):
-    from servonaut.screens.scp_transfer import SCPTransferScreen
+def test_transfer_explains_a_changed_key(known_hosts):
+    from servonaut.services import transfer_commands
 
-    notices: List[tuple] = []
     app = SimpleNamespace(
         demo_mode=False, redaction_service=None, config_manager=_config_manager(),
-        notify=lambda message, **kwargs: notices.append((message, kwargs)),
+        bw_ssh_keys=None,
     )
-    patched = type("Transfer", (SCPTransferScreen,), {"app": property(lambda self: app)})
-    screen = patched.__new__(patched)
-    screen._host_key_target = HostKeyTarget.for_connection("web-1.example.com", 2222)
-    status = MagicMock()
-    screen.query_one = lambda *args, **kwargs: status
+    resolved = transfer_commands.TransferOptions(
+        options={}, host_key_target=HostKeyTarget.for_connection("web-1.example.com", 2222),
+    )
     stderr = _changed_stderr("[web-1.example.com]:2222", str(known_hosts.servonaut))
-    worker = SimpleNamespace(
-        name="scp_transfer", is_finished=True, error=None, result=(255, "", stderr),
-    )
 
-    screen.on_worker_state_changed(SimpleNamespace(worker=worker))
+    text = transfer_commands.describe_failure(app, resolved, 255, "", stderr)
 
-    message, kwargs = notices[-1]
-    assert message.startswith("Transfer failed: SSH host key for [web-1.example.com]:2222 has changed")
-    assert "@@@" not in message
-    assert kwargs["markup"] is False
-    shown = Content.from_markup(status.update.call_args.args[0]).plain
-    assert "ssh-keygen -R '[web-1.example.com]:2222'" in shown
+    assert text.startswith("SSH host key for [web-1.example.com]:2222 has changed")
+    assert "@@@" not in text
+    assert "ssh-keygen -R '[web-1.example.com]:2222'" in text
 
 
 # ---------------------------------------------------------------------------
@@ -1419,23 +1424,20 @@ def test_relay_transfer_reports_a_legacy_scp_refusal(known_hosts):
     assert "@@@" not in response.error_message
 
 
-def test_transfer_screen_reports_a_legacy_scp_refusal(known_hosts):
-    from servonaut.screens.scp_transfer import SCPTransferScreen
+def test_transfer_reports_a_legacy_scp_refusal(known_hosts):
+    from servonaut.services import transfer_commands
 
-    notices: List[tuple] = []
     app = SimpleNamespace(
         demo_mode=False, redaction_service=None, config_manager=_config_manager(),
-        notify=lambda message, **kwargs: notices.append((message, kwargs)),
+        bw_ssh_keys=None,
     )
-    patched = type("Transfer", (SCPTransferScreen,), {"app": property(lambda self: app)})
-    screen = patched.__new__(patched)
-    screen._host_key_target = HostKeyTarget.for_connection("10.0.0.5")
-    screen.query_one = lambda *args, **kwargs: MagicMock()
+    resolved = transfer_commands.TransferOptions(
+        options={}, host_key_target=HostKeyTarget.for_connection("10.0.0.5"),
+    )
     stderr = _changed_stderr("10.0.0.5", str(known_hosts.servonaut))
-    worker = SimpleNamespace(name="scp_transfer", is_finished=True, error=None,
-                             result=(1, "", stderr))
-    screen.on_worker_state_changed(SimpleNamespace(worker=worker))
-    assert notices[-1][0].startswith("Transfer failed: SSH host key for 10.0.0.5 has changed")
+    # Legacy scp exits 1 where sftp-based scp exits 255.
+    text = transfer_commands.describe_failure(app, resolved, 1, "", stderr)
+    assert text.startswith("SSH host key for 10.0.0.5 has changed")
 
 
 def test_scp_transfer_runs_without_a_terminal_and_names_the_hop_log(known_hosts):

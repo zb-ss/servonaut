@@ -313,6 +313,43 @@ class TestFindingsScreenStates:
 
 
 class TestFindingDetailScreen:
+    async def _details_text(self, finding, instances):
+        app = _WrapperApp(
+            screen=FindingDetailScreen(finding),
+            auth=_mock_auth(),
+            findings_service=_mock_findings_service(),
+            instances=instances,
+        )
+        async with app.run_test(headless=True):
+            await _wait_for_screen(app, FindingDetailScreen)
+            await wait_until(lambda: "Detector" in _rendered_text(app))
+            return _rendered_text(app)
+
+    @pytest.mark.asyncio
+    async def test_details_instance_row_shows_server_name(self):
+        text = await self._details_text(
+            _finding(instance_id="i-0abc1234"),
+            [{"id": "i-0abc1234", "name": "edge-1"}],
+        )
+        assert "edge-1" in text
+        assert "i-0abc1234" not in text
+
+    @pytest.mark.asyncio
+    async def test_details_instance_row_falls_back_to_raw_id(self):
+        text = await self._details_text(
+            _finding(instance_id="i-0abc1234"),
+            [{"id": "i-other", "name": "edge-2"}],
+        )
+        assert "i-0abc1234" in text
+
+    @pytest.mark.asyncio
+    async def test_details_instance_row_dash_without_instance(self):
+        text = await self._details_text(_finding(instance_id=None), [])
+        assert "Instance" in text
+        assert "i-0000test01" not in text
+        # Pin the dash to the Instance row: other empty rows draw one as well.
+        assert "Instance\n—\nDetector" in text
+
     @pytest.mark.asyncio
     async def test_detail_renders_remediations_with_run_gate(self):
         app = _WrapperApp(
@@ -1248,6 +1285,49 @@ class TestFindingRevertGating:
             {"last_remediation": {"revert": {"executable": True}}}) is True
 
 
+class TestFindingRevertCardAfterUndo:
+    @staticmethod
+    async def _run_undo(outcome: str, executable: bool) -> tuple[bool, bool]:
+        remediation = _revertible_finding()["last_remediation"]
+        remediation["revert"]["executable"] = executable
+        svc = _mock_findings_service()
+        svc.await_revert_outcome = AsyncMock(return_value={
+            "id": "fnd_01abc", "status": "resolved",
+            "last_revert": {"status": outcome},
+            "last_remediation": remediation,
+        })
+        svc.revert = AsyncMock(return_value={
+            "accepted": True, "finding_id": "fnd_01abc",
+            "status": "remediating", "dry_run": False, "action": "unblock_ip",
+        })
+        app = _WrapperApp(
+            screen=FindingDetailScreen(_revertible_finding()),
+            auth=_mock_auth(),
+            findings_service=svc,
+        )
+        async with app.run_test(headless=True) as pilot:
+            screen = await _wait_for_screen(app, FindingDetailScreen)
+            await screen._revert_execute_worker(
+                "fnd_01abc", "tok-revert", dry_run=False)
+            await pilot.pause()
+            return (
+                len(screen.query("#btn_finding_revert")) == 1,
+                FindingDetailScreen._can_undo(screen._finding),
+            )
+
+    @pytest.mark.asyncio
+    async def test_undo_card_dropped_after_succeeded_undo(self):
+        has_button, can_undo = await self._run_undo("succeeded", False)
+        assert has_button is False
+        assert can_undo is False
+
+    @pytest.mark.asyncio
+    async def test_undo_card_stays_after_dry_run_passed(self):
+        has_button, can_undo = await self._run_undo("dry_run_passed", True)
+        assert has_button is True
+        assert can_undo is True
+
+
 class TestFindingRevertFlow:
     @pytest.mark.asyncio
     async def test_undo_button_opens_confirm_and_executes_after_typed_phrase(self):
@@ -1607,3 +1687,54 @@ class TestBlockIPProviderRouting:
             svc.remediate_preview.assert_awaited_once_with(
                 "fnd_01abc", "block_ip", dry_run=False, method="ufw",
             )
+
+
+class TestDetailBodyPageScrolling:
+    @pytest.mark.asyncio
+    async def test_paging_keys_scroll_body_from_button_focus(self):
+        from textual.containers import VerticalScroll
+        from servonaut.styles import CSS_FILES
+
+        class _StyledApp(_WrapperApp):
+            CSS_PATH = CSS_FILES
+
+        finding = _finding(
+            evidence=[f"evidence line {i}" for i in range(40)],
+            remediations=[
+                {
+                    "label": f"Remediation {i}",
+                    "description": "Step description.",
+                    "action": f"action_{i}",
+                    "risk_tier": "low",
+                    "reversible": True,
+                }
+                for i in range(8)
+            ],
+        )
+        app = _StyledApp(
+            screen=FindingDetailScreen(finding),
+            auth=_mock_auth(),
+            findings_service=_mock_findings_service(),
+        )
+        async with app.run_test(headless=True, size=(100, 30)) as pilot:
+            await pilot.pause()
+            body = app.screen.query_one("#finding_detail_body", VerticalScroll)
+            assert body.max_scroll_y > 0
+            btn = app.screen.query_one("#btn_finding_ack")
+            btn.focus()
+            await pilot.pause()
+
+            await pilot.press("pagedown")
+            await pilot.pause()
+            assert body.scroll_y > 0
+            await pilot.press("end")
+            await pilot.pause()
+            assert body.scroll_y == body.max_scroll_y
+            await pilot.press("home")
+            await pilot.pause()
+            assert body.scroll_y == 0
+            await pilot.press("pagedown")
+            await pilot.press("pageup")
+            await pilot.pause()
+            assert body.scroll_y == 0
+            assert app.focused is btn

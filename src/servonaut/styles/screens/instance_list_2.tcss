@@ -91,9 +91,8 @@ InstanceListScreen.-chat-open #fleet_inspector {
 }
 
 #fleet_btn_ssh,
-#fleet_btn_browse,
-#fleet_btn_scp,
-#fleet_btn_command,
+#fleet_btn_files,
+#fleet_btn_console,
 #fleet_btn_logs,
 #fleet_btn_memory,
 #fleet_btn_ai,

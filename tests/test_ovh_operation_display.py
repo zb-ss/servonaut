@@ -132,3 +132,98 @@ def test_ip_route_masks_cloud_project_without_changing_selection(is_demo: bool) 
         screen._populate_table()
     assert (str(table.add_row.call_args.args[2]) != project_id) is is_demo
     assert screen._ips[0]["routedTo"]["serviceName"] == project_id
+
+
+def _storage_cells(app, volume):
+    screen = OVHStorageScreen()
+    service = SimpleNamespace(list_volumes=AsyncMock(return_value=[volume]))
+    table = MagicMock(cursor_row=0, row_count=1)
+    selected = MagicMock()
+    widgets = {"#volumes_table": table, "#storage_selected_resource": selected,
+               "#read_loading": MagicMock()}
+    with (
+        patch.object(OVHStorageScreen, "app", new_callable=PropertyMock, return_value=app),
+        patch.object(screen, "_get_storage_service", return_value=service),
+        patch.object(screen, "_get_project_ids", return_value=["proj-1"]),
+        patch.object(screen, "query_one", side_effect=lambda selector, *_: widgets[selector]),
+    ):
+        asyncio.run(screen._load_volumes())
+    return str(table.add_row.call_args.args[4]), selected.update.call_args.args[0].plain
+
+
+def test_volume_attachment_shows_fleet_server_name() -> None:
+    app = SimpleNamespace(demo_mode=False, redaction_service=None,
+                          instances=[{"id": "proj-1/uuid-1", "name": "web-1"}])
+    cell_text, selected = _storage_cells(app, {"id": "v", "name": "data", "attachedTo": ["uuid-1"]})
+    assert cell_text == "web-1"
+    assert "web-1 (uuid-1)" in selected
+
+
+def test_volume_panel_does_not_pass_control_sequences_through() -> None:
+    app = SimpleNamespace(demo_mode=False, redaction_service=None,
+                          instances=[{"id": "proj-1/uuid-1", "name": "web-1\x1b[8m"}])
+    volume = {"id": "v\x1b]52;c;eA==\x07", "name": "data\x1b[8m", "attachedTo": ["uuid-1"]}
+    _, selected = _storage_cells(app, volume)
+    assert "\x1b" not in selected and "\x07" not in selected
+    assert "web-1\\x1b[8m (uuid-1)" in selected
+
+
+def test_volume_attachment_unknown_server_keeps_raw_id() -> None:
+    app = SimpleNamespace(demo_mode=False, redaction_service=None,
+                          instances=[{"id": "proj-1/other", "name": "web-1"}])
+    cell_text, selected = _storage_cells(app, {"id": "v", "name": "data", "attachedTo": ["uuid-1"]})
+    assert cell_text == "uuid-1"
+    assert selected.endswith("Attached to: uuid-1")
+
+
+def test_volume_attachment_demo_mode_hides_real_name() -> None:
+    row = {"id": "proj-1/uuid-1", "name": "web-1"}
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService(),
+                          instances=[{"id": "fake", "name": "fake-name"}],
+                          _instances_pristine=[row])
+    cell_text, selected = _storage_cells(app, {"id": "v", "name": "data", "attachedTo": ["uuid-1"]})
+    assert "web-1" not in cell_text
+    assert "web-1" not in selected
+    assert "uuid-1" not in cell_text
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_ip_route_shows_fleet_server_name(known: bool) -> None:
+    screen = OVHIPManagementScreen()
+    service_name = "vps-0000a001.example.net" if known else "b" * 32
+    screen._ips = [{"ip": "192.0.2.1", "type": "failover",
+                    "routedTo": {"serviceName": service_name}}]
+    app = SimpleNamespace(demo_mode=False, redaction_service=None,
+                          instances=[{"id": "vps-0000a001.example.net", "name": "mail-1"}])
+    table = MagicMock()
+    with (
+        patch.object(OVHIPManagementScreen, "app", new_callable=PropertyMock, return_value=app),
+        patch.object(screen, "query_one", return_value=table),
+    ):
+        screen._populate_table()
+    assert str(table.add_row.call_args.args[2]) == ("mail-1" if known else service_name)
+
+
+@pytest.mark.parametrize("has_redactor", [True, False])
+def test_ip_route_demo_mode_hides_real_server_name(has_redactor: bool) -> None:
+    screen = OVHIPManagementScreen()
+    service_name = "vps-0000a001.example.net"
+    screen._ips = [{"ip": "192.0.2.1", "type": "failover",
+                    "routedTo": {"serviceName": service_name}}]
+    app = SimpleNamespace(
+        demo_mode=True,
+        redaction_service=RedactionService() if has_redactor else None,
+        instances=[{"id": "fake", "name": "fake-name"}],
+        _instances_pristine=[{"id": service_name, "name": "mail-1"}],
+    )
+    table = MagicMock()
+    with (
+        patch.object(OVHIPManagementScreen, "app", new_callable=PropertyMock, return_value=app),
+        patch.object(screen, "query_one", return_value=table),
+    ):
+        screen._populate_table()
+    cell = str(table.add_row.call_args.args[2])
+    assert "mail-1" not in cell
+    assert service_name not in cell
+    if not has_redactor:
+        assert cell == "Hidden"

@@ -15,7 +15,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Input, OptionList, SelectionList, Static
 
 from servonaut.screens.bulk_action import BulkActionModal
-from servonaut.screens.command_overlay import CommandOverlay
+from servonaut.screens.console import ConsoleScreen
 from servonaut.screens.command_picker import (
     CommandPickerModal, SaveCommandModal, _DEBOUNCE_SECONDS,
 )
@@ -526,13 +526,14 @@ async def test_user_command_and_saved_name_are_painted_literally(
 
 
 class _PickerCaller(ModalScreen):
-    """Run the actual picker callback with no SSH console/service startup."""
+    """Run the actual picker callback of the Console Run tab with no SSH startup."""
 
     BINDINGS = [Binding("ctrl+r", "show_command_picker", "Picker")]
-    action_show_command_picker = CommandOverlay.action_show_command_picker
+    action_show_command_picker = ConsoleScreen.action_show_command_picker
+    _set_input = ConsoleScreen._set_input
 
     def compose(self) -> ComposeResult:
-        yield Input(value="original", id="command_input")
+        yield Input(value="original", id="console_input")
 
     def on_mount(self) -> None:
         self.query_one(Input).focus()
@@ -558,7 +559,7 @@ async def test_actual_picker_caller_only_fills_raw_input_cursor_and_focus() -> N
         await wait_until(lambda: app.focused is app.screen.query_one("#picker_search"))
         await pilot.press("enter")
         await wait_until(lambda: app.screen is caller)
-        field = caller.query_one("#command_input", Input)
+        field = caller.query_one("#console_input", Input)
         assert field.value == RAW_COMMAND and field.cursor_position == len(RAW_COMMAND)
         assert app.focused is field
         app.execute_command.assert_not_called()

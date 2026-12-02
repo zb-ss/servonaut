@@ -55,9 +55,12 @@ from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import (
+    DIALOG_MINIMAL,
+    DIALOG_ROOMY,
     DialogActions, DialogBody, DialogContent, DialogFrame, DialogNotificationSpace,
 )
 from servonaut.widgets.secret_input import SecretInput
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -211,14 +214,25 @@ def _grouped_key(key: str, per_line: int = 6) -> str:
     return "-\n".join(lines)
 
 
+RECOVERY_CANCEL_HINT_SETUP = "Cancel to set up later."
+RECOVERY_CANCEL_HINT_ROTATE = "Cancel keeps your current recovery key."
+RECOVERY_CANCEL_HINT_RESET = "Cancel keeps your current vault identity."
+
+
 class VaultRecoveryConfirmModal(ModalScreen[bool]):
     """Show a recovery key once and require two randomly selected groups."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    # The key, two re-entry fields and the buttons need more rows than a bare
+    # 24-row terminal leaves under the toast lane and frame padding, so only
+    # the shortest terminals take the shared compact chrome; from 29 rows the
+    # dialog is laid out as before.
+    VERTICAL_BREAKPOINTS = [(0, DIALOG_MINIMAL), (29, DIALOG_ROOMY)]
 
-    def __init__(self, recovery_key: str) -> None:
+    def __init__(self, recovery_key: str, *, cancel_hint: str = "") -> None:
         super().__init__()
         self._recovery_key = recovery_key
+        self._cancel_hint = cancel_hint
         self.was_cancelled = False
         self._groups = [part for part in recovery_key.replace(" ", "-").split("-") if part]
         # The leading format marker is public; proving it does not prove that
@@ -235,6 +249,10 @@ class VaultRecoveryConfirmModal(ModalScreen[bool]):
             SecretInput(placeholder=f"Re-enter group {index + 1}", id=f"vault_recovery_group_{index}")
             for index in self._checks
         ]
+        hint = (
+            [Static(self._cancel_hint, id="vault_recovery_cancel_hint", markup=False)]
+            if self._cancel_hint else []
+        )
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -244,7 +262,10 @@ class VaultRecoveryConfirmModal(ModalScreen[bool]):
                 Static("Groups are counted from the left; the first group is group 1.", id="vault_recovery_hint"),
             ),
             status=Vertical(*fields),
+            # The hint says how to leave, so it sits beside the buttons: the
+            # body scrolls and would hide it on a short terminal.
             actions=DialogActions(
+                *hint,
                 Button("Cancel", id="vault_recovery_cancel"),
                 Button("Confirm", id="vault_recovery_confirm"),
             ),
@@ -890,7 +911,7 @@ class VaultCreateModal(ModalScreen[Optional[Mapping[str, Any]]]):
         yield DialogFrame(
             heading=Static("[bold]Create a vault[/bold]", id="vault_create_title"),
             body=DialogBody(Static(
-                "Your Servonaut creates the vault key on this device and encrypts everything with it; "
+                "Servonaut creates the vault key on this device and encrypts everything with it; "
                 "the service only stores what it cannot read.",
                 id="vault_create_text",
             )),
@@ -1226,7 +1247,7 @@ class VaultScreen(WorkspaceScreen):
                                 id="vault_records_hint",
                             )
                             yield Static("", id="vault_records_empty", markup=False)
-                            yield DataTable(id="vault_table", cursor_type="row", zebra_stripes=True)
+                            yield RedrawnTable(id="vault_table", cursor_type="row", zebra_stripes=True)
                         with VerticalScroll(id="vault_action_scroll"):
                             with Vertical(id="vault_inspector", classes="vault_action_group"):
                                 yield Static("Selected vault", id="vault_inspector_heading", classes="vault_group_heading")
@@ -2087,7 +2108,9 @@ class VaultScreen(WorkspaceScreen):
         cancelled = False
         async def confirm(recovery_key: str) -> bool:
             nonlocal cancelled
-            modal = VaultRecoveryConfirmModal(recovery_key)
+            modal = VaultRecoveryConfirmModal(
+                recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_SETUP,
+            )
             confirmed = bool(await self.app.push_screen_wait(modal))
             cancelled = modal.was_cancelled
             return confirmed
@@ -3178,7 +3201,9 @@ class VaultScreen(WorkspaceScreen):
         if not self._allows_identity_action("ready"):
             return
         async def confirm(recovery_key: str) -> bool:
-            return bool(await self.app.push_screen_wait(VaultRecoveryConfirmModal(recovery_key)))
+            return bool(await self.app.push_screen_wait(
+                VaultRecoveryConfirmModal(recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_ROTATE)
+            ))
         self.run_worker(self._rotate_recovery_key(confirm), group="vault", exclusive=True)
 
     async def _rotate_recovery_key(self, confirmation: Any) -> None:
@@ -3197,7 +3222,9 @@ class VaultScreen(WorkspaceScreen):
         if not self._allows_identity_action("ready"):
             return
         async def confirm_recovery(recovery_key: str) -> bool:
-            return bool(await self.app.push_screen_wait(VaultRecoveryConfirmModal(recovery_key)))
+            return bool(await self.app.push_screen_wait(
+                VaultRecoveryConfirmModal(recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_RESET)
+            ))
         def confirmed(accepted: bool) -> None:
             if accepted:
                 self.run_worker(self._reset_identity(confirm_recovery), group="vault", exclusive=True)

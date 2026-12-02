@@ -40,8 +40,9 @@ def _make_args(
     instance: str = "i-abc",
     user: Optional[str] = None,
     port: Optional[int] = None,
+    **extra,
 ) -> argparse.Namespace:
-    return argparse.Namespace(instance=instance, user=user, port=port)
+    return argparse.Namespace(instance=instance, user=user, port=port, **extra)
 
 
 def _make_instance(
@@ -490,8 +491,14 @@ class TestHandleSshCommand:
         assert kwargs["identity_agent"] == "/agent.sock"
         lease.close.assert_called_once()
 
-    def test_local_source_calls_subprocess_with_local_key_and_reports_fallback(self, capsys):
-        args = _make_args(instance="i-abc")
+    @pytest.mark.parametrize(
+        "extra, is_shown",
+        [({}, False), ({"verbose": True}, True), ({"debug": True}, True)],
+    )
+    def test_local_source_calls_subprocess_with_local_key_and_reports_fallback(
+        self, capsys, extra, is_shown
+    ):
+        args = _make_args(instance="i-abc", **extra)
         instances = [_make_instance("i-abc")]
         headless, ssh_svc, _ = _patch_headless(instances=instances)
         resolved = _resolved_local("/home/user/.ssh/id_rsa")
@@ -523,8 +530,8 @@ class TestHandleSshCommand:
         assert call_kwargs.kwargs.get("key_path") == "/home/user/.ssh/id_rsa"
         mock_subproc.assert_called_once()
         notice = capsys.readouterr().err
-        assert "SSH resolution tier: local" in notice
-        assert "local ~/.ssh fallback" in notice
+        assert ("SSH resolution tier: local" in notice) is is_shown
+        assert ("local ~/.ssh fallback" in notice) is is_shown
 
     def test_successful_connection_reports_personal_winning_tier_after_ssh(self):
         args = _make_args(instance="i-abc")
@@ -1262,6 +1269,30 @@ class TestRemoteCommandParsing:
         assert args.user == user
         assert args.remote_command == expected
 
+    @pytest.mark.parametrize(
+        "tokens, expected",
+        [
+            (["web-1", "-v", "uptime"], ["-v", "web-1", "uptime"]),
+            (
+                ["web-1", "-u", "root", "-p", "2222", "uptime"],
+                ["-u", "root", "-p", "2222", "web-1", "uptime"],
+            ),
+            (["-v", "web-1", "--user=root", "uptime"], ["-v", "--user=root", "web-1", "uptime"]),
+            (["web-1", "uptime"], ["web-1", "uptime"]),
+        ],
+    )
+    def test_options_after_the_instance_move_before_it(self, tokens, expected):
+        # Pre-3.12 argparse leaves the command unmatched when an option
+        # follows the instance, so the parser normalises the order itself.
+        sub_parser = _ssh_parser()._subparsers._group_actions[0].choices["ssh"]
+        assert sub_parser._normalise_options(tokens) == expected
+
+    def test_user_and_port_between_instance_and_command(self):
+        args = _ssh_parser().parse_args(["ssh", "web-1", "-u", "root", "-p", "2222", "uptime"])
+        assert args.user == "root"
+        assert args.port == 2222
+        assert args.remote_command == ["uptime"]
+
     def test_no_command_means_interactive(self):
         args = _ssh_parser().parse_args(["ssh", "web-1", "--port", "2222"])
         assert args.remote_command == []
@@ -1270,6 +1301,51 @@ class TestRemoteCommandParsing:
     def test_help_after_separator_is_part_of_the_command(self):
         args = _ssh_parser().parse_args(["ssh", "web-1", "--", "ls", "-h"])
         assert args.remote_command == ["ls", "-h"]
+
+    def test_verbose_flag_before_separator_is_not_part_of_the_command(self):
+        args = _ssh_parser().parse_args(["ssh", "-v", "web-1", "--", "ls", "-v"])
+        assert args.verbose is True
+        assert args.remote_command == ["ls", "-v"]
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["ssh", "web-1", "php", "-v"],
+            ["ssh", "web-1", "docker", "compose", "down", "--verbose"],
+            ["ssh", "web-1", "uptime", "-u", "root"],
+            ["ssh", "web-1", "uptime", "--user=root"],
+            ["ssh", "web-1", "uptime", "-p", "2222"],
+            ["ssh", "-u", "root", "web-1", "grep", "x", "-v"],
+            # An option before a later `--` is still ours to parse.
+            ["ssh", "web-1", "grep", "-v", "--", "x"],
+            ["ssh", "web-1", "sudo", "-u", "www-data", "--", "id"],
+        ],
+    )
+    def test_option_after_the_command_is_refused(self, argv, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _ssh_parser().parse_args(argv)
+        assert exc.value.code == 2
+        assert "--" in capsys.readouterr().err
+
+    def test_command_flags_after_separator_with_leading_separator_work(self):
+        args = _ssh_parser().parse_args(["ssh", "web-1", "--", "grep", "-v", "x"])
+        assert args.verbose is False
+        assert args.remote_command == ["grep", "-v", "x"]
+
+    def test_help_after_the_command_is_not_refused(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            _ssh_parser().parse_args(["ssh", "web-1", "uptime", "-h"])
+        assert exc.value.code == 0
+
+    def test_verbose_between_instance_and_command_still_works(self):
+        args = _ssh_parser().parse_args(["ssh", "web-1", "-v", "uptime"])
+        assert args.verbose is True
+        assert args.remote_command == ["uptime"]
+
+    def test_command_flags_after_separator_are_untouched(self):
+        args = _ssh_parser().parse_args(["ssh", "web-1", "--", "php", "-v"])
+        assert args.verbose is False
+        assert args.remote_command == ["php", "-v"]
 
     def test_real_cli_entry_point_accepts_a_remote_command(self, monkeypatch):
         """The full ``servonaut`` parser used to exit 2 with 'unrecognized arguments'."""

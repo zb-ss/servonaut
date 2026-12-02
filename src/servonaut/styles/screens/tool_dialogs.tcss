@@ -1,0 +1,67 @@
+/* Files/Console redesign: tool_dialogs styles */
+
+.conflict-row {
+    height: auto;
+    width: 100%;
+}
+
+.conflict-name {
+    width: 14;
+}
+
+/* The gap keeps the "newer" marker off the next column at 100 columns. */
+.conflict-here,
+.conflict-there {
+    width: 1fr;
+    margin-right: 2;
+}
+
+.conflict-head {
+    text-style: bold;
+    color: $text-muted;
+}
+
+#conflict_new_line,
+#conflict_merge_line {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+.delete-row {
+    height: auto;
+    width: 100%;
+}
+
+.delete-path {
+    width: 1fr;
+}
+
+.delete-detail {
+    width: auto;
+    margin-left: 2;
+}
+
+#delete_warning {
+    color: $error;
+    text-style: bold;
+}
+
+#name_full_path {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+#name_error {
+    color: $error;
+}
+
+#details_text {
+    height: 1fr;
+    min-height: 6;
+}
+
+#choice_list,
+#server_picker_list {
+    height: auto;
+    max-height: 16;
+}

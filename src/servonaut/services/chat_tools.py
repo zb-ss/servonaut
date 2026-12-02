@@ -103,16 +103,8 @@ def allow_all_covers(tool_name: str, tier: str) -> bool:
 #: Tools that only read and are not in the Servonaut AI chat's tool table. Named
 #: one by one: a tool that is neither here nor in that table asks first.
 _LOCAL_READ_TOOLS = frozenset({
-    "aws_list_amis",
-    "aws_list_instance_types",
-    "aws_list_key_pairs",
-    "aws_list_regions",
-    "aws_list_security_groups",
-    "aws_list_subnets",
     "check_status",
     "get_server_info",
-    "s3_list_buckets",
-    "s3_list_objects",
     "whoami",
 })
 
@@ -182,13 +174,17 @@ def _type_ok(value: Any, kind: str) -> bool:
     return True if expected is None else isinstance(value, expected)
 
 
-def _value_problem(spec: Any, value: Any, path: str) -> Optional[str]:
+def _value_problem(spec: Any, value: Any, path: str, allow_unknown: bool = False) -> Optional[str]:
     """Why *value* does not match *spec* (one property's schema), or ``None``."""
     if not isinstance(spec, dict):
         return None
     kind = spec.get("type")
     if isinstance(kind, str) and not _type_ok(value, kind):
         return f"{path} must be of type {kind}, not {type(value).__name__}"
+    if isinstance(kind, list) and kind and not any(
+        isinstance(name, str) and _type_ok(value, name) for name in kind
+    ):
+        return f"{path} must be of type {' or '.join(str(name) for name in kind)}, not {type(value).__name__}"
     if "enum" in spec and value not in spec["enum"]:
         return f"{path} must be one of {', '.join(repr(v) for v in spec['enum'])}"
     if isinstance(value, str) and isinstance(spec.get("maxLength"), int) \
@@ -198,23 +194,28 @@ def _value_problem(spec: Any, value: Any, path: str) -> Optional[str]:
         if isinstance(spec.get("maxItems"), int) and len(value) > spec["maxItems"]:
             return f"{path} has more than {spec['maxItems']} items"
         for index, item in enumerate(value):
-            problem = _value_problem(spec.get("items"), item, f"{path}[{index}]")
+            problem = _value_problem(spec.get("items"), item, f"{path}[{index}]", allow_unknown)
             if problem:
                 return problem
     if isinstance(value, dict) and isinstance(spec.get("properties"), dict):
-        return _object_problem(spec, value, f"{path}.")
+        return _object_problem(spec, value, f"{path}.", allow_unknown)
     return None
 
 
-def _object_problem(schema: Dict[str, Any], value: Dict[str, Any], prefix: str = "") -> Optional[str]:
+def _object_problem(
+    schema: Dict[str, Any], value: Dict[str, Any], prefix: str = "",
+    allow_unknown: bool = False,
+) -> Optional[str]:
     properties = schema.get("properties") or {}
     unknown = sorted(str(k) for k in value if k not in properties)
-    if unknown:
+    if unknown and not allow_unknown:
         return f"unknown argument {prefix}{unknown[0]}" + (
             f" (and {len(unknown) - 1} more)" if len(unknown) > 1 else ""
         )
     for name, item in value.items():
-        problem = _value_problem(properties[name], item, f"{prefix}{name}")
+        if name not in properties:
+            continue
+        problem = _value_problem(properties[name], item, f"{prefix}{name}", allow_unknown)
         if problem:
             return problem
     return None
@@ -246,13 +247,17 @@ def tidy_arguments(tool_name: str, arguments: Any) -> Any:
     return tidied
 
 
-def argument_problem(tool_name: str, arguments: Any) -> Optional[str]:
+def argument_problem(
+    tool_name: str, arguments: Any, *, allow_unknown: bool = False,
+) -> Optional[str]:
     """Why *arguments* do not fit *tool_name*'s declared schema, or ``None``.
 
     Checked before a call is shown for approval or run: a value of the wrong
     type (such as the string ``"false"`` where a boolean is declared, which a
     handler would read as true) or an argument the tool does not declare is
-    refused, so what is approved is what runs.
+    refused, so what is approved is what runs. With *allow_unknown* an
+    argument the tool does not declare is left to the handler (the types of
+    the declared ones are still checked).
     """
     from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 
@@ -261,7 +266,7 @@ def argument_problem(tool_name: str, arguments: Any) -> Optional[str]:
     schema = (TOOL_SCHEMAS.get(tool_name) or {}).get("schema")
     if not isinstance(schema, dict):
         return None
-    return _object_problem(schema, arguments)
+    return _object_problem(schema, arguments, allow_unknown=allow_unknown)
 
 
 #: What the model is told when its arguments do not fit the tool.
@@ -487,19 +492,24 @@ class ChatToolExecutor:
             # Unasked, it goes over SSH only: another transport runs with
             # other privileges, and "auto" may fall back to one. Any other
             # transport asks, and the dialog shows the transport that runs.
-            checked = self._checked_readonly_command(arguments.get("command"))
+            posix = await self._host_is_posix(arguments.get("instance_id"))
+            checked = self._checked_readonly_command(arguments.get("command"), posix)
             transport = arguments.get("transport")
             if checked is not None and transport in (None, "ssh"):
                 tier = "readonly"
                 arguments = {**arguments, "command": checked, "transport": "ssh"}
             else:
-                from servonaut.services.ai_tool_bridge import READONLY_NOTE_TEXT
+                from servonaut.services.ai_tool_bridge import (
+                    READONLY_NOTE_TEXT, SHELL_UNKNOWN_NOTE_TEXT,
+                )
 
                 arguments = {**arguments, "transport": transport or "auto"}
-                note = (
-                    READONLY_NOTE_TEXT if checked is None
-                    else TRANSPORT_NOTE_TEXT.format(transport=arguments["transport"])
-                )
+                if checked is not None:
+                    note = TRANSPORT_NOTE_TEXT.format(transport=arguments["transport"])
+                elif not posix and self._checked_readonly_command(arguments.get("command"), True):
+                    note = SHELL_UNKNOWN_NOTE_TEXT
+                else:
+                    note = READONLY_NOTE_TEXT
         if tier != "readonly" and _TIER_RANK[tier] <= _TIER_RANK[self.auto_approve_level]:
             # Allowed without asking by chat_tool_auto_approve; still audited.
             self._audit_confirm(
@@ -594,15 +604,41 @@ class ChatToolExecutor:
             confirm_note=note,
         )
 
-    def _checked_readonly_command(self, command: Any) -> Optional[str]:
+    async def _host_is_posix(self, instance_id: Any) -> bool:
+        """Is the target known to use a POSIX shell (from its OS memory)?
+
+        Anything that cannot be resolved or read counts as not known.
+        """
+        from servonaut.services.posix_host import posix_host
+
+        memory_service = getattr(self._tools, "_memory_service", None)
+        if memory_service is None or not isinstance(instance_id, str) or not instance_id.strip():
+            return False
+        reference = instance_id.strip()
+        instance = None
+        for lookup in ("_find_instance", "_find_shared"):
+            finder = getattr(self._tools, lookup, None)
+            if finder is None:
+                continue
+            try:
+                instance = await finder(reference)
+            except Exception:  # noqa: BLE001 — unsure means "ask"
+                instance = None
+            if instance:
+                break
+        return posix_host(instance if isinstance(instance, dict) else None, memory_service)
+
+    def _checked_readonly_command(self, command: Any, posix_host: bool = False) -> Optional[str]:
         """The command to run without asking, or ``None`` when it must ask.
 
         *command* must be on ``ai_provider.readonly_command_allowlist`` (no
-        sudo). What runs is the form rebuilt from the checked words (as the
-        Servonaut AI chat sends ``checked_command``), whatever the guard
-        levels: the remote shell then sees only the words that were checked.
-        A rebuilt form that does not check again, or does not rebuild to
-        itself (so a later rebuild by the MCP guard would change it), asks.
+        sudo) and the target must be known to use a POSIX shell
+        (*posix_host*). What runs is the form rebuilt from the checked words
+        (as the Servonaut AI chat sends ``checked_command``), whatever the
+        guard levels: the remote shell then sees only the words that were
+        checked. A rebuilt form that does not check again, or does not
+        rebuild to itself (so a later rebuild by the MCP guard would change
+        it), asks.
         """
         from servonaut.config.schema import DEFAULT_CHAT_READONLY_COMMANDS
         from servonaut.mcp.guards import render_standard_command
@@ -613,12 +649,13 @@ class ChatToolExecutor:
         except AttributeError:
             allowlist = list(DEFAULT_CHAT_READONLY_COMMANDS)
         try:
-            if not check_readonly_command(command, allowlist)[0]:
+            if not check_readonly_command(command, allowlist, posix_host=posix_host)[0]:
                 return None
             rendered = render_standard_command(command)
             if rendered != render_standard_command(rendered):
                 return None
-            return rendered if check_readonly_command(rendered, allowlist)[0] else None
+            checked_again = check_readonly_command(rendered, allowlist, posix_host=posix_host)
+            return rendered if checked_again[0] else None
         except Exception:  # noqa: BLE001 — unsure means "ask"
             return None
 

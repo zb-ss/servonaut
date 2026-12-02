@@ -60,6 +60,7 @@ from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.planned_table import PlannedTable, plannable_width
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
+from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
@@ -263,7 +264,7 @@ class TeamManagementScreen(WorkspaceScreen):
                         Static("[bold]Your teams[/bold]", id="section_teams", classes="section_header"),
                         Static("Select a team, then View team to open its workspace.", classes="team_section_hint"),
                         BusyIndicator(id="team_list_busy"),
-                        DataTable(id="teams_table"),
+                        RedrawnTable(id="teams_table"),
                         Horizontal(
                             Button("Create team", variant="primary", id="btn_create_team"),
                             Button("View team", variant="default", id="btn_view_team"),
@@ -294,7 +295,7 @@ class TeamManagementScreen(WorkspaceScreen):
                         Container(
                             Static("[bold]Members[/bold]", id="section_members", classes="section_header"),
                             Static("Review member roles and invitation status. Owner and admin permissions govern changes.", classes="team_section_hint"),
-                            DataTable(id="members_table"),
+                            RedrawnTable(id="members_table"),
                             Horizontal(
                                 Button("Invite member", variant="primary", id="btn_invite"),
                                 Button("Change role", variant="default", id="btn_change_role"),
@@ -426,7 +427,7 @@ class TeamManagementScreen(WorkspaceScreen):
                                 "teammates can pull it as a baseline.[/dim]",
                                 id="configs_hint",
                             ),
-                            DataTable(id="configs_table"),
+                            RedrawnTable(id="configs_table"),
                             Horizontal(
                                 Button("Push current", variant="primary", id="btn_push_config"),
                                 Button("Pull latest", variant="default", id="btn_pull_config"),

@@ -205,10 +205,9 @@ def test_footer_descriptions_are_sentence_case() -> None:
 
 _EXPECTED_BUTTONS = {
     "fleet_btn_ssh": ("SSH connect", "s"),
-    "fleet_btn_browse": ("Browse", "b"),
-    "fleet_btn_scp": ("Transfer", "t"),
-    "fleet_btn_command": ("Command", "c"),
-    "fleet_btn_logs": ("Logs", "l"),
+    "fleet_btn_files": ("Files", "b"),
+    "fleet_btn_console": ("Console", "c"),
+    "fleet_btn_logs": ("Follow log", "l"),
     "fleet_btn_memory": ("Memory", "m"),
     "fleet_btn_ai": ("AI", "a"),
     "fleet_btn_actions": ("All actions", "enter"),

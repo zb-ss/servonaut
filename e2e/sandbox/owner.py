@@ -564,6 +564,7 @@ class Owner:
         seeded = ScenarioSeeder(
             home=self.user.home, moto=self.moto, cloudtrail=self.cloudtrail,
             providers=self.providers, world=self.world, api_url=self.fake_cloud.url,
+            fake_cloud=self.fake_cloud,
         ).seed(self.scenario)
         if self.teams:
             seeded.notes.extend(self._seed_team_owner())
