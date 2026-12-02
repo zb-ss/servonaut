@@ -169,8 +169,8 @@ why:
 
 ## What the rules do not cover
 
-- **What people do themselves.** Commands typed in the TUI's command box, the
-  file browser, `servonaut ssh`, the web console, and remediation fixes a
+- **What people do themselves.** Commands typed in the TUI's Console, the
+  Files screen, `servonaut ssh`, the web console, and remediation fixes a
   person approves are not under these rules. People are limited by their SSH
   access: with team [SSH certificates](cli-reference.md#servonaut-ca), owners
   set which server logins each role gets.
