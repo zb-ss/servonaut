@@ -383,18 +383,28 @@ class DesktopHost:
 
         from servonaut.services.apt_runtime import APT_RESTART_EXIT_CODE
 
-        restarting = app.return_code == APT_RESTART_EXIT_CODE and app_task in pending
-        if restarting:
+        # The driver reports the exit before Textual unmounts the screens and
+        # the app, so an app that asked to exit (quit, restart, install) is
+        # still closing here. Cancelling it would skip that unmount: screens
+        # saving what the user set, the app closing its connections.
+        exiting = app.return_code is not None and app_task in pending
+        if exiting:
             pending.remove(app_task)
         for task in pending:
             task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.gather(*pending, return_exceptions=True)
-        if restarting:
-            # Let Textual finish its normal unmount before the host reports
-            # the restart to the native launcher.
-            await asyncio.wait_for(asyncio.shield(app_task), timeout=self.shutdown_seconds)
-            done.add(app_task)
+        if exiting:
+            try:
+                await asyncio.wait_for(asyncio.shield(app_task), timeout=self.shutdown_seconds)
+            except (TimeoutError, asyncio.TimeoutError):
+                if app.return_code == APT_RESTART_EXIT_CODE:
+                    raise
+                logger.warning(
+                    "Desktop app did not finish closing within %ss", self.shutdown_seconds
+                )
+            else:
+                done.add(app_task)
 
         # Retrieve every outcome so none is reported as never retrieved.
         errors = [task.exception() for task in done if not task.cancelled()]

@@ -17,6 +17,7 @@ aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import ClientSession, WSMsgType
 from textual import events
 from textual.app import App
+from textual.screen import Screen
 from textual.widgets import Label
 
 from servonaut.desktop.assets import load_and_verify_assets
@@ -674,6 +675,118 @@ async def test_bridge_task_failure_is_not_swallowed(
         )
         assert await _receive_close_code(ws) == 1011
 
+    await host.stop()
+
+
+class _ClosingScreen(Screen[None]):
+    def __init__(self, closed: list[str]) -> None:
+        super().__init__()
+        self.closed = closed
+
+    def compose(self):
+        yield Label("A screen that saves on leaving")
+
+    async def on_unmount(self) -> None:
+        await asyncio.sleep(0.2)  # a save or a connection close takes a moment
+        self.closed.append("screen")
+
+
+class _ClosingApp(MiniTestApp):
+    def __init__(self, closed: list[str], release: asyncio.Event | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.closed = closed
+        self.release = release
+
+    def on_mount(self) -> None:
+        self.push_screen(_ClosingScreen(self.closed))
+
+    async def on_unmount(self) -> None:
+        if self.release is not None:
+            await self.release.wait()
+        else:
+            await asyncio.sleep(0.2)
+        self.closed.append("app")
+
+
+def _closing_factory(
+    apps: list[_ClosingApp], closed: list[str], release: asyncio.Event | None = None
+) -> Callable[[DesktopDriverTransport], App[None]]:
+    def factory(transport: DesktopDriverTransport) -> App[None]:
+        apps.append(
+            _ClosingApp(closed, release, driver_class=desktop_driver_class(transport))
+        )
+        return apps[-1]
+
+    return factory
+
+
+@pytest.mark.asyncio
+async def test_quitting_lets_the_app_finish_closing_before_the_session_ends(
+    loopback_listener: socket.socket, secret_token: SecretToken
+) -> None:
+    """The driver reports the exit before Textual unmounts; the host must wait for that unmount."""
+    apps: list[_ClosingApp] = []
+    closed: list[str] = []
+    host = DesktopHost(
+        token=secret_token,
+        listener=loopback_listener,
+        app_factory=_closing_factory(apps, closed),
+    )
+    origin = await host.start()
+    headers, protocols = _session_headers(origin, secret_token)
+
+    async with ClientSession() as session:
+        ws = await session.ws_connect(
+            f"{origin}/ws", headers=headers, protocols=protocols
+        )
+        assert await _receive_pong(ws, "up") == ["pong", "up"]
+        apps[0].exit()
+        assert await _receive_close_code(ws) == 1000
+        # Read when the session ended, not later: a cancelled unmount could
+        # still finish in the background of this test's loop.
+        assert closed == ["screen", "app"]
+
+    await asyncio.wait_for(host.finished.wait(), timeout=5.0)
+    await host.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_app_that_does_not_finish_closing_still_ends_the_session(
+    loopback_listener: socket.socket,
+    secret_token: SecretToken,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stuck unmount is waited for only up to the shutdown time, then logged."""
+    apps: list[_ClosingApp] = []
+    closed: list[str] = []
+    release = asyncio.Event()
+    host = DesktopHost(
+        token=secret_token,
+        listener=loopback_listener,
+        app_factory=_closing_factory(apps, closed, release),
+        shutdown_seconds=2.0,
+    )
+    origin = await host.start()
+    headers, protocols = _session_headers(origin, secret_token)
+
+    with caplog.at_level(logging.WARNING, logger="servonaut.desktop.host"):
+        async with ClientSession() as session:
+            ws = await session.ws_connect(
+                f"{origin}/ws", headers=headers, protocols=protocols
+            )
+            assert await _receive_pong(ws, "up") == ["pong", "up"]
+            apps[0].exit()
+            assert await _receive_close_code(ws) == 1000
+        await asyncio.wait_for(host.finished.wait(), timeout=5.0)
+
+    assert "did not finish closing within 2.0s" in caplog.text
+    assert "app" not in closed
+    release.set()  # the stuck unmount ends, so no task outlives the test
+    for _ in range(100):
+        if "app" in closed:
+            break
+        await asyncio.sleep(0.05)
+    assert "app" in closed
     await host.stop()
 
 
