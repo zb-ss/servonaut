@@ -16,6 +16,72 @@ The installer forwards a fixed set of environment variables to the server by ref
 
 This document lists every exposed tool.  The full canonical list (with JSON Schemas) lives in `src/servonaut/mcp/tool_schemas.py`.  When adding a tool, put the schema there — both the MCP server and the built-in chat adapter pick it up automatically.
 
+## Install and run
+
+```bash
+servonaut --mcp-install claude     # Claude Code
+servonaut --mcp-install cursor     # Cursor
+servonaut --mcp-install windsurf   # Windsurf
+servonaut --mcp-install opencode   # OpenCode
+servonaut --mcp-install vscode     # VS Code Copilot
+servonaut --mcp-install codex      # Codex CLI
+servonaut --mcp-install agy        # Antigravity CLI
+servonaut --mcp-install gemini     # Gemini CLI
+servonaut --mcp-install all        # All of the above
+
+servonaut --mcp                    # Run the server by hand (stdio transport)
+```
+
+Running an installer again updates only Servonaut's launch command and the environment it forwards. Other MCP servers and your own settings, such as timeouts, trust, tool filters and custom environment entries, are kept. Secret values are never copied into an agent's configuration: supported clients use references, variable-name allowlists or the inherited environment to pass SSH and Bitwarden state, AWS credentials, Servonaut endpoints and the `$ENV_VAR` references found in your Servonaut config. Invalid agent JSON is refused rather than overwritten, and writes are atomic without replacing symlinked dotfiles.
+
+SSH-backed tools first use the configured local or vault key. If that key cannot authenticate and `SSH_AUTH_SOCK` was forwarded, Servonaut retries once with the agent, without forcing the configured identity. Authentication failures are returned and audited as failures.
+
+### Headless install
+
+The MCP server never loads the terminal UI, so you can install it on a server or CI machine purely as a backend for a coding agent:
+
+```bash
+pipx install 'servonaut[mcp]'
+servonaut --mcp-install claude   # or cursor, windsurf, opencode, vscode, codex, agy, gemini, all
+```
+
+Configure credentials and servers as for a TUI install (`~/.servonaut/config.json`, with `$ENV_VAR` and `file:` secret syntax; see [Configuration](configuration.md)). For Servonaut Cloud features, `servonaut login` runs the device-flow sign-in headless: approve it from a browser on any device. Everything an agent does goes through the same guard levels and is logged to `~/.servonaut/mcp_audit.jsonl`.
+
+**SSH keys from Bitwarden.** When your instances have a [Bitwarden SSH reference](bitwarden-ssh.md), the SSH-backed tools (`run_command`, `get_logs`, `transfer_file` and others) read the private key from your vault at connect time, so an agent on a fresh machine can connect with no local keys. A headless process cannot ask for your master password, so unlock the vault once and export the session where the server (or `servonaut connect`) runs:
+
+```bash
+export BW_SESSION=$(bw unlock --raw)   # valid until you `bw lock` or the shell exits
+servonaut --mcp                         # the child process inherits BW_SESSION
+```
+
+The key is written to a private `0600` temporary file for the length of one command and deleted afterwards. If the vault is locked or `bw` is not installed, the tools fall back to local keys.
+
+## Tools at a glance
+
+Servonaut exposes 97 tools. Some appear only when the matching provider or feature is configured: OVH, Hetzner, server memory, and the AWS and IP-ban tools.
+
+| Category | Tools |
+|----------|-------|
+| Instance operations | `list_instances`, `check_status`, `get_server_info`, `run_command`, `get_logs`, `transfer_file` |
+| Server memory | `get_server_memory`, `list_server_memories`, `build_server_memory`, `refresh_server_memory`, `remember_server_finding`, `recall_server_findings` |
+| Health and diagnostics | `fleet_health_snapshot`, `web_traffic_summary`, `docker_ps`, `docker_stats`, `docker_logs`, `docker_log_summary`, `docker_events_summary`, `journal_errors`, `disk_usage`, `pending_updates`, `security_audit`, `service_state`, `tls_cert_check`, `auth_log_summary`, `enrich_ips` |
+| Databases | `db_processlist`, `db_top_queries`, `db_setup_scan`, `db_setup_save`, `db_setup_remove` |
+| AWS observability and security | `cloudwatch_list_log_groups`, `cloudwatch_get_log_events`, `cloudwatch_top_ips`, `cloudwatch_insights`, `cloudtrail_lookup_events`, `aws_call`, `describe_ingress_path`, `waf_rate_rule_set`, `rds_metrics`, `ip_ban_list_configs`, `ip_ban_list_banned`, `ip_ban_set`, `block_ip` |
+| AWS EC2 | `aws_list_regions`, `aws_list_amis`, `aws_list_instance_types`, `aws_list_key_pairs`, `aws_list_subnets`, `aws_list_security_groups`, `aws_start_instance`, `aws_stop_instance`, `aws_reboot_instance`, `aws_terminate_instance`, `aws_run_instances` |
+| S3 and object storage | `s3_list_buckets`, `s3_list_objects`, `s3_get_bucket_policy`, `s3_get_public_object_url`, `s3_download_object`, `s3_create_bucket`, `s3_delete_bucket`, `s3_upload_object`, `s3_delete_object`, `s3_copy_object`, `s3_move_object`, `s3_generate_presigned_url`, `s3_set_bucket_policy` |
+| Hetzner Cloud | `hetzner_list_servers`, `hetzner_list_server_types`, `hetzner_list_ssh_keys`, `hetzner_create_ssh_key`, `hetzner_delete_ssh_key`, `hetzner_create_server`, `hetzner_delete_server`, `hetzner_power_on`, `hetzner_power_off`, `hetzner_shutdown`, `hetzner_reboot` |
+| OVHcloud | `ovh_list_ips`, `ovh_firewall_rules`, `ovh_ssh_keys`, `ovh_snapshots`, `ovh_dns_records`, `ovh_billing`, `ovh_invoices`, `ovh_create_instance`, `ovh_delete_instance`, `ovh_start_instance`, `ovh_stop_instance`, `ovh_reboot_instance` |
+| Session and backend | `whoami`, `api_request`, `relay_status`, `relay_reconnect`, `mcp_tool_call` |
+
+Notes:
+
+- `cloudwatch_top_ips` reads WAF and load balancer logs and ranks client IPs with allowed and blocked counts. Check the result with `cloudtrail_lookup_events`, then block with `ip_ban_set` (WAF, security group or NACL).
+- `whoami` returns session metadata. The OAuth bearer token is never exposed.
+- `api_request` makes authenticated REST calls to servonaut.dev, refreshes the token on a 401, and allows 30 calls per minute from the CLI. The bearer token stays on the CLI.
+- `mcp_tool_call` sends a `tools/call` request to the hosted MCP server at `mcp.servonaut.dev`, for tools your plan includes. It uses Streamable HTTP and falls back to SSE for servers without that endpoint.
+- `get_server_memory` returns the cached snapshot. Agents call it before any SSH round trip. Pass `format='context_block'` to get a `<CONTEXT>` block ready to paste into a prompt.
+- Mutating tools say in their description that the agent should confirm with the user before calling them.
+
 ## Switching how Servonaut is installed
 
 The installer writes the full path of the `servonaut` command it ran from, for example `~/.local/bin/servonaut` for pipx or `/opt/servonaut/servonaut` for the desktop package. If you later remove that installation (say you uninstall the pipx copy after installing the desktop app), the agents still try to start the removed command and report that the server failed to connect.
@@ -64,7 +130,7 @@ Every tool call passes through a `CommandGuard` configured in `config.mcp.guard_
   - `date` accepts a format (`date +%F`) and read options such as `-d '...'`, but not a bare time, which would set the clock.
   - For `find`, `sort`, `date`, `ss`, `file`, `ping`, `ip`, `ifconfig` and `hostname`, a wildcard expands only when the word starts with `/`, `./`, `../` or `~`: write `sort ./*.txt`, not `sort *.txt` (which reaches the command as the literal text `*.txt`). `find . -name '*.log'` works as before, and other commands (`ls *.txt`) are unchanged.
   - A `|` written as a quoted or escaped word of its own (`grep '|' file`) is refused; use `dangerous` for it. A `|` inside a longer quoted word (`grep 'a|b' file`) is fine.
-- `dangerous` — everything except a hard-coded blocklist (`rm -rf`, `shutdown`, `dd`, ...).
+- `dangerous` — everything except the command blocklist (`mcp.command_blocklist`; by default `rm -rf`, `shutdown`, `dd`, ...). The blocklist applies at every level.
 
 Every call is logged to `~/.servonaut/mcp_audit.jsonl` (configured via `mcp.audit_path`; must be a regular file, as symlinks are skipped with `O_NOFOLLOW`) with a timestamp, origin (`mcp`, `ui`, `relay`, `proactive`, `cli`), arguments, transport, success flag, and short reason code on early returns. Browse the log in the TUI under **Monitor → Agent activity** or from the CLI with `servonaut mcp audit --since 24h`.
 
@@ -223,7 +289,7 @@ Returns your own findings as `findings` and `count`, unchanged. When a team shar
 
 ## OVHcloud
 
-All OVH tools require the OVH service to be configured (`servonaut --setup-ovh` or the Settings screen).  Tools are dropped from `tools/list` entirely when OVH is not wired up.
+All OVH tools require the OVH service to be configured (**Settings → OVHcloud → Setup OVHcloud**).  Tools are dropped from `tools/list` entirely when OVH is not wired up.
 
 - `ovh_list_ips()` — account-wide IP inventory with routing info.
 - `ovh_firewall_rules(ip)` — firewall rules for an IP.

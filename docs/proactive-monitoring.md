@@ -50,9 +50,9 @@ where no database is configured, and so on). Current coverage includes:
 
 ## The Findings inbox
 
-- **Fleet inbox** — `🛡 Findings` in the sidebar lists findings across
+- **Fleet inbox** — **Monitor → Findings** in the sidebar lists findings across
   every instance, with status and severity filters (`f` / `v`) and paging.
-- **Per-instance** — press `F` on any server's action screen to see just
+- **Per-instance** — press `f` on any server's action screen to see just
   that instance's findings.
 
 ## Scanning
@@ -98,6 +98,9 @@ designed so nothing runs that you didn't explicitly approve:
 |-----|--------------|
 | **Block IP** | Bans a source IP via **AWS** (WAF / Security Group / NACL) or the **box's own firewall** — nftables / ufw / firewalld, auto-detected on non-AWS hosts. The ban is reversible (the IP is its own unban handle). |
 | **Renew certificate** | Renews an expiring/expired TLS certificate via the box's ACME client and reloads the web server. |
+| **Service and container fixes** | Restarts, starts, enables, reloads or disables a service; restarts or starts a container; raises a container's memory limit. |
+| **Config, permissions and logs** | Sets a configuration value, fixes file permissions, or rotates logs. |
+| **Rate limit** | Adds a per-IP or per-path rate limit to an AWS WAF web ACL. |
 
 Remediations are **always a human click** — nothing runs autonomously.
 
