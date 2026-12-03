@@ -230,8 +230,11 @@ jobs:
     name: desktop host / Python 3.12
     runs-on: ubuntu-24.04
     env:
-      # Official Noble packages; run real fish quoting in this one job only.
+      # Official Noble packages; run real fish, zsh and tcsh quoting in this
+      # one job only (OpenSSH runs a ProxyCommand with the login shell).
       FISH_VERSION: '3.7.0-1'
+      ZSH_DEB_VERSION: '5.9-6ubuntu2'
+      TCSH_DEB_VERSION: '6.24.10-4build1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -252,13 +255,20 @@ jobs:
           SERVONAUT_REQUIRE_DESKTOP_TESTS: "1"
         run: python -m pytest --tb=short -q tests/desktop
 
-      - name: Install pinned fish
-        run: .github/scripts/apt-install.sh --no-install-recommends "fish=${FISH_VERSION}" "fish-common=${FISH_VERSION}"
+      - name: Install pinned fish, zsh and tcsh
+        run: >-
+          .github/scripts/apt-install.sh --no-install-recommends
+          "fish=${FISH_VERSION}" "fish-common=${FISH_VERSION}"
+          "zsh=${ZSH_DEB_VERSION}" "zsh-common=${ZSH_DEB_VERSION}"
+          "tcsh=${TCSH_DEB_VERSION}"
 
-      - name: Run shell quoting tests with fish
+      - name: Run shell quoting tests with fish, zsh and tcsh
         run: |
           fish --version
-          python -m pytest --tb=short -q tests/test_shell_quote.py
+          zsh --version
+          tcsh --version
+          python -m pytest --tb=short -q tests/test_shell_quote.py \
+            tests/test_ssh_host_keys.py -k "shell_quote or login_shell"
 
   screenshots:
     # The screenshot tests against the Textual a fresh install gets. The test
