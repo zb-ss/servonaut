@@ -291,6 +291,8 @@ async def test_setup_recovery_modal_says_cancel_sets_up_later(
         assert await pilot.click(setup)
         await wait_until(lambda: isinstance(app.screen, VaultRecoveryConfirmModal))
         modal = app.screen
+        # The modal is on the stack before its children mount; wait for the hint.
+        await wait_until(lambda: bool(modal.query("#vault_recovery_cancel_hint")))
         hint = modal.query_one("#vault_recovery_cancel_hint")
         assert str(hint.render()) == "Cancel to set up later."
         # The action row settles after the modal mounts (the hint shares the
