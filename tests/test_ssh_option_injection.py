@@ -72,7 +72,8 @@ def test_scp_paths_follow_an_end_of_options_marker(direction):
     assert all(arg != INJECTED for arg in cmd[:marker])
 
 
-def test_bastion_destination_is_quoted_for_the_proxy_shell():
+def test_bastion_destination_is_quoted_for_the_proxy_shell(monkeypatch):
+    monkeypatch.setattr("servonaut.services.connection_service.get_os", lambda: "linux")
     profile = ConnectionProfile(
         name="bastion",
         bastion_host="bastion-1.example.com",
@@ -85,7 +86,10 @@ def test_bastion_destination_is_quoted_for_the_proxy_shell():
     args = ConnectionService(manager).get_proxy_args(profile)
 
     proxy_command = args[1].removeprefix("ProxyCommand=")
-    words = shlex.split(proxy_command)
+    # The login shell only starts sh, which reads the hop itself.
+    outer = shlex.split(proxy_command)
+    assert outer[:2] == ["/bin/sh", "-c"] and len(outer) == 3
+    words = shlex.split(outer[2])
     assert words[-2:] == ["--", f"{profile.bastion_user}@{profile.bastion_host}"]
 
 

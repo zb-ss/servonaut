@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from servonaut.services.connection_service import ConnectionService
+from tests.test_ssh_host_keys import _proxy_command
 from servonaut.config.schema import (
     AppConfig,
     ConnectionProfile,
@@ -114,12 +115,13 @@ class TestGetProxyArgs(TestConnectionService):
         )
         args = service.get_proxy_args(profile)
         assert args[0] == '-o'
-        assert args[1].startswith('ProxyCommand=ssh ')
-        assert '-o StrictHostKeyChecking=accept-new' in args[1]
-        assert args[1].endswith(
+        hop = _proxy_command(args)
+        assert hop.startswith('ssh ')
+        assert '-o StrictHostKeyChecking=accept-new' in hop
+        assert hop.endswith(
             f"-W '[%h]:%p' -- {profile.bastion_user}@{profile.bastion_host}"
         )
-        assert ' -i ' not in args[1]
+        assert ' -i ' not in hop
 
     def test_explicit_proxy_command(self, service):
         profile = ConnectionProfile(
@@ -148,7 +150,7 @@ class TestGetProxyArgs(TestConnectionService):
         )
         args = service.get_proxy_args(profile)
         destination = f'{profile.bastion_user}@{profile.bastion_host}'
-        assert f"-p 2222 -W '[%h]:%p' -- {destination}" in args[1]
+        assert f"-p 2222 -W '[%h]:%p' -- {destination}" in _proxy_command(args)
 
     def test_bastion_key_with_custom_port(self, service):
         profile = ConnectionProfile(

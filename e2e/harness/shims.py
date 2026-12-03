@@ -59,8 +59,8 @@ def jump_host(argv: list[str]) -> Optional[str]:
     """The jump host an ssh argv goes through, or None for a direct login.
 
     That is the ``-J`` value, or the destination of a ``ssh ... -- <hop>``
-    ProxyCommand: the form Servonaut uses while it verifies host keys, so the
-    bastion's own key is checked too.
+    ProxyCommand (run through ``/bin/sh -c``): the form Servonaut uses while
+    it verifies host keys, so the bastion's own key is checked too.
     """
     for index, arg in enumerate(argv[:-1]):
         if arg == "-J":
@@ -68,6 +68,11 @@ def jump_host(argv: list[str]) -> Optional[str]:
         value = argv[index + 1]
         if arg == "-o" and value.startswith("ProxyCommand="):
             words = shlex.split(value[len("ProxyCommand="):])
+            # Servonaut runs its hop with sh: /bin/sh -c 'exec ssh ...'.
+            if words[:2] == ["/bin/sh", "-c"] and len(words) == 3:
+                words = shlex.split(words[2])
+            if words[:1] == ["exec"]:
+                words = words[1:]
             if words[:1] == ["ssh"] and "--" in words[:-1]:
                 return words[words.index("--") + 1]
     return None

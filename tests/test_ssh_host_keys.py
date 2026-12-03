@@ -60,6 +60,7 @@ from servonaut.services.ssh_host_keys import (
 )
 from servonaut.services.ssh_service import SSHService
 from servonaut.services.ssh_stream import StreamController
+from servonaut.utils.remote_shell import posix_command
 from servonaut.utils.ssh_utils import SSHOutput, run_ssh_subprocess
 from tests._console_support import console_argv
 
@@ -148,8 +149,18 @@ def _contains_run(argv: List[str], run: List[str]) -> bool:
 
 
 def _proxy_command(proxy_args: List[str]) -> str:
+    """The hop's command line for ``sh``: the ProxyCommand without its login-shell wrap."""
     assert proxy_args[0] == "-o" and proxy_args[1].startswith("ProxyCommand=")
-    return proxy_args[1][len("ProxyCommand="):]
+    return _unwrap_login_shell(proxy_args[1][len("ProxyCommand="):])
+
+
+def _unwrap_login_shell(command: str) -> str:
+    """The hop inside ``/bin/sh -c 'exec ...'``; fails unless *command* is exactly that wrap."""
+    words = shlex.split(command)
+    assert len(words) == 3 and words[:2] == ["/bin/sh", "-c"], command
+    assert words[2].startswith("exec "), command
+    assert command == posix_command(words[2])
+    return words[2][len("exec "):]
 
 
 # The hop writes to the caller's private log when one is named (see SshLog).
@@ -163,6 +174,45 @@ def _expand_proxy_command(command: str, host: str = "10.0.0.5", port: str = "22"
     tokens = {"%": "%", "h": host, "p": port}
     expanded = re.sub(r"%(.)", lambda m: tokens[m.group(1)], command.replace(f" {HOP_LOG_ARGS}", ""))
     return shlex.split(expanded)
+
+
+# Login shells OpenSSH may run a ProxyCommand with; those not installed are skipped.
+LOGIN_SHELLS = ("sh", "bash", "dash", "zsh", "fish", "tcsh")
+# A key path holding a space, both quotes, a backslash, "$" and "%".
+ODD_KEY_BASTION = ConnectionProfile(
+    name="odd", bastion_host="bastion.example.com",
+    bastion_user="ec2-user", bastion_key="/keys/my key's \\dir \"$HOME\" %1.pem",
+)
+
+
+def _run_proxy_command_as_openssh(
+    command: str, shell: str, tmp_path: Path, log: Optional[str],
+    host: str = "10.0.0.5", port: str = "22",
+) -> List[str]:
+    """The arguments the hop's ssh gets when OpenSSH runs *command* with *shell*.
+
+    OpenSSH expands the ``%`` tokens, then runs ``$SHELL -c "exec <command>"``.
+    A fake ``ssh`` first on PATH prints its arguments, one per line.
+    """
+    fake = tmp_path / "bin" / "ssh"
+    fake.parent.mkdir(exist_ok=True)
+    fake.write_text('#!/bin/sh\nfor arg in "$@"; do printf "%s\\n" "$arg"; done\n')
+    fake.chmod(0o755)
+    tokens = {"%": "%", "h": host, "p": port}
+    expanded = re.sub(r"%(.)", lambda m: tokens[m.group(1)], command)
+    env = {
+        "PATH": f"{fake.parent}{os.pathsep}{os.environ.get('PATH', '')}",
+        "HOME": str(tmp_path),  # no startup file of the user's own
+        "SHELL": shell,
+    }
+    if log:
+        env["SERVONAUT_SSH_LOG"] = log
+    result = subprocess.run(
+        [shell, "-c", f"exec {expanded}"],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return ["ssh", *result.stdout.splitlines()]
 
 
 def _proxy_command_argv(proxy_args: List[str]) -> List[str]:
@@ -523,20 +573,23 @@ class TestBastionHop:
         hop = _expand_proxy_command(_proxy_command(args), host="fd00::5", port="22")
         assert hop[hop.index("-W") + 1] == "[fd00::5]:22"
 
-    @pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+    @pytest.mark.parametrize("shell", LOGIN_SHELLS)
     @pytest.mark.parametrize("log", ["/tmp/servonaut ssh.log", None])
-    def test_hop_writes_to_the_callers_private_log(self, known_hosts, posix_hop, log):
-        command = _proxy_command(ConnectionService(_config_manager()).get_proxy_args(KEYLESS_BASTION))
-        command = re.sub(r"%(.)", lambda m: {"%": "%", "h": "10.0.0.5", "p": "22"}[m.group(1)], command)
-        env = {"PATH": os.environ.get("PATH", "")}
+    @pytest.mark.parametrize("profile", [KEYLESS_BASTION, KEYED_BASTION, ODD_KEY_BASTION], ids=["keyless", "keyed", "odd-key"])
+    def test_any_login_shell_runs_the_hop_as_sh_reads_it(self, tmp_path, known_hosts, posix_hop, shell, log, profile):
+        # OpenSSH runs a ProxyCommand with the user's $SHELL. zsh read the
+        # log parameter as one word "-E <path>"; fish and tcsh could not
+        # parse it at all, so every hop failed under them.
+        path = shutil.which(shell)
+        if path is None:
+            pytest.skip(f"{shell} is not installed")
+        if shell == "tcsh" and profile is ODD_KEY_BASTION:
+            pytest.skip("tcsh reads a backslash in double quotes literally")
+        command = ConnectionService(_config_manager()).get_proxy_args(profile)[1][len("ProxyCommand="):]
+        expected = _expand_proxy_command(_unwrap_login_shell(command))
         if log:
-            env["SERVONAUT_SSH_LOG"] = log
-        argv = subprocess.run(
-            ["sh", "-c", f'set -- {command}; printf "%s\\n" "$@"'],
-            capture_output=True, text=True, env=env, check=True,
-        ).stdout.splitlines()
-        assert argv[0] == "ssh"
-        assert (argv[1:3] == ["-E", log]) if log else ("-E" not in argv)
+            expected[1:1] = ["-E", log]
+        assert _run_proxy_command_as_openssh(command, path, tmp_path, log) == expected
 
     def test_keyless_hop_without_user_lets_ssh_choose(self, known_hosts, posix_hop):
         profile = ConnectionProfile(name="p", bastion_host="bastion.example.com")
@@ -574,15 +627,17 @@ class TestBastionHop:
         assert "-o ConnectTimeout=15 " in command
         assert " -p 2222 " in command
 
-    def test_off_keeps_the_previous_keyed_hop_options(self, known_hosts):
+    def test_off_keeps_the_previous_keyed_hop_options(self, known_hosts, posix_hop):
         args = ConnectionService(_config_manager("off")).get_proxy_args(KEYED_BASTION)
         assert args == [
             "-o",
-            # The private log, "[%h]:%p" (IPv6) and "--" apply in every mode.
-            f"ProxyCommand=ssh {HOP_LOG_ARGS} -i /keys/bastion.pem -o StrictHostKeyChecking=no "
-            "-o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=5 "
-            "-o TCPKeepAlive=yes -o ConnectTimeout=15 -W '[%h]:%p' -- "
-            + _destination(KEYED_BASTION),
+            # The private log, "[%h]:%p" (IPv6), "--" and the sh wrap apply in every mode.
+            "ProxyCommand=" + posix_command(
+                f"exec ssh {HOP_LOG_ARGS} -i /keys/bastion.pem -o StrictHostKeyChecking=no "
+                "-o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=5 "
+                "-o TCPKeepAlive=yes -o ConnectTimeout=15 -W '[%h]:%p' -- "
+                + _destination(KEYED_BASTION)
+            ),
         ]
 
     def test_off_reproduces_previous_proxy_jump(self, known_hosts, posix_hop):

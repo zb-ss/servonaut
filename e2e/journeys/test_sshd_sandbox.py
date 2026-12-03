@@ -216,6 +216,19 @@ def _refused(result: subprocess.CompletedProcess, reason: str, sshd) -> None:
             id="proxy-command-substitution",
         ),
         pytest.param(["-o", "ProxyCommand=nc %h %p"], "ProxyCommand 'nc'", id="proxy-command"),
+        # Servonaut's hop runs as /bin/sh -c '<command>': the command inside is checked too.
+        pytest.param(
+            ["-o", "ProxyCommand=/bin/sh -c 'exec ssh $(true) -W %h:%p x'"],
+            "may not use shell syntax", id="wrapped-proxy-command-substitution",
+        ),
+        pytest.param(
+            ["-o", "ProxyCommand=/bin/sh -c 'exec nc %h %p'"], "ProxyCommand 'nc'",
+            id="wrapped-proxy-command",
+        ),
+        pytest.param(
+            ["-o", "ProxyCommand=/bin/sh -c 'exec ssh -W %h:%p x' extra"],
+            "ProxyCommand '/bin/sh'", id="wrapped-proxy-command-extra-word",
+        ),
     ],
 )
 def test_unsafe_ssh_options_are_refused(journey, sshd, options, reason):

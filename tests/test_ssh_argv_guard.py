@@ -34,7 +34,7 @@ POLICY_MODULE = "services/ssh_host_keys.py"
 ALLOWED_SITES: Set[Tuple[str, str]] = {
     ("services/ssh_service.py", "SSHService.build_ssh_command"),
     ("services/scp_service.py", "SCPService._build_base_args"),
-    ("services/connection_service.py", "ConnectionService._bastion_proxy_command"),
+    ("services/connection_service.py", "ConnectionService._bastion_hop_command"),
     ("screens/server_actions.py", "ServerActionsScreen._run_ssh_probe"),
     ("cli/servers.py", "_run_ssh_probe"),
 }
