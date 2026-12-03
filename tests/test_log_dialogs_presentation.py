@@ -76,6 +76,79 @@ async def test_log_picker_focus_filter_and_enter_return_the_exact_path(size: tup
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("typed", "keys", "expected"),
+    [
+        # The unfiltered list starts with syslog, so a stale list picks syslog.
+        ("app", ("enter",), "/var/log/app.log"),
+        # In the unfiltered list Down lands on app.log, so a stale list picks that.
+        ("sys", ("down", "enter"), "/var/log/syslog"),
+    ],
+    ids=["enter", "down-enter"],
+)
+async def test_log_picker_keys_act_on_what_is_typed_before_the_filter_runs(
+    typed: str, keys: tuple[str, ...], expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fast typist's Enter, or Down then Enter, picks the log they typed.
+
+    The search filter waits for typing to pause. A key that acts on the list
+    before then must not pick from, or lose its place in, the old list.
+    """
+    # Long enough that the filter is still waiting whatever the machine's speed.
+    monkeypatch.setattr("servonaut.screens.log_picker._DEBOUNCE_SECONDS", 30.0)
+    app = BasicDialogHost()
+    results: list = []
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = _picker()
+        await _open(app, pilot, screen, results)
+        await pilot.press(*typed, *keys)
+        await wait_until(lambda: app.screen is not screen)
+        assert results == [expected]
+
+
+@pytest.mark.asyncio
+async def test_log_picker_keeps_down_s_highlight_when_a_filter_was_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("servonaut.screens.log_picker._DEBOUNCE_SECONDS", 30.0)
+    app = BasicDialogHost()
+    results: list = []
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = _picker()
+        await _open(app, pilot, screen, results)
+        await pilot.press(*"app", "down")
+        options = screen.query_one("#log_picker_list", OptionList)
+        await wait_until(lambda: app.focused is options)
+        assert options.highlighted is not None
+        assert options.get_option_at_index(options.highlighted).id == "avail:/var/log/app.log"
+        # Nothing is left waiting to rebuild the list under the highlight.
+        assert screen._debounce_timer is None
+
+
+@pytest.mark.asyncio
+async def test_log_picker_down_and_up_move_between_search_and_the_first_log() -> None:
+    app = BasicDialogHost()
+    results: list = []
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = _picker()
+        await _open(app, pilot, screen, results)
+        search = screen.query_one("#log_picker_search", Input)
+        options = screen.query_one("#log_picker_list", OptionList)
+        await pilot.press("down")
+        await wait_until(lambda: app.focused is options)
+        await pilot.pause()
+        assert options.get_option_at_index(options.highlighted).id == f"avail:{LOGS[0]}"
+        await pilot.press("up")
+        await wait_until(lambda: app.focused is search)
+        await pilot.pause()
+        # Up from the first log hands back to the search without moving the list.
+        assert options.get_option_at_index(options.highlighted).id == f"avail:{LOGS[0]}"
+        await pilot.press("down", "enter")
+        await wait_until(lambda: app.screen is not screen)
+        assert results == [LOGS[0]]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["escape", "button"])
 async def test_log_picker_cancel_routes_close_the_same_way(route: str) -> None:
     app = BasicDialogHost()
