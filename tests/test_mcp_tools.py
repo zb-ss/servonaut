@@ -441,6 +441,52 @@ class TestRunCommand:
         assert tools._audit.log.call_args.args[4] == "native_vault_ssh_conn_failed"
 
 
+class TestConnectionFailureQuotesSshsOwnLog:
+    """A failed connection names ssh's own last messages, never remote output."""
+
+    DIAGNOSTICS = (
+        "Warning: Permanently added 'bastion' (ED25519) to the list of known hosts.\n"
+        "ssh: connect to host 10.0.0.9 port 22: Connection refused\n"
+        "Connection closed by UNKNOWN port 65535\n"
+    )
+
+    @staticmethod
+    def _run_command(output):
+        from servonaut.utils.ssh_utils import SSHOutput
+
+        tools = make_tools(guard_level=GuardLevel.STANDARD)
+        stdout, stderr, diagnostics = output
+        with patch(
+            "servonaut.mcp.tools.run_ssh_subprocess",
+            new=AsyncMock(return_value=SSHOutput(stdout, stderr, 255, diagnostics)),
+        ):
+            result = run(tools.run_command("i-abc123", "ls", transport="ssh"))
+        return tools, result
+
+    def test_the_error_ends_with_sshs_own_last_lines(self):
+        tools, result = self._run_command(
+            (b"", self.DIAGNOSTICS.encode(), self.DIAGNOSTICS),
+        )
+
+        assert result.startswith("Error: SSH connection failed")
+        assert result.endswith(
+            "\nssh reported:\n"
+            "  ssh: connect to host 10.0.0.9 port 22: Connection refused\n"
+            "  Connection closed by UNKNOWN port 65535"
+        )
+        assert "Permanently added" not in result
+        assert tools._audit.log.call_args.args[4] == "ssh_conn_failed"
+
+    def test_remote_stderr_is_never_quoted(self):
+        tools, result = self._run_command(
+            (b"", b"remote says: Connection refused", ""),
+        )
+
+        assert result.startswith("Error: SSH connection failed")
+        assert "ssh reported" not in result
+        assert "remote says" not in result
+
+
 class TestGetLogs:
     def test_calls_run_command_with_tail(self):
         tools = make_tools(guard_level=GuardLevel.DANGEROUS)

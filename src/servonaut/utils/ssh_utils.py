@@ -181,6 +181,29 @@ def is_known_hosts_notice(line: str) -> bool:
     return text.startswith("Warning: Permanently added ") and "to the list of known hosts" in text
 
 
+# How much of ssh's own log a failure message quotes.
+_DIAGNOSTIC_TAIL_LINES = 3
+_DIAGNOSTIC_LINE_CHARS = 300
+
+
+def ssh_diagnostics_tail(diagnostics: str) -> List[str]:
+    """The last lines ssh logged, so a failure message can name the real cause.
+
+    Notices that a host key was saved are left out (the connection went on
+    after them), long lines are cut, and the home directory is shown as
+    ``~``: these messages can leave this machine (MCP clients, the relay).
+    """
+    lines = [
+        line.strip() for line in diagnostics.splitlines()
+        if line.strip() and not is_known_hosts_notice(line)
+    ][-_DIAGNOSTIC_TAIL_LINES:]
+    home = os.path.expanduser("~").rstrip("/\\")
+    if home and home != "~":
+        own_home = re.compile(re.escape(home) + r"(?![^/\\\s:'\"])")
+        lines = [own_home.sub("~", line) for line in lines]
+    return [line[:_DIAGNOSTIC_LINE_CHARS] for line in lines]
+
+
 _BACKGROUND_PROCESSES: "weakref.WeakSet[Any]" = weakref.WeakSet()
 _BACKGROUND_LOCK = threading.Lock()
 

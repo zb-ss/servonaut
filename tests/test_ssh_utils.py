@@ -13,6 +13,7 @@ from servonaut.utils.ssh_utils import (
     get_key_permissions,
     parse_ssh_output,
     run_ssh_subprocess,
+    ssh_diagnostics_tail,
 )
 
 
@@ -114,3 +115,40 @@ async def test_timeout_and_cancellation_reap_real_process(
     assert processes[0].returncode is not None
     with pytest.raises(ProcessLookupError):
         os.kill(processes[0].pid, 0)
+
+
+class TestSshDiagnosticsTail:
+    """The end of ssh's own log, as a connection-failed message quotes it."""
+
+    def test_keeps_the_last_three_lines_without_saved_key_notices(self):
+        log = (
+            "debug line one\n"
+            "Warning: Permanently added 'bastion' (ED25519) to the list of known hosts.\n"
+            "ssh: connect to host 10.0.0.9 port 22: Connection refused\n"
+            "\n"
+            "kex_exchange_identification: read: Connection reset by peer\n"
+            "Connection closed by UNKNOWN port 65535\n"
+        )
+        assert ssh_diagnostics_tail(log) == [
+            "ssh: connect to host 10.0.0.9 port 22: Connection refused",
+            "kex_exchange_identification: read: Connection reset by peer",
+            "Connection closed by UNKNOWN port 65535",
+        ]
+
+    def test_shows_the_home_directory_as_tilde(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/home/user")
+        log = (
+            "Load key \"/home/user/.ssh/bastion.pem\": bad permissions\n"
+            "no such identity: /home/user-old/key: No such file or directory\n"
+            "cwd /home/user\n"
+        )
+        assert ssh_diagnostics_tail(log) == [
+            "Load key \"~/.ssh/bastion.pem\": bad permissions",
+            # Another account's home is not the user's own.
+            "no such identity: /home/user-old/key: No such file or directory",
+            "cwd ~",
+        ]
+
+    def test_cuts_long_lines_and_handles_an_empty_log(self):
+        assert ssh_diagnostics_tail("") == []
+        assert ssh_diagnostics_tail("x" * 1000) == ["x" * 300]
