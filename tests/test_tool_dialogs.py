@@ -109,6 +109,53 @@ async def test_conflict_escape_and_text() -> None:
         assert results == [("cancel", False)]
 
 
+def _one_file_conflict() -> CopyConflictModal:
+    rows = [CompareRow("release-notes.txt", "12 B · 2026-12-02 15:41:07",
+                       "12 B · 2026-12-02 15:41:12", "there")]
+    return CopyConflictModal("Copy 1 item to web-1:/var/www/", rows, [],
+                             there_heading="On web-1")
+
+
+def _cells(screen: ModalScreen, selector: str) -> List[Static]:
+    return list(screen.query(f"#conflict_table > {selector}"))
+
+
+async def test_conflict_rows_fit_one_line_each_and_the_dialog_fits_them() -> None:
+    """At 100x30 a name and its dates stay on one row, with no empty rows below."""
+    app = DialogHost()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _open(pilot, _one_file_conflict())
+        screen = app.screen
+        name = _cells(screen, ".conflict-name")[1]
+        there = _cells(screen, ".conflict-there")[1]
+        await wait_until(lambda: name.region.height > 0 and there.region.height > 0)
+        assert name.region.height == 1 and "release-notes.txt" in _text(name)
+        # The marker stays beside the date it marks.
+        assert there.region.height == 1 and "newer" in _text(there)
+        # The columns line up: each side starts at the same column on every row.
+        assert _cells(screen, ".conflict-there")[0].region.x == there.region.x
+        # The dialog is as tall as its rows: the remember box follows the table.
+        remember = screen.query_one("#conflict_remember", Checkbox)
+        assert remember.region.y - there.region.bottom <= 2
+
+
+async def test_conflict_with_many_rows_scrolls_and_keeps_its_actions() -> None:
+    rows = [
+        CompareRow(f"page-{i:02d}.html", "2.0 KB · 2026-12-02 10:00",
+                   "1.9 KB · 2026-12-01 10:00", "here")
+        for i in range(25)
+    ]
+    app = DialogHost()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _open(pilot, CopyConflictModal("Copy 25 items", rows, [], there_heading="On web-1"))
+        screen = app.screen
+        body = screen.query_one("#conflict_body")
+        await wait_until(lambda: body.max_scroll_y > 0)
+        screen_region = screen.region
+        for widget in [*screen.query(Button), screen.query_one("#conflict_remember", Checkbox)]:
+            assert screen_region.contains_region(widget.region), widget.id
+
+
 async def test_delete_defaults_to_cancel() -> None:
     rows = [DeleteRow("/var/www/a b", "folder · 41 files · 212 MB"), DeleteRow("/tmp/x", "88 MB")]
     app = DialogHost()
