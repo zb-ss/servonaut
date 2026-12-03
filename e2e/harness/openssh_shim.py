@@ -365,7 +365,9 @@ def _shell_syntax_problem(command: str) -> bool:
 
 def _posix_wrapped(command: str) -> str | None:
     """The command inside a ``/bin/sh -c '<command>'`` wrap, or None if it is not one."""
-    if _shell_syntax_problem(command):
+    # The wrap writes a backslash as "\\" (one backslash for sh and for fish);
+    # that exact token is the only escape it may hold.
+    if _shell_syntax_problem(command.replace('"\\\\"', "''")):
         return None
     words = shlex.split(command)
     if len(words) == 3 and words[:2] == POSIX_WRAP:

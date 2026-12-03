@@ -582,8 +582,11 @@ class TestBastionHop:
         # parse it at all, so every hop failed under them.
         path = shutil.which(shell)
         if path is None:
+            if os.environ.get("SERVONAUT_REQUIRE_LOGIN_SHELLS") == "1":
+                pytest.fail(f"{shell} is not installed")
             pytest.skip(f"{shell} is not installed")
         if shell == "tcsh" and profile is ODD_KEY_BASTION:
+            # So a key path or bastion_user holding one still fails under tcsh.
             pytest.skip("tcsh reads a backslash in double quotes literally")
         command = ConnectionService(_config_manager()).get_proxy_args(profile)[1][len("ProxyCommand="):]
         expected = _expand_proxy_command(_unwrap_login_shell(command))

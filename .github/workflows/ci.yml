@@ -263,12 +263,15 @@ jobs:
           "tcsh=${TCSH_DEB_VERSION}"
 
       - name: Run shell quoting tests with fish, zsh and tcsh
+        env:
+          # A missing shell fails the bastion-hop test instead of skipping it.
+          SERVONAUT_REQUIRE_LOGIN_SHELLS: "1"
         run: |
           fish --version
           zsh --version
           tcsh --version
           python -m pytest --tb=short -q tests/test_shell_quote.py \
-            tests/test_ssh_host_keys.py -k "shell_quote or login_shell"
+            "tests/test_ssh_host_keys.py::TestBastionHop::test_any_login_shell_runs_the_hop_as_sh_reads_it"
 
   screenshots:
     # The screenshot tests against the Textual a fresh install gets. The test
