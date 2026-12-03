@@ -1,6 +1,8 @@
 """SGR parsing for Console lines."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from servonaut.utils.ansi_sgr import (
@@ -65,7 +67,7 @@ def test_default_colour_codes():
 
 
 def test_unsupported_codes_ignored():
-    assert parse_sgr_line(f"{ESC}[5;7;8;9mhidden")[1] == ()
+    assert parse_sgr_line(f"{ESC}[5;8;9mhidden")[1] == ()
 
 
 def test_reset_and_empty_reset():
@@ -152,9 +154,11 @@ def test_remap_covered_span_dropped():
 
 
 def test_remap_shorter_and_longer():
-    spans = ((0, 4, BOLD), (8, 10, BOLD))
-    assert remap_spans(spans, "abcd----yz", "abcdyz") == ((0, 4, BOLD), (4, 6, BOLD))
-    assert remap_spans(spans, "abcd----yz", "abcd--------yz") == ((0, 4, BOLD), (12, 14, BOLD))
+    spans = ((0, 4, BOLD), (10, 12, BOLD))
+    assert remap_spans(spans, "abcd ---- yz", "abcd yz") == ((0, 4, BOLD), (5, 7, BOLD))
+    assert remap_spans(((0, 4, BOLD), (10, 12, BOLD)), "abcd ---- yz", "abcd -------- yz") == (
+        (0, 4, BOLD), (14, 16, BOLD),
+    )
 
 
 def test_contrast_ratio():
@@ -167,3 +171,101 @@ def test_oversized_parameter_is_ignored_not_fatal():
     plain, spans = parse_sgr_line(text)
     assert plain == inert_text(strip_ansi(text))
     assert spans == ()
+
+
+RED = SgrColour("basic", (1,))
+
+
+def test_remap_drops_colour_over_the_part_a_placeholder_shares_with_the_real_value():
+    before, after = "ip 10.1.2.3 up", "ip 10.0.0.1 up"
+    spans = ((0, len(before), SgrStyle(foreground=RED)),)
+    result = remap_spans(spans, before, after)
+    assert result == ((0, 3, SgrStyle(foreground=RED)), (11, 14, SgrStyle(foreground=RED)))
+    covered = {i for start, end, _ in result for i in range(start, end)}
+    assert not covered & set(range(3, 11))
+
+
+def test_remap_keeps_colour_before_and_after_the_redacted_token():
+    before, after = "a web-1.example.com b", "a web-9.example.com b"
+    spans = ((0, 2, BOLD), (len(before) - 2, len(before), BOLD))
+    assert remap_spans(spans, before, after) == spans
+
+
+def test_remap_widening_stops_at_a_boundary_character():
+    before, after = "k=10.1.2.3;x", "k=10.0.0.1;x"
+    result = remap_spans(((0, 12, BOLD),), before, after)
+    assert result == ((0, 2, BOLD), (10, 12, BOLD))
+
+
+def test_reverse_on_and_off():
+    assert _style(f"{ESC}[7mx").reverse is True
+    plain, spans = parse_sgr_line(f"{ESC}[7ma{ESC}[27mb")
+    assert plain == "ab"
+    assert spans == ((0, 1, SgrStyle(reverse=True)),)
+
+
+def test_reset_clears_reverse():
+    plain, spans = parse_sgr_line(f"{ESC}[7;1ma{ESC}[0mb")
+    assert spans == ((0, 1, SgrStyle(bold=True, reverse=True)),)
+
+
+def _bounded(function, text):
+    started = time.perf_counter()
+    result = function(text)
+    assert time.perf_counter() - started < 1.0
+    return result
+
+
+N = 200_000
+HOSTILE_INPUTS = {
+    "c1_osc_then_sos": ("\x9d" * N + "\x1bX", ""),
+    "osc_openers": ("\x1b]" * N, ""),
+    "osc_long_body_then_sos": ("\x1b]" + "a" * N + "\x1bX", ""),
+    "csi_openers": ("\x1b[" * N, "\x1b[" * N),
+    "csi_long_params": ("\x1b[" + "1;" * N + "X", ""),
+    "mix": ("\x1b]0;t\x07\x1b[31mab\x1bP1\x1b\\\x9d" * (N // 12), "ab" * (N // 12)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(HOSTILE_INPUTS))
+def test_hostile_inputs_are_stripped_in_linear_time(name):
+    text, expected = HOSTILE_INPUTS[name]
+    assert _bounded(strip_ansi, text) == expected
+    plain, spans = _bounded(parse_sgr_line, text)
+    assert plain == inert_text(expected)
+    assert len(spans) <= 256
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"a{ESC}P0;1;q#0;2;0;0;0" + "~" * 50 + f"{ESC}\\b",
+        "a\x90" + "~-$" * 20 + "\x9cb",
+        f"a{ESC}Xsos{ESC}\\b",
+        f"a{ESC}^pm\x9cb",
+        f"a{ESC}_apc{ESC}\\b",
+        "a\x98sos\x9cb",
+        "a\x9epm\x9cb",
+        "a\x9fapc\x9cb",
+    ],
+)
+def test_dcs_sos_pm_apc_strings_are_dropped_up_to_their_terminator(text):
+    assert strip_ansi(text) == "ab"
+    assert parse_sgr_line(text)[0] == "ab"
+
+
+@pytest.mark.parametrize("opener", [f"{ESC}P", f"{ESC}X", f"{ESC}^", f"{ESC}_", "\x90", "\x98", "\x9e", "\x9f"])
+def test_unterminated_strings_run_to_the_end_of_the_line(opener):
+    assert strip_ansi(f"keep{opener}" + "q" * 1000) == "keep"
+
+
+def test_an_introducer_aborts_an_unterminated_string_and_starts_the_next_sequence():
+    assert strip_ansi(f"a{ESC}Pjunk{ESC}[31mred") == "ared"
+    plain, spans = parse_sgr_line(f"a{ESC}]0;title{ESC}[31mred")
+    assert plain == "ared"
+    assert spans == ((1, 4, SgrStyle(foreground=RED)),)
+
+
+def test_bel_ends_an_osc_but_not_a_dcs():
+    assert strip_ansi(f"a{ESC}]0;t\x07b") == "ab"
+    assert strip_ansi(f"a{ESC}Pdata\x07more{ESC}\\b") == "ab"

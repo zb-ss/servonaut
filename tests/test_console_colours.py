@@ -306,3 +306,79 @@ async def test_a_readable_pair_keeps_both_colours() -> None:
 async def test_a_background_hiding_the_default_text_is_dropped_too() -> None:
     style = await _drawn_style(f"{ESC}[48;2;220;220;220mx{RESET}")
     assert style.bgcolor is None
+
+
+@pytest.mark.asyncio
+async def test_a_redacted_ip_carries_no_colour_over_any_part_of_the_placeholder() -> None:
+    tab = make_tab(scrub=lambda text: text.replace("10.1.2.3", "10.0.0.1"))
+    async with Host(tab).run_test():
+        feed(tab, f"{RED}ip 10.1.2.3 up{RESET}")
+        assert tab.lines == ["ip 10.0.0.1 up"]
+        covered = {i for start, end, _ in tab._entries[0][2] for i in range(start, end)}
+        assert not covered & set(range(3, 11))
+        assert {0, 1, 2, 11, 12, 13} <= covered  # colour around the value stays
+
+
+@pytest.mark.asyncio
+async def test_demo_toggle_clips_colour_out_of_the_whole_replaced_value() -> None:
+    state = {"on": False}
+
+    def scrub(text: str) -> str:
+        return text.replace("10.1.2.3", "10.0.0.1") if state["on"] else text
+
+    tab = make_tab(scrub=scrub)
+    async with Host(tab).run_test():
+        feed(tab, f"{RED}ip 10.1.2.3 up{RESET}")
+        state["on"] = True
+        tab.refresh_after_demo_toggle()
+        covered = {i for start, end, _ in tab._entries[0][2] for i in range(start, end)}
+        assert tab.lines == ["ip 10.0.0.1 up"]
+        assert not covered & set(range(3, 11))
+        assert {0, 2, 11, 13} <= covered
+
+
+@pytest.mark.asyncio
+async def test_reverse_is_drawn_and_reset_clears_it() -> None:
+    tab = make_tab()
+    async with Host(tab).run_test():
+        written = record_writes(tab)
+        feed(tab, f"{ESC}[7mrev{RESET} off", f"{ESC}[7ma{ESC}[27mb")
+        assert style_at(written[-2], 0).reverse is True
+        assert not style_at(written[-2], 5).reverse
+        assert style_at(written[-1], 0).reverse is True
+        assert not style_at(written[-1], 1).reverse
+
+
+@pytest.mark.asyncio
+async def test_reverse_keeps_a_readable_pair_and_drops_an_unreadable_one() -> None:
+    kept = await _drawn_style(f"{ESC}[7;34mx{RESET}")  # mid-grey against the dark default
+    assert kept.reverse is True and kept.color is not None
+    hidden = await _drawn_style(f"{ESC}[7;31mx{RESET}")  # colour 1 equals the default background
+    assert hidden.reverse is True and hidden.color is None and hidden.bgcolor is None
+
+
+HOSTILE_LINES = {
+    "c1_osc": ("\x9d" * 200_000 + "\x1bX", ""),
+    "osc_openers": ("\x1b]" * 200_000, ""),
+    "osc_body": ("\x1b]" + "a" * 200_000 + "\x1bX", ""),
+    "csi_openers": ("\x1b[" * 200_000, inert_text("\x1b[" * 200_000)),
+    "csi_params": ("\x1b[" + "1;" * 200_000 + "X", ""),
+    "mix": ("\x1b]0;t\x07\x1b[31mab\x1bP1\x1b\\\x9d" * 16_000, "ab" * 16_000),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(HOSTILE_LINES))
+@pytest.mark.parametrize("demo", [False, True])
+async def test_hostile_lines_are_handled_in_linear_time(name: str, demo: bool) -> None:
+    import time
+
+    raw, expected = HOSTILE_LINES[name]
+    tab = make_tab(scrub=(lambda text: text) if demo else None)
+    async with Host(tab).run_test():
+        started = time.perf_counter()
+        item = tab._item(raw, "plain")
+        tab._inert_item(item)
+        assert time.perf_counter() - started < 1.0
+        assert item[0] == expected
+        assert ESC not in item[0]

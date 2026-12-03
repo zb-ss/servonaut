@@ -34,7 +34,7 @@ from servonaut.utils.ansi_sgr import (
     SgrSpan,
     SgrStyle,
     contrast_ratio,
-    parse_sgr_line,
+    parse_sgr_segments,
     remap_spans,
 )
 from servonaut.utils.markup import inert_text, single_line_text
@@ -299,10 +299,11 @@ class ConsoleTab(Vertical):
 
     def _shown(self, text: str) -> Tuple[str, Tuple[SgrSpan, ...]]:
         """A drained line as stored (escapes gone, demo state of now) and its spans."""
-        stored = inert_text(strip_ansi(self._redact(strip_ansi(text))))
         if not self._colours_on():
-            return stored, _NO_SPANS
-        plain, spans = parse_sgr_line(text)
+            return inert_text(strip_ansi(self._redact(strip_ansi(text)))), _NO_SPANS
+        # One tokenising pass; strip_ansi is a no-op on text without escapes.
+        stripped, plain, spans = parse_sgr_segments(text)
+        stored = inert_text(strip_ansi(self._redact(stripped)))
         return stored, remap_spans(spans, plain, stored)
 
     def _item(self, text: str, kind: str) -> Entry:
@@ -450,6 +451,7 @@ class ConsoleTab(Vertical):
             dim=True if sgr.dim else None,
             italic=True if sgr.italic else None,
             underline=True if sgr.underline else None,
+            reverse=True if sgr.reverse else None,
         )
         return style if style else None
 
@@ -462,6 +464,16 @@ class ConsoleTab(Vertical):
             theme = self.app.ansi_theme
             default_fg = self._theme_rgb(theme.foreground_color)
             default_bg = self._theme_rgb(theme.background_color)
+            if sgr.reverse:
+                # Reverse swaps what is drawn as text and as background. The
+                # contrast ratio is symmetric, so check the swapped pair and,
+                # when it would hide the text, drop both colours: a reversed
+                # default pair is always readable.
+                text_rgb = self._resolve(background, theme) or default_bg
+                back_rgb = self._resolve(foreground, theme) or default_fg
+                if _low_contrast(text_rgb, back_rgb):
+                    return None, None
+                return foreground, background
             bg_rgb = self._resolve(background, theme) or default_bg
             if background is not None and _low_contrast(default_fg, bg_rgb):
                 background, bg_rgb = None, default_bg

@@ -35,13 +35,14 @@ class SgrStyle:
     dim: bool = False
     italic: bool = False
     underline: bool = False
+    reverse: bool = False
 
 
 SgrSpan = Tuple[int, int, SgrStyle]
 
 _DEFAULT_STYLE = SgrStyle()
-_FLAG_ON = {1: "bold", 2: "dim", 3: "italic", 4: "underline"}
-_FLAG_OFF = {23: "italic", 24: "underline"}
+_FLAG_ON = {1: "bold", 2: "dim", 3: "italic", 4: "underline", 7: "reverse"}
+_FLAG_OFF = {23: "italic", 24: "underline", 27: "reverse"}
 
 
 def _extended_colour(params: List[int], index: int) -> Tuple[Optional[SgrColour], int]:
@@ -114,36 +115,62 @@ def _add_span(spans: List[SgrSpan], start: int, end: int, style: SgrStyle) -> No
         spans.append((start, end, style))
 
 
-def parse_sgr_line(text: str) -> Tuple[str, Tuple[SgrSpan, ...]]:
-    """The inert plain text of *text* and the SGR spans over that text."""
-    plain = inert_text(strip_ansi(text))
+def parse_sgr_segments(text: str) -> Tuple[str, str, Tuple[SgrSpan, ...]]:
+    """``strip_ansi(text)``, its inert plain text and the SGR spans over that text.
+
+    One tokenising pass over *text*; the stripped text is the pieces between
+    the sequences joined, which is exactly what ``strip_ansi`` returns.
+    """
     style = _DEFAULT_STYLE
     spans: List[SgrSpan] = []
+    pieces: List[str] = []
     chunks: List[str] = []
     offset = 0
     position = 0
     for match in ANSI_SEQUENCE.finditer(text):
-        chunk = inert_text(text[position:match.start()])
-        position = match.end()
-        if chunk:
+        start = match.start()
+        if start > position:
+            piece = text[position:start]
+            pieces.append(piece)
+            chunk = inert_text(piece)
             chunks.append(chunk)
             if style != _DEFAULT_STYLE:
                 _add_span(spans, offset, offset + len(chunk), style)
             offset += len(chunk)
-        sgr = _SGR_ONLY.fullmatch(match.group())
-        if sgr:
-            style = _apply_sgr(style, sgr.group(1))
-    tail = inert_text(text[position:])
-    if tail:
-        chunks.append(tail)
+        position = match.end()
+        sequence = match.group()
+        if sequence[-1] == "m":
+            sgr = _SGR_ONLY.fullmatch(sequence)
+            if sgr:
+                style = _apply_sgr(style, sgr.group(1))
+    if position < len(text):
+        piece = text[position:]
+        pieces.append(piece)
+        chunk = inert_text(piece)
+        chunks.append(chunk)
         if style != _DEFAULT_STYLE:
-            _add_span(spans, offset, offset + len(tail), style)
-    if "".join(chunks) != plain:
-        return plain, ()
-    return plain, tuple(spans)
+            _add_span(spans, offset, offset + len(chunk), style)
+    stripped = "".join(pieces)
+    plain = inert_text(stripped)
+    if "".join(chunks) != plain:  # a CR LF pair split by a sequence
+        return stripped, plain, ()
+    return stripped, plain, tuple(spans)
 
 
-def _common_affixes(before: str, after: str) -> Tuple[int, int]:
+def parse_sgr_line(text: str) -> Tuple[str, Tuple[SgrSpan, ...]]:
+    """The inert plain text of *text* and the SGR spans over that text."""
+    _, plain, spans = parse_sgr_segments(text)
+    return plain, spans
+
+
+# A redacted value is replaced as a whole token: colour never survives on the
+# part a placeholder happens to share with the real value (a shared prefix such
+# as "10." would hint at the real one).
+_TOKEN_BOUNDARY = frozenset(" \t\n\r\"'`()[]{}<>,;=|")
+
+
+def _changed_region(before: str, after: str) -> Tuple[int, int]:
+    """Start and end in *before* of the region redaction replaced, at token edges."""
     limit = min(len(before), len(after))
     prefix = 0
     while prefix < limit and before[prefix] == after[prefix]:
@@ -151,22 +178,30 @@ def _common_affixes(before: str, after: str) -> Tuple[int, int]:
     suffix = 0
     while suffix < limit - prefix and before[-1 - suffix] == after[-1 - suffix]:
         suffix += 1
-    return prefix, suffix
+    start = prefix
+    # Widen only when the change begins or ends inside a token.
+    if start < len(before) and before[start] not in _TOKEN_BOUNDARY:
+        while start > 0 and before[start - 1] not in _TOKEN_BOUNDARY:
+            start -= 1
+    end = len(before) - suffix
+    if end > 0 and before[end - 1] not in _TOKEN_BOUNDARY:
+        while end < len(before) and before[end] not in _TOKEN_BOUNDARY:
+            end += 1
+    return start, end
 
 
 def remap_spans(spans: Tuple[SgrSpan, ...], before: str, after: str) -> Tuple[SgrSpan, ...]:
-    """*spans* of *before* moved onto *after*, dropped over the changed middle."""
+    """*spans* of *before* moved onto *after*, with no colour over the changed region."""
     if before == after:
         return spans
-    prefix, suffix = _common_affixes(before, after)
-    suffix_start = len(before) - suffix
+    start_changed, end_changed = _changed_region(before, after)
     delta = len(after) - len(before)
     result: List[SgrSpan] = []
     for start, end, style in spans:
-        if start < prefix:
-            result.append((start, min(end, prefix), style))
-        if suffix and end > suffix_start:
-            result.append((max(start, suffix_start) + delta, end + delta, style))
+        if start < start_changed:
+            result.append((start, min(end, start_changed), style))
+        if end > end_changed:
+            result.append((max(start, end_changed) + delta, end + delta, style))
     return tuple(result)
 
 
