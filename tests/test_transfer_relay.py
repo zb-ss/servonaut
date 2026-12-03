@@ -83,6 +83,15 @@ def _runner(procs, timeout=None):
     return SubprocessRelayRunner(timeout, spawn=spawn)
 
 
+async def _until(condition, seconds=5.0):
+    """Poll *condition* until it holds; fail after *seconds*."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    while not condition():
+        assert loop.time() < deadline, "condition not reached"
+        await asyncio.sleep(0)
+
+
 def _run(runner):
     return runner.run(["ssh", "src"], ["ssh", "dst"])
 
@@ -163,10 +172,11 @@ async def test_destination_exiting_first_kills_source():
 @pytest.mark.asyncio
 async def test_terminate_during_copy_kills_both():
     source = FakeProc(out=[b"abc"], hold_out=True, hang=True)
-    destination = FakeProc(stdin=_Writer(), hang=True)
+    stdin = _Writer()
+    destination = FakeProc(stdin=stdin, hang=True)
     runner = _runner([source, destination])
     task = asyncio.ensure_future(_run(runner))
-    await asyncio.sleep(0.01)
+    await _until(lambda: stdin.data == b"abc")  # the stream is running
     runner.terminate()
     result = await asyncio.wait_for(task, 2)
     assert source.killed and destination.killed
@@ -201,8 +211,9 @@ async def test_timeout_kills_both():
 async def test_cancel_kills_both():
     source = FakeProc(out=[], hold_out=True, hang=True)
     destination = FakeProc(stdin=_Writer(), hang=True)
-    task = asyncio.ensure_future(_run(_runner([source, destination])))
-    await asyncio.sleep(0.01)
+    runner = _runner([source, destination])
+    task = asyncio.ensure_future(_run(runner))
+    await _until(lambda: runner._destination is destination)  # both processes started
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

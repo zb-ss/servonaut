@@ -262,9 +262,21 @@ class _ServerJob:
     def destination_name(self) -> str:
         return self.item.server_name
 
-    def _fail(self, server: str, text: str, details: str) -> None:
+    def _fail(self, server: str, text: str, details: str, leftover: bool = False) -> None:
         line = transfer_commands.last_error_line(text)
-        self.queue._fail(self.item, f"{server}: {line}", details or text)
+        self._fail_with(f"{server}: {line}", details or text, leftover)
+
+    def _fail_with(self, line: str, details: str, leftover: bool = False) -> None:
+        """Fail the item; *leftover* adds that the hidden partial folder may remain."""
+        if leftover:
+            details = f"{details}\n{self._leftover_text()}"
+        self.queue._fail(self.item, line, details)
+
+    def _leftover_text(self) -> str:
+        return (
+            f"A hidden folder {self.partial} may remain in {self.item.destination_dir} "
+            f"on {self.destination_name} and can be deleted."
+        )
 
     async def _resolve(self, instance: dict, server: str) -> Any:
         """The server's own connection options; None (item failed) when they can not be built."""
@@ -333,8 +345,8 @@ class _ServerJob:
         )
         if error is None:
             return True
-        await self._discard()
-        self._fail(self.destination_name, error, error)
+        cleaned = await self._discard()
+        self._fail(self.destination_name, error, error, leftover=not cleaned)
         return False
 
     def _done(self) -> None:
@@ -392,42 +404,173 @@ class RelayJob(_ServerJob):
 
     async def _copy_and_commit(self) -> None:
         item, queue = self.item, self.queue
-        source_argv, destination_argv = await self._argvs()
-        runner = queue._relay_runner_factory()
-        queue._runners[item.id] = runner
-        queue.track_progress(item, lambda: self._relayed(runner))
         try:
+            if not await self._preflight():
+                return
+            source_argv, destination_argv = await self._argvs()
+            runner = queue._relay_runner_factory()
+            queue._runners[item.id] = runner
+            queue.track_progress(item, lambda: self._relayed(runner))
             result = await runner.run(source_argv, destination_argv)
             if item.state == "cancelled":
                 await self._cancelled()
             elif result.failed_leg:
                 await self._leg_failed(result)
-            elif await self._is_separate_storage() and await self._commit():
+            elif await self._verified_and_committed():
                 await self._finish_move()
         except asyncio.CancelledError:
             await self._discard()
             raise
 
-    async def _is_separate_storage(self) -> bool:
-        """False (item failed, partial folder removed) when source and target share a folder.
+    async def _verified_and_committed(self) -> bool:
+        """Probe, count (moves) and commit; False when the item ended instead.
 
-        Two fleet entries can reach the same storage. The partial folder just
-        written on the target is then visible beside the source; committing
-        would replace the entry with itself and a move would delete the only copy.
+        A cancel that arrives while a check runs ends the item as cancelled:
+        nothing is committed and nothing is deleted.
         """
         item = self.item
-        probe = relay_commands.same_folder_probe_command(item.source, self.partial)
+        steps = [self._is_separate_storage]
+        if item.delete_source_after and item.is_dir:
+            steps.append(self._counts_match)
+        for step in steps:
+            ok = await step()
+            if item.state == "cancelled":
+                await self._cancelled()  # discards the partial folder
+                return False
+            if not ok:
+                return False
+        return await self._commit()
+
+    async def _preflight(self) -> bool:
+        """Before anything is streamed: is the target folder in or beside the source?
+
+        A marker folder (the partial folder itself) is made on the target and
+        looked for from the source. Two fleet entries on one disk would
+        otherwise stream a folder into itself, and a move would then delete
+        the source together with the copy.
+        """
+        item = self.item
         try:
-            stdout, error = await self.src_conn.run(probe)
+            error = await self._run_on_destination(
+                relay_commands.preflight_mark_command(item.destination_dir, self.partial),
+            )
+        except Exception as exc:  # noqa: BLE001 - reported, nothing was streamed
+            error = str(exc) or type(exc).__name__
+        if error:
+            self._fail(self.destination_name, error, error)
+            return False
+        refusal = await self._probe_refusal()
+        unmarked = await self._remove_marker()
+        if item.state == "cancelled":
+            await self._cancelled()
+            return False
+        if refusal is not None:
+            self._refuse(refusal, leftover=unmarked is not None)
+        elif unmarked is not None:
+            self._fail(self.destination_name, unmarked, unmarked, leftover=True)
+        return refusal is None and unmarked is None
+
+    async def _remove_marker(self) -> Optional[str]:
+        """Remove the pre-flight marker; the error text when that failed."""
+        command = relay_commands.preflight_unmark_command(self.item.destination_dir, self.partial)
+        try:
+            return await asyncio.shield(self._run_on_destination(command))
+        except Exception as exc:  # noqa: BLE001 - a failed clean-up is reported
+            return str(exc) or type(exc).__name__
+
+    async def _probe_refusal(self) -> Optional[Tuple[Optional[str], str, str]]:
+        """Why the source's view of the partial folder refuses the item; None when clear.
+
+        Anything but exactly 'absent' refuses: errors, time-outs and odd output
+        never let a copy go on. The tuple is (server or None, text, details).
+        """
+        item = self.item
+        probe = relay_commands.same_folder_probe_command(item.source, self.partial, item.is_dir)
+        # A folder probe walks the whole source tree, which can outlast the
+        # default command limit on a large tree; it gets the transfer's limit.
+        timeout = self.queue._transfer_timeout() or COMMIT_NO_LIMIT_SECONDS
+        try:
+            stdout, error = await self.src_conn.run(probe, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - reported, never committed
             stdout, error = "", str(exc) or type(exc).__name__
-        if not error and str(stdout).strip() == relay_commands.PROBE_ABSENT:
-            return True
-        await self._discard()
         if error:
-            self._fail(self.source_name, str(error), str(error))
+            return self.source_name, str(error), str(error)
+        answer = str(stdout).strip()
+        if answer == relay_commands.PROBE_ABSENT:
+            return None
+        text = {
+            relay_commands.PROBE_EXISTS: relay_commands.SAME_FOLDER_TEXT,
+            relay_commands.PROBE_INSIDE: relay_commands.INSIDE_SOURCE_TEXT,
+        }.get(answer)
+        if text is None:
+            unclear = relay_commands.PROBE_UNCLEAR_TEXT
+            return self.source_name, unclear, unclear
+        return None, text, text
+
+    def _refuse(self, refusal: Tuple[Optional[str], str, str], leftover: bool) -> None:
+        server, text, details = refusal
+        if server:
+            self._fail(server, text, details, leftover)
         else:
-            self.queue._fail(item, relay_commands.SAME_FOLDER_TEXT, relay_commands.SAME_FOLDER_TEXT)
+            self._fail_with(text, details, leftover)
+
+    async def _is_separate_storage(self) -> bool:
+        """False (item failed, partial folder removed) when source and target share storage.
+
+        The second look, after the stream: the partial folder just written on
+        the target must not be visible beside or inside the source;
+        committing would replace the entry with itself and a move would
+        delete the only copy.
+        """
+        refusal = await self._probe_refusal()
+        if refusal is None:
+            return True
+        if self.item.state == "cancelled":
+            return False  # the caller ends the item as cancelled
+        cleaned = await self._discard()
+        self._refuse(refusal, leftover=not cleaned)
+        return False
+
+    async def _counts_match(self) -> bool:
+        """Before a move deletes a folder: as many entries arrived as the source holds.
+
+        tar can exit 0 after skipping a socket or other special file; the
+        exit codes alone would then lose it. A count that fails refuses too.
+        """
+        item = self.item
+        staged = relay_commands.staged_path(item.destination_dir, self.partial, item.name)
+        failure = None
+        timeout = self.queue._transfer_timeout() or COMMIT_NO_LIMIT_SECONDS
+        try:
+            source_out, source_err = await self.src_conn.run(
+                relay_commands.count_command(item.source), timeout=timeout,
+            )
+            staged_out, staged_err = await self.dst_conn.run(
+                relay_commands.count_command(staged), timeout=timeout,
+            )
+            if source_err:
+                failure = (self.source_name, str(source_err))
+            elif staged_err:
+                failure = (self.destination_name, str(staged_err))
+            else:
+                arrived, held = int(str(staged_out).strip()), int(str(source_out).strip())
+        except ValueError:
+            failure = (self.source_name, relay_commands.COUNT_FAILED_TEXT)
+        except Exception as exc:  # noqa: BLE001 - reported, never deleted
+            failure = (self.source_name, str(exc) or type(exc).__name__)
+        if failure is None and arrived == held:
+            return True
+        if item.state == "cancelled":
+            return False  # the caller ends the item as cancelled
+        cleaned = await self._discard()
+        if failure is not None:
+            self._fail(failure[0], failure[1], failure[1], leftover=not cleaned)
+        else:
+            text = (
+                f"Only {arrived} of {held} entries arrived (a socket or other special file "
+                f"cannot be copied); the originals are kept"
+            )
+            self._fail_with(text, text, leftover=not cleaned)
         return False
 
     @staticmethod
@@ -435,7 +578,7 @@ class RelayJob(_ServerJob):
         return runner.bytes_relayed
 
     async def _leg_failed(self, result: RelayResult) -> None:
-        await self._discard()
+        leftover = not await self._discard()
         if result.failed_leg == "source":
             name, options = self.source_name, self.src
             code, stderr = result.source_returncode, result.source_stderr
@@ -444,15 +587,15 @@ class RelayJob(_ServerJob):
             code, stderr = result.destination_returncode, result.destination_stderr
         missing = relay_commands.missing_tool_text(code)
         if missing:
-            self._fail(name, missing, stderr)
+            self._fail(name, missing, stderr, leftover)
             return
         if result.failed_leg == "source" and relay_commands.FILE_CHANGED_MARKER in stderr:
-            self._fail(name, FILE_CHANGED_TEXT, stderr)
+            self._fail(name, FILE_CHANGED_TEXT, stderr, leftover)
             return
         text = transfer_commands.describe_failure(
             self.app, options, code, "", stderr, exit_codes=(SSH_FAILURE_EXIT_CODE,),
         )
-        self._fail(name, text, stderr)
+        self._fail(name, text, stderr, leftover)
 
     async def _finish_move(self) -> None:
         if self.item.delete_source_after and not await self._remove_source():
@@ -510,11 +653,11 @@ class InPlaceJob(_ServerJob):
         code, _stdout, stderr = await runner.run(argv)
         return code, stderr
 
-    def _failed(self, code: int, stderr: str) -> None:
+    def _failed(self, code: int, stderr: str, leftover: bool = False) -> None:
         text = transfer_commands.describe_failure(
             self.app, self.dst, code, "", stderr, exit_codes=(SSH_FAILURE_EXIT_CODE,),
         )
-        self._fail(self.destination_name, text, stderr)
+        self._fail(self.destination_name, text, stderr, leftover)
 
     async def _copy(self) -> None:
         item, queue = self.item, self.queue
@@ -529,8 +672,8 @@ class InPlaceJob(_ServerJob):
             if item.state == "cancelled":
                 await self._cancelled()
             elif code != 0:
-                await self._discard()
-                self._failed(code, stderr)
+                cleaned = await self._discard()
+                self._failed(code, stderr, leftover=not cleaned)
             elif await self._commit():
                 self._done()
         except asyncio.CancelledError:

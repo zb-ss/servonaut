@@ -25,6 +25,7 @@ FIND_MISSING_TEXT = "find is not installed"
 # tar's own wording when a file grew or changed while it was being read.
 PROBE_EXISTS = "exists"
 PROBE_ABSENT = "absent"
+PROBE_INSIDE = "inside"
 FILE_CHANGED_MARKER = "file changed as we read it"
 
 _TAR_CHECK = (
@@ -39,6 +40,12 @@ _LINK_TEXT = "The entry is a link; copy the file or folder it points to instead"
 _SPECIAL_FILE_TEXT = "the copy holds a device file, which is not accepted"
 _FIND_FAILED_TEXT = "could not check the copy for device files"
 SAME_FOLDER_TEXT = "The source and the target are the same folder"
+INSIDE_SOURCE_TEXT = "The target folder is inside the source folder"
+PROBE_UNCLEAR_TEXT = "could not check whether the target folder is inside the source folder"
+COUNT_FAILED_TEXT = "could not count the entries of the copy"
+LINK_IN_TARGET_TEXT = (
+    "A link inside the target folder has the same name as an incoming entry; remove it first"
+)
 _FOLDER_EXISTS_TEXT = "A folder with this name already exists"
 _FILE_EXISTS_TEXT = "A file with this name already exists"
 _DEST_LINK_TEXT = "A link with this name already exists; remove it first"
@@ -173,33 +180,86 @@ def _place_script(src: str, dst: str, merge: str, move: str) -> str:
     )
 
 
+def _merge_guard(src: str, dst: str) -> str:
+    """Refuse a merge when an incoming path lands on a link inside the target folder.
+
+    ``cp -a src/. dst/`` writes through such a link, so a file outside the
+    target could be overwritten. Runs before anything is changed; a failing
+    ``find`` refuses as well.
+    """
+    inner = 'for p; do if [ -L "$0/$p" ]; then exit 1; fi; done'
+    return (
+        f"if ! ( cd -- {shell_word(src)} && find . ! -name . "
+        f"-exec sh -c {shell_quote(inner)} {shell_word(dst)} {{}} + ); then "
+        f"printf '%s\\n' {shell_quote(LINK_IN_TARGET_TEXT)} >&2; exit 1; fi"
+    )
+
+
 def commit_command(dest_dir: str, partial: str, name: str) -> str:
     """Move the received entry into place, then drop the partial folder."""
     pdir = partial_path(dest_dir, partial)
     entry = validate_name(name)
     src = posixpath.join(pdir, entry)
     dst = posixpath.join(_dest_folder(dest_dir), entry)
-    merge = f"cp -a -- {shell_word(src + '/.')} {shell_word(dst + '/')} || exit 1"
+    merge = (
+        f"{_merge_guard(src, dst)}; "
+        f"cp -a -- {shell_word(src + '/.')} {shell_word(dst + '/')} || exit 1"
+    )
     move = f"mv -f -- {shell_word(src)} {shell_word(dst)} || exit 1"
     return posix_command(
         f"{_place_script(src, dst, merge, move)}; rm -rf -- {shell_word(pdir)}"
     )
 
 
-def same_folder_probe_command(source_path: str, partial: str) -> str:
-    """Print 'exists' when the partial folder is visible beside the source.
+def same_folder_probe_command(source_path: str, partial: str, is_dir: bool = False) -> str:
+    """Print where the partial folder is visible from the source: exists/inside/absent.
 
     Run on the SOURCE server: when two fleet entries share storage, the
-    destination's partial folder is then seen next to the source entry.
+    target's partial folder is seen beside the source entry ('exists') or,
+    for a folder source, anywhere inside it ('inside'). A ``find`` that fails
+    (for example on an unreadable subfolder) fails the command: never 'absent'.
     """
     folder, _name = _split_source(source_path)
     if not partial.startswith(PARTIAL_PREFIX):
         raise ValueError("Not a partial folder name")
-    probe = shell_word(posixpath.join(folder, validate_name(partial)))
+    partial = validate_name(partial)
+    probe = shell_word(posixpath.join(folder, partial))
+    absent = f"printf '%s\\n' {shell_quote(PROBE_ABSENT)}"
+    if is_dir:
+        source = shell_word(_clean_absolute(source_path, "source path"))
+        absent = (
+            f"if ! hit=$(find {source} -name {shell_word(partial)} -prune -print -quit); then "
+            f"printf '%s\\n' {shell_quote(PROBE_UNCLEAR_TEXT)} >&2; exit 1; "
+            f"elif [ -n \"$hit\" ]; then printf '%s\\n' {shell_quote(PROBE_INSIDE)}; "
+            f"else {absent}; fi"
+        )
     return posix_command(
         f"if [ -e {probe} ] || [ -L {probe} ]; then "
         f"printf '%s\\n' {shell_quote(PROBE_EXISTS)}; "
-        f"else printf '%s\\n' {shell_quote(PROBE_ABSENT)}; fi"
+        f"else {absent}; fi"
+    )
+
+
+def preflight_mark_command(dest_dir: str, partial: str) -> str:
+    """Create the item's partial folder on the target; fails on a collision."""
+    return posix_command(f"mkdir -m 700 -- {shell_word(partial_path(dest_dir, partial))}")
+
+
+def preflight_unmark_command(dest_dir: str, partial: str) -> str:
+    """Remove the empty marker folder made by ``preflight_mark_command``."""
+    return posix_command(f"rmdir -- {shell_word(partial_path(dest_dir, partial))}")
+
+
+def count_command(path: str) -> str:
+    """Print how many entries ``find`` lists under *path* (itself included).
+
+    The count is only printed when ``find`` exited 0; otherwise the command fails.
+    """
+    word = shell_word(_clean_absolute(path, "path"))
+    return posix_command(
+        f"exec 4>&1; status=$( {{ {{ find {word}; echo $? >&3; }} | wc -l >&4; }} 3>&1 ) "
+        f"|| exit 1; [ \"$status\" = 0 ] || "
+        f"{{ printf '%s\\n' {shell_quote(COUNT_FAILED_TEXT)} >&2; exit 1; }}"
     )
 
 
@@ -214,6 +274,7 @@ def move_in_place_command(source_path: str, dest_dir: str) -> str:
     name = validate_name(posixpath.basename(source))
     dst = posixpath.join(_dest_folder(dest_dir), name)
     merge = (
+        f"{_merge_guard(source, dst)}; "
         f"cp -a -- {shell_word(source + '/.')} {shell_word(dst + '/')} "
         f"&& rm -rf -- {shell_word(source)} || exit 1"
     )

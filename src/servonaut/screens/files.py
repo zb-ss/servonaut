@@ -1182,6 +1182,7 @@ class FilesScreen(WorkspaceScreen):
             [row for row, _ in sized],
             f"{src.server_name}:{folders[0]}", f"{dst.server_name}:{folders[1]}",
             files_ends.bytes_crossing_text(total, relayed=kind == "relay"),
+            relayed=kind == "relay",
         ))
         self._focus_active()
         return confirmed is True

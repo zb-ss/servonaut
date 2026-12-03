@@ -201,9 +201,10 @@ async def test_move_confirm_is_not_taller_than_its_content() -> None:
         last_row = list(screen.query(".move-row"))[-1]
         await wait_until(lambda: last_row.region.height > 0)
         # The dialog ends right after its rows: heading, a short body, the
-        # bytes line and the buttons, with no band of empty rows between them.
+        # bytes line, the not-carried-over note and the buttons, with no band of
+        # empty rows between them.
         assert buttons.region.bottom <= container.region.bottom
-        assert container.region.height <= 16
+        assert container.region.height <= 17
         assert screen.query_one("#move_crossing").region.y - last_row.region.bottom <= 2
 
 

@@ -15,6 +15,7 @@ import pytest
 
 from e2e.harness import files_screen as fs
 from e2e.harness import remote_fleet
+from servonaut.services import relay_commands
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_sshd, pytest.mark.asyncio]
 
@@ -142,6 +143,66 @@ async def test_move_between_two_servers_asks_first(tui, seed, journey, sshd):
         await fs.wait_queue(t, {"move-me.bin": "done"})
         assert remote.read_bytes(f"{INBOX}/move-me.bin") == PAYLOAD
         assert not remote.path(f"{OUTBOX}/move-me.bin").exists()
+
+
+def _partials_under(remote, folder: str) -> list[str]:
+    """Hidden partial folders anywhere below *folder* (as paths relative to it)."""
+    root = remote.path(folder)
+    return sorted(str(p.relative_to(root)) for p in root.rglob(".servonaut-partial-*"))
+
+
+async def test_a_move_into_a_subfolder_of_itself_is_refused_and_loses_nothing(
+    tui, seed, journey, sshd,
+):
+    """app-1 and web-1 reach the same disk: the target is inside the folder being moved."""
+    _seed(seed, sshd)
+    remote = sshd.target.remote
+    files = {
+        f"{OUTBOX}/tree/top.bin": PAYLOAD,
+        f"{OUTBOX}/tree/sub/keep.bin": PAYLOAD[::-1],
+        f"{OUTBOX}/tree/nested/deep/leaf.bin": PAYLOAD[::2],
+    }
+    for path, data in files.items():
+        remote.write(path, data)
+
+    async with tui() as t:
+        await _open_two_servers(t, right=f"{OUTBOX}/tree/sub")
+        await fs.mark(t, "local", "tree")
+        await t.press("f6")
+        await fs.wait_dialog(t, "MoveConfirmModal")
+        await t.click("#move_confirm")
+        await fs.wait_queue(t, {"tree": "failed"})
+        (row,) = fs.queue_rows(t)
+        assert row.direction == "relay"
+        assert row.error == "The target folder is inside the source folder"
+        for path, data in files.items():
+            assert remote.read_bytes(path) == data
+        assert not remote.path(f"{OUTBOX}/tree/sub/tree").exists()
+        assert _partials_under(remote, OUTBOX) == []
+
+
+async def test_a_move_into_the_same_folder_through_two_entries_is_refused(
+    tui, seed, journey, sshd,
+):
+    """Both panes show /srv/outbox through different entries: nothing may be replaced by itself."""
+    _seed(seed, sshd)
+    remote = sshd.target.remote
+    remote.write(f"{OUTBOX}/data.bin", PAYLOAD)
+    remote.write(f"{OUTBOX}/tree/leaf.bin", PAYLOAD[::-1])
+
+    async with tui() as t:
+        await _open_two_servers(t, right=OUTBOX)
+        await fs.mark(t, "local", "data.bin", "tree")
+        await t.press("f6")
+        await fs.wait_dialog(t, "CopyConflictModal")  # both panes list the same entries
+        await t.click("#conflict_overwrite_all")
+        await fs.wait_dialog(t, "MoveConfirmModal")
+        await t.click("#move_confirm")
+        await fs.wait_queue(t, {"data.bin": "failed", "tree": "failed"})
+        assert {r.error for r in fs.queue_rows(t)} == {relay_commands.SAME_FOLDER_TEXT}
+        assert remote.read_bytes(f"{OUTBOX}/data.bin") == PAYLOAD
+        assert remote.read_bytes(f"{OUTBOX}/tree/leaf.bin") == PAYLOAD[::-1]
+        assert _partials_under(remote, OUTBOX) == []
 
 
 # ---------------------------------------------------------------------------

@@ -514,3 +514,194 @@ def test_same_folder_probe_runs(tmp_path):
     assert _sh(command).stdout.strip() == b"absent"
     (tmp_path / PARTIAL).mkdir()
     assert _sh(command).stdout.strip() == b"exists"
+
+
+# --- pre-flight, nested probe, entry count, merge guard -------------------------
+
+NOT_ROOT = pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads every folder",
+)
+
+
+def test_preflight_builders_shape():
+    mark = _script(rc.preflight_mark_command("/dst", PARTIAL))
+    assert mark == f"mkdir -m 700 -- /dst/{PARTIAL}"
+    assert _script(rc.preflight_unmark_command("/dst", PARTIAL)) == f"rmdir -- /dst/{PARTIAL}"
+    hostile = _tokens(rc.preflight_mark_command("/dst/it's $(id)", PARTIAL))
+    assert hostile[-2:] == ["--", f"/dst/it's $(id)/{PARTIAL}"]
+    with pytest.raises(ValueError):
+        rc.preflight_mark_command("/dst", "plain")
+
+
+def test_probe_for_a_folder_also_searches_inside_the_source():
+    script = _script(rc.same_folder_probe_command("/data/a b", PARTIAL, True))
+    assert f"find '/data/a b' -name {PARTIAL} -prune -print -quit" in script
+    assert "-xdev" not in script
+    assert "if ! hit=$(find" in script
+    plain = _script(rc.same_folder_probe_command("/data/a", PARTIAL))
+    assert "find" not in plain
+
+
+def test_count_command_shape():
+    script = _script(rc.count_command("/data/a b"))
+    assert "find '/data/a b'" in script and "wc -l" in script and "exit 1" in script
+
+
+def _flight(source, target_dir, is_dir=True):
+    """Pre-flight as the job runs it; the probe's result. The marker is gone afterwards."""
+    mark = _sh(rc.preflight_mark_command(str(target_dir), PARTIAL))
+    assert mark.returncode == 0, mark.stderr
+    probe = _sh(rc.same_folder_probe_command(str(source), PARTIAL, is_dir))
+    assert _sh(rc.preflight_unmark_command(str(target_dir), PARTIAL)).returncode == 0
+    assert not (target_dir / PARTIAL).exists()
+    return probe
+
+
+@needs_sh
+@pytest.mark.parametrize("case, answer", [
+    ("inside", b"inside"), ("beside", b"exists"), ("unrelated", b"absent"),
+])
+def test_preflight_sees_shared_storage_through_a_real_filesystem(tmp_path, case, answer):
+    """Two 'servers' on one disk: the target's marker is seen from the source or not."""
+    outbox = tmp_path / "outbox"
+    (outbox / "tree" / "sub").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    target = {
+        "inside": outbox / "tree" / "sub", "beside": outbox, "unrelated": tmp_path / "elsewhere",
+    }[case]
+    probe = _flight(outbox / "tree", target)
+    assert probe.returncode == 0 and probe.stdout.strip() == answer
+
+
+@needs_sh
+def test_preflight_marker_collision_fails(tmp_path):
+    (tmp_path / PARTIAL).mkdir()
+    assert _sh(rc.preflight_mark_command(str(tmp_path), PARTIAL)).returncode != 0
+
+
+@needs_sh
+@NOT_ROOT
+def test_probe_fails_closed_on_an_unreadable_subfolder(tmp_path):
+    tree = tmp_path / "tree"
+    (tree / "locked").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (tree / "locked").chmod(0o000)
+    try:
+        probe = _flight(tree, tmp_path / "elsewhere")
+    finally:
+        (tree / "locked").chmod(0o755)
+    assert probe.returncode != 0
+    assert probe.stdout.strip() != b"absent"
+    assert rc.PROBE_UNCLEAR_TEXT.encode() in probe.stderr
+
+
+@needs_sh
+def test_count_matches_for_a_complete_copy(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "tree" / "sub").mkdir(parents=True)
+    dst.mkdir()
+    (src / "tree" / "sub" / "f").write_text("x")
+    packed = _sh(rc.pack_command(str(src / "tree")))
+    assert _sh(rc.receive_command(str(dst), PARTIAL), packed.stdout).returncode == 0
+    held = _sh(rc.count_command(str(src / "tree")))
+    arrived = _sh(rc.count_command(str(dst / PARTIAL / "tree")))
+    assert (held.returncode, arrived.returncode) == (0, 0)
+    assert int(held.stdout) == int(arrived.stdout) == 3
+
+
+@needs_sh
+def test_count_differs_when_a_socket_was_skipped(tmp_path, monkeypatch):
+    import socket
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src / "tree").mkdir(parents=True)
+    dst.mkdir()
+    (src / "tree" / "f").write_text("x")
+    monkeypatch.chdir(src / "tree")  # a short relative path: socket paths are length-limited
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.bind("s")
+        packed = _sh(rc.pack_command(str(src / "tree")))
+        if packed.returncode != 0:
+            pytest.skip("this tar fails on a socket instead of skipping it")
+        received = _sh(rc.receive_command(str(dst), PARTIAL), packed.stdout)
+        assert received.returncode == 0, received.stderr
+    finally:
+        sock.close()
+    held = int(_sh(rc.count_command(str(src / "tree"))).stdout)
+    arrived = int(_sh(rc.count_command(str(dst / PARTIAL / "tree"))).stdout)
+    assert (held, arrived) == (3, 2)
+
+
+@needs_sh
+@NOT_ROOT
+def test_count_fails_closed_on_an_unreadable_subfolder(tmp_path):
+    (tmp_path / "tree" / "locked").mkdir(parents=True)
+    (tmp_path / "tree" / "locked").chmod(0o000)
+    try:
+        result = _sh(rc.count_command(str(tmp_path / "tree")))
+    finally:
+        (tmp_path / "tree" / "locked").chmod(0o755)
+    assert result.returncode != 0
+    assert rc.COUNT_FAILED_TEXT.encode() in result.stderr
+
+
+def _merge_setup(tmp_path):
+    src, dst, outside = tmp_path / "src", tmp_path / "dst", tmp_path / "outside"
+    (src / "d").mkdir(parents=True)
+    (dst / "d").mkdir(parents=True)
+    outside.mkdir()
+    return src, dst, outside
+
+
+def _merge(via, src, dst):
+    if via == "commit":
+        return _transfer(src / "d", dst, "d")
+    return _sh(rc.move_in_place_command(str(src / "d"), str(dst)))
+
+
+@needs_sh
+@pytest.mark.parametrize("via", ["commit", "move"])
+def test_merge_refuses_to_write_through_a_file_link(tmp_path, via):
+    src, dst, outside = _merge_setup(tmp_path)
+    (outside / "secret").write_text("original")
+    (dst / "d" / "f").symlink_to(outside / "secret")
+    (src / "d" / "f").write_text("new")
+    done = _merge(via, src, dst)
+    assert done.returncode == 1
+    assert rc.LINK_IN_TARGET_TEXT.encode() in done.stderr
+    assert (outside / "secret").read_text() == "original"
+    kept = src / "d" / "f" if via == "move" else dst / PARTIAL / "d" / "f"
+    assert kept.read_text() == "new"
+
+
+@needs_sh
+@pytest.mark.parametrize("via", ["commit", "move"])
+def test_merge_refuses_a_folder_link_before_any_change(tmp_path, via):
+    src, dst, outside = _merge_setup(tmp_path)
+    (dst / "d" / "sub").symlink_to(outside)
+    (src / "d" / "aaa").write_text("a")  # would be copied before the link is reached
+    (src / "d" / "sub").mkdir()
+    (src / "d" / "sub" / "x").write_text("x")
+    done = _merge(via, src, dst)
+    assert done.returncode == 1
+    assert rc.LINK_IN_TARGET_TEXT.encode() in done.stderr
+    assert list(outside.iterdir()) == []
+    assert sorted(p.name for p in (dst / "d").iterdir()) == ["sub"]  # nothing merged
+    if via == "move":
+        assert (src / "d" / "sub" / "x").exists()
+
+
+@needs_sh
+@pytest.mark.parametrize("via", ["commit", "move"])
+def test_merge_still_works_when_links_do_not_collide(tmp_path, via):
+    src, dst, outside = _merge_setup(tmp_path)
+    (dst / "d" / "other").symlink_to(outside)
+    (src / "d" / "new").write_text("n")
+    (src / "d" / "inner").mkdir()
+    (src / "d" / "inner" / "g").write_text("g")
+    done = _merge(via, src, dst)
+    assert done.returncode == 0, done.stderr
+    assert (dst / "d" / "new").read_text() == "n"
+    assert (dst / "d" / "inner" / "g").read_text() == "g"
+    assert (dst / "d" / "other").is_symlink() and list(outside.iterdir()) == []

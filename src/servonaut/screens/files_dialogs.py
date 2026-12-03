@@ -230,6 +230,9 @@ class DeleteConfirmModal(_Redacting, ModalScreen[bool]):
         self.dismiss(False)
 
 
+MOVE_NOT_CARRIED_TEXT = "File owners, ACLs and extended attributes are not carried over."
+
+
 class MoveConfirmModal(_Redacting, ModalScreen[bool]):
     """Name both ends, every item and the bytes that cross this computer."""
 
@@ -237,8 +240,12 @@ class MoveConfirmModal(_Redacting, ModalScreen[bool]):
     AUTO_FOCUS = "#move_cancel"
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
 
-    def __init__(self, rows: List[MoveRow], source: str, target: str, crossing: str) -> None:
+    def __init__(
+        self, rows: List[MoveRow], source: str, target: str, crossing: str,
+        relayed: bool = True,
+    ) -> None:
         super().__init__(classes="dialog-screen")
+        self._relayed = relayed
         self._rows = list(rows)
         self._source = source
         self._target = target
@@ -262,12 +269,17 @@ class MoveConfirmModal(_Redacting, ModalScreen[bool]):
             )
             for row in self._rows
         ]
+        notice = (
+            [Static(literal(MOVE_NOT_CARRIED_TEXT, "dim"), id="move_not_carried")]
+            if self._relayed else []
+        )
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(f"Move {self._noun()}?", id="move_title", markup=False),
             body=DialogBody(
                 Static(literal(f"From {self._shown(self._source)}"), id="move_from"),
                 Static(literal(f"To {self._shown(self._target)}"), id="move_to"),
+                *notice,
                 *rows,
                 id="move_body",
             ),

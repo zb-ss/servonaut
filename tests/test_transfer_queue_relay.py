@@ -28,7 +28,19 @@ class RelayConn(FakeConn):
         self.timeouts = []
         self.errors = {}
         self.probe_answer = relay_commands.PROBE_ABSENT
+        self.probe_answers = []  # consumed first, one per probe
+        self.count_answer = "1"
+        self.hold = {}  # ("probe" | "count", call number) -> Event the call waits for
+        self.reached = []
+        self.calls = {"probe": 0, "count": 0}
         self.shared = list(shared)
+
+    async def _held(self, kind):
+        self.calls[kind] += 1
+        gate = self.hold.get((kind, self.calls[kind]))
+        if gate is not None:
+            self.reached.append((kind, self.calls[kind]))
+            await gate.wait()
 
     async def run(self, command, *, timeout=None):
         self.commands.append(command)
@@ -36,8 +48,13 @@ class RelayConn(FakeConn):
         for marker, error in self.errors.items():
             if marker in command:
                 return "", error
+        if "wc -l" in command:
+            await self._held("count")
+            return self.count_answer + "\n", None
         if "exists" in command and "absent" in command:
-            return self.probe_answer + "\n", None
+            await self._held("probe")
+            answer = self.probe_answers.pop(0) if self.probe_answers else self.probe_answer
+            return answer + "\n", None
         return "", None
 
     def shared_command_options(self):
@@ -164,12 +181,18 @@ async def test_commit_runs_on_the_destination_after_the_stream(renv):
     mgr = relay_manager(renv, [runner])
     (item,) = mgr.enqueue([relay_request()])
     await until(lambda: runner.argvs)
-    assert renv.dst.commands == []
+    # only the pre-flight marker so far; the commit waits for the stream
+    assert [("mkdir" in c, "rmdir" in c) for c in renv.dst.commands] == [(True, False), (False, True)]
     runner.gate.set()
     await finish(mgr)
     partial = partial_of(runner.argvs[0][1][-1])
-    assert renv.dst.commands == [relay_commands.commit_command("/srv/in", partial, "a.bin")]
-    assert renv.src.commands == [relay_commands.same_folder_probe_command("/data/a.bin", partial)]
+    assert renv.dst.commands == [
+        relay_commands.preflight_mark_command("/srv/in", partial),
+        relay_commands.preflight_unmark_command("/srv/in", partial),
+        relay_commands.commit_command("/srv/in", partial, "a.bin"),
+    ]
+    probe = relay_commands.same_folder_probe_command("/data/a.bin", partial)
+    assert renv.src.commands == [probe, probe]  # before the stream and after it
     assert item.state == "done" and item.bytes_done == 100
 
 
@@ -225,7 +248,7 @@ async def test_source_leg_failure_names_the_source(renv):
     await finish(mgr)
     assert item.state == "failed" and item.error == "db-1: Permission denied"
     assert item.error_details == "tar: denied\nPermission denied"
-    assert len(renv.dst.commands) == 1 and "rm -rf" in renv.dst.commands[0]
+    assert len(renv.dst.commands) == 3 and "rm -rf" in renv.dst.commands[-1]
     assert not any("mv -f" in c or "cp -a" in c for c in renv.dst.commands)
     assert renv.src.deleted == []
 
@@ -287,6 +310,20 @@ async def test_the_commit_has_the_transfer_timeout_or_no_limit(renv, configured,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("configured, expected", [(None, transfer_relay.COMMIT_NO_LIMIT_SECONDS), (900, 900)])
+async def test_the_storage_probes_have_the_transfer_timeout_or_no_limit(renv, configured, expected):
+    """A folder probe walks the whole source tree: the default command limit would refuse big trees."""
+    renv.app.config_manager = SimpleNamespace(get=lambda: SimpleNamespace(
+        ssh=renv.ssh, mcp=SimpleNamespace(transfer_timeout_seconds=configured),
+    ))
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    mgr.enqueue([relay_request()])
+    await finish(mgr)
+    assert len(renv.src.timeouts) == 2  # before the stream and after it
+    assert renv.src.timeouts == [expected, expected]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_commit_discards_and_keeps_the_source(renv):
     renv.dst.errors["mv -f"] = "mv: cannot move: Disk quota exceeded"
     mgr = relay_manager(renv, [FakeRelayRunner()])
@@ -306,7 +343,7 @@ async def test_a_move_deletes_the_source_after_commit_and_size_check(renv):
     await finish(mgr)
     assert item.state == "done"
     assert renv.src.deleted == ["/data/a.bin"] and renv.dst.deleted == []
-    assert "mv -f" in renv.dst.commands[0]
+    assert any("mv -f" in command for command in renv.dst.commands)
 
 
 @pytest.mark.asyncio
@@ -346,7 +383,9 @@ async def test_cancel_ends_the_relay_and_keeps_the_source(renv):
     await finish(mgr)
     assert runner.terminated and item.state == "cancelled"
     assert renv.src.deleted == []
-    assert renv.dst.commands == [relay_commands.discard_command("/srv/in", partial_of(runner.argvs[0][1][-1]))]
+    partial = partial_of(runner.argvs[0][1][-1])
+    assert renv.dst.commands[-1] == relay_commands.discard_command("/srv/in", partial)
+    assert not any("mv -f" in command for command in renv.dst.commands)
     assert item.error_details == "Cancelled while copying. Nothing was put in place on web-1."
 
 
@@ -460,16 +499,17 @@ async def test_uploads_and_downloads_still_use_scp(renv, tmp_path):
 async def test_shared_storage_fails_the_item_before_commit_and_delete(renv, move):
     renv.src.sizes["/data/a.bin"] = renv.dst.sizes["/srv/in/a.bin"] = 100
     renv.src.probe_answer = relay_commands.PROBE_EXISTS
-    mgr = relay_manager(renv, [FakeRelayRunner()])
+    runner = FakeRelayRunner()
+    mgr = relay_manager(renv, [runner])
     (item,) = mgr.enqueue([relay_request(move=move)])
     await finish(mgr)
     assert item.state == "failed"
     assert item.error == relay_commands.SAME_FOLDER_TEXT
     assert not any("mv -f" in command for command in renv.dst.commands)
-    assert "rm -rf" in renv.dst.commands[-1]
     assert renv.src.deleted == []
     probe = renv.src.commands[0]
     assert "-e /data/.servonaut-partial-" in probe
+    assert runner.argvs == []  # the pre-flight refused: nothing was streamed
 
 
 @pytest.mark.asyncio
@@ -482,3 +522,211 @@ async def test_a_failed_probe_fails_the_item_with_the_servers_text(renv, move):
     assert item.state == "failed" and item.error == "db-1: Connection closed by host"
     assert not any("mv -f" in command for command in renv.dst.commands)
     assert renv.src.deleted == []
+
+
+# --- pre-flight, second probe, entry count, cancel, leftovers -------------------
+
+
+def committed(conn):
+    return any("mv -f" in c or "cp -a" in c for c in conn.commands)
+
+
+def folder_move(renv):
+    renv.src.sizes["/data/tree"] = 4096
+    return relay_request("tree", move=True, is_dir=True, size=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+async def test_a_target_inside_the_source_is_refused_before_anything_is_streamed(renv, move):
+    renv.src.probe_answer = relay_commands.PROBE_INSIDE
+    renv.src.sizes["/data/tree"] = 4096
+    runner = FakeRelayRunner()
+    mgr = relay_manager(renv, [runner])
+    (item,) = mgr.enqueue([relay_request("tree", move=move, is_dir=True, size=None)])
+    await finish(mgr)
+    assert item.state == "failed"
+    assert item.error == relay_commands.INSIDE_SOURCE_TEXT == "The target folder is inside the source folder"
+    assert runner.argvs == []
+    assert not committed(renv.dst) and renv.src.deleted == []
+    # only the marker was made and removed on the target
+    assert [("mkdir -m 700" in c, "rmdir" in c) for c in renv.dst.commands] == [(True, False), (False, True)]
+    probe = renv.src.commands[0]
+    assert "find /data/tree -name .servonaut-partial-" in probe
+
+
+@pytest.mark.asyncio
+async def test_a_target_inside_the_source_after_the_stream_is_refused_too(renv):
+    renv.src.probe_answers = [relay_commands.PROBE_ABSENT, relay_commands.PROBE_INSIDE]
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    (item,) = mgr.enqueue([folder_move(renv)])
+    await finish(mgr)
+    assert item.state == "failed" and item.error == relay_commands.INSIDE_SOURCE_TEXT
+    assert not committed(renv.dst) and renv.src.deleted == []
+    assert "rm -rf" in renv.dst.commands[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["", "maybe", "absent exists"])
+async def test_a_probe_answer_other_than_absent_refuses(renv, answer):
+    renv.src.probe_answer = answer
+    runner = FakeRelayRunner()
+    mgr = relay_manager(renv, [runner])
+    (item,) = mgr.enqueue([relay_request(move=True)])
+    await finish(mgr)
+    assert item.state == "failed" and item.error.startswith("db-1: ")
+    assert runner.argvs == [] and not committed(renv.dst) and renv.src.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_a_probe_that_raises_refuses(renv):
+    async def broken(command, *, timeout=None):
+        raise asyncio.TimeoutError()
+
+    renv.src.run = broken
+    runner = FakeRelayRunner()
+    mgr = relay_manager(renv, [runner])
+    (item,) = mgr.enqueue([relay_request(move=True)])
+    await finish(mgr)
+    assert item.state == "failed" and runner.argvs == [] and not committed(renv.dst)
+
+
+@pytest.mark.asyncio
+async def test_a_marker_that_already_exists_fails_the_item_before_streaming(renv):
+    renv.dst.errors["mkdir -m 700"] = "mkdir: cannot create directory: File exists"
+    runner = FakeRelayRunner()
+    mgr = relay_manager(renv, [runner])
+    (item,) = mgr.enqueue([relay_request()])
+    await finish(mgr)
+    assert item.error == "web-1: mkdir: cannot create directory: File exists"
+    assert runner.argvs == [] and renv.src.commands == []
+
+
+@pytest.mark.asyncio
+async def test_a_leftover_marker_is_named(renv):
+    renv.dst.errors["rmdir"] = "rmdir: failed to remove: Input/output error"
+    runner = FakeRelayRunner()
+    mgr = relay_manager(renv, [runner])
+    (item,) = mgr.enqueue([relay_request()])
+    await finish(mgr)
+    assert item.state == "failed" and runner.argvs == []
+    assert "A hidden folder .servonaut-partial-" in item.error_details
+    assert "/srv/in on web-1" in item.error_details
+
+
+@pytest.mark.asyncio
+async def test_a_count_mismatch_keeps_the_folder_and_commits_nothing(renv):
+    renv.src.count_answer = "5"
+    renv.dst.count_answer = "4"
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    (item,) = mgr.enqueue([folder_move(renv)])
+    await finish(mgr)
+    assert item.state == "failed"
+    assert item.error == (
+        "Only 4 of 5 entries arrived (a socket or other special file cannot be copied); "
+        "the originals are kept"
+    )
+    assert not committed(renv.dst) and renv.src.deleted == []
+    assert "rm -rf" in renv.dst.commands[-1]
+    assert "find /data/tree" in renv.src.commands[-1] and "wc -l" in renv.src.commands[-1]
+    assert "/srv/in/.servonaut-partial-" in renv.dst.commands[-2] and "/tree" in renv.dst.commands[-2]
+
+
+@pytest.mark.asyncio
+async def test_matching_counts_let_a_folder_move_finish(renv):
+    renv.src.count_answer = renv.dst.count_answer = "7"
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    (item,) = mgr.enqueue([folder_move(renv)])
+    await finish(mgr)
+    assert item.state == "done" and renv.src.deleted == ["/data/tree"]
+
+
+@pytest.mark.asyncio
+async def test_a_copy_is_not_counted(renv):
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    renv.src.sizes["/data/tree"] = 1
+    (item,) = mgr.enqueue([relay_request("tree", is_dir=True, size=None)])
+    await finish(mgr)
+    assert item.state == "done"
+    assert not any("wc -l" in c for c in renv.src.commands + renv.dst.commands)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", ["src", "dst"])
+async def test_a_count_error_fails_closed(renv, side):
+    getattr(renv, side).errors["wc -l"] = "find: Permission denied"
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    (item,) = mgr.enqueue([folder_move(renv)])
+    await finish(mgr)
+    assert item.state == "failed" and "Permission denied" in item.error
+    assert not committed(renv.dst) and renv.src.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_a_count_that_is_not_a_number_fails_closed(renv):
+    renv.src.count_answer = "many"
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    (item,) = mgr.enqueue([folder_move(renv)])
+    await finish(mgr)
+    assert item.state == "failed" and not committed(renv.dst) and renv.src.deleted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, call", [("probe", 2), ("count", 1)])
+async def test_a_cancel_during_a_check_ends_the_move_without_commit_or_delete(renv, kind, call):
+    renv.src.count_answer = renv.dst.count_answer = "3"
+    gate = asyncio.Event()
+    renv.src.hold[(kind, call)] = gate
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    (item,) = mgr.enqueue([folder_move(renv)])
+    await until(lambda: renv.src.reached)
+    mgr.cancel(item.id)
+    gate.set()
+    await finish(mgr)
+    assert item.state == "cancelled"
+    assert not committed(renv.dst) and renv.src.deleted == []
+    assert "rm -rf" in renv.dst.commands[-1]
+    assert item.error_details == "Cancelled while copying. Nothing was put in place on web-1."
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stream_names_a_partial_folder_that_could_not_be_removed(renv):
+    renv.dst.errors["rm -rf"] = "rm: cannot remove: Input/output error"
+    runner = FakeRelayRunner(failed("destination", 1, "No space left on device"))
+    mgr = relay_manager(renv, [runner])
+    (item,) = mgr.enqueue([relay_request()])
+    await finish(mgr)
+    partial = partial_of(runner.argvs[0][1][-1])
+    assert item.error == "web-1: No space left on device"
+    assert item.error_details.startswith("No space left on device\n")
+    assert f"A hidden folder {partial} may remain in /srv/in on web-1 and can be deleted." in item.error_details
+
+
+@pytest.mark.asyncio
+async def test_a_failed_commit_names_a_partial_folder_that_could_not_be_removed(renv):
+    renv.dst.errors["mv -f"] = "mv: cannot move: Disk quota exceeded"
+    renv.dst.errors["rm -rf"] = "rm: cannot remove: Input/output error"
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    (item,) = mgr.enqueue([relay_request(move=True)])
+    await finish(mgr)
+    assert item.error == "web-1: mv: cannot move: Disk quota exceeded"
+    assert "may remain in /srv/in on web-1" in item.error_details
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_after_the_stream_names_a_partial_folder_that_could_not_be_removed(renv):
+    renv.src.probe_answers = [relay_commands.PROBE_ABSENT, relay_commands.PROBE_EXISTS]
+    renv.dst.errors["rm -rf"] = "rm: cannot remove: Input/output error"
+    mgr = relay_manager(renv, [FakeRelayRunner()])
+    (item,) = mgr.enqueue([relay_request(move=True)])
+    await finish(mgr)
+    assert item.error == relay_commands.SAME_FOLDER_TEXT
+    assert "may remain in /srv/in on web-1" in item.error_details
+
+
+@pytest.mark.asyncio
+async def test_no_leftover_text_when_the_partial_folder_was_removed(renv):
+    mgr = relay_manager(renv, [FakeRelayRunner(failed("destination", 1, "boom"))])
+    (item,) = mgr.enqueue([relay_request()])
+    await finish(mgr)
+    assert "may remain" not in item.error_details

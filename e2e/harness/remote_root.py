@@ -57,7 +57,7 @@ LINKED_TOOLS = (
     "bash", "sh", "cat", "ls", "head", "tail", "grep", "sed", "sort", "uniq", "wc",
     "cut", "tr", "find", "stat", "du", "id", "whoami", "date", "basename", "dirname",
     # The Files screen's write operations and size reports run these.
-    "mkdir", "mv", "rm", "printf",
+    "mkdir", "mv", "rm", "rmdir", "printf",
     # Server-to-server copy: tar streams a tree, cp -a copies on the server.
     "tar", "cp",
 )
