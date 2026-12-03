@@ -357,6 +357,10 @@ async def test_reverse_keeps_a_readable_pair_and_drops_an_unreadable_one() -> No
     assert hidden.reverse is True and hidden.color is None and hidden.bgcolor is None
 
 
+# Generous for slow CI runners under coverage: the old quadratic patterns needed
+# seconds at 20,000 characters and would need minutes at this size.
+LINEAR_TIME_BOUND_SECONDS = 10.0
+
 HOSTILE_LINES = {
     "c1_osc": ("\x9d" * 200_000 + "\x1bX", ""),
     "osc_openers": ("\x1b]" * 200_000, ""),
@@ -379,6 +383,6 @@ async def test_hostile_lines_are_handled_in_linear_time(name: str, demo: bool) -
         started = time.perf_counter()
         item = tab._item(raw, "plain")
         tab._inert_item(item)
-        assert time.perf_counter() - started < 1.0
+        assert time.perf_counter() - started < LINEAR_TIME_BOUND_SECONDS
         assert item[0] == expected
         assert ESC not in item[0]

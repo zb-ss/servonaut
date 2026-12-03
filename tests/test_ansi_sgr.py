@@ -209,10 +209,15 @@ def test_reset_clears_reverse():
     assert spans == ((0, 1, SgrStyle(bold=True, reverse=True)),)
 
 
+# Generous for slow CI runners under coverage: the old quadratic patterns needed
+# seconds at 20,000 characters and would need minutes at this size.
+LINEAR_TIME_BOUND_SECONDS = 10.0
+
+
 def _bounded(function, text):
     started = time.perf_counter()
     result = function(text)
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < LINEAR_TIME_BOUND_SECONDS
     return result
 
 

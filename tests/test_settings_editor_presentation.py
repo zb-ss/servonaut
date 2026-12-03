@@ -277,7 +277,8 @@ async def test_log_invalid_limit_focuses_visible_field_and_keeps_disk_unchanged(
         await pilot.pause()
         await _click(app, pilot, panel.query_one("#save_log_viewer", Button))
         await wait_until(lambda: app.focused is field)
-        assert _exposed(app, field)
+        # Focus lands first; the scroll that brings the field into view follows a refresh later.
+        await wait_until(lambda: _exposed(app, field))
         assert manager._config_path.read_bytes() == before
         assert "Saved" not in app.notes
 
