@@ -12,6 +12,7 @@ _ANSI_SEQUENCE = re.compile(
     r"|\x1b[()*+][0-9A-Za-z]"
     r"|\x1b[@-Z\\-_=>78]"
 )
+ANSI_SEQUENCE = _ANSI_SEQUENCE
 
 # bash -i job-control noise is not the command's output.
 _SHELL_NOISE = ("no job control", "terminal process group")

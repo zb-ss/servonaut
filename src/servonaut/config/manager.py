@@ -1063,6 +1063,9 @@ class ConfigManager:
             {k: v for k, v in raw_sort.items() if isinstance(k, str) and isinstance(v, str)}
             if isinstance(raw_sort, dict) else {}
         )
+        # Anything but a real boolean reads as the default (colours on).
+        if not isinstance(config_dict.get('console_colours'), bool):
+            config_dict['console_colours'] = True
         config_dict['scan_rules'] = scan_rules
         config_dict['connection_profiles'] = connection_profiles
         config_dict['connection_rules'] = connection_rules

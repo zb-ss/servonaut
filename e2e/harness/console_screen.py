@@ -94,6 +94,17 @@ def filter_count(t: Any, tab_id: Optional[str] = None) -> str:
     return plain(target.query_one(".console-filter-count"))
 
 
+def styled_ranges(t: Any, text: str, tab_id: str = RUN_TAB_ID) -> list[Any]:
+    """The SGR spans stored for the buffered line equal to *text* (empty if none).
+
+    Each span is ``(start, end, style)`` over the stored plain line.
+    """
+    for line, _kind, spans in pane(t, tab_id)._entries:
+        if line == text:
+            return list(spans)
+    raise AssertionError(f"no buffered line {text!r}; have {pane(t, tab_id).lines[-5:]}")
+
+
 def exit_lines(t: Any) -> list[str]:
     """The Run tab's finished-command lines ('✓ exit 0 · 0.3 s'), oldest first."""
     return [line for line in pane(t).lines if line.startswith(EXIT_MARKS)]

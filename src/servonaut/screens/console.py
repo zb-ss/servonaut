@@ -364,6 +364,20 @@ class ConsoleScreen(WorkspaceScreen):
     def _tool_label(label: str, key: Optional[str]) -> str:
         return f"{label} · {key}" if key else label
 
+    def _colours_enabled(self) -> bool:
+        try:
+            return bool(getattr(self.app.config_manager.get(), "console_colours", True))
+        except Exception:  # noqa: BLE001 - stand-in app
+            return True
+
+    def on_screen_resume(self) -> None:
+        # A change made in Settings applies when the Console is shown again.
+        base = getattr(super(), "on_screen_resume", None)
+        if callable(base):
+            base()
+        for pane in self._panes.values():
+            pane.sync_colours()
+
     def _make_pane(self, tab_id: str, title: str, *, kind: str, full_path: str = "") -> ConsoleTab:
         config = None
         try:
@@ -373,6 +387,7 @@ class ConsoleScreen(WorkspaceScreen):
         pane = ConsoleTab(
             tab_id, title, kind=kind, full_path=full_path, scrub=self._scrub,
             max_lines=_int_setting(config, "log_viewer_max_lines", 5000),
+            colours=self._colours_enabled,
         )
         pane.id = f"{tab_id}-pane"
         self._panes[tab_id] = pane

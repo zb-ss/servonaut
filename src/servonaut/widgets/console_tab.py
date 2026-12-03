@@ -12,8 +12,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from rich.color import Color
+from rich.style import Style
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -26,6 +28,14 @@ from servonaut.services.ssh_stream import (
     FLUSH_INTERVAL,
     MAX_LINES_PER_FLUSH,
     StreamController,
+)
+from servonaut.utils.ansi_sgr import (
+    SgrColour,
+    SgrSpan,
+    SgrStyle,
+    contrast_ratio,
+    parse_sgr_line,
+    remap_spans,
 )
 from servonaut.utils.markup import inert_text, single_line_text
 from servonaut.utils.output_filter import MatchCursor, OutputFilter, is_shell_noise, strip_ansi
@@ -40,6 +50,17 @@ COMMAND_LINES_PER_FLUSH = 100
 # (keys such as Ctrl+C are handled between flushes).
 FLUSH_TIME_BUDGET = 0.04
 PAUSE_MARK = "⏸"
+# A basic foreground colour closer than this to the theme's background is
+# drawn in the default text colour instead (WCAG-style contrast ratio).
+MIN_READABLE_CONTRAST = 3.0
+
+
+def _low_contrast(
+    first: Tuple[int, int, int], second: Tuple[int, int, int],
+) -> bool:
+    return contrast_ratio(first, second) < MIN_READABLE_CONTRAST
+_NO_SPANS: Tuple[SgrSpan, ...] = ()
+Entry = Tuple[str, str, Tuple[SgrSpan, ...]]
 
 _KIND_STYLES = {
     "plain": "",
@@ -71,6 +92,7 @@ class ConsoleTab(Vertical):
         full_path: str = "",
         scrub: Optional[Callable[[str], str]] = None,
         max_lines: int = DEFAULT_MAX_LINES,
+        colours: Optional[Callable[[], bool]] = None,
     ) -> None:
         super().__init__(classes="console-tab")
         self.tab_id = tab_id
@@ -78,10 +100,12 @@ class ConsoleTab(Vertical):
         self.kind = kind
         self.full_path = full_path
         self._scrub = scrub
+        self._colours = colours
+        self._drawn_with_colours = True
         self._max_lines = max(10, int(max_lines))
         self._output: Optional[RichLog] = None
 
-        self._entries: List[Tuple[str, str]] = []  # (text, kind)
+        self._entries: List[Entry] = []  # (text, kind, spans)
         self._controller: Optional[StreamController] = None
         self._on_end: Optional[Callable[[Optional[int], float, bool], None]] = None
         self._timer: Optional[Timer] = None
@@ -122,6 +146,9 @@ class ConsoleTab(Vertical):
         self.query_one(".console-filter-bar").display = False
         self.output.can_focus = True
         self._update_status()
+        signal = getattr(self.app, "theme_changed_signal", None)
+        if signal is not None:
+            signal.subscribe(self, self._theme_changed)
 
     @property
     def output(self) -> RichLog:
@@ -161,7 +188,7 @@ class ConsoleTab(Vertical):
 
     @property
     def lines(self) -> List[str]:
-        return [text for text, _ in self._entries]
+        return [text for text, _, _ in self._entries]
 
     @property
     def current_match_index(self) -> Optional[int]:
@@ -240,17 +267,19 @@ class ConsoleTab(Vertical):
     def _flush_chunk(self, controller: StreamController, per_flush: int) -> bool:
         """Show one drained chunk; True when more may be waiting."""
         batch = controller.drain(per_flush)
-        items: List[Tuple[str, str]] = [(self._shown(line), "plain") for line in batch.lines]
+        items: List[Entry] = [self._item(line, "plain") for line in batch.lines]
         if batch.lines:
             self._saw_stdout = True
         if self._stream_stderr:
             items.extend(
-                (self._shown(line), "error") for line in getattr(batch, "errors", [])
+                self._item(line, "error") for line in getattr(batch, "errors", [])
                 if not is_shell_noise(line)
             )
         dropped = getattr(controller, "dropped", 0)
         if isinstance(dropped, int) and dropped > self._reported_dropped:
-            items.insert(0, (f"… {dropped - self._reported_dropped} earlier lines were dropped", "muted"))
+            items.insert(
+                0, (f"… {dropped - self._reported_dropped} earlier lines were dropped", "muted", _NO_SPANS),
+            )
             self._reported_dropped = dropped
         if items:
             self._append_many(items)
@@ -260,9 +289,25 @@ class ConsoleTab(Vertical):
             return False
         return bool(batch.lines or getattr(batch, "errors", None))
 
-    def _shown(self, text: str) -> str:
-        """A drained line as it is shown: escape sequences gone, demo state of now."""
-        return self._redact(strip_ansi(text))
+    def _colours_on(self) -> bool:
+        if self._colours is None:
+            return True
+        try:
+            return bool(self._colours())
+        except Exception:  # noqa: BLE001 - a broken setting must not hide output
+            return True
+
+    def _shown(self, text: str) -> Tuple[str, Tuple[SgrSpan, ...]]:
+        """A drained line as stored (escapes gone, demo state of now) and its spans."""
+        stored = inert_text(strip_ansi(self._redact(strip_ansi(text))))
+        if not self._colours_on():
+            return stored, _NO_SPANS
+        plain, spans = parse_sgr_line(text)
+        return stored, remap_spans(spans, plain, stored)
+
+    def _item(self, text: str, kind: str) -> Entry:
+        stored, spans = self._shown(text)
+        return stored, kind, spans
 
     def _redact(self, text: str) -> str:
         """*text* through the demo-mode scrub and the known fleet names (UI thread)."""
@@ -323,13 +368,13 @@ class ConsoleTab(Vertical):
     def write_line(self, text: str, *, kind: str = "plain") -> None:
         """Add a local line (echoed prompt, exit line, message)."""
         text = self._redact(text)
-        self._append_many([(text, kind if kind in _KIND_STYLES else "plain")])
+        self._append_many([(text, kind if kind in _KIND_STYLES else "plain", _NO_SPANS)])
 
-    def _append_many(self, items: List[Tuple[str, str]]) -> None:
+    def _append_many(self, items: List[Entry]) -> None:
         # Server text never reaches the terminal as control sequences: colour
         # and link sequences are dropped, the stored line (shown, copied, sent
         # to the AI) has every other control character written out visibly.
-        items = [(inert_text(strip_ansi(text)), kind) for text, kind in items]
+        items = [self._inert_item(item) for item in items]
         if not self._visible:
             self._unread += len(items)
             self._changed()
@@ -343,10 +388,16 @@ class ConsoleTab(Vertical):
             self._cursor.current = self._shifted(self._cursor.current, overflow)
             self._current_line = self._shifted(self._current_line, overflow)
         start = len(self._entries) - len(items)
-        for offset, (text, kind) in enumerate(items):
-            self._write_entry(start + offset, text, kind)  # RichLog drops its oldest lines
+        for offset, (text, kind, spans) in enumerate(items):
+            self._write_entry(start + offset, text, kind, spans)  # RichLog drops its oldest lines
         self._update_status()
         self._update_count()
+
+    @staticmethod
+    def _inert_item(item: Tuple[Any, ...]) -> Entry:
+        text, kind, spans = (*item, _NO_SPANS)[:3]  # a two-item (text, kind) is accepted
+        clean = inert_text(strip_ansi(text))
+        return (clean, kind, spans if clean == text else _NO_SPANS)
 
     @staticmethod
     def _shifted(index: Optional[int], overflow: int) -> Optional[int]:
@@ -359,26 +410,101 @@ class ConsoleTab(Vertical):
             return self._filter.matches(text)
         return True
 
-    def _write_entry(self, index: int, text: str, kind: str) -> None:
+    def _write_entry(
+        self, index: int, text: str, kind: str, spans: Tuple[SgrSpan, ...] = _NO_SPANS,
+    ) -> None:
         if not self._entry_visible(text):
             return
         output = self.output
         self._line_starts[index] = len(output.lines)
-        output.write(self._styled(text, kind, index), scroll_end=self._current_line is None)
+        output.write(self._styled(text, kind, index, spans), scroll_end=self._current_line is None)
 
-    def _styled(self, text: str, kind: str, index: int) -> Text:
+    def _styled(
+        self, text: str, kind: str, index: int, spans: Tuple[SgrSpan, ...] = _NO_SPANS,
+    ) -> Text:
         result = Text(text, style=_KIND_STYLES.get(kind, ""))
+        if spans and self._colours_on():
+            for start, end, sgr in spans:
+                style = self._rich_style(sgr)
+                if style is not None:
+                    result.stylize(style, start, end)
         if self._filter.active:
             style = _CURRENT_MATCH_STYLE if index == self._current_line else _MATCH_STYLE
             for start, end in self._filter.spans(text):
                 result.stylize(style, start, end)
         return result
 
+    @staticmethod
+    def _rich_colour(colour: SgrColour) -> Color:
+        if colour.kind == "rgb":
+            return Color.from_rgb(*colour.value)
+        return Color.from_ansi(colour.value[0])
+
+    def _rich_style(self, sgr: SgrStyle) -> Optional[Style]:
+        """The drawing style of one span; None when it adds nothing."""
+        foreground, background = self._readable_colours(sgr)
+        style = Style(
+            color=self._rich_colour(foreground) if foreground else None,
+            bgcolor=self._rich_colour(background) if background else None,
+            bold=True if sgr.bold else None,
+            dim=True if sgr.dim else None,
+            italic=True if sgr.italic else None,
+            underline=True if sgr.underline else None,
+        )
+        return style if style else None
+
+    def _readable_colours(
+        self, sgr: SgrStyle,
+    ) -> Tuple[Optional[SgrColour], Optional[SgrColour]]:
+        """The span's colours with any that would hide the text left out."""
+        foreground, background = sgr.foreground, sgr.background
+        try:
+            theme = self.app.ansi_theme
+            default_fg = self._theme_rgb(theme.foreground_color)
+            default_bg = self._theme_rgb(theme.background_color)
+            bg_rgb = self._resolve(background, theme) or default_bg
+            if background is not None and _low_contrast(default_fg, bg_rgb):
+                background, bg_rgb = None, default_bg
+            fg_rgb = self._resolve(foreground, theme)
+            if fg_rgb is not None and _low_contrast(fg_rgb, bg_rgb):
+                foreground = None
+        except Exception:  # noqa: BLE001 - keep the colours when the theme is unreadable
+            return foreground, background
+        return foreground, background
+
+    @staticmethod
+    def _theme_rgb(colour: Any) -> Tuple[int, int, int]:
+        return (colour.red, colour.green, colour.blue)
+
+    @classmethod
+    def _resolve(
+        cls, colour: Optional[SgrColour], theme: Any,
+    ) -> Optional[Tuple[int, int, int]]:
+        """A colour as RGB: basic through the ANSI theme, indexed via Rich's table."""
+        if colour is None:
+            return None
+        if colour.kind == "rgb":
+            return (colour.value[0], colour.value[1], colour.value[2])
+        index = colour.value[0]
+        if colour.kind == "basic" or index < 16:
+            return cls._theme_rgb(theme.ansi_colors[index])
+        return tuple(Color.from_ansi(index).get_truecolor())  # type: ignore[return-value]
+
+    def _theme_changed(self, _theme: object = None) -> None:
+        if any(spans for _, _, spans in self._entries):
+            self._render_all()
+
+    def sync_colours(self) -> None:
+        """Re-render when the colour setting changed since the last render."""
+        if self._colours_on() != self._drawn_with_colours:
+            self._render_all()
+
     def _render_all(self) -> None:
+        self._drawn_with_colours = self._colours_on()
         self.output.clear()
         self._line_starts = {}
-        for index, (text, kind) in enumerate(self._entries):
-            self._write_entry(index, text, kind)
+        for index, (text, kind, spans) in enumerate(self._entries):
+            self._write_entry(index, text, kind, spans)
         self._update_status()
         self._update_count()
 
@@ -390,7 +516,7 @@ class ConsoleTab(Vertical):
 
     def visible_text(self) -> str:
         """Exactly what the tab shows."""
-        return "\n".join(t for t, _ in self._entries if self._entry_visible(t))
+        return "\n".join(t for t, _, _ in self._entries if self._entry_visible(t))
 
     def copy_all(self) -> None:
         from servonaut.utils.platform_utils import copy_to_clipboard
@@ -408,7 +534,11 @@ class ConsoleTab(Vertical):
 
     def refresh_after_demo_toggle(self) -> None:
         """Re-scrub the buffer and re-render (demo mode switched)."""
-        self._entries = [(self._redact(t), k) for t, k in self._entries]
+        entries: List[Entry] = []
+        for text, kind, spans in self._entries:
+            new = self._redact(text)
+            entries.append((new, kind, remap_spans(spans, text, new)))
+        self._entries = entries
         self._render_all()
 
     # ------------------------------------------------------------------
@@ -457,7 +587,7 @@ class ConsoleTab(Vertical):
         self._render_all()
 
     def _matching_indexes(self) -> List[int]:
-        return [i for i, (t, _) in enumerate(self._entries) if self._filter.matches(t)]
+        return [i for i, (t, _, _) in enumerate(self._entries) if self._filter.matches(t)]
 
     def next_match(self) -> None:
         self._jump(self._cursor.next(self._matching_indexes()))
