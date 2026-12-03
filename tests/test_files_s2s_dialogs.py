@@ -20,7 +20,7 @@ SERVERS = [
     {"id": "i-1", "name": "web-1", "provider": "aws", "state": "running"},
     {"id": "i-2", "name": "db-1", "provider": "aws", "state": "stopped"},
 ]
-PLACES = [("Home", "/home/me"), ("Downloads", "/home/me/Downloads")]
+PLACES = [("Home", "/home/user"), ("Downloads", "/home/user/Downloads")]
 
 
 def _labels(app: DialogHost) -> List[str]:
@@ -62,7 +62,7 @@ async def test_picker_returns_place_or_row() -> None:
         results = await _open(pilot, ServerPickerModal(SERVERS, places=PLACES))
         _pick(app, 1)
         await wait_until(lambda: bool(results))
-        assert results == [{"local_place": "/home/me/Downloads"}]
+        assert results == [{"local_place": "/home/user/Downloads"}]
     app = DialogHost()
     async with app.run_test(size=(160, 50)) as pilot:
         results = await _open(pilot, ServerPickerModal(SERVERS, places=PLACES))
