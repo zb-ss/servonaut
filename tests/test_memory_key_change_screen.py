@@ -12,6 +12,7 @@ from textual.widgets import Button, Checkbox, Static
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.services.memory.crypto import short_fingerprint
 from servonaut.services.memory.team_wraps import KeyChange
+from tests._async_bounds import wait_for_screen_ready, wait_until
 
 pytestmark = pytest.mark.asyncio
 
@@ -41,6 +42,19 @@ class _Host(App):
         self.push_screen(self._screen, lambda value: setattr(self, "result", value))
 
 
+async def _opened(app: _Host) -> MemberKeyChangeScreen:
+    """The screen once it is mounted: the host pushes it from on_mount without waiting."""
+    return await wait_for_screen_ready(
+        app, MemberKeyChangeScreen, required=("#keychange-btn-confirm", "#keychange-btn-cancel"),
+    )
+
+
+async def _dismissed(app: _Host) -> Any:
+    """What the screen returned; dismiss reaches the host's callback a few messages later."""
+    await wait_until(lambda: app.result != "unset")
+    return app.result
+
+
 def _text(screen, selector: str) -> str:
     if selector == "#keychange-list":
         return "\n".join(str(w.render()) for w in screen.query(".keychange-details"))
@@ -53,8 +67,8 @@ def test_the_short_fingerprint_is_what_memory_sync_shows():
 
 async def test_it_shows_the_member_and_both_keys_and_when_it_changed():
     app = _Host([_change()])
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
+    async with app.run_test(size=(120, 50)):
+        await _opened(app)
         text = _text(app.screen, "#keychange-list")
         assert "Lee" in text
         assert f"New key: {short_fingerprint(NEW_FP)}" in text
@@ -66,81 +80,85 @@ async def test_it_shows_the_member_and_both_keys_and_when_it_changed():
 
 async def test_an_unknown_previous_key_or_time_is_left_out():
     app = _Host([_change(previous_fingerprint=None, rotated_at=None)])
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
+    async with app.run_test(size=(120, 50)):
+        await _opened(app)
         text = _text(app.screen, "#keychange-list")
         assert "Previous key" not in text and "Changed on" not in text
 
 
 async def test_share_mode_needs_every_member_ticked():
     app = _Host([_change(2, "Lee"), _change(3, "Kim")], "share")
-    async with app.run_test(size=(120, 50)) as pilot:
-        confirm = app.screen.query_one("#keychange-btn-confirm", Button)
-        boxes = list(app.screen.query(Checkbox))
+    async with app.run_test(size=(120, 50)):
+        screen = await _opened(app)
+        confirm = screen.query_one("#keychange-btn-confirm", Button)
+        boxes = list(screen.query(Checkbox))
         assert str(confirm.label) == "Trust and share" and confirm.disabled
+        # Each tick reaches the screen as a message, so wait for the button to follow.
         boxes[0].value = True
-        await pilot.pause()
-        assert confirm.disabled
         boxes[1].value = True
-        await pilot.pause()
-        assert not confirm.disabled
+        await wait_until(lambda: not confirm.disabled)
+        boxes[0].value = False  # one member left unticked
+        await wait_until(lambda: confirm.disabled)
+        boxes[0].value = True
+        await wait_until(lambda: not confirm.disabled)
         confirm.press()
-        await pilot.pause()
-        assert [c.user_id for c in app.result] == [2, 3]
+        assert [c.user_id for c in await _dismissed(app)] == [2, 3]
 
 
 async def test_share_again_has_its_own_button_label():
     app = _Host([_change()], "share", again=True)
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
+    async with app.run_test(size=(120, 50)):
+        await _opened(app)
         assert str(app.screen.query_one("#keychange-btn-confirm", Button).label) == "Trust and share again"
 
 
 async def test_catch_up_mode_needs_one_and_returns_only_the_ticked():
     app = _Host([_change(2, "Lee"), _change(3, "Kim")], "catch_up")
-    async with app.run_test(size=(120, 50)) as pilot:
-        confirm = app.screen.query_one("#keychange-btn-confirm", Button)
+    async with app.run_test(size=(120, 50)):
+        screen = await _opened(app)
+        confirm = screen.query_one("#keychange-btn-confirm", Button)
+        boxes = list(screen.query(Checkbox))
         assert str(confirm.label) == "Trust checked keys" and confirm.disabled
-        list(app.screen.query(Checkbox))[1].value = True
-        await pilot.pause()
-        assert not confirm.disabled
+        boxes[1].value = True
+        await wait_until(lambda: not confirm.disabled)
+        boxes[1].value = False  # none ticked again
+        await wait_until(lambda: confirm.disabled)
+        boxes[1].value = True
+        await wait_until(lambda: not confirm.disabled)
         confirm.press()
-        await pilot.pause()
-        assert [c.user_id for c in app.result] == [3]
+        assert [c.user_id for c in await _dismissed(app)] == [3]
 
 
 async def test_cancel_has_focus_and_escape_and_the_button_dismiss_with_nothing():
     app = _Host([_change()])
     async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
-        assert app.focused is not None and app.focused.id == "keychange-btn-cancel"
+        await _opened(app)
+        await wait_until(lambda: app.focused is not None and app.focused.id == "keychange-btn-cancel")
         await pilot.press("escape")
-        await pilot.pause()
-        assert app.result is None
+        assert await _dismissed(app) is None
     app = _Host([_change()])
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
-        app.screen.query_one("#keychange-btn-cancel", Button).press()
-        await pilot.pause()
-        assert app.result is None
+    async with app.run_test(size=(120, 50)):
+        screen = await _opened(app)
+        screen.query_one("#keychange-btn-cancel", Button).press()
+        assert await _dismissed(app) is None
 
 
 async def test_names_are_literal_and_stand_ins_in_demo_mode():
     app = _Host([_change(name="[bold]Odd[/bold]")])
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
+    async with app.run_test(size=(120, 50)):
+        await _opened(app)
         assert "[bold]Odd[/bold]" in _text(app.screen, "#keychange-list")
     app = _Host([_change(name="Real Person")], demo=True)
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
+    async with app.run_test(size=(120, 50)):
+        await _opened(app)
         shown = _text(app.screen, "#keychange-list") + str(app.screen.query_one(Checkbox).label)
         assert "Real Person" not in shown and "stand-in" in shown
 
 
 async def test_a_member_without_a_name_is_told_by_number():
     app = _Host([_change(7, "")])
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
+    async with app.run_test(size=(120, 50)):
+        await _opened(app)
         assert "member 7" in _text(app.screen, "#keychange-list")
 
 
@@ -153,20 +171,21 @@ async def test_the_buttons_stay_on_screen_when_the_list_is_long_on_a_small_termi
 
     changes = [_change(uid, f"Member {uid}") for uid in range(2, 8)]
     app = Styled(changes, "share")
-    async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
-        screen = app.screen
-        for button in ("#keychange-btn-cancel", "#keychange-btn-confirm"):
-            region = screen.query_one(button, Button).region
-            assert region.height > 0 and region.bottom <= 30, (button, region)
+    async with app.run_test(size=(100, 30)):
+        screen = await _opened(app)
+        buttons = [screen.query_one(b, Button) for b in ("#keychange-btn-cancel", "#keychange-btn-confirm")]
         scroll = screen.query_one("#keychange-scroll")
+        # Measure once the stylesheet has laid the screen out.
+        await wait_until(lambda: all(b.region.height > 0 for b in buttons) and scroll.size.height > 0)
+        for button in buttons:
+            assert button.region.bottom <= 30, (button.id, button.region)
         assert scroll.max_scroll_y > 0  # the body scrolls instead of pushing the buttons away
 
 
 async def test_toggling_demo_mode_redraws_names_and_keeps_the_ticks():
     app = _Host([_change(name="Real Person")])
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
+    async with app.run_test(size=(120, 50)):
+        await _opened(app)
         screen = app.screen
         screen.query_one(Checkbox).value = True
         assert "Real Person" in _text(screen, "#keychange-list")
@@ -175,7 +194,7 @@ async def test_toggling_demo_mode_redraws_names_and_keeps_the_ticks():
         app.redaction_service.redact_name = lambda n: "stand-in"
         app.redaction_service.scrub_stream = lambda t: t
         screen.refresh_after_demo_toggle()
-        await pilot.pause()
+        await wait_until(lambda: "stand-in" in str(screen.query_one(Checkbox).label))
         shown = _text(screen, "#keychange-list") + str(screen.query_one(Checkbox).label)
         assert "Real Person" not in shown and "stand-in" in shown
         assert screen.query_one(Checkbox).value is True
@@ -186,8 +205,8 @@ async def test_service_text_in_a_fingerprint_is_shown_literally_and_never_breaks
         _change(2, "Lee", previous_fingerprint="[/bold]"),
         _change(3, "Kim", previous_fingerprint="[link=https://example.test", fingerprint="[@click=app.quit]x"),
     ])
-    async with app.run_test(size=(120, 50)) as pilot:
-        await pilot.pause()
+    async with app.run_test(size=(120, 50)):
+        await _opened(app)
         text = _text(app.screen, "#keychange-list")
         assert "Previous key: [/bold]" in text
         assert "[link=https://example.te" in text and "[@click=app.quit]x" in text

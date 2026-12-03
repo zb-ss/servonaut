@@ -1038,6 +1038,35 @@ async def test_vault_command_service_readable_vaults_and_get_ssh_public_key_veri
             await svc.get_ssh_public_key(vault_id="v-team-ro", item_id="item-bad")
 
 
+class _ReadCountClock:
+    """The power poll's deadline clock, one unit per state read.
+
+    The poll reads ``asyncio.get_running_loop().time()`` only for its
+    deadline. Replacing that clock in the screen's module alone, with the
+    number of reads so far, makes a timeout of N allow exactly the reads up
+    to the N-th on any machine. asyncio itself keeps the real clock. A real
+    wall-clock deadline let a slow runner make fewer reads.
+    """
+
+    def __init__(self, reads: AsyncMock) -> None:
+        self._reads = reads
+
+    def time(self) -> float:
+        return float(self._reads.await_count)
+
+    def installed(self):
+        clock = self
+
+        class _Asyncio:
+            def __getattr__(self, name: str):
+                return getattr(asyncio, name)
+
+            def get_running_loop(self):
+                return clock
+
+        return patch("servonaut.screens.server_actions.asyncio", _Asyncio())
+
+
 def _make_cloud_host(initial_factory, *, demo: bool = False):
     from servonaut.config.manager import ConfigManager as RealConfigManager
     from servonaut.services.ovh_cloud_service import OVHCloudService
@@ -2390,7 +2419,11 @@ async def test_server_actions_aws_power_lifecycle() -> None:
         )
         sa = app_aws.screen
 
-        with patch.object(sa, "_power_poll_bounds", return_value=(0.0, 1.0)):
+        # Each poll may read up to ten times (see _ReadCountClock); a settled state ends it first.
+        with (
+            _ReadCountClock(app_aws.aws_service.get_instance_state).installed(),
+            patch.object(sa, "_power_poll_bounds", return_value=(0.0, 10.0)),
+        ):
             # Button press -> PowerActionConfirmModal with No focused; declining sends zero provider calls
             await _focus_and_click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_aws.screen, PowerActionConfirmModal) and app_aws.screen.is_mounted)
@@ -2545,7 +2578,10 @@ async def test_server_actions_power_account_audit_and_shared_refusal() -> None:
         app_err.instances = [aws_running]
 
         # Confirmed Stop completes even when aws_audit.log_action raises; polls stopping -> stopped
-        with patch.object(sa, "_power_poll_bounds", return_value=(0.0, 1.0)):
+        with (
+            _ReadCountClock(app_err.aws_service.get_instance_state).installed(),
+            patch.object(sa, "_power_poll_bounds", return_value=(0.0, 10.0)),
+        ):
             await wait_until(lambda: not sa.query_one("#btn_power_stop", ActionButton).has_class("-active"))
             await _focus_and_click_action(pilot, "#btn_power_stop")
             await wait_until(lambda: isinstance(app_err.screen, PowerActionConfirmModal) and app_err.screen.is_mounted)
@@ -2592,13 +2628,16 @@ async def test_server_actions_power_failure_paths_and_shared_row_refusal(tmp_pat
     async with app_poll.run_test(size=(160, 50)) as pilot:
         await wait_until(lambda: isinstance(app_poll.screen, ServerActionsScreen) and app_poll.screen.is_mounted)
         sa = app_poll.screen
+        reads = app_poll.aws_service.get_instance_state
         with (
-            patch.object(sa, "_power_poll_bounds", return_value=(0.01, 0.15)),
+            # The deadline is three reads away (see _ReadCountClock).
+            _ReadCountClock(reads).installed(),
+            patch.object(sa, "_power_poll_bounds", return_value=(0.01, 3.0)),
             patch("servonaut.screens.server_actions.confirm_power_action", AsyncMock(return_value=True)),
         ):
             await sa._run_power_action("stop")
         app_poll.aws_audit.log_action.assert_called_once()
-        assert app_poll.aws_service.get_instance_state.await_count >= 2
+        assert reads.await_count == 3
         assert sa._instance["state"] == "running"
         assert any("still in progress; the instance list will update on refresh." in m for m, _ in app_poll.captured_notes)
 
@@ -2615,9 +2654,11 @@ async def test_server_actions_power_failure_paths_and_shared_row_refusal(tmp_pat
     async with app_retry.run_test(size=(160, 50)) as pilot:
         await wait_until(lambda: isinstance(app_retry.screen, ServerActionsScreen) and app_retry.screen.is_mounted)
         sa = app_retry.screen
-        with patch.object(sa, "_power_poll_bounds", return_value=(0.01, 2.0)):
+        reads = app_retry.hetzner_service.fetch_server_status
+        # Room for ten reads: "running" on the fourth must end the poll by itself.
+        with _ReadCountClock(reads).installed(), patch.object(sa, "_power_poll_bounds", return_value=(0.01, 10.0)):
             await sa._run_power_action("start")
-        assert app_retry.hetzner_service.fetch_server_status.await_count == 4
+        assert reads.await_count == 4
         assert sa._instance["state"] == "running"
         assert sa.query_one("#btn_power_stop", ActionButton).disabled is False
 
