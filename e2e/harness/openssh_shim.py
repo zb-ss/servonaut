@@ -24,7 +24,9 @@ scripted fakes write) and then decides whether the call may run:
   ``ssh-keysign``, GSSAPI, DNS look-ups). A ProxyCommand must be a plain
   ``ssh ...`` command line, which PATH brings back through this shim; quoted
   words are allowed, and the only expansion is Servonaut's own ssh-log
-  parameter (``SSH_LOG_EXPANSION``).
+  parameter (``SSH_LOG_EXPANSION``). Servonaut's own hop comes wrapped as
+  ``/bin/sh -c '<command>'`` (``POSIX_WRAP``), and the command inside is
+  checked the same way.
 * ``scp`` is run with ``-S <shim-dir>/ssh``, so every connection it makes
   goes through the ``ssh`` checks above.
 
@@ -101,6 +103,9 @@ _DOUBLE_QUOTED_METACHARACTERS = frozenset("$`\\\n\r")
 # double-quoted word), and that hop's ssh comes back through this shim, where
 # the -E path is checked like any other.
 SSH_LOG_EXPANSION = '${SERVONAUT_SSH_LOG:+-E "$SERVONAUT_SSH_LOG"}'
+# Servonaut runs that hop with sh whatever the login shell: "/bin/sh -c" and
+# one quoted word, which holds the command.
+POSIX_WRAP = ["/bin/sh", "-c"]
 
 
 def _record(shim_dir: str, tool: str, args: list[str], rule: str) -> None:
@@ -358,7 +363,22 @@ def _shell_syntax_problem(command: str) -> bool:
     return bool(quote)  # an unterminated quote
 
 
+def _posix_wrapped(command: str) -> str | None:
+    """The command inside a ``/bin/sh -c '<command>'`` wrap, or None if it is not one."""
+    # The wrap writes a backslash as "\\" (one backslash for sh and for fish);
+    # that exact token is the only escape it may hold.
+    if _shell_syntax_problem(command.replace('"\\\\"', "''")):
+        return None
+    words = shlex.split(command)
+    if len(words) == 3 and words[:2] == POSIX_WRAP:
+        return words[2]
+    return None
+
+
 def _proxy_command_problem(command: str) -> str:
+    inner = _posix_wrapped(command)
+    if inner is not None:
+        command = inner
     command = command.replace(SSH_LOG_EXPANSION, "", 1)
     if _shell_syntax_problem(command):
         return "ProxyCommand may not use shell syntax"

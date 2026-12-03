@@ -181,6 +181,74 @@ def is_known_hosts_notice(line: str) -> bool:
     return text.startswith("Warning: Permanently added ") and "to the list of known hosts" in text
 
 
+# How much of ssh's own log a failure message quotes.
+_DIAGNOSTIC_TAIL_LINES = 3
+_DIAGNOSTIC_LINE_CHARS = 300
+# The lines ssh itself writes when it cannot connect, as it writes them. The
+# log also holds text a server sends before it has proved its host key, so
+# only these shapes are quoted, with plain words where a reason goes.
+_SSH_OWN_FAILURE_LINES = tuple(re.compile(pattern) for pattern in (
+    r"ssh: connect to host \S+ port \d+: [A-Za-z ]+",
+    r"ssh: Could not resolve hostname \S+: [A-Za-z ]+",
+    r"Connection (?:closed|reset|timed out) by \S+ port \d+",
+    r"Connection timed out during banner exchange",
+    r"kex_exchange_identification: [A-Za-z :]+",
+    r"Disconnected from \S+ port \d+",
+    r"Couldn't open logfile .+: [A-Za-z ]+",
+    r"stdio forwarding failed",
+    # A bastion's reason for refusing the forward; it has proved its key.
+    r"channel \d+: open failed: [a-z ]+: [A-Za-z ]+",
+))
+# A server's disconnect message: ssh logs the server's own text after the
+# prefix, newlines included, so nothing from this line on is ssh's own.
+_SERVER_DISCONNECT = re.compile(r"(Received disconnect from \S+ port \d+:\d+):")
+_BAD_VERSION = "Bad remote protocol version identification"
+
+
+def ssh_diagnostics_tail(diagnostics: str) -> List[str]:
+    """The last lines ssh logged about its failure, safe to show anyone.
+
+    Only lines ssh itself writes are kept (``_SSH_OWN_FAILURE_LINES``); a
+    server's disconnect message and protocol banner are reduced to ssh's
+    own words, and the log is not read past a disconnect. Long lines are
+    cut, and the home directory is shown as ``~``: these messages can leave
+    this machine (MCP clients, the relay).
+    """
+    lines: List[str] = []
+    for raw in diagnostics.splitlines():
+        line = raw.strip()
+        disconnect = _SERVER_DISCONNECT.match(line)
+        if disconnect:
+            lines.append(disconnect.group(1))
+            break
+        if line.startswith(_BAD_VERSION):
+            lines.append(_BAD_VERSION)
+        elif any(pattern.fullmatch(line) for pattern in _SSH_OWN_FAILURE_LINES):
+            lines.append(line)
+    home = _home_in_ssh_log()
+    return [home.sub("~", line)[:_DIAGNOSTIC_LINE_CHARS] for line in lines[-_DIAGNOSTIC_TAIL_LINES:]]
+
+
+def _home_in_ssh_log() -> "re.Pattern[str]":
+    """The home directory as ssh's log writes it, as a whole path component.
+
+    ssh encodes its log (``strnvis``): a backslash is doubled and a byte
+    outside printable ASCII becomes ``\\ooo``, so both spellings match.
+    """
+    home = os.path.expanduser("~").rstrip("/\\")
+    if not home or home == "~":
+        return re.compile(r"(?!)")
+    encoded = "".join(
+        "\\\\" if byte == 0x5C else chr(byte) if 0x20 <= byte < 0x7F else f"\\{byte:03o}"
+        for byte in home.encode("utf-8", errors="replace")
+    )
+    spellings = sorted({home, encoded}, key=len, reverse=True)
+    return re.compile(
+        r"(?<![\w./\\-])(?:" + "|".join(re.escape(form) for form in spellings)
+        + r")(?![^/\\\s:'\"])"
+    )
+
+
 _BACKGROUND_PROCESSES: "weakref.WeakSet[Any]" = weakref.WeakSet()
 _BACKGROUND_LOCK = threading.Lock()
 

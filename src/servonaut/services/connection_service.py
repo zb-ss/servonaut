@@ -22,6 +22,7 @@ from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import ConnectionProfile, SSHConfig
 from servonaut.utils.match_utils import matches_conditions
 from servonaut.utils.platform_utils import get_os
+from servonaut.utils.remote_shell import posix_command
 from servonaut.utils.ssh_names import SSHNameError, check_ssh_host, check_ssh_user, shown
 from servonaut.utils.ssh_option_policy import (
     RefusedOption,
@@ -421,16 +422,35 @@ class ConnectionService(ConnectionServiceInterface):
     ) -> str:
         """Return the ProxyCommand that reaches the target via the bastion.
 
-        The outer ssh percent-expands the string and runs it through
-        ``sh -c``, so every inserted value is escaped for both; numbers are
-        coerced to integers so a config value cannot add shell text. In
-        ``off`` mode the hop keeps its previous host-key options:
+        The outer ssh percent-expands the string and runs it with the user's
+        login shell (``$SHELL``), which may be zsh, fish or tcsh. The hop is
+        written for ``sh`` and, outside Windows, the login shell only starts
+        ``sh`` with it (``posix_command``). Every inserted value is
+        escaped for the expansion and for ``sh``; numbers are coerced to
+        integers so a config value cannot add shell text. In ``off`` mode
+        the hop keeps its previous host-key options:
         ``StrictHostKeyChecking=no`` without ``/dev/null``.
         """
+        hop_command = ConnectionService._bastion_hop_command(profile, ssh_cfg, policy, hop=hop)
+        if get_os() == 'windows':
+            return hop_command
+        # Both exec, so no shell stays between ssh and the hop's ssh.
+        return posix_command(f'exec {hop_command}')
+
+    @staticmethod
+    def _bastion_hop_command(
+        profile: ConnectionProfile,
+        ssh_cfg: SSHConfig,
+        policy: HostKeyPolicy,
+        *,
+        hop: Any = None,
+    ) -> str:
+        """The hop's ``ssh`` command line, as ``sh`` reads it."""
         defaults = SSHConfig()
         # When the calling process names a private log (see
         # ssh_utils.SshLog), the hop writes its own messages there too;
         # unset (interactive sessions), the hop reports on stderr as before.
+        # Only sh splits this into "-E" and the path, hence the wrap above.
         parts = ['ssh', f'${{{SSH_LOG_ENV}:+-E "${SSH_LOG_ENV}"}}']
         if hop is not None:
             return ' '.join([*parts, *_vault_hop_words(hop, profile, ssh_cfg, defaults)])

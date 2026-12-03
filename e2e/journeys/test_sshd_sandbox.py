@@ -175,6 +175,23 @@ def test_a_log_file_in_another_write_root_is_allowed(journey, monkeypatch):
     )
 
 
+def test_servonauts_own_hop_passes_with_a_backslash_in_its_key_path():
+    """The hop runs as /bin/sh -c '<command>', whose quoting writes a backslash as "\\\\"."""
+    from e2e.harness import openssh_shim
+    from servonaut.utils.remote_shell import posix_command
+
+    hop = (
+        f"exec ssh {openssh_shim.SSH_LOG_EXPANSION} -i '/keys/a\\b.pem' "
+        f"-W '[%h]:%p' -- ec2-user@{LOOPBACK}"
+    )
+    assert '"\\\\"' in posix_command(hop)
+    assert openssh_shim._proxy_command_problem(posix_command(hop)) == ""
+    # The token is the only escape a wrap may hold.
+    assert openssh_shim._proxy_command_problem(
+        "/bin/sh -c 'exec ssh -W %h:%p x'\\;touch /tmp/x",
+    ) != ""
+
+
 def test_non_loopback_jump_hosts_are_refused(journey, sshd):
     # OpenSSH starts a jump hop with its own binary, so the pass-through
     # checks the hops before the client runs.
@@ -216,6 +233,19 @@ def _refused(result: subprocess.CompletedProcess, reason: str, sshd) -> None:
             id="proxy-command-substitution",
         ),
         pytest.param(["-o", "ProxyCommand=nc %h %p"], "ProxyCommand 'nc'", id="proxy-command"),
+        # Servonaut's hop runs as /bin/sh -c '<command>': the command inside is checked too.
+        pytest.param(
+            ["-o", "ProxyCommand=/bin/sh -c 'exec ssh $(true) -W %h:%p x'"],
+            "may not use shell syntax", id="wrapped-proxy-command-substitution",
+        ),
+        pytest.param(
+            ["-o", "ProxyCommand=/bin/sh -c 'exec nc %h %p'"], "ProxyCommand 'nc'",
+            id="wrapped-proxy-command",
+        ),
+        pytest.param(
+            ["-o", "ProxyCommand=/bin/sh -c 'exec ssh -W %h:%p x' extra"],
+            "ProxyCommand '/bin/sh'", id="wrapped-proxy-command-extra-word",
+        ),
     ],
 )
 def test_unsafe_ssh_options_are_refused(journey, sshd, options, reason):

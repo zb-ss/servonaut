@@ -110,7 +110,12 @@ def test_the_members_own_options_build_exactly_what_they_built_before():
 
 # --- 8. what Servonaut generates -----------------------------------------------
 
-def test_a_team_profiles_own_bastion_route_is_never_judged():
+# Servonaut's own bastion hop, run by sh whatever the login shell.
+OWN_HOP = "ProxyCommand=/bin/sh -c 'exec ssh "
+
+
+def test_a_team_profiles_own_bastion_route_is_never_judged(monkeypatch):
+    monkeypatch.setattr("servonaut.services.connection_service.get_os", lambda: "linux")
     profile = ConnectionProfile(
         name="gw", bastion_host="bastion.example.net", bastion_user="ec2-user", bastion_key="~/.ssh/b.pem",
     )
@@ -118,10 +123,11 @@ def test_a_team_profiles_own_bastion_route_is_never_judged():
     config.ssh.team_options = [item(f"proxycommand={PROXY}")]
     conn, ssh, _scp = services(config)
     argv = build(ssh, conn, {"id": "i-1"}, profile)
-    assert any(str(word).startswith("ProxyCommand=ssh ") for word in argv)
+    assert any(str(word).startswith(OWN_HOP) for word in argv)
 
 
-def test_a_vault_hop_is_never_judged():
+def test_a_vault_hop_is_never_judged(monkeypatch):
+    monkeypatch.setattr("servonaut.services.connection_service.get_os", lambda: "linux")
     profile = ConnectionProfile(name="gw", bastion_host="bastion.example.net", bastion_user="ec2-user")
     config = AppConfig(connection_profiles=[profile])
     config.ssh.team_options = [item(f"proxycommand={PROXY}")]
@@ -131,7 +137,7 @@ def test_a_vault_hop_is_never_judged():
                     known_hosts_path=None)
     args = conn.get_proxy_args(profile, hop=hop)
     assert not any(isinstance(word, RefusedOption) for word in args)
-    assert str(args[1]).startswith("ProxyCommand=ssh ")
+    assert str(args[1]).startswith(OWN_HOP)
 
 
 # --- 9. shared servers ---------------------------------------------------------

@@ -305,17 +305,28 @@ def test_ci_runs_the_desktop_suite_with_its_dependencies_required() -> None:
     assert "pytest --tb=short -q tests/desktop" in job
 
 
-def test_ci_runs_real_fish_in_one_job_with_a_pinned_ubuntu_package() -> None:
+def test_ci_runs_real_login_shells_in_one_job_with_pinned_ubuntu_packages() -> None:
     jobs = _jobs((WORKFLOWS / 'ci.yml').read_text(encoding='utf-8'))
     installers = [name for name, job in jobs.items() if 'name: Install pinned fish' in job]
     assert installers == ['desktop-host']
     job = jobs['desktop-host']
     assert 'runs-on: ubuntu-24.04' in job and 'matrix:' not in job
     assert "FISH_VERSION: '3.7.0-1'" in job
-    assert '.github/scripts/apt-install.sh --no-install-recommends "fish=${FISH_VERSION}" "fish-common=${FISH_VERSION}"' in job
+    assert "ZSH_DEB_VERSION: '5.9-6ubuntu2'" in job
+    assert "TCSH_DEB_VERSION: '6.24.10-4build1'" in job
+    install = next(step for step in _steps(job) if 'name: Install pinned fish' in step)
+    assert (
+        '.github/scripts/apt-install.sh --no-install-recommends'
+        ' "fish=${FISH_VERSION}" "fish-common=${FISH_VERSION}"'
+        ' "zsh=${ZSH_DEB_VERSION}" "zsh-common=${ZSH_DEB_VERSION}"'
+        ' "tcsh=${TCSH_DEB_VERSION}"'
+    ) in ' '.join(install.split())
     step = next(step for step in _steps(job) if 'name: Run shell quoting tests with fish' in step)
-    assert 'fish --version' in step
+    assert all(f'{shell} --version' in step for shell in ('fish', 'zsh', 'tcsh'))
+    # A missing shell fails the hop test instead of skipping it.
+    assert 'SERVONAUT_REQUIRE_LOGIN_SHELLS: "1"' in step
     assert 'python -m pytest --tb=short -q tests/test_shell_quote.py' in step
+    assert 'tests/test_ssh_host_keys.py::TestBastionHop::test_any_login_shell_runs_the_hop_as_sh_reads_it' in step
     assert job.index('name: Install pinned fish') < job.index('name: Run shell quoting tests with fish')
 
 

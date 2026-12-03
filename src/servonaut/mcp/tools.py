@@ -80,7 +80,9 @@ from servonaut.utils.instance_resolver import (
 from servonaut.utils.ssh_utils import (
     SSHOutput,
     run_ssh_subprocess,
+    ssh_connection_failure,
     ssh_diagnostics,
+    ssh_diagnostics_tail,
     ssh_returncode,
 )
 from servonaut.services.ssh_host_keys import (
@@ -259,6 +261,13 @@ def _seconds(value: Any, default: float, *, allow_zero: bool = False) -> float:
 def _instance_key(instance: Dict[str, Any]) -> str:
     """Canonical key a db_profile is stored under: the instance id (name if none)."""
     return str(instance.get('id') or instance.get('name') or '')
+
+
+def _ssh_reported(tail: Optional[str]) -> str:
+    """The end of ssh's own log as lines to add to a connection-failed message."""
+    if not tail:
+        return ""
+    return "\nssh reported:\n" + "\n".join(f"  {line}" for line in tail.splitlines())
 
 
 def _target_audit_info(
@@ -1286,12 +1295,14 @@ class ServonautTools:
             self._audit.log('run_command', args, result, True, **run_extras)
             return result
 
-        # SSH connection failed (host not reachable / sshd refused).
+        # SSH connection failed (host not reachable / sshd refused). For a
+        # connection failure, output holds the end of ssh's own log.
+        reported = _ssh_reported(output)
         if transport == "ssh":
             msg = (
                 "Error: SSH connection failed (host not reachable / sshd "
                 "refused). If the instance is AWS + SSM-managed, retry with "
-                "transport='ssm'."
+                "transport='ssm'." + reported
             )
             self._audit.log(
                 'run_command', args, '', False, 'ssh_conn_failed', **run_extras,
@@ -1307,7 +1318,7 @@ class ServonautTools:
             msg = (
                 "Error: Native Vault SSH connection failed (host not reachable "
                 "/ sshd refused). Verify the shared-server endpoint and host "
-                "pins before retrying."
+                "pins before retrying." + reported
             )
             self._audit.log(
                 'run_command', args, '', False,
@@ -1323,7 +1334,7 @@ class ServonautTools:
             )
             return (
                 "Error: SSH connection failed and SSM fallback is AWS-only "
-                "(non-AWS instance)."
+                "(non-AWS instance)." + reported
             )
         return await self._run_command_via_ssm(
             instance, command, args, ssh_fell_back=True,
@@ -1340,6 +1351,19 @@ class ServonautTools:
             conn.get('host') or '', conn.get('port'),
             instance=instance, profile=conn.get('profile'),
         )
+
+    @staticmethod
+    def _ssh_failure_tail(output: Any) -> Optional[str]:
+        """ssh's own last lines when ssh itself failed, else None.
+
+        The connection-failure test above reads stderr, which a remote
+        command shares; only ssh's exit status and private log prove that
+        ssh failed, and only its own line shapes are quoted.
+        """
+        diagnostics = ssh_diagnostics(output)
+        if ssh_connection_failure(ssh_returncode(output), output[0], diagnostics) is None:
+            return None
+        return "\n".join(ssh_diagnostics_tail(diagnostics)) or None
 
     def _is_ssh_connection_failure(self, stderr_text: str) -> bool:
         """True if stderr looks like a CONNECTION-level SSH failure.
@@ -1445,7 +1469,8 @@ class ServonautTools:
         can tag its audit row):
           - Success:          ``(output, False, False, None, key_source)``
           - Command timeout:  ``(message, False, True, None, key_source)``
-          - Connection error: ``(None, True, False, None, key_source)``
+          - Connection error: ``(tail, True, False, None, key_source)``, where
+            *tail* is the end of ssh's own log (None when it logged nothing)
           - Other SSH error:  ``(message, False, False, reason, key_source)``
         """
         try:
@@ -1520,7 +1545,7 @@ class ServonautTools:
 
         # Empty stdout + a connection signature in stderr → sshd unreachable.
         if not stdout and self._is_ssh_connection_failure(stderr_text):
-            return (None, True, False, None, key_source)
+            return (self._ssh_failure_tail(output), True, False, None, key_source)
 
         output = stdout.decode('utf-8', errors='replace')
         lines = output.split('\n')
