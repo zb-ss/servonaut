@@ -639,7 +639,7 @@ async def _open_files(pilot: Any) -> Any:
     await _harness.wait_for_screen(pilot, "FilesScreen")
     local, remote = screen._pane("local"), screen._pane("remote")
     await _harness.wait_until(
-        pilot, lambda: screen._conn is not None and local.entries and remote.entries,
+        pilot, lambda: screen._ends["remote"].conn is not None and local.entries and remote.entries,
         "both Files panes",
     )
     await pilot.pause()

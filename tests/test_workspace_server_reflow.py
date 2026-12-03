@@ -127,7 +127,7 @@ def _opener(
 async def _ready(screen: WorkspaceScreen) -> None:
     if isinstance(screen, FilesScreen):
         remote = screen.query_one("#pane_remote", FilePane)
-        await wait_until(lambda: screen._conn is not None and len(remote.entries) == 3)
+        await wait_until(lambda: screen._ends["remote"].conn is not None and len(remote.entries) == 3)
         return
     tables = list(screen.query(DataTable))
     if tables:
@@ -446,7 +446,8 @@ async def test_nested_fleet_actions_files_retains_separate_chat_owners() -> None
         await pilot.press("4")
         await wait_until(lambda: isinstance(app.screen, FilesScreen))
         tool = app.screen
-        assert tool._instance["id"] == app.instances[1]["id"]
+        shown = tool._ends["remote"].instance if isinstance(tool, FilesScreen) else tool._instance
+        assert shown["id"] == app.instances[1]["id"]
         tool_panel = await open_chat(app, pilot, tool)
         tool_panel.query_one("#chat-input", TextArea).load_text("Files draft")
         assert len({id(fleet_panel), id(actions_panel), id(tool_panel)}) == 3

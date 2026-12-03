@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence
 
 from servonaut.utils.demo_display import fleet_rows, team_rows
 from servonaut.services.bw_key_notice import BW_KEY_UNAVAILABLE, bw_key_notice, uses_bw_key
@@ -26,6 +26,9 @@ from servonaut.utils.ssh_names import SSHRefusal
 from servonaut.utils.ssh_utils import is_ssh_own_login_refusal
 
 logger = logging.getLogger(__name__)
+
+# First on the command line: OpenSSH keeps the first value of an option.
+RELAY_SSH_OPTIONS = ('ForwardAgent=no', 'RequestTTY=no')
 
 
 @dataclass
@@ -147,6 +150,16 @@ def command_for(
     )
 
 
+def relay_leg_command(
+    app: Any, options: dict, remote_command: str, shared_options: Sequence[str] = (),
+) -> List[str]:
+    """The ssh argv for one leg of a server-to-server copy."""
+    extra = [*RELAY_SSH_OPTIONS, *(options.get('extra_options') or []), *shared_options]
+    return app.ssh_service.build_ssh_command(
+        remote_command=remote_command, **{**options, 'extra_options': extra},
+    )
+
+
 def bw_auth_notice(
     app: Any, resolved: Optional[TransferOptions], error_text: str, *, ssh_failed: bool,
 ) -> Optional[str]:
@@ -176,6 +189,7 @@ def describe_exception(app: Any, resolved: Optional[TransferOptions], error: Bas
 
 def describe_failure(
     app: Any, resolved: Optional[TransferOptions], returncode: int, stdout: str, stderr: str,
+    *, exit_codes: Sequence[int] = SCP_REFUSAL_EXIT_CODES,
 ) -> str:
     """The text for a transfer whose scp exited nonzero.
 
@@ -187,12 +201,12 @@ def describe_failure(
     problem = target and detect_host_key_problem(
         stderr or "", returncode, target,
         HostKeyPolicy.from_ssh_config(app.config_manager.get().ssh),
-        stdout=stdout, exit_codes=SCP_REFUSAL_EXIT_CODES,
+        stdout=stdout, exit_codes=exit_codes,
     )
     if problem:
         return problem.message
     notice = bw_auth_notice(
-        app, resolved, stderr or '', ssh_failed=returncode in SCP_REFUSAL_EXIT_CODES,
+        app, resolved, stderr or '', ssh_failed=returncode in exit_codes,
     )
     return notice or stderr or 'Unknown error'
 

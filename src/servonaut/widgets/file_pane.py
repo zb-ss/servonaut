@@ -283,8 +283,7 @@ class FilePane(Vertical):
         with Horizontal(classes="pane-header"):
             yield Button(Content(self._source_label()), classes="pane-source", compact=True)
             yield Static(Text(), classes="pane-path", markup=False)
-            if self.side == "remote":
-                yield Button("Places ▾", classes="pane-places", compact=True)
+            yield Button("Places ▾", classes="pane-places", compact=True)
         yield BusyIndicator(classes="pane-busy")
         with Horizontal(classes="pane-error-row"):
             yield Static(Text(), classes="pane-error", markup=False)
@@ -692,6 +691,8 @@ class FilePane(Vertical):
         source = self.query_one(".pane-source", Button)
         source.label = Content(self._source_label())
         source.refresh(layout=True)  # a Button's auto width follows its label
+        # Places lists a server's folders: a pane showing this computer has none.
+        self.query_one(".pane-places", Button).display = bool(self.source.is_remote)
         self.query_one(".pane-error-row").display = self.listing_error is not None
         if self.listing_error is not None:
             shown = _error_text(self._display(self.listing_error))

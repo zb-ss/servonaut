@@ -133,3 +133,25 @@ def test_refusal_exception_text_is_kept_as_is():
     from servonaut.utils.ssh_names import SSHRefusal
 
     assert tc.describe_exception(make_app(), None, SSHRefusal("not allowed")) == "not allowed"
+
+
+def test_relay_leg_options_come_before_the_profiles_and_the_shared_ones():
+    from servonaut.services.ssh_service import SSHService
+
+    app = make_app()
+    app.ssh_service = SSHService(app.config_manager)
+    options = {
+        "host": "9.9.9.9", "username": "deploy", "key_path": "/keys/web.pem",
+        "proxy_args": [], "port": 22, "extra_options": ["Tag=profile"],
+    }
+    argv = tc.relay_leg_command(app, options, "true", ["ControlPath=/s/x"])
+    assert tc.RELAY_SSH_OPTIONS == ("ForwardAgent=no", "RequestTTY=no")
+    wanted = ("ForwardAgent=no", "RequestTTY=no", "Tag=profile", "ControlPath=/s/x")
+    positions = [argv.index(option) for option in wanted]
+    assert positions == sorted(positions)
+    assert argv[-1] == "true"
+
+
+def test_describe_failure_with_ssh_only_exit_codes_ignores_exit_1():
+    text = "Permission denied (publickey)."
+    assert tc.describe_failure(make_app(), None, 1, "", text, exit_codes=(255,)) == text

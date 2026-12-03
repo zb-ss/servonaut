@@ -166,6 +166,29 @@ async def mark(t: Any, side: str, *wanted: str) -> None:
         await t.wait_until(lambda path=row["path"]: path in p.marked, desc=f"{name!r} marked")
 
 
+async def show_server(t: Any, side: str, name: str) -> None:
+    """Show server *name* in the pane through its source menu, as a user does."""
+    await t.click(pane(t, side).query_one(".pane-source"))
+    await wait_dialog(t, "ServerPickerModal")
+    await t.wait_until(lambda: t.focused_id() == "server_picker_filter", desc="picker filter focus")
+    await t.type(name)
+    await t.wait_until(
+        lambda: t.on_screen("#server_picker_list").option_count >= 1,
+        desc=f"picker lists {name!r}",
+    )
+    await t.press("enter")
+    await t.wait_for_screen("FilesScreen")
+    await wait_listing(t, side)
+
+
+def partial_folders(remote: Any, folder: str) -> list[str]:
+    """Names of the hidden partial folders left in *folder* on the server."""
+    root = remote.path(folder)
+    if not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir() if p.name.startswith(".servonaut-partial-"))
+
+
 # ---------------------------------------------------------------------------
 # Transfer queue
 # ---------------------------------------------------------------------------

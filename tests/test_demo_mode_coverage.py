@@ -240,15 +240,18 @@ class TestFilesDemoMode:
 
     def test_the_title_and_context_show_the_server_as_demo_mode_redacts_it(self) -> None:
         from servonaut.screens.files import FilesScreen
+        from servonaut.screens.files_ends import PaneEnd
 
         screen = object.__new__(FilesScreen)
-        screen._instance = {"id": "i-1", "name": "web-10.20.30.40"}
-        screen._state = "ready"
+        screen._ends = {
+            "local": PaneEnd("local"),
+            "remote": PaneEnd("remote", instance={"id": "i-1", "name": "web-10.20.30.40"}, state="ready"),
+        }
         mock_app = _make_mock_app(demo=True)
         mock_app.redact_display_text = mock_app.redaction_service.scrub_stream
         mock_app.connection_instance = lambda instance: instance
         with patch.object(type(screen), "app", new_callable=lambda: property(lambda self: mock_app)):
-            assert "10.20.30.40" not in screen._shown_server()
+            assert "10.20.30.40" not in screen._shown_name(screen._ends["remote"])
             assert "10.20.30.40" not in screen._context_label()
             assert "10.20.30.40" not in str(screen._title_content())
 

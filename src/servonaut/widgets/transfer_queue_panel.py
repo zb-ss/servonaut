@@ -28,7 +28,7 @@ from servonaut.widgets.link_button import LinkButton
 logger = logging.getLogger(__name__)
 
 STATE_MARKS = {"done": "✓", "running": "⟳", "queued": "·", "finishing": "⟳", "failed": "✗", "cancelled": "⊘"}
-DIRECTION_MARKS = {"upload": "↑", "download": "↓"}
+DIRECTION_MARKS = {"upload": "↑", "download": "↓", "relay": "⇄", "in_place": "⇄"}
 BAR_FULL = "█"
 BAR_EMPTY = "░"
 BAR_WIDTH = 12
@@ -89,10 +89,24 @@ def status_text(item: Any, *, narrow: bool = False) -> str:
 
 
 def where_text(item: Any) -> str:
-    """'→ /dest/' for an upload, '← /source/' for a download."""
+    """'→ /dest/' for an upload, '← /source/' for a download, 'db-1 → web-1:/dest/' between servers."""
+    if item.direction in ("relay", "in_place"):
+        source = getattr(item, "source_server_name", "") or item.server_name
+        return f"{source} → {item.server_name}:{item.destination_dir.rstrip('/')}/"
     if item.direction == "upload":
         return f"→ {item.destination_dir.rstrip('/') or ''}/"
     return f"← {posixpath.dirname(item.source.rstrip('/')).rstrip('/')}/"
+
+
+def _direction_text(item: Any) -> str:
+    """The 'Direction' line of the details dialog."""
+    verb = "Move" if getattr(item, "delete_source_after", False) else "Copy"
+    if item.direction == "relay":
+        source = getattr(item, "source_server_name", "") or item.server_name
+        return f"{verb} from {source} to {item.server_name}"
+    if item.direction == "in_place":
+        return f"{verb} on {item.server_name}"
+    return "Upload to the server" if item.direction == "upload" else "Download to this computer"
 
 
 class _TransferRow(Horizontal):
@@ -336,7 +350,7 @@ class TransferQueuePanel(Vertical):
     def _show_details(self, item: Any) -> None:
         from servonaut.screens.files_dialogs import TransferDetailsModal
 
-        direction = "Upload to the server" if item.direction == "upload" else "Download to this computer"
+        direction = _direction_text(item)
         self.app.push_screen(TransferDetailsModal(
             file=item.name, direction=direction,
             destination=item.destination_path, error=item.error_details or item.error,

@@ -58,6 +58,8 @@ LINKED_TOOLS = (
     "cut", "tr", "find", "stat", "du", "id", "whoami", "date", "basename", "dirname",
     # The Files screen's write operations and size reports run these.
     "mkdir", "mv", "rm", "printf",
+    # Server-to-server copy: tar streams a tree, cp -a copies on the server.
+    "tar", "cp",
 )
 
 # The login shell. It reads no start-up files, so the host's bash.bashrc and

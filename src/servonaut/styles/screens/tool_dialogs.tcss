@@ -55,6 +55,29 @@
     text-style: bold;
 }
 
+.move-row {
+    height: auto;
+    width: 100%;
+}
+
+.move-path {
+    width: 1fr;
+}
+
+.move-detail {
+    width: auto;
+    margin-left: 2;
+}
+
+#move_from,
+#move_to {
+    height: auto;
+}
+
+#move_crossing {
+    color: $warning;
+}
+
 #name_full_path {
     margin-top: 1;
     color: $text-muted;

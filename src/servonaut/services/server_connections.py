@@ -80,6 +80,10 @@ class ServerConnection:
             return master.command_options()
         return []
 
+    def shared_command_options(self) -> list:
+        """The ssh options that join this server's open master ([] when none is open)."""
+        return self._shared_options()
+
     async def ensure_master(self) -> None:
         """Reopen the master when it ended (ControlPersist expires when idle).
 

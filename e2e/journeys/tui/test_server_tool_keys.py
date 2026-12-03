@@ -40,7 +40,7 @@ async def _leave(t, origin: str) -> None:
 
 async def _files_for_web_1(t, origin: str) -> None:
     screen = await t.wait_for_screen("FilesScreen")
-    assert screen._instance["name"] == WEB_1.name
+    assert screen._ends["remote"].instance["name"] == WEB_1.name
     await fs.wait_listing(t, "remote")
     await _leave(t, origin)
 

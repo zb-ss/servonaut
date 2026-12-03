@@ -161,13 +161,14 @@ async def test_header_labels_and_places_button():
     async with Host(local).run_test() as pilot:
         await settle(pilot)
         assert str(local.query_one(".pane-source").label) == "This computer ▾"
-        assert not local.query(".pane-places")
+        assert not local.query_one(".pane-places").display
         local.set_narrow(True)
         await settle(pilot)
         assert str(local.query_one(".pane-source").label) == "Local ▾"
     async with Host(remote).run_test() as pilot:
         await settle(pilot)
         assert str(remote.query_one(".pane-source").label) == "web-1 ▾"
+        assert remote.query_one(".pane-places").display
         await pilot.click(".pane-places")
         await pilot.click(".pane-source")
         await pilot.pause()

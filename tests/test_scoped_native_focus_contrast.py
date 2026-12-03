@@ -208,7 +208,7 @@ async def test_file_pane_cursor_navigation_and_copy_remain_native(theme, clipboa
             screen = FilesScreen(app.instances[0])
             await app.push_screen(screen)
             remote = screen.query_one('#pane_remote', FilePane)
-            await wait_until(lambda: screen._conn is not None and not remote.is_loading
+            await wait_until(lambda: screen._ends["remote"].conn is not None and not remote.is_loading
                              and any(e['name'] == 'notes.txt' for e in remote.entries))
             table = remote.table
             table.focus()

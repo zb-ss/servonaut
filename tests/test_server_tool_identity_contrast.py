@@ -157,7 +157,7 @@ async def _open(app: _ServerWorkspaceApp, pilot: Pilot, kind: str, row: dict | N
     await pilot.pause()
     if kind == "files":
         remote = screen.query_one("#pane_remote", FilePane)
-        await wait_until(lambda: screen._conn is not None and not remote.is_loading)
+        await wait_until(lambda: screen._ends["remote"].conn is not None and not remote.is_loading)
     else:
         await wait_until(lambda: bool(screen.query("#console_input")))
     await pilot.pause()
@@ -183,14 +183,14 @@ def _state(screen: Any) -> tuple[object, ...]:
 def _identity_surfaces(screen: Any) -> list[tuple[Widget, str]]:
     """Every widget that shows the server's name, with the text it must paint."""
     if isinstance(screen, FilesScreen):
-        shown = screen._shown_server()
+        shown = screen._shown_name(screen._ends["remote"])
         return [
             (screen.query_one("#files_title", Static), shown),
             # The pane names the connection's own server, without the account.
             (
                 screen.query_one("#pane_remote .pane-source", Button),
                 screen.app.redact_display_text(
-                    screen.app.connection_instance(screen._instance)["name"],
+                    screen.app.connection_instance(screen._ends["remote"].instance)["name"],
                 ),
             ),
         ]

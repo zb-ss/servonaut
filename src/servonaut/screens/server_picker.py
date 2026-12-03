@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -30,11 +30,31 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
     ]
     AUTO_FOCUS = "#server_picker_filter"
 
-    def __init__(self, rows: List[Dict[str, Any]], current_id: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        rows: List[Dict[str, Any]],
+        current_id: Optional[str] = None,
+        *,
+        places: Optional[List[Tuple[str, str]]] = None,
+        title: str = "Switch server",
+    ) -> None:
         super().__init__(classes="dialog-screen")
         self._rows = list(rows)
         self._current_id = current_id
-        self._visible: List[Dict[str, Any]] = []
+        self._places = list(places or [])
+        self._title = title
+        # (label, what to dismiss with): places first, then the servers.
+        self._visible: List[Tuple[str, Any]] = []
+
+    def _place_label(self, label: str) -> str:
+        return f"This computer · {single_line_text(display_text(self.app, label))}"
+
+    def _entries(self) -> List[Tuple[str, Any]]:
+        entries: List[Tuple[str, Any]] = [
+            (self._place_label(label), {"local_place": path}) for label, path in self._places
+        ]
+        entries += [(self._label(row), row) for row in self._rows]
+        return entries
 
     def _label(self, row: Dict[str, Any]) -> str:
         parts = [str(row.get("name") or row.get("id") or "")]
@@ -50,7 +70,7 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("Switch server", id="server_picker_title"),
+            heading=Static(literal(self._title), id="server_picker_title"),
             body=DialogBody(
                 Input(placeholder="Filter servers", id="server_picker_filter"),
                 OptionList(id="server_picker_list"),
@@ -66,11 +86,11 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
     def _apply_filter(self, needle: str) -> None:
         needle = needle.strip().lower()
         self._visible = [
-            row for row in self._rows if not needle or needle in self._label(row).lower()
+            entry for entry in self._entries() if not needle or needle in entry[0].lower()
         ]
         option_list = self.query_one("#server_picker_list", OptionList)
         option_list.clear_options()
-        option_list.add_options([Option(literal(self._label(row))) for row in self._visible])
+        option_list.add_options([Option(literal(label)) for label, _ in self._visible])
         if self._visible:
             option_list.highlighted = 0
 
@@ -83,12 +103,12 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
         event.stop()
         index = self.query_one("#server_picker_list", OptionList).highlighted
         if index is not None and 0 <= index < len(self._visible):
-            self.dismiss(self._visible[index])
+            self.dismiss(self._visible[index][1])
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
         if 0 <= event.option_index < len(self._visible):
-            self.dismiss(self._visible[event.option_index])
+            self.dismiss(self._visible[event.option_index][1])
 
     def action_move(self, step: int) -> None:
         option_list = self.query_one("#server_picker_list", OptionList)
