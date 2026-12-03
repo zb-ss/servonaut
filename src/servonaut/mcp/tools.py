@@ -80,6 +80,7 @@ from servonaut.utils.instance_resolver import (
 from servonaut.utils.ssh_utils import (
     SSHOutput,
     run_ssh_subprocess,
+    ssh_connection_failure,
     ssh_diagnostics,
     ssh_diagnostics_tail,
     ssh_returncode,
@@ -1351,6 +1352,19 @@ class ServonautTools:
             instance=instance, profile=conn.get('profile'),
         )
 
+    @staticmethod
+    def _ssh_failure_tail(output: Any) -> Optional[str]:
+        """ssh's own last lines when ssh itself failed, else None.
+
+        The connection-failure test above reads stderr, which a remote
+        command shares; only ssh's exit status and private log prove that
+        ssh failed, and only its own line shapes are quoted.
+        """
+        diagnostics = ssh_diagnostics(output)
+        if ssh_connection_failure(ssh_returncode(output), output[0], diagnostics) is None:
+            return None
+        return "\n".join(ssh_diagnostics_tail(diagnostics)) or None
+
     def _is_ssh_connection_failure(self, stderr_text: str) -> bool:
         """True if stderr looks like a CONNECTION-level SSH failure.
 
@@ -1530,10 +1544,8 @@ class ServonautTools:
             return (message, False, False, 'ssh_auth_failed', key_source)
 
         # Empty stdout + a connection signature in stderr → sshd unreachable.
-        # Only ssh's private log is quoted, never the remote command's output.
         if not stdout and self._is_ssh_connection_failure(stderr_text):
-            tail = "\n".join(ssh_diagnostics_tail(ssh_diagnostics(output)))
-            return (tail or None, True, False, None, key_source)
+            return (self._ssh_failure_tail(output), True, False, None, key_source)
 
         output = stdout.decode('utf-8', errors='replace')
         lines = output.split('\n')
