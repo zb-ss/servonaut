@@ -93,6 +93,7 @@ from servonaut.services.ssh_host_keys import (
     HostKeyVerificationError,
     detect_host_key_problem,
 )
+from servonaut.utils.code_load import code_load_failure, code_load_failure_message
 from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_option_policy import SSHOptionRefused
 
@@ -5543,6 +5544,8 @@ class ServonautTools:
                 # an integrity/authentication failure with a local key.
                 if update := find_client_update_required(exc):
                     raise RuntimeError(self._vault_update_message(update)) from exc
+                if failure := code_load_failure(exc):
+                    raise RuntimeError(code_load_failure_message(failure)) from exc
                 raise RuntimeError("Native Vault SSH credential could not be verified") from exc
             if lease is not None:
                 identity_agent = getattr(lease, 'identity_agent', None)
