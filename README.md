@@ -149,8 +149,8 @@ Then launch `servonaut` and walk me through the key features.
 - **Several accounts per provider.** AWS profiles, Hetzner projects and OVH accounts side by side; every action runs in the server's own account. [Docs](https://github.com/zb-ss/servonaut/blob/master/docs/multiple-accounts.md)
 - **Server page.** A memory snapshot (OS, disks, web stack, databases, runtimes, containers) and an opt-in live resource monitor.
 - **SSH.** One key opens a session in a new terminal window. Bastion and jump hosts (ProxyJump or ProxyCommand), keepalives, per-host SSH options, key discovery, and trust-on-first-use host key checking. [Docs](https://github.com/zb-ss/servonaut/blob/master/docs/configuration.md#ssh-host-key-verification)
-- **Files.** Two panes, this computer and the server. Mark entries and copy or move them either way through a background transfer queue. Sort by name, size or modified; the order is remembered. Overwrites and deletes always ask first.
-- **Console.** A Run tab with history and saved favourites, plus one tab per followed log with filter, pause, copy and Send to AI.
+- **Files.** Two panes; each shows this computer or any server. Mark entries and copy or move them in any direction, including from one server to another, through a background transfer queue. Sort by name, size or modified; the order is remembered. Overwrites and deletes always ask first.
+- **Console.** A Run tab with history and saved favourites, plus one tab per followed log with filter, pause, copy and Send to AI. Output keeps the colours a server sends.
 - **Cloud providers.** `OVH → Manage` and `Hetzner → Manage` cover the server lifecycle, SSH keys, DNS, IPs, snapshots and billing; Hetzner also has `servonaut hetzner`. [Hetzner docs](https://github.com/zb-ss/servonaut/blob/master/docs/hetzner.md)
 - **Keyword scan.** Search file contents across servers.
 

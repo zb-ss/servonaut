@@ -119,8 +119,8 @@ fake the fleet table shows for that instance.
 | OVH snapshots | Snapshot names, IDs and descriptions stay redacted in the table and confirmations; restore and delete retain the original resource targets |
 | OVH IP Management | Address, routed-to service name, reverse |
 | OVH Billing | Service names (domains and dashed-IP hostnames) |
-| Console (Run and log tabs) | Every streamed line is scrubbed with `scrub_stream` before it is stored or shown; filter, copy and Send to AI use the scrubbed text |
-| Files | Pane headers, paths, the transfer queue and dialogs use display redaction; editable paths are masked. Transfers keep using the original paths. Local home paths appear as `~`. Arbitrary file and folder names can remain visible when they do not match a redaction rule |
+| Console (Run and log tabs) | Every streamed line is scrubbed with `scrub_stream` before it is stored or shown; filter, copy and Send to AI use the scrubbed text. Colours never reveal a hidden value: a redacted value is drawn in the line's plain style, even when colour codes split it |
+| Files | The title with both server names, the source menu, pane headers, paths, the transfer queue (rows such as `db-1 → web-1:/path/`), the move and conflict dialogs, failure text and Details use display redaction; editable paths are masked. Transfers keep using the original paths. Local home paths appear as `~`. Arbitrary file and folder names can remain visible when they do not match a redaction rule |
 | CloudWatch events table | `message` and `log_stream` columns |
 | CloudWatch event detail | Full message text |
 | CloudWatch top-IPs table | IP column (`display_ip`, raw used for network calls) |
