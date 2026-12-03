@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from functools import partial
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from textual.app import App
 from textual.containers import VerticalScroll
 from textual.content import Content
+from textual.widget import Widget
 from textual.widgets import Button, Static, TextArea
 
 from servonaut.screens.ai_analysis import AIAnalysisScreen
 from servonaut.screens.findings import FindingDetailScreen, FindingsScreen
 from servonaut.screens.log_picker import BrowseRemoteScreen
 from servonaut.widgets.chat_panel import ChatPanel
-from tests._async_bounds import wait_until
+from tests._async_bounds import wait_for_screen_ready, wait_until
 from tests._workspace_reflow_conformance import tab_to
 from tests.test_findings_screen import _finding, _mock_auth, _mock_findings_service
 from tests.test_workspace_logs import _LogHost, _viewer_instance
@@ -42,6 +45,14 @@ def _inert_geometry_boundaries(monkeypatch: pytest.MonkeyPatch) -> Iterator[None
     keyring.assert_not_called()
 
 
+def _shows(app: App, widget: Widget, text: str) -> bool:
+    """Whether *text* is painted inside *widget*: False until a layout pass has placed it on screen."""
+    region = widget.region
+    if not (region.width and region.height and app.screen.size.region.contains_region(region)):
+        return False
+    return text in _painted(app, widget)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["unauth", "upgrade", "detail"])
 async def test_findings_short_cards_do_not_expand_to_reader_height(kind: str) -> None:
@@ -53,19 +64,19 @@ async def test_findings_short_cards_do_not_expand_to_reader_height(kind: str) ->
         if kind == "detail" else FindingsScreen()
     )
     reader_id = "#finding_detail_body" if kind == "detail" else "#findings_state_body"
-    async with app.run_test(size=(100, 30)) as pilot:
+    async with app.run_test(size=(100, 30)):
         await app.push_screen(screen)
         reader = screen.query_one(reader_id, VerticalScroll)
         await wait_until(lambda: len(reader.query(".findings_card")) >= 2)
-        await pilot.pause()
         cards = list(reader.query(".findings_card"))
+        # A mounted card is placed by a later layout pass.
+        await wait_until(lambda: all(card.region.height > 0 for card in cards))
         for card in cards:
             # Short cards share a reader; each must leave room for its neighbour.
             assert 0 < card.region.height < reader.content_region.height
             title = card.query_one(".findings_card_title", Static)
             title.scroll_visible(animate=False, immediate=True)
-            await pilot.pause()
-            assert title.render().plain in _painted(app, title)
+            await wait_until(partial(_shows, app, title, title.render().plain))
         if kind != "detail":
             assert not screen.query_one("#findings_table_card").display
             assert not screen.query_one("#findings_actions").display
@@ -84,17 +95,18 @@ async def test_analysis_long_error_keeps_output_and_back_reachable() -> None:
         output = screen.query_one("#ai_output", TextArea)
         output.load_text("First readable line\nLast readable line")
         document = output.document
-        await pilot.pause()
         result = screen.query_one("#ai_result_panel")
-        assert result.max_scroll_y > 0
+        # The long error makes the result panel scroll once it is laid out.
+        await wait_until(lambda: result.max_scroll_y > 0)
         await tab_to(pilot, output)
-        await pilot.pause()
-        assert output.content_region.height >= 2
-        assert result.scrollable_content_region.contains_region(output.content_region)
-        assert "First readable line" in _painted(app, output)
+        # Focus scrolls the output into view on a later refresh.
+        await wait_until(
+            lambda: output.content_region.height >= 2
+            and result.scrollable_content_region.contains_region(output.content_region)
+        )
+        await wait_until(partial(_shows, app, output, "First readable line"))
         back = screen.query_one("#btn_back", Button)
         await tab_to(pilot, back)
-        await pilot.pause()
         # Back belongs to the shared run controls, outside the output reader.
         body = screen.query_one("#ai_container")
         workbench = screen.query_one("#ai_workbench")
@@ -103,10 +115,13 @@ async def test_analysis_long_error_keeps_output_and_back_reachable() -> None:
         assert result.parent is workbench and workbench.parent is body
         assert back.parent is actions and actions.parent is controls
         assert controls.parent is body
-        assert actions.scrollable_content_region.contains_region(back.region)
-        assert controls.scrollable_content_region.contains_region(back.region)
-        assert body.scrollable_content_region.contains_region(back.region)
-        assert screen.region.contains_region(back.region)
+        await wait_until(
+            lambda: all(
+                container.scrollable_content_region.contains_region(back.region)
+                for container in (actions, controls, body)
+            )
+            and screen.region.contains_region(back.region)
+        )
         assert screen._compositor.find_widget(back).clip.contains_region(back.region)
         assert app.get_widget_at(*back.region.center)[0] is back
         assert "Back" in _painted(app, back)
@@ -123,17 +138,19 @@ async def test_analysis_long_error_keeps_output_and_back_reachable() -> None:
 async def test_remote_path_actions_paint_complete_labels_in_narrow_content(width: int) -> None:
     app = _LogHost(False)
     screen = BrowseRemoteScreen(_viewer_instance())
+    actions = (
+        ("#browse_add_file", "Add as file"),
+        ("#browse_add_directory", "Add directory"),
+        ("#browse_back", "Back"),
+    )
     async with app.run_test(size=(width, 30)) as pilot:
         await app.push_screen(screen)
-        await wait_until(lambda: bool(screen.query("#browse_tree")))
-        await pilot.pause()
-        for selector, label in (
-            ("#browse_add_file", "Add as file"),
-            ("#browse_add_directory", "Add directory"),
-            ("#browse_back", "Back"),
-        ):
+        await wait_for_screen_ready(
+            app, screen, required=("#browse_tree", *(selector for selector, _ in actions)),
+        )
+        for selector, label in actions:
             button = screen.query_one(selector, Button)
             await tab_to(pilot, button)
-            await pilot.pause()
-            assert label in _painted(app, button)
+            # Focus scrolls the button into view on a later refresh.
+            await wait_until(partial(_shows, app, button, label))
             assert app.get_widget_at(*button.region.center)[0] is button
