@@ -59,6 +59,21 @@ Six `memory` settings bound how memory that teammates share is read, and how a s
 | `notes_context_max_bytes` | int | `4000` | Most bytes of one server's notes one AI request carries: your own notes (comment primer removed), and each sharer's copy, which also counts against `team_memory_context_max_bytes`. Longer notes are cut, and a request that is too large drops your notes only after team-shared memory and every probed module. A value that is not a positive whole number uses the default |
 | `team_memory_context_max_bytes` | int | `24000` | Most bytes of team-shared memory (modules, notes and finding titles, all servers together) one AI request carries; a module that does not fit is left out, and a request that is too large drops team-shared memory before any of your own. A value that is not a positive whole number uses the default |
 
+## AWS permissions
+
+Servonaut needs AWS credentials only for EC2 and the AWS tools. The credentials need `ec2:DescribeInstances` and `ec2:DescribeRegions`. Optional features need more:
+
+| Feature | Required permissions |
+|---------|---------------------|
+| CloudTrail browser | `cloudtrail:LookupEvents` |
+| IP ban (WAF) | `wafv2:GetIPSet`, `wafv2:UpdateIPSet` |
+| IP ban (Security Groups) | `ec2:AuthorizeSecurityGroupIngress`, `ec2:RevokeSecurityGroupIngress`, `ec2:DescribeSecurityGroups` |
+| IP ban (NACLs) | `ec2:CreateNetworkAclEntry`, `ec2:DeleteNetworkAclEntry`, `ec2:DescribeNetworkAcls` |
+| CloudWatch Logs | `logs:DescribeLogGroups`, `logs:FilterLogEvents` |
+| Verify host keys in Auto-bind | `ec2:GetConsoleOutput` |
+
+OVHcloud uses its own API credentials (application key, secret and consumer key, or OAuth2). Add them in **Settings → OVHcloud**.
+
 ## Match Conditions
 
 Match conditions are used by both scan rules and connection rules to target specific instances. All conditions in a rule are AND-ed together — every condition must match.
@@ -936,16 +951,42 @@ shown in the billing flow rather than fixed in the client.
 
 If you're upgrading from v1 (flat configuration structure), the app automatically migrates to v2 on first load. The v1 bastion settings are converted to a connection profile and rule. No manual action required.
 
-## Runtime Files
+## Files Servonaut writes
 
-All runtime files are stored under `~/.servonaut/`:
+All runtime files are under `~/.servonaut/`:
 
-| File | Purpose |
+| Path | Purpose |
 |------|---------|
-| `~/.servonaut/config.json` | Main configuration |
-| `~/.servonaut/cache.json` | Cached instance list with timestamp |
-| `~/.servonaut/keywords.json` | Keyword scan results |
-| `~/.servonaut/command_history.json` | Saved commands and command history |
-| `~/.servonaut/known_hosts` | SSH host keys recorded on first connect (see [SSH host-key verification](#ssh-host-key-verification)) |
-| `~/.servonaut/logs/servonaut.log` | Application log |
-| `~/.servonaut/logs/servonaut_*.sh` | Temporary SSH wrapper scripts |
+| `config.json` | Main configuration |
+| `backups/` | Configuration backups: the last 5 saved versions, and the last 3 copies taken before an upgrade to a newer configuration format. List and restore them with `servonaut --list-backups` and `servonaut --restore-backup` |
+| `cache.json` | Cached AWS instance list |
+| `ovh_cache.json`, `hetzner_cache.json` | Cached OVHcloud and Hetzner Cloud server lists (when configured) |
+| `keywords.json` | Scan results store |
+| `command_history.json` | Saved commands and command history |
+| `chats/` | AI chat conversation history |
+| `known_hosts` | SSH host keys recorded on first connect (see [SSH host-key verification](#ssh-host-key-verification)) |
+| `keys/` | Private SSH keys fetched from your secrets backend (for example Bitwarden Secrets Manager) so SSH can use them, mode `0600` |
+| `tmp/` | Short-lived private key files for a single SSH connection (for example a key read from Bitwarden), removed after use |
+| `auth.json` | OAuth tokens for servonaut.dev, mode `0600`, atomic writes |
+| `secrets.json` | Local secret store, mode `0600` (the default secrets backend) |
+| `bw_ssh_refs.json` | Saved Bitwarden SSH key references: item IDs only, never key material |
+| `sync_key_probe.json` | Check value that confirms your config-sync passphrase (passphrase accounts only); holds neither the passphrase nor the key |
+| `ip_ban_audit.json` | IP ban audit trail |
+| `mcp_audit.jsonl` | MCP server audit trail |
+| `aws_audit.jsonl`, `hetzner_audit.jsonl`, `ovh_audit.json` | Audit trails of server lifecycle actions (create, start, stop, delete, …) per provider |
+| `audit_queue.json` | Team audit events waiting to be sent to servonaut.dev |
+| `team_policy.json` | The last verified agent rules of each of your teams, mode `0600`, checked again whenever they are read (see [Team agent rules](team-agent-rules.md)) |
+| `memory/` | Server-memory store: `<provider>/<instance_id>/<module>.json` per probed server, plus `index.json` |
+| `memory/sync_queue.jsonl` | Pre-encryption envelopes waiting to be pushed to servonaut.dev. Replayed on next bootstrap; deleted after a successful drain. Only present while Memory Sync has unsent work. |
+| `memory/keys.json` | Memory Sync keypair for an account that keeps its key under a passphrase; the private key is stored encrypted with your passphrase. Not used once the key is kept in your vault |
+| `memory_scan_state.json` | When the background fleet memory scan last ran |
+| `exports/` | Signed server-memory exports |
+| `transfers/` | Local side of relay file transfers: the relay reads and writes local files only here |
+| `voice_models/` | Downloaded voice models (the batch speech model uses the Hugging Face cache instead) |
+| `relay.pid` | Background `servonaut connect --bg` PID (when running) |
+| `relay.lock` | Advisory flock shared between the TUI's in-process listener and `--bg`, carries `{pid, mode, acquired_at}` |
+| `relay-control.json` | How to reach the TUI's relay listener, so `servonaut connect --force-bg` can take it over |
+| `logs/servonaut.log` | Application log, rotated at 2 MB with 5 older files kept |
+| `logs/relay.log` | Relay lifecycle events (one JSON line per event, secrets redacted) |
+| `logs/native_stderr.log` | Messages that native libraries (audio, speech) print directly, kept out of the TUI |
+| `logs/servonaut_*.sh` | Temporary wrapper scripts for SSH sessions opened in a new terminal window |

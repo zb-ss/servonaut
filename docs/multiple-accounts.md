@@ -34,7 +34,7 @@ accounts are added next to it. Every account has a short **label**:
 - `custom` is reserved.
 
 Add, edit and remove accounts in **Settings** under the provider. The setup
-wizards (`servonaut --setup-ovh`, the Hetzner setup screen) can also add a
+wizards (**Settings → OVHcloud → Setup OVHcloud**, the Hetzner setup screen) can also add a
 further account once the first one is configured.
 
 For OVHcloud and Hetzner, everything that belongs to one account — its
