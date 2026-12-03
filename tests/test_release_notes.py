@@ -69,17 +69,26 @@ class History:
         self.merge(3, "fix: a squash merge has no merge subject")
         self.merge(4, "Merge pull request #4 from example/internal")
         self.merge(5, "Merge pull request #5 from contributor/feature")
+        # Names a pull request released long ago, but copies none of its commits.
+        commit(repo, "docs: describe the change from (#1)")
         git(repo, "switch", "-c", "release/1.1.0")
         commit(repo, "chore: bump version to 1.1.0rc1")
         git(repo, "tag", "v1.1.0rc1")
         git(repo, "switch", "master")
         # Merged after the cut and picked onto the branch: a merge with -m 1,
-        # which keeps its subject, and a squash merge, which keeps its origin.
+        # which keeps its subject, a squash merge picked with -x, which keeps
+        # its origin, a squash merge picked without -x, which keeps only its
+        # "title (#N)" subject, and a merge squashed onto the branch under
+        # the pull request's title.
         self.merge(6, "Merge pull request #6 from example/picked-merge")
         self.merge(7, "fix: a picked squash merge")
+        self.merge(10, "fix: a squash merge picked without -x (#10)")
+        self.merge(11, "Merge pull request #11 from example/squashed-onto-branch")
         git(repo, "switch", "release/1.1.0")
         pick(repo, "Merge pull request #6 from example/picked-merge", self.merges[6])
         pick(repo, "fix: a picked squash merge", self.merges[7])
+        commit(repo, "fix: a squash merge picked without -x (#10)")
+        commit(repo, "Change number 11 (#11)")
         commit(repo, "chore: bump version to 1.1.0rc2")
         git(repo, "tag", "v1.1.0rc2")
         commit(repo, "chore: bump version to 1.1.0")
@@ -132,8 +141,8 @@ def history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> History:
     # The first candidate: what master held at the cut.
     ("v1.1.0rc1", [3, 4, 5]),
     # Later candidates and the release add what was picked onto the branch.
-    ("v1.1.0rc2", [3, 4, 5, 6, 7]),
-    ("v1.1.0", [3, 4, 5, 6, 7]),
+    ("v1.1.0rc2", [3, 4, 5, 6, 7, 10, 11]),
+    ("v1.1.0", [3, 4, 5, 6, 7, 10, 11]),
 ])
 def test_every_pull_request_that_reached_the_tag_is_found(
     history: History, tag: str, expected: list[int]
@@ -147,6 +156,8 @@ def test_the_notes_list_cherry_picks_in_merge_order_and_skip_excluded_pulls(
     text = notes.render(REPOSITORY, "v1.0.0", "v1.1.0", history.by_number(), CONFIG)
     assert text == (
         "## What's Changed\n"
+        "* Change number 11 by @maintainer in https://github.com/example/project/pull/11\n"
+        "* Change number 10 by @maintainer in https://github.com/example/project/pull/10\n"
         "* Change number 7 by @dependabot in https://github.com/example/project/pull/7\n"
         "* Change number 6 by @maintainer in https://github.com/example/project/pull/6\n"
         "* Change number 5 by @contributor in https://github.com/example/project/pull/5\n"
@@ -188,6 +199,8 @@ def test_categories_follow_the_changelog_configuration(history: History) -> None
         "### Dependencies\n"
         "* Change number 7 by @dependabot in https://github.com/example/project/pull/7\n"
         "### Other Changes\n"
+        "* Change number 11 by @maintainer in https://github.com/example/project/pull/11\n"
+        "* Change number 10 by @maintainer in https://github.com/example/project/pull/10\n"
         "* Change number 6 by @maintainer in https://github.com/example/project/pull/6\n"
         "* Change number 3 by @maintainer in https://github.com/example/project/pull/3\n"
         "\n"
@@ -195,11 +208,29 @@ def test_categories_follow_the_changelog_configuration(history: History) -> None
     )
 
 
-def test_a_merge_subject_without_its_pull_request_is_refused(history: History) -> None:
+def test_a_merge_subject_without_its_pull_request_warns_and_the_notes_go_ahead(
+    history: History, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A release is never stopped, after its tag is pushed, by one unknown merge."""
     pulls = history.by_number()
     del pulls[6]
-    with pytest.raises(notes.ReleaseNotesError, match="merges #6"):
-        notes.render(REPOSITORY, "v1.0.0", "v1.1.0", pulls, CONFIG)
+    text = notes.render(REPOSITORY, "v1.0.0", "v1.1.0", pulls, CONFIG)
+    assert "/pull/6\n" not in text and "/pull/5\n" in text
+    # Only the copy picked onto the release branch is in the range.
+    [warning] = capsys.readouterr().err.splitlines()
+    assert warning.startswith("::warning::") and "merges #6" in warning
+
+
+def test_only_an_exact_copy_of_a_squash_commit_counts(history: History) -> None:
+    pulls = history.by_number()
+    # The decoy names #1 in the same "(#N)" form, and #1 is not listed.
+    assert 1 not in notes.release_pulls("v1.0.0", "v1.1.0", pulls)
+    # A squash commit the checkout does not have matches nothing.
+    pulls[10]["merge_commit_sha"] = "f" * 40
+    assert 10 not in notes.release_pulls("v1.0.0", "v1.1.0", pulls)
+    # A pull request renamed after its copy was made is no longer matched by title.
+    pulls[11]["title"] = "Renamed later"
+    assert 11 not in notes.release_pulls("v1.0.0", "v1.1.0", pulls)
 
 
 @pytest.mark.parametrize("tag", ["--output=notes", "v1.0.0..v1.1.0", ""])

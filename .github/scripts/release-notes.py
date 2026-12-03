@@ -6,8 +6,14 @@ is left out. These notes count a pull request when a commit in PREVIOUS..TAG
 
   - has its "Merge pull request #N" subject (a merge, or a merge picked with
     ``cherry-pick -m 1``, which keeps the subject),
-  - is its merge commit (also a squash or rebase merge), or
-  - was picked with ``cherry-pick -x`` from its merge commit.
+  - is its merge commit (also a squash or rebase merge),
+  - was picked with ``cherry-pick -x`` from its merge commit, or
+  - is a squashed copy of it, picked without -x: a "TITLE (#N)" subject,
+    where TITLE is the pull request's title or the subject is the one of
+    the commit that merged it.
+
+A merge subject naming a pull request that the data does not show as merged
+is reported as a warning and left out, so the release itself goes ahead.
 
 A pull request that the same rules find in TAG..PREVIOUS, picked onto the
 previous release's branch, was released there and is not listed again.
@@ -22,6 +28,7 @@ generates. Read-only.
 """
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -31,7 +38,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 MERGE_SUBJECT = re.compile(r"Merge pull request #([1-9][0-9]*) from \S")
+SQUASH_SUBJECT = re.compile(r"(.+) \(#([1-9][0-9]*)\)")
 CHERRY_PICKED = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
+COMMIT = re.compile(r"[0-9a-f]{40}")
 # Tags only; never anything Git could read as an option or a range.
 REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
@@ -87,6 +96,29 @@ def commits(revisions: str) -> list[tuple[str, str, str]]:
     return found
 
 
+@functools.lru_cache(maxsize=None)
+def _subject(sha: str) -> str | None:
+    """The subject of a commit, or None when the checkout does not have it."""
+    result = subprocess.run(
+        ["git", "log", "-1", "--format=%s", sha, "--"], text=True, capture_output=True
+    )
+    return result.stdout.rstrip("\n") if result.returncode == 0 else None
+
+
+def _squash_copy(sha: str, subject: str, pulls: dict[int, dict[str, Any]]) -> int | None:
+    """The pull request this commit is a squashed copy of, if any."""
+    match = SQUASH_SUBJECT.fullmatch(subject)
+    pull = pulls.get(int(match.group(2))) if match else None
+    if pull is None:
+        return None
+    if match.group(1) == pull.get("title"):
+        return pull["number"]
+    merge = pull.get("merge_commit_sha")
+    if not isinstance(merge, str) or not COMMIT.fullmatch(merge) or merge == sha:
+        return None
+    return pull["number"] if _subject(merge) == subject else None
+
+
 def reached(history: Iterable[tuple[str, str, str]], pulls: dict[int, dict[str, Any]]) -> set[int]:
     """The pull requests whose changes these commits carry."""
     by_merge = {
@@ -99,12 +131,20 @@ def reached(history: Iterable[tuple[str, str, str]], pulls: dict[int, dict[str, 
         match = MERGE_SUBJECT.match(subject)
         if match:
             number = int(match.group(1))
-            if number not in pulls:
-                raise ReleaseNotesError(f"{sha[:12]} merges #{number}, which is not a merged pull request.")
-            numbers.add(number)
+            if number in pulls:
+                numbers.add(number)
+            else:
+                print(
+                    f"::warning::{sha[:12]} merges #{number}, which is not a merged pull "
+                    "request of this repository; it is left out of the notes.",
+                    file=sys.stderr,
+                )
         if sha in by_merge:
             numbers.add(by_merge[sha])
         numbers.update(by_merge[origin] for origin in CHERRY_PICKED.findall(body) if origin in by_merge)
+        copied = _squash_copy(sha, subject, pulls)
+        if copied is not None:
+            numbers.add(copied)
     return numbers
 
 
