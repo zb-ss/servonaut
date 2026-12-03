@@ -10,6 +10,7 @@ from textual.app import App, ComposeResult
 
 from servonaut.services.ssh_stream import StreamBatch
 from servonaut.widgets.console_tab import ConsoleTab
+from tests._async_bounds import wait_until
 
 
 class FakeController:
@@ -67,6 +68,7 @@ def make_tab(**kwargs) -> ConsoleTab:
 
 
 async def settle(pilot, seconds: float = 0.5) -> None:
+    """Let flush ticks pass; only for checking that nothing arrived."""
     await asyncio.sleep(seconds)
     await pilot.pause()
 
@@ -77,7 +79,8 @@ async def test_lines_flush_in_batches():
     fake = FakeController([f"l{i}" for i in range(25)])
     async with Host(tab).run_test() as pilot:
         tab.attach(fake)
-        await settle(pilot)
+        # A slow runner fits fewer flush ticks into any fixed wait.
+        await wait_until(lambda: len(tab.lines) == 25)
         assert tab.lines == [f"l{i}" for i in range(25)]
         assert max(fake.drain_sizes) <= 10
         assert len([s for s in fake.drain_sizes if s]) >= 3
@@ -95,7 +98,7 @@ async def test_pause_resume():
         await settle(pilot, 0.3)
         assert tab.lines == []
         tab.toggle_pause()
-        await settle(pilot, 0.3)
+        await wait_until(lambda: len(tab.lines) == 2)
         assert tab.lines == ["a", "b"]
 
 
@@ -159,7 +162,8 @@ async def test_new_lines_while_filtered_are_counted_and_stream_continues():
         tab.attach(fake)
         tab.set_filter("hit", only_matching=True)
         fake.pending = ["miss", "hit 1", "miss", "hit 2"]
-        await settle(pilot, 0.4)
+        await wait_until(lambda: len(tab.lines) == 4)
+        await pilot.pause()
         assert tab.visible_text() == "hit 1\nhit 2"
         assert tab._filter.count_text(tab.lines) == "2 of 4"
         assert "2 lines hidden by the filter" in str(tab.query_one(".console-status").render())
@@ -188,7 +192,8 @@ async def test_on_end_called_with_code_and_duration():
     seen = []
     async with Host(tab).run_test() as pilot:
         tab.attach(fake, on_end=lambda *a: seen.append(a))
-        await settle(pilot, 0.4)
+        await wait_until(lambda: bool(seen))
+        await pilot.pause()
         assert seen == [(0, 1.5, False)]
         assert tab._timer is None
         assert "ended" in str(tab.query_one(".console-status").render())
