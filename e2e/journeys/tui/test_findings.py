@@ -183,7 +183,10 @@ async def test_inbox_dry_run_remediate_and_undo(tui, seed, fake_cloud):
 
         # The ban left a revertible handle: undo it.
         await _open_preview(t, "#btn_finding_revert", "LIVE EXECUTION")
-        assert f"unban {SOURCE_IP} via waf" in _text(t, "#remediation_confirm_command")
+        assert f"unblock {SOURCE_IP} via waf" in _text(t, "#remediation_confirm_command")
+        # An undo has no undo of its own, and the dialog says so in both places.
+        assert "medium risk · not reversible" in _text(t, "#remediation_confirm_header")
+        assert _text(t, "#remediation_confirm_revert") == "No clean revert is available for this action."
         await _confirm(t)
         await t.wait_for_toast(r"^Undo succeeded — the IP is no longer blocked\.$")
 

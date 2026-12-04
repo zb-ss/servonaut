@@ -234,19 +234,23 @@ class FindingsCloud:
                 problem = self._remediation_problem(finding, action, method)
                 if problem:
                     return problem
-            human = _command(finding, action, method)
+            human = _command(finding, action, method, dry_run)
             token, ticket = self._issue(finding_id, action, dry_run, method, human)
         preview: dict[str, Any] = {
             "finding_id": finding_id,
-            "exec_risk": "low",
+            # An undo re-opens the box to the address, so the service rates
+            # a live one higher.
+            "exec_risk": "medium" if revert and not dry_run else "low",
             "dry_run": dry_run,
             "command": {"verb": action, "human": human},
             "confirm_token": token,
             "expires_at": ticket.expires_at.isoformat(),
         }
         if revert:
+            # As the service sends it: no ``reversible`` key, and a plan that
+            # says an undo has no undo of its own.
             preview["verb"] = action
-            preview["revert_plan"] = {"human": "re-apply the ban", "executable": False}
+            preview["revert_plan"] = dict(REVERT_DRY_RUN_PLAN if dry_run else REVERT_LIVE_PLAN)
         else:
             preview["action"] = action
             preview["reversible"] = action == "block_ip"
@@ -307,7 +311,7 @@ class FindingsCloud:
         if ticket is None or not token.startswith("rct_"):
             return None
         expected = self._signature(
-            nonce, finding["id"], action, dry_run, method, _command(finding, action, method)
+            nonce, finding["id"], action, dry_run, method, _command(finding, action, method, dry_run)
         )
         return ticket if hmac.compare_digest(signature, expected) else None
 
@@ -389,7 +393,17 @@ class FindingsCloud:
         }
 
 
-def _command(finding: dict[str, Any], action: str, method: Optional[str]) -> str:
+REVERT_LIVE_PLAN: dict[str, Any] = {
+    "tier": 3, "strategy": "none", "executable": False,
+    "human": "No clean revert is available for this action.", "handle": None,
+}
+REVERT_DRY_RUN_PLAN: dict[str, Any] = {
+    "tier": 0, "strategy": "not_required", "executable": False,
+    "human": "Nothing to revert \u2014 a dry run changes nothing.", "handle": None,
+}
+
+
+def _command(finding: dict[str, Any], action: str, method: Optional[str], dry_run: bool = False) -> str:
     """The byte-for-byte command string a preview shows."""
     evidence = finding.get("evidence")
     address = (evidence.get("source_ip") if isinstance(evidence, dict) else None) or (
@@ -398,7 +412,7 @@ def _command(finding: dict[str, Any], action: str, method: Optional[str]) -> str
     if action == "block_ip":
         return f"ban {address} via {method}"
     if action == "unblock_ip":
-        return f"unban {address} via {method}"
+        return f"unblock {address} via {method}" + (" (dry run)" if dry_run else "")
     return f"{action} on {finding.get('instance_id')}"
 
 
