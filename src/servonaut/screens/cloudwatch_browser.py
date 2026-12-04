@@ -164,7 +164,7 @@ class CloudWatchBrowserScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     @property
     def _total_pages(self) -> int:

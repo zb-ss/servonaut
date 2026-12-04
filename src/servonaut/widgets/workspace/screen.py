@@ -323,9 +323,12 @@ class WorkspaceScreen(Screen):
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused and action != "focus_search":
+            # Imported here: the screens package imports this module.
+            from servonaut.screens._binding_guard import binding_matches
+
             for binding in self.BINDINGS:
                 binding = binding if isinstance(binding, Binding) else Binding(*binding)
-                if binding.action == action:
+                if binding_matches(binding.action, action, parameters):
                     if binding.key == "space" or (
                         len(binding.key) == 1 and binding.key.isprintable()
                     ):
