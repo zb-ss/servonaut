@@ -33,6 +33,12 @@ dependencies = [
     "httpx>=0.25.0",
     "httpx-sse>=0.4",
     "keyring>=24",
+    # The MCP server's SDK. Its bounds are explained at the `mcp` extra below.
+    # A main dependency so that every install applies the upper bound: an
+    # MCP SDK added some other way (`pipx inject servonaut mcp`, or one that
+    # an update rebuild installs again) resolves to a supported 1.x release
+    # instead of the newest one.
+    "mcp>=1.30.0,<2",
     # Searches team agent rules' blocked patterns with a time limit.
     "regex>=2025.9.18",
     # Reads user theme files; Python 3.11+ ships tomllib.
@@ -109,6 +115,9 @@ e2e = [
 #
 # The floor is the first release whose event-stream client closes all of
 # its channels when the hosted server refuses the stream.
+#
+# The same requirement is a main dependency (see `dependencies`); the extra
+# stays so that `servonaut[mcp]` keeps installing as before.
 mcp = ["mcp>=1.30.0,<2"]
 ovh = ["ovh"]
 hetzner = ["hcloud>=2.0"]
