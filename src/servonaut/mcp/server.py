@@ -11,7 +11,8 @@ import io
 import logging
 import sys
 import uuid
-from typing import NoReturn
+from importlib import metadata
+from typing import NoReturn, Optional
 
 from servonaut.mcp.audit import audit_call_context
 from servonaut.mcp.reconnect import MCPDisplayText, PIPX_GENERATION_CURRENT, PipxReconnectHint
@@ -21,16 +22,48 @@ logger = logging.getLogger(__name__)
 _MISSING_SDK_MESSAGE = "MCP SDK not installed. Install with: pip install 'servonaut[mcp]'"
 
 
-def _exit_missing_sdk() -> NoReturn:
-    """Report the missing SDK where an MCP client can see it, then exit.
+def _exit_with(message: str) -> NoReturn:
+    """Report why the server cannot start where an MCP client can see it, then exit.
 
     The log file alone is not enough: the client only sees the process
     close, so a stdio client reports a bare "connection closed". stderr is
     safe to write to here because the protocol uses stdout only.
     """
-    logger.error(_MISSING_SDK_MESSAGE)
-    print(f"servonaut: {_MISSING_SDK_MESSAGE}", file=sys.stderr)
+    logger.error(message)
+    print(f"servonaut: {message}", file=sys.stderr)
     sys.exit(1)
+
+
+def _exit_missing_sdk() -> NoReturn:
+    _exit_with(_MISSING_SDK_MESSAGE)
+
+
+def unsupported_mcp_sdk() -> Optional[str]:
+    """The installed MCP SDK's version when it lacks the server API used here.
+
+    None when the SDK is supported or absent (absence is reported on its
+    own). Checks the API this module calls rather than a version number, so
+    it also catches a release that breaks it inside the supported range. The
+    update builder runs it as part of a new copy's startup check.
+    """
+    try:
+        from mcp.server import Server
+    except ImportError:
+        return None
+    if all(callable(getattr(Server, name, None)) for name in ("list_tools", "call_tool")):
+        return None
+    try:
+        return metadata.version("mcp")
+    except metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def _exit_unsupported_sdk(version: str) -> NoReturn:
+    _exit_with(
+        f"MCP SDK {version} is not supported; Servonaut needs mcp 1.x (1.30 or later). "
+        "Reinstall Servonaut to get a supported version, for example "
+        "`pipx install --force servonaut`, naming any extras you use."
+    )
 
 
 def _wire_headless_shared_memory(tools, config_manager, auth_service, vault_runtime=None) -> None:
@@ -552,6 +585,8 @@ def create_mcp_server():
         from mcp.types import Tool, TextContent
     except ImportError:
         _exit_missing_sdk()
+    if (unsupported := unsupported_mcp_sdk()) is not None:
+        _exit_unsupported_sdk(unsupported)
 
     from servonaut import get_version
     from servonaut.config.manager import ConfigManager

@@ -116,3 +116,15 @@ def test_public_project_urls_reference_servonaut_repository() -> None:
     assert f'Homepage = "{PUBLIC_REPOSITORY}"' in urls
     assert f'Repository = "{PUBLIC_REPOSITORY}"' in urls
     assert f'Issues = "{PUBLIC_REPOSITORY}/issues"' in urls
+
+
+def test_every_install_bounds_the_mcp_sdk() -> None:
+    # Regression: with the bound only on the `mcp` extra, an MCP SDK added
+    # with `pipx inject servonaut mcp` was installed unbounded when an update
+    # rebuilt the environment, and the 2.x SDK stopped the MCP server at start.
+    bound = "mcp>=1.30.0,<2"
+    assert bound in _requirements(_project_section(), "dependencies")
+    # `servonaut[mcp]` and `servonaut[all]` keep resolving to the same SDK.
+    extras = _optional_dependencies_section()
+    assert bound in _requirements(extras, "mcp")
+    assert bound in _requirements(extras, "all")

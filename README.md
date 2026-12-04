@@ -61,12 +61,13 @@ A standalone console-only build is not published or downloadable yet. Use pipx o
 
 | Extra | Adds |
 |-------|------|
-| `servonaut[mcp]` | The MCP server for AI agents |
 | `servonaut[hetzner]`, `servonaut[ovh]` | The Hetzner Cloud and OVHcloud SDKs |
 | `servonaut[voice]`, `servonaut[voice-streaming]`, `servonaut[voice-output]` | Voice input (batch or live) and spoken replies, all processed on your machine. See [Voice](https://github.com/zb-ss/servonaut/blob/master/docs/voice.md) |
 | `servonaut[all]` | Everything above |
 
-AI log analysis needs no extra: `httpx` is a base dependency.
+AI log analysis needs no extra: `httpx` is a base dependency. Neither does the
+MCP server for AI agents: its SDK is a base dependency too, and
+`servonaut[mcp]` still installs as before.
 
 ## Requirements
 

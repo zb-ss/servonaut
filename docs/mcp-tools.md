@@ -41,7 +41,7 @@ SSH-backed tools first use the configured local or vault key. If that key cannot
 The MCP server never loads the terminal UI, so you can install it on a server or CI machine purely as a backend for a coding agent:
 
 ```bash
-pipx install 'servonaut[mcp]'
+pipx install servonaut
 servonaut --mcp-install claude   # or cursor, windsurf, opencode, vscode, codex, agy, gemini, all
 ```
 
