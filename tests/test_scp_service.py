@@ -106,23 +106,37 @@ class TestBuildUploadCommand(TestSCPService):
         assert '-J' not in cmd
         assert 'ProxyCommand=ssh -W %h:%p bastion' in cmd
 
-    def test_a_vault_lease_drops_the_cloud_host_key_alias(self):
-        # The lease pins the host its key names; an alias would look up a
-        # name its known_hosts file does not hold (as build_ssh_command does).
+    def test_a_vault_lease_looks_up_the_pinned_name_not_the_cloud_alias(self):
+        # The lease pins the host its key names; another alias would look up
+        # a name its known_hosts file does not hold (as build_ssh_command does).
         extra = ['HostKeyAlias=aws:eu-west-2:i-0123456789abcdef0', 'ServerAliveInterval=5']
         leased = self.scp_service.build_upload_command(
             local_path='/tmp/a', remote_path='/srv/a', host='9.9.9.9', username='deploy',
             extra_options=extra, identity_agent='/tmp/agent.sock', identity_file='/tmp/key.pub',
-            known_hosts_file='/tmp/vault-known-hosts',
+            known_hosts_file='/tmp/vault-known-hosts', port=2222,
         )
         plain = self.scp_service.build_upload_command(
             local_path='/tmp/a', remote_path='/srv/a', host='9.9.9.9', username='deploy',
             extra_options=extra,
         )
 
-        assert not any(arg.startswith('HostKeyAlias=') for arg in leased)
+        assert [arg for arg in leased if arg.startswith('HostKeyAlias=')] == ['HostKeyAlias=[9.9.9.9]:2222']
         assert 'ServerAliveInterval=5' in leased
         assert 'HostKeyAlias=aws:eu-west-2:i-0123456789abcdef0' in plain
+
+    def test_a_team_ca_lease_keeps_the_host_name_its_certificate_is_checked_against(self, tmp_path):
+        # ssh checks a host certificate's principals against HostKeyAlias; the
+        # CA signs host names, never [host]:port (as build_ssh_command does).
+        known_hosts = tmp_path / 'team.known_hosts'
+        known_hosts.write_text('@cert-authority [9.9.9.9]:2222 ssh-ed25519 AAAA\n', encoding='ascii')
+        leased = self.scp_service.build_upload_command(
+            local_path='/tmp/a', remote_path='/srv/a', host='9.9.9.9', username='deploy',
+            extra_options=['HostKeyAlias=server-1'], identity_agent='/tmp/agent.sock',
+            identity_file='/tmp/key.pub', certificate_file='/tmp/key-cert.pub',
+            known_hosts_file=str(known_hosts), port=2222,
+        )
+
+        assert not [arg for arg in leased if arg.startswith('HostKeyAlias=')]
 
     @pytest.mark.real_ssh_process  # runs the real client only to evaluate its configuration
     def test_native_vault_transfer_uses_only_verified_host_key_policy(self):

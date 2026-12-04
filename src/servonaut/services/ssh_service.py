@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import List, Optional
 
 from servonaut.services.interfaces import SSHServiceInterface, SecretProviderInterface
-from servonaut.services.ssh_host_keys import HostKeyPolicy, ensure_known_hosts_file, identity_file_args, pinned_host_key_options
+from servonaut.services.ssh_host_keys import (
+    HostKeyPolicy, ensure_known_hosts_file, identity_file_args, pinned_alias_options, pinned_host_key_options,
+)
 from servonaut.services.vault.display import terminal_safe
 from servonaut.config.manager import ConfigManager
 from servonaut.utils.ssh_names import check_ssh_target
@@ -680,6 +682,8 @@ class SSHService(SSHServiceInterface):
         # first would silently defeat the verified binding pins below.
         if known_hosts_file:
             cmd = ['ssh', *pinned_host_key_options(known_hosts_file)]
+            # The pinned name, so a HostName override cannot move the lookup.
+            cmd.extend(pinned_alias_options(known_hosts_file, host, port))
         elif record_to_known_hosts:
             rec_path = Path(record_to_known_hosts)
             ensure_known_hosts_file(rec_path)
@@ -711,11 +715,11 @@ class SSHService(SSHServiceInterface):
             cmd.extend(['-p', str(port)])
 
         # Apply per-host extras (e.g. legacy algorithm negotiation).  A
-        # native lease pins the host name recorded in its verified binding;
-        # the ordinary cloud alias belongs to the configurable known-hosts
-        # policy and would make OpenSSH look up a name that is absent from the
-        # lease file.  Keep all other profile options, but never let one
-        # redirect the strict native lookup.
+        # native lease pins the host name recorded in its verified binding,
+        # and names it with its own HostKeyAlias above; the ordinary cloud
+        # alias, or a user's own, would look up a name the lease file does
+        # not hold.  Keep all other options (a HostName override included),
+        # but never let one redirect the strict native lookup.
         if extra_options:
             for opt in extra_options:
                 option_name = opt.split("=", 1)[0].strip().casefold() if opt else ""

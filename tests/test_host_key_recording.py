@@ -76,8 +76,29 @@ def test_a_visit_logs_in_once_over_the_bastion_route(monkeypatch) -> None:
     options = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-o"]
     assert "StrictHostKeyChecking=accept-new" in options
     assert "BatchMode=yes" in options  # never a prompt
-    assert "HostKeyAlias=aws:eu-west-2:i-0123456789abcdef0" in options  # recorded under the name lookups use
+    # Recorded under the name lookups use: the cloud alias comes first, so it wins.
+    aliases = [option for option in options if option.startswith("HostKeyAlias=")]
+    assert aliases[0] == "HostKeyAlias=aws:eu-west-2:i-0123456789abcdef0"
     assert any(option.startswith("ProxyCommand=") for option in options)
+
+
+def test_a_server_dialled_through_a_hostname_override_is_recorded_under_its_shown_address(monkeypatch) -> None:
+    _, connection, ssh = _services()
+    calls = _run_ssh(monkeypatch, SSHOutput(b"", b"", 0, ""))
+    server = {
+        "id": "web-1", "name": "web-1", "is_custom": True, "public_ip": "10.0.1.80", "port": 2222,
+        "username": "deploy", "extra_ssh_options": ["HostName=127.0.0.1"],
+    }
+
+    asyncio.run(visit_for_host_key(server, connection, ssh, "deploy", timeout=5))
+
+    ((argv, _),) = calls
+    options = [argv[i + 1] for i, arg in enumerate(argv) if arg == "-o"]
+    assert "HostName=127.0.0.1" in options
+    # The address it is read back by, not the one ssh dials.
+    assert [option for option in options if option.startswith("HostKeyAlias=")] == [
+        "HostKeyAlias=[10.0.1.80]:2222"
+    ]
 
 
 def test_a_direct_server_is_visited_at_its_public_address(monkeypatch) -> None:
