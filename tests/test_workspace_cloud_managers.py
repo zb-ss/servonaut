@@ -116,9 +116,9 @@ SCREEN_CASES = [
 
 # Original mounted focus and first-Tab targets, measured at both sizes.
 FOCUS_TARGETS = {
-    AWSManagerScreen: ("aws_mgr_container", "aws_mgr_table"),
+    AWSManagerScreen: ("aws_mgr_table", "btn_aws_mgr_refresh"),
     AWSCreateScreen: ("aws_create_container", "aws_input_name"),
-    HetznerManagerScreen: ("hetzner_mgr_container", "hetzner_mgr_table"),
+    HetznerManagerScreen: ("hetzner_mgr_table", "btn_hetzner_mgr_refresh"),
     HetznerCreateScreen: ("hetzner_create_container", "hetzner_input_name"),
     HetznerSSHKeysScreen: ("hetzner_ssh_keys_container", "hetzner_ssh_keys_table"),
 }
@@ -195,12 +195,16 @@ async def test_provider_workspace_controls_preserve_content_and_keyboard_reachab
         initial = screen.query_one(f"#{initial_id}")
         await wait_until(lambda: app.focused is initial and screen.size.width == size[0])
         origin = app.focused
-        await pilot.press("tab")
         if screen.has_class("-content-narrow") and screen.query(".provider-manager-rail"):
-            # Narrow: the actions come before the table, so Tab reaches them first.
-            expected_next = screen.query(".provider-manager-rail ActionButton").first()
+            # Narrow: the actions come before the table, so Shift+Tab reaches them.
+            expected_next = [
+                widget for widget in screen.focus_chain
+                if widget in screen.query(".provider-manager-rail ActionButton")
+            ][-1]
+            await pilot.press("shift+tab")
         else:
             expected_next = screen.query_one(f"#{next_id}")
+            await pilot.press("tab")
         await wait_until(lambda: app.focused is expected_next)
         origin.focus()
         await wait_until(lambda: app.focused is origin)
@@ -369,7 +373,8 @@ async def test_narrow_manager_primary_actions_are_painted_on_arrival(
         await pilot.pause()
 
         container = screen.query_one(f"#{provider}_mgr_container")
-        assert app.focused is container and container.scroll_y == 0
+        await wait_until(lambda: app.focused is table)
+        assert container.scroll_y == 0
         assert screen.query_one(Sidebar).display
         assert table.region.height >= 6
         # The columns follow the table's final width, planned once the last
@@ -386,7 +391,61 @@ async def test_narrow_manager_primary_actions_are_painted_on_arrival(
 
         # The action rail precedes the table at this width.
         await pilot.pause()
+        refresh = screen.query_one(f"#btn_{provider}_mgr_refresh", Button)
+        new = screen.query_one(f"#btn_{provider}_mgr_new", Button)
+        chain = screen.focus_chain
+        assert chain.index(refresh) + 1 == chain.index(new) < chain.index(table)
+        refresh.focus()
+        await wait_until(lambda: app.focused is refresh)
         await pilot.press("tab")
-        assert app.focused is screen.query_one(f"#btn_{provider}_mgr_refresh")
+        await wait_until(lambda: app.focused is new)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(139, 35), (100, 30)])
+@pytest.mark.parametrize("screen_type,table_id", [
+    (AWSManagerScreen, "aws_mgr_table"),
+    (HetznerManagerScreen, "hetzner_mgr_table"),
+])
+async def test_manager_opens_with_focus_on_its_table(
+    size: tuple[int, int], screen_type: type[WorkspaceScreen], table_id: str,
+) -> None:
+    app = _CloudApp(screen_type, True)
+    async with app.run_test(size=size):
+        screen = await _ready(app, table_id)
+        table = screen.query_one(f"#{table_id}", DataTable)
+        await wait_until(lambda: app.focused is table)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(139, 35), (100, 30)])
+async def test_ovh_manager_opens_with_focus_on_its_table(
+    monkeypatch: pytest.MonkeyPatch, size: tuple[int, int],
+) -> None:
+    monkeypatch.setattr(ChatPanel, "on_mount", lambda self: None)
+    app = _OvhHost(True)
+    async with app.run_test(size=size):
+        await wait_until(lambda: isinstance(app.screen, InstanceListScreen))
+        screen = OVHManagerScreen()
+        await app.push_screen(screen)
+        table = screen.query_one("#ovh_mgr_table", DataTable)
+        await wait_until(lambda: table.row_count == len(OVH_ROWS))
+        await wait_until(lambda: app.focused is table)
+
+
+@pytest.mark.asyncio
+async def test_narrow_hetzner_rail_keeps_its_spacing_when_focus_moves() -> None:
+    app = _CloudApp(HetznerManagerScreen, True)
+    async with app.run_test(size=(120, 35)) as pilot:
+        screen = await _ready(app, "hetzner_mgr_table")
+        await wait_until(lambda: screen.has_class("-content-narrow"))
+        rail = screen.query_one(".provider-manager-rail")
+        inventory = screen.query_one(".provider-manager-inventory")
+
+        def gap() -> int:
+            return inventory.region.y - rail.region.bottom
+
+        await wait_until(lambda: gap() == 1)
         await pilot.press("tab")
-        assert app.focused is screen.query_one(f"#btn_{provider}_mgr_new")
+        await pilot.pause()
+        assert gap() == 1

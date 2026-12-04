@@ -164,9 +164,9 @@ def _state(screen: WorkspaceScreen) -> object:
     )
 
 
-# Derived native first focus: the content container is the first focusable
-# widget in DOM order. open_case characterises it.
-PRIMARY = {"manager": "#ovh_mgr_container", "create": "#cloud_create_container"}
+# First focus, characterised by open_case: the manager opens on its table; on
+# the wizard it is the content container, the first focusable widget.
+PRIMARY = {"manager": "#ovh_mgr_table", "create": "#cloud_create_container"}
 # Every control that is active on the seeded row (the running cloud
 # instance); Start is disabled there and is covered by TOOLBAR below.
 TARGETS = {

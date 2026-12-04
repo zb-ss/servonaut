@@ -127,6 +127,8 @@ _POWER_TEXT = {
 class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     """AWS EC2 instance manager — list + lifecycle toolbar."""
 
+    # The default would be the scroll container; arrows and row actions need the table.
+    AUTO_FOCUS = "#aws_mgr_table"
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 64
     CONTENT_NARROW_WIDTH = 104

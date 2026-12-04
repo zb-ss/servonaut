@@ -124,6 +124,8 @@ _POWER_TEXT = {
 class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     """Hetzner Cloud server manager — list + lifecycle toolbar."""
 
+    # The default would be the scroll container; arrows and row actions need the table.
+    AUTO_FOCUS = "#hetzner_mgr_table"
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 64
     CONTENT_NARROW_WIDTH = 117

@@ -273,7 +273,7 @@ CASES = (
     ),
     ReflowCase(
         "aws-manager", _factory(AWSManagerScreen), _screen, _ready,
-        "#aws_mgr_container",
+        "#aws_mgr_table",
         ("#aws_mgr_table", "#btn_aws_mgr_refresh", "#btn_aws_mgr_new",
          "#btn_aws_mgr_start", "#btn_aws_mgr_terminate"),
         _seed, _state, (("#aws_mgr_table", "db-1"),), boundaries=_MEASURED_BOUNDARIES['aws-manager'],
@@ -288,7 +288,7 @@ CASES = (
     ),
     ReflowCase(
         "hetzner-manager", _factory(HetznerManagerScreen), _screen, _ready,
-        "#hetzner_mgr_container",
+        "#hetzner_mgr_table",
         ("#hetzner_mgr_table", "#btn_hetzner_mgr_refresh", "#btn_hetzner_mgr_new",
          "#btn_hetzner_mgr_power_on", "#btn_hetzner_mgr_delete"),
         _seed, _state, (("#hetzner_mgr_table", "db-1"),), boundaries=_MEASURED_BOUNDARIES['hetzner-manager'],
