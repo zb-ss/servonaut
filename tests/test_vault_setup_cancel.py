@@ -340,7 +340,7 @@ async def test_rotation_and_reset_pass_their_cancel_hint(
         real_push = app.push_screen
         app.push_screen = lambda target, callback=None, **kw: (
             callback(True) if callback and not isinstance(target, VaultRecoveryConfirmModal)
-            and type(target).__name__ == "ConfirmActionScreen" else real_push(target, callback, **kw)
+            and type(target).__name__ in ("ConfirmActionScreen", "ConfirmModal") else real_push(target, callback, **kw)
         )
         monkeypatch.setattr(app, "push_screen_wait", AsyncMock(return_value=True))
         getattr(screen, f"action_{action}")()

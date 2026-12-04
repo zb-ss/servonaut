@@ -106,6 +106,7 @@ async def test_ban_and_unban_with_audit_trail(tui, seed, moto, kind):
 
         await t.fill("#ip_input", ADDRESS)
         await t.click("#btn_ban")
+        await t.click("#btn_confirm_yes")
         await t.wait_for_toast(f"^Banned {ADDRESS} {chosen.banned}$", severity="information")
         await t.wait_until(
             lambda: _banned_rows(t) == [(CIDR, "1", chosen.config_name, chosen.method)],
@@ -119,10 +120,12 @@ async def test_ban_and_unban_with_audit_trail(tui, seed, moto, kind):
 
         # Banning it again is refused, and the refusal is audited too.
         await t.click("#btn_ban")
+        await t.click("#btn_confirm_yes")
         await t.wait_for_toast(f"^{ADDRESS} {chosen.already}$", severity="error")
         assert in_aws[chosen.config_name]() == [CIDR]
 
         await t.click("#btn_unban")
+        await t.click("#btn_confirm_yes")
         await t.wait_for_toast(f"^Unbanned {ADDRESS} {chosen.unbanned}$", severity="information")
         await t.wait_until(lambda: _banned_rows(t) == [], desc="banned list emptied")
         assert in_aws[chosen.config_name]() == []

@@ -13,7 +13,9 @@ from textual.binding import Binding
 from textual.content import Content
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 
+
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
@@ -29,7 +31,6 @@ from textual.widgets import (
     Static,
 )
 
-from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_ref,
@@ -58,7 +59,7 @@ class BannedTable(RedrawnTable):
         self.screen.action_use_selected_ip()
 
 
-class IPBanScreen(WorkspaceScreen):
+class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
     """IP Ban Manager: ban/unban IPs via WAF, security groups or NACLs."""
 
     DEFAULT_CSS = """
@@ -77,12 +78,10 @@ class IPBanScreen(WorkspaceScreen):
         Binding("r", "refresh_banned", "Refresh", show=True),
         Binding("y", "copy_output", "Copy IP", show=True),
         Binding("enter", "use_selected_ip", "Use IP", show=True),
+        # Both change live traffic, so each key reaches the confirm first.
+        Binding("b", "press_button('btn_ban')", "Ban IP", show=True),
+        Binding("u", "press_button('btn_unban')", "Unban IP", show=True),
     ]
-
-    def check_action(self, action: str, parameters: tuple) -> bool | None:
-        if self.navigation_focused:
-            return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
 
     def __init__(self, prefill_ip: str = "", prefill_real_ip: str = "") -> None:
         """Initialize the IP ban screen.
@@ -141,7 +140,7 @@ class IPBanScreen(WorkspaceScreen):
                                 with Vertical(id="ip_ban_input_col"):
                                     yield Static("IP address to ban or unban", classes="field_label")
                                     yield Input(
-                                        placeholder="e.g. 1.2.3.4", id="ip_input",
+                                        placeholder="e.g. 192.0.2.10", id="ip_input",
                                         value=self._prefill_ip,
                                     )
                             yield Static(
@@ -167,8 +166,8 @@ class IPBanScreen(WorkspaceScreen):
                         yield Static("Recent audit log", classes="ip-ban-section-title")
                         yield RichLog(id="audit_log", highlight=True, markup=True)
                 with ActionRow(id="ip_ban_actions"):
-                    yield ActionButton("Ban IP", role="error", id="btn_ban")
-                    yield ActionButton("Unban IP", role="warning", id="btn_unban")
+                    yield ActionButton("Ban IP", "b", role="error", id="btn_ban")
+                    yield ActionButton("Unban IP", "u", role="warning", id="btn_unban")
                     yield ActionButton("Refresh list", "r", short="Refresh", id="btn_refresh")
                     yield ActionButton("Back", "esc", id="btn_back")
         yield Footer()
@@ -441,7 +440,10 @@ class IPBanScreen(WorkspaceScreen):
             return
         if self._refuse_unknown_account(config_name):
             return
-        self.run_worker(self._ban_ip(ip, config_name), name="ban_ip", exclusive=True)
+        self._confirm_change(
+            "Ban IP", "ban", ip, config_name,
+            lambda: self.run_worker(self._ban_ip(ip, config_name), name="ban_ip", exclusive=True),
+        )
 
     def _do_unban(self) -> None:
         config_name = self._get_selected_config()
@@ -456,7 +458,31 @@ class IPBanScreen(WorkspaceScreen):
             return
         if self._refuse_unknown_account(config_name):
             return
-        self.run_worker(self._unban_ip(ip, config_name), name="unban_ip", exclusive=True)
+        self._confirm_change(
+            "Unban IP", "unban", ip, config_name,
+            lambda: self.run_worker(self._unban_ip(ip, config_name), name="unban_ip", exclusive=True),
+        )
+
+    def _confirm_change(self, title: str, verb: str, ip: str, config_name: str, run) -> None:
+        """Ask before a ban or unban changes live traffic; Cancel is focused."""
+        from textual.content import Content
+
+        from servonaut.screens.snapshot_manager import ConfirmModal
+        from servonaut.utils.markup import literal
+
+        message = Content.assemble(
+            f"{verb.capitalize()} ",
+            literal(self.redact_display_ip(ip)),
+            " using '",
+            literal(self._demo_config_name(config_name)),
+            "'? This changes live traffic at once.",
+        )
+
+        def done(confirmed: Optional[bool]) -> None:
+            if confirmed:
+                run()
+
+        self.app.push_screen(ConfirmModal(title=title, message=message, danger=True), done)
 
     async def _ban_ip(self, ip: str, config_name: str) -> None:
         result = await self.app.ip_ban_service.ban_ip(ip, config_name)

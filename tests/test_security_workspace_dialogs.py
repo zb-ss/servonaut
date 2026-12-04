@@ -355,6 +355,8 @@ async def test_cloudwatch_native_ban_handoff_keeps_real_address_under_demo(demo:
         child.query_one("#ban_config_selector", Select).value = "example-waf"
         await wait_until(lambda: child.query_one("#banned_table", DataTable).row_count == 2)
         await _click(pilot, "#btn_ban")
+        await wait_until(lambda: app.screen is not child)
+        await _click(pilot, "#btn_confirm_yes")
         await wait_until(lambda: app.ip_ban_service.ban_ip.await_count == 1)
         app.ip_ban_service.ban_ip.assert_awaited_once_with("1.1.1.1", "example-waf")
         app.ip_ban_service.unban_ip.assert_not_awaited()
