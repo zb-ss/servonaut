@@ -388,9 +388,10 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
             counts.pop("", None)
             select = self.query_one(f"#{widget_id}", Select)
             previous = select.value
+            # Rich Text labels: Select's type-to-search skips Textual Content.
             options = [
                 (
-                    literal(
+                    cell(
                         f"{self._username_label(value) if field == 'username' else value}"
                         f"  ({count})"
                     ),
@@ -413,9 +414,9 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
                         if field == "username"
                         else previous
                     )
-                    options.append((literal(f"{shown}  (0)"), previous))
+                    options.append((cell(f"{shown}  (0)"), previous))
                 else:
-                    options.append((literal(f"{previous}  (typed)"), previous))
+                    options.append((cell(f"{previous}  (typed)"), previous))
             options.append(("Type a value...", _TYPE_A_VALUE))
             self._suppress_filter_events = True
             try:
@@ -443,12 +444,12 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
                     select.value = Select.NULL
                     return
                 options = [
-                    (literal(str(text)), val)
+                    (cell(str(text)), val)
                     for text, val in select._options
                     if val is not Select.NULL and val != _TYPE_A_VALUE
                 ]
                 if value not in [val for _, val in options]:
-                    options.append((literal(f"{value}  (typed)"), value))
+                    options.append((cell(f"{value}  (typed)"), value))
                 options.append(("Type a value...", _TYPE_A_VALUE))
                 select.set_options(options)
                 select.value = value
