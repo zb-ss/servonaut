@@ -17,6 +17,22 @@ from servonaut.utils.ssh_option_policy import raise_if_refused
 
 logger = logging.getLogger(__name__)
 
+# File names keys usually have; key discovery's fuzzy match looks only at these.
+_USUAL_KEY_FILE_NAMES = ('*.pem', 'id_*', '*_id_rsa', '*_rsa', 'aws_*')
+# How a private key file starts: PEM and OpenSSH armour, or PuTTY's format.
+_PRIVATE_KEY_HEAD = re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|PuTTY-User-Key-File-')
+_KEY_HEAD_BYTES = 128
+
+
+def _starts_like_private_key(path: Path) -> bool:
+    """Whether *path* starts like a private key file (reads its first bytes only)."""
+    try:
+        with open(path, 'rb') as handle:
+            head = handle.read(_KEY_HEAD_BYTES)
+    except OSError:
+        return False
+    return _PRIVATE_KEY_HEAD.search(head.lstrip()) is not None
+
 
 # Provider-supplied private keys land here. Kept under ``~/.servonaut/``
 # so the dotfile-permissions story is uniform (everything secret lives
@@ -188,8 +204,10 @@ class SSHService(SSHServiceInterface):
                 logger.info("Discovered SSH key: %s", key_path_pem)
                 return str(key_path_pem)
 
-        # If no exact match, try fuzzy search
-        all_keys = self.list_available_keys()
+        # If no exact match, try fuzzy search among the usual key file names
+        # (not every key: a fuzzy name match must not start picking keys it
+        # never considered).
+        all_keys = self._keys_by_usual_name()
         for key_path in all_keys:
             key_filename = Path(key_path).stem.lower()
             if key_name.lower() in key_filename:
@@ -358,25 +376,37 @@ class SSHService(SSHServiceInterface):
         return str(target)
 
     def list_available_keys(self) -> List[str]:
-        """List SSH keys in ~/.ssh/ directory.
+        """List the private SSH keys in ~/.ssh/, whatever they are named.
+
+        A file counts when it starts like a private key (PEM, OpenSSH or
+        PuTTY), when a ``<name>.pub`` sits beside it, or when it has one of
+        the usual key file names. ``known_hosts``, ``config`` and public keys
+        are left out.
 
         Returns:
-            List of absolute paths to SSH key files.
+            Sorted absolute paths to SSH key files.
         """
-        if not self._ssh_dir.exists():
+        if not self._ssh_dir.is_dir():
             logger.debug("SSH directory does not exist: %s", self._ssh_dir)
             return []
+        key_files = set(self._keys_by_usual_name())
+        for entry in self._ssh_dir.iterdir():
+            if entry.name.endswith('.pub') or not entry.is_file():
+                continue
+            if entry.with_name(entry.name + '.pub').is_file() or _starts_like_private_key(entry):
+                key_files.add(str(entry))
+        return sorted(key_files)
 
-        key_files = []
-        # Look for common SSH key files
-        patterns = ['*.pem', 'id_*', '*_id_rsa', '*_rsa', 'aws_*']
-
-        for pattern in patterns:
+    def _keys_by_usual_name(self) -> List[str]:
+        """Files in ~/.ssh/ named like keys usually are (``*.pem``, ``id_*`` ...)."""
+        if not self._ssh_dir.is_dir():
+            return []
+        key_files = set()
+        for pattern in _USUAL_KEY_FILE_NAMES:
             for key_file in self._ssh_dir.glob(pattern):
                 if key_file.is_file() and not key_file.name.endswith('.pub'):
-                    key_files.append(str(key_file))
-
-        return sorted(list(set(key_files)))  # Remove duplicates and sort
+                    key_files.add(str(key_file))
+        return sorted(key_files)
 
     def list_public_keys(self) -> List[dict]:
         """List readable OpenSSH public keys in ``~/.ssh/*.pub``.
