@@ -65,6 +65,7 @@ _FIELD_TO_PANEL = {
     "log_viewer_scan_max_depth": "log_viewer",
     "log_viewer_max_lines": "log_viewer",
     "log_viewer_tail_lines": "log_viewer",
+    "console_colours": "log_viewer",
     "cloudtrail_default_region": "cloudtrail",
     "cloudtrail_max_events": "cloudtrail",
     "cloudtrail_default_lookback_hours": "cloudtrail",

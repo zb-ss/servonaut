@@ -2,6 +2,7 @@
 
 Covers all log-viewer tunables in :class:`~servonaut.config.schema.AppConfig`:
 
+- ``console_colours`` (bool)
 - ``log_viewer_scan_max_depth`` (int)
 - ``log_viewer_max_lines`` (int)
 - ``log_viewer_tail_lines`` (int)
@@ -29,7 +30,7 @@ from typing import Any, Dict, List
 from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.widgets import Input, Static
+from textual.widgets import Input, Static, Switch
 
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
@@ -70,6 +71,17 @@ class LogViewerPanel(SettingsPanel):
 
     def form_rows(self) -> ComposeResult:
         """Yield the log-viewer form rows."""
+        with Vertical(classes="settings-form-section settings-analysis-section"):
+            yield Static("Output", classes="lv-section-header")
+            yield setting_row(
+                "Show colours from the server",
+                Switch(value=True, id="lv_console_colours"),
+            )
+            yield Static(
+                "Colours a command or log prints (red errors, green passes). "
+                "Off shows plain text.",
+                classes="lv-help",
+            )
         with Vertical(classes="settings-form-section settings-analysis-section"):
             yield Static("Scan limits", classes="lv-section-header")
             yield setting_row(
@@ -125,6 +137,9 @@ class LogViewerPanel(SettingsPanel):
         """Populate widgets from config and snapshot for dirty tracking."""
         config = self.app.config_manager.get()
 
+        self.query_one("#lv_console_colours", Switch).value = bool(
+            config.console_colours
+        )
         self.query_one("#lv_scan_max_depth", Input).value = str(
             config.log_viewer_scan_max_depth
         )
@@ -150,6 +165,7 @@ class LogViewerPanel(SettingsPanel):
     def current_values(self) -> Dict[str, Any]:
         """Return current widget values for dirty comparison."""
         return {
+            "lv_console_colours": self.query_one("#lv_console_colours", Switch).value,
             "lv_scan_max_depth": self.query_one("#lv_scan_max_depth", Input).value.strip(),
             "lv_max_lines": self.query_one("#lv_max_lines", Input).value.strip(),
             "lv_tail_lines": self.query_one("#lv_tail_lines", Input).value.strip(),
@@ -199,6 +215,7 @@ class LogViewerPanel(SettingsPanel):
             custom_paths[str(label)] = paths
 
         return {
+            "console_colours": bool(self.query_one("#lv_console_colours", Switch).value),
             "log_viewer_scan_max_depth": scan_max_depth,
             "log_viewer_max_lines": max_lines,
             "log_viewer_tail_lines": tail_lines,
@@ -219,6 +236,10 @@ class LogViewerPanel(SettingsPanel):
 
     def on_input_changed(self, event: Input.Changed) -> None:
         """Refresh the dirty marker on any input edit."""
+        self._dirty_watch()
+
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        """Refresh the dirty marker when the colours switch changes."""
         self._dirty_watch()
 
     # ------------------------------------------------------------------

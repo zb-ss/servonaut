@@ -62,6 +62,7 @@ async def test_switching_aws_back_on_lists_its_servers(tui, seed, moto):
         await t.wait_for_screen("SettingsScreen")
         # Provider panels sit in a collapsed "Cloud Providers" group.
         await t.nav("navbtn_aws")
+        await t.wait_for_settings_panel("aws")
         switch = await t.wait_for_widget("#aws_enabled")
         assert switch.value is False
         await t.click("#aws_enabled")

@@ -356,3 +356,34 @@ class TestConfigManager:
         assert reconstructed.name == ip_ban.name
         assert reconstructed.method == ip_ban.method
         assert reconstructed.ip_set_id == ip_ban.ip_set_id
+
+
+class TestConsoleColoursSetting:
+    @pytest.fixture
+    def config_manager(self, tmp_path):
+        manager = ConfigManager()
+        manager._config_path = tmp_path / 'config.json'
+        return manager
+
+    def _reload(self, config_manager):
+        config_manager._config = None
+        return config_manager.load()
+
+    def test_round_trips_off(self, config_manager):
+        config_manager.update(console_colours=False)
+        assert self._reload(config_manager).console_colours is False
+
+    def test_missing_key_reads_true(self, config_manager):
+        config_manager.update(console_colours=False)
+        data = json.loads(config_manager._config_path.read_text())
+        data.pop("console_colours")
+        config_manager._config_path.write_text(json.dumps(data))
+        assert self._reload(config_manager).console_colours is True
+
+    @pytest.mark.parametrize("garbage", ["no", 0, None, ["x"]])
+    def test_non_boolean_reads_true(self, config_manager, garbage):
+        config_manager.update(console_colours=False)
+        data = json.loads(config_manager._config_path.read_text())
+        data["console_colours"] = garbage
+        config_manager._config_path.write_text(json.dumps(data))
+        assert self._reload(config_manager).console_colours is True

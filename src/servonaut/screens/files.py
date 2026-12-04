@@ -1,11 +1,15 @@
-"""Files screen: this computer and one server side by side, with a transfer queue.
+"""Files screen: two panes, each showing this computer or a server, with a transfer queue.
 
-Browse and copy files between this computer and a server. Two flat panes (``FilePane``)
-list a local and a remote folder; F5 and F6 copy or move the marked entries
-(or the cursor row) to the other pane through the app-level
-``TransferManager``, so transfers keep running when the user leaves. All
-remote listing, stats and write operations share the one connection the
-screen acquires from ``app.server_connections``.
+Browse and copy files between this computer and a server, or between two
+servers. Two flat panes (``FilePane``, slots ``local`` = left and ``remote`` =
+right) each list one folder; a pane's source menu switches it to this computer
+(offered only while the other pane shows a server, so there is never a
+local-to-local copy) or to any server, the same server on both sides included.
+F5 and F6 copy or move the marked entries (or the cursor row) to the other pane
+through the app-level ``TransferManager``, so transfers keep running when the
+user leaves. Each server end owns a connection acquired from
+``app.server_connections``; per-pane end state and the pure rules live in
+``files_ends``.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import asyncio
 import logging
 import os
 import posixpath
+import functools
 import threading
 import time
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -28,12 +33,24 @@ from textual.widgets import Button, Footer, Input, Static, TextArea
 
 from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.screens.choice_menu import ChoiceMenuModal
+from servonaut.screens import files_ends
 from servonaut.screens.files_dialogs import (
     CompareRow,
     CopyConflictModal,
     DeleteConfirmModal,
     DeleteRow,
+    MoveConfirmModal,
+    MoveRow,
     NameInputModal,
+)
+from servonaut.screens.files_ends import (
+    LOCAL_NAME,
+    LOCAL_PLACE_KEY,
+    LOCAL_TARGET,
+    STATE_CONNECTED,
+    STATE_CONNECTING,
+    STATE_FAILED,
+    PaneEnd,
 )
 from servonaut.screens.server_picker import ServerPickerModal
 from servonaut.screens.server_tools import open_console
@@ -65,10 +82,7 @@ logger = logging.getLogger(__name__)
 WORKER_GROUP = "files_ops"
 CONNECT_GROUP = "files_connect"
 
-STATE_CONNECTING = "connecting…"
-STATE_CONNECTED = "connected"
-STATE_FAILED = "not connected"
-
+CONSOLE_HERE = "Console here"
 HINT = "Space marks · Tab switches pane"
 HINT_SHORT = "Space marks"
 
@@ -93,16 +107,17 @@ _BUTTON_ACTIONS = {
 
 
 class _Target(NamedTuple):
-    """What a write action works on, read once when the action starts.
+    """One pane end as it was when an action started.
 
     A flow awaits dialogs and remote calls; reading the connection, server or
     folder again afterwards could pick up a different one (a server switch, a
     folder the user opened meanwhile).
     """
 
+    side: str
     conn: Any
     generation: int
-    instance: dict
+    instance: Optional[dict]
     server_name: str
 
 
@@ -155,6 +170,11 @@ def _side_text(size: Optional[int], mtime: Optional[float], is_dir: bool, second
     return f"{shown} · {_format_time(mtime, seconds)}"
 
 
+def _folder_detail(count: int, total: int) -> str:
+    noun = "file" if count == 1 else "files"
+    return f"folder · {count} {noun} · {format_file_size(total)}"
+
+
 def _entry_size(entry: dict) -> Optional[int]:
     if entry.get("type") == "directory":
         return None
@@ -163,7 +183,7 @@ def _entry_size(entry: dict) -> Optional[int]:
 
 
 class FilesScreen(WorkspaceScreen):
-    """This computer | the server, commander style, with a background queue."""
+    """Two panes, each this computer or a server, commander style, with a background queue."""
 
     CHAT_REFLOW = True
     # Two panes (about 24 columns each) and the action row need this much.
@@ -203,7 +223,7 @@ class FilesScreen(WorkspaceScreen):
         Binding("f8", "delete", "Delete", show=True,
                 tooltip="Delete the marked entries; this cannot be undone"),
         Binding("c", "console", "Console", show=True,
-                tooltip="Open the Console in the server pane's folder"),
+                tooltip="Open the Console on this pane's server (the other pane's while this one is this computer)"),
         Binding("escape", "back", "Back", show=True,
                 tooltip="Clear the filter, then go back; transfers keep running"),
     ]
@@ -216,12 +236,13 @@ class FilesScreen(WorkspaceScreen):
         show_transfers: bool = False,
     ) -> None:
         super().__init__()
-        self._instance = instance
-        self._remote_request = remote_path
+        self._ends: Dict[str, PaneEnd] = {
+            "local": PaneEnd("local"),
+            "remote": PaneEnd(
+                "remote", instance=instance, state=STATE_CONNECTING, request=remote_path,
+            ),
+        }
         self._show_transfers_request = show_transfers
-        self._conn: Any = None
-        self._connect_generation = 0
-        self._state = STATE_CONNECTING
         self._active_side = "local"
         self._narrow = False
         self._tracked: Dict[str, Any] = {}
@@ -233,30 +254,66 @@ class FilesScreen(WorkspaceScreen):
 
     @property
     def server_id(self) -> Optional[str]:
-        """The real id of this screen's server (demo mode shows stand-ins)."""
+        """The real id of the server the Console link would use (demo mode shows stand-ins)."""
+        side = files_ends.context_side(self._ends, self._active_side)
+        end = self._ends[side]
+        if end.is_local:
+            return None
         try:
-            resolved = connection_instance(self.app, self._instance)
+            return self._real_instance(end).get("id")
         except Exception:  # noqa: BLE001 - no app yet
-            resolved = self._instance
-        return resolved.get("id") if isinstance(resolved, dict) else None
+            return end.instance.get("id") if isinstance(end.instance, dict) else None
 
-    def _real_instance(self) -> dict:
-        return connection_instance(self.app, self._instance) or self._instance
+    def _real_instance(self, end: PaneEnd) -> dict:
+        """The pristine record behind an end's shown row (demo mode redacts rows)."""
+        assert end.instance is not None
+        return connection_instance(self.app, end.instance) or end.instance
 
-    def _server_name(self) -> str:
-        real = self._real_instance()
+    def _real_id(self, end: PaneEnd) -> str:
+        return "" if end.is_local else str(self._real_instance(end).get("id") or "")
+
+    def _server_name(self, end: PaneEnd) -> str:
+        real = self._real_instance(end)
         return display_name(real) or str(real.get("id") or "server")
 
-    def _shown_server(self) -> str:
-        return single_line_text(display_text(self.app, self._server_name()))
+    def _shown_name(self, end: PaneEnd) -> str:
+        if end.is_local:
+            return LOCAL_NAME
+        return single_line_text(display_text(self.app, self._server_name(end)))
+
+    def _shown_text(self, text: str) -> str:
+        return single_line_text(display_text(self.app, text))
 
     def _title_content(self) -> Content:
+        names = files_ends.title_names(
+            self._shown_name(self._ends["local"]), self._shown_name(self._ends["remote"]),
+        )
         return Content.assemble(
-            ("Files", "bold"), " · ", literal(self._shown_server()), " · ", self._state,
+            ("Files", "bold"), " · ", literal(names), " · ", files_ends.overall_state(self._ends),
         )
 
     def _context_label(self) -> str:
-        return f"Files · {self._shown_server()}"
+        local, remote = self._ends["local"], self._ends["remote"]
+        if not local.is_local and not remote.is_local:
+            return f"Files · {files_ends.title_names(self._shown_name(local), self._shown_name(remote))}"
+        server = remote if local.is_local else local
+        return f"Files · {self._shown_name(server)}"
+
+    def _console_label(self) -> str:
+        """'Console on <server>' when both panes show servers, else 'Console here'."""
+        local, remote = self._ends["local"], self._ends["remote"]
+        if local.is_local or remote.is_local:
+            return CONSOLE_HERE
+        side = files_ends.context_side(self._ends, self._active_side)
+        return f"Console on {self._shown_name(self._ends[side])}"
+
+    def _sync_console_link(self) -> None:
+        try:
+            link = self.query_one("#files_console_here", LinkButton)
+        except NoMatches:
+            return
+        link.label = action_label(self._console_label(), "c")
+        link.refresh(layout=True)
 
     def _local_start(self) -> str:
         downloads = os.path.join(os.path.expanduser("~"), "Downloads")
@@ -269,7 +326,8 @@ class FilesScreen(WorkspaceScreen):
     def compose(self) -> ComposeResult:
         local = FilePane(LocalSource(), self._local_start(), side="local", pane_id="pane_local")
         remote = FilePane(
-            _PendingSource(self._server_name()), self._remote_request or "~",
+            _PendingSource(self._server_name(self._ends["remote"])),
+            self._ends["remote"].request or "~",
             side="remote", pane_id="pane_remote",
         )
         yield SafeHeader()
@@ -280,8 +338,8 @@ class FilesScreen(WorkspaceScreen):
                 with Horizontal(id="files_title_row"):
                     yield Static(self._title_content(), id="files_title", markup=False)
                     yield Static("", id="files_title_gap")
-                    link = LinkButton("Console here", id="files_console_here", key="c",
-                                      tooltip="Open the Console in the server pane's folder · c")
+                    link = LinkButton(self._console_label(), id="files_console_here", key="c",
+                                      tooltip="Open the Console on this pane's server (the other pane's while this one is this computer) · c")
                     link.can_focus = False
                     yield link
                 yield BusyIndicator(id="files_busy")
@@ -325,7 +383,7 @@ class FilesScreen(WorkspaceScreen):
         return self._pane(self._active_side)
 
     def _other_pane(self) -> FilePane:
-        return self._pane("remote" if self._active_side == "local" else "local")
+        return self._pane(files_ends.other_side(self._active_side))
 
     def _pane_has_focus(self) -> bool:
         focused = self.focused
@@ -361,16 +419,28 @@ class FilesScreen(WorkspaceScreen):
         self.query_one("#files_filter_row").display = False
         if self._show_transfers_request:
             self._expand_transfers(True)
+        for side, end in self._ends.items():
+            if not end.is_local:
+                self._start_connect(side)
+
+    def _start_connect(self, side: str) -> None:
         self.run_worker(
-            self._connect(), group=CONNECT_GROUP, exit_on_error=False, name="files_connect",
+            self._connect(side), group=self._connect_group(side), exit_on_error=False,
+            name="files_connect",
         )
+
+    @staticmethod
+    def _connect_group(side: str) -> str:
+        """Each pane connects in its own group: switching one never cancels the other."""
+        return f"{CONNECT_GROUP}_{side}"
 
     async def on_unmount(self) -> None:
         self._save_sort()
         unsubscribe, self._unsubscribe = self._unsubscribe, None
         if unsubscribe is not None:
             unsubscribe()
-        await self._release_connection()
+        for side in self._ends:
+            await self._release_connection(side)
 
     def _save_sort(self) -> None:
         """Write the panes' order to the config once, on leaving, and only if it changed.
@@ -397,7 +467,8 @@ class FilesScreen(WorkspaceScreen):
     ) -> None:
         """Handle a request from the launcher on an already open screen."""
         if remote_path:
-            self._spawn(self._go_remote(remote_path), "files_goto")
+            side = files_ends.context_side(self._ends, self._active_side)
+            self._spawn(self._go_remote(side, remote_path), "files_goto")
         if show_transfers:
             self._expand_transfers(True)
 
@@ -408,33 +479,34 @@ class FilesScreen(WorkspaceScreen):
     # Connection
     # ------------------------------------------------------------------
 
-    def _set_state(self, state: str) -> None:
-        self._state = state
+    def _set_state(self, side: str, state: str) -> None:
+        self._ends[side].state = state
         try:
             self.query_one("#files_title", Static).update(self._title_content())
         except NoMatches:
             return
 
-    async def _connect(self) -> None:
+    async def _connect(self, side: str) -> None:
         """Acquire the server's shared connection and open its first folder."""
-        self._connect_generation += 1
-        generation = self._connect_generation
-        instance_id = self.server_id
-        self._set_state(STATE_CONNECTING)
-        pool = self.app.server_connections
+        end = self._ends[side]
+        end.generation += 1
+        generation = end.generation
+        real = self._real_instance(end)
+        instance_id = real.get("id")
+        self._set_state(side, STATE_CONNECTING)
         try:
-            conn = await pool.acquire(self._real_instance())
+            conn = await self.app.server_connections.acquire(real)
         except Exception as exc:  # noqa: BLE001 - shown in the pane, not raised
-            if generation == self._connect_generation:
-                self._connection_failed(str(exc) or type(exc).__name__)
+            if not self._connect_is_stale(side, generation):
+                self._connection_failed(side, str(exc) or type(exc).__name__)
             return
-        if self._connect_is_stale(generation) or self.is_being_dismantled() or not self.is_attached:
+        if self._connect_is_stale(side, generation) or self.is_being_dismantled() or not self.is_attached:
             await self._release_acquired(instance_id)
             return
         # The connection stays local until the first folder resolved: while the
         # screen shows "connecting…" no write action has a folder to act in.
         try:
-            start = await self._first_remote_folder(conn)
+            start = await self._first_remote_folder(conn, end)
         except asyncio.CancelledError:
             await asyncio.shield(self._release_acquired(instance_id))
             raise
@@ -442,57 +514,55 @@ class FilesScreen(WorkspaceScreen):
             if not isinstance(exc, (RuntimeError, OSError)):
                 logger.warning("Opening the first folder failed unexpectedly (%s)", type(exc).__name__)
             await self._release_acquired(instance_id)
-            if not self._connect_is_stale(generation):
-                self._connection_failed(str(exc) or type(exc).__name__)
+            if not self._connect_is_stale(side, generation):
+                self._connection_failed(side, str(exc) or type(exc).__name__)
             return
-        if self._connect_is_stale(generation) or not self.is_attached:
+        if self._connect_is_stale(side, generation) or not self.is_attached:
             await self._release_acquired(instance_id)
             return
-        self._conn = conn
-        self._remote_request = None  # kept until now so a retry starts in the same folder
-        self._set_state(STATE_CONNECTED)
-        remote = self._pane("remote")
-        remote.set_source(RemoteSource(conn), start)
+        end.conn = conn
+        end.request = None  # kept until now so a retry starts in the same folder
+        self._set_state(side, STATE_CONNECTED)
+        self._pane(side).set_source(RemoteSource(conn), start)
         self._sync_actions()
 
-    def _connect_is_stale(self, generation: int) -> bool:
-        """True when another connect or a server switch replaced this attempt."""
-        return generation != self._connect_generation
+    def _connect_is_stale(self, side: str, generation: int) -> bool:
+        """True when another connect or a source switch replaced this attempt."""
+        return generation != self._ends[side].generation
 
-    def _connection_failed(self, message: str) -> None:
-        self._set_state(STATE_FAILED)
+    def _connection_failed(self, side: str, message: str) -> None:
+        end = self._ends[side]
+        self._set_state(side, STATE_FAILED)
         if not self.is_attached:
             return
-        self._pane("remote").set_source(
-            _FailedSource(self._server_name(), message, reconnect=self.reconnect), "/",
+        self._pane(side).set_source(
+            _FailedSource(
+                self._server_name(end), message, reconnect=functools.partial(self.reconnect, side),
+            ),
+            "/",
         )
         self._notify(display_text(self.app, message), "error")
         self._sync_actions()
 
-    @property
-    def _connection_failed_state(self) -> bool:
-        return self._state == STATE_FAILED and self._conn is None
-
-    def reconnect(self, start_path: Optional[str] = None) -> None:
-        """Open the connection again after it failed (Refresh, Retry, Places, Go to folder)."""
-        if not self.is_attached:
+    def reconnect(self, side: str, start_path: Optional[str] = None) -> None:
+        """Open a pane's connection again after it failed (Refresh, Retry, Places, Go to folder)."""
+        end = self._ends[side]
+        if not self.is_attached or end.is_local:
             return
-        self._connect_generation += 1  # a connect still running is superseded
-        self.workers.cancel_group(self, CONNECT_GROUP)
+        end.generation += 1  # a connect still running is superseded
+        self.workers.cancel_group(self, self._connect_group(side))
         if start_path:
-            self._remote_request = start_path
-        self._set_state(STATE_CONNECTING)
-        self._pane("remote").set_source(_PendingSource(self._server_name()), "/")
-        self.run_worker(
-            self._connect(), group=CONNECT_GROUP, exit_on_error=False, name="files_connect",
-        )
+            end.request = start_path
+        self._set_state(side, STATE_CONNECTING)
+        self._pane(side).set_source(_PendingSource(self._server_name(end)), "/")
+        self._start_connect(side)
 
-    async def _first_remote_folder(self, conn: Any) -> str:
-        config = self.app.config_manager.get()
-        if self._remote_request:
-            candidates = [self._remote_request]
+    async def _first_remote_folder(self, conn: Any, end: PaneEnd) -> str:
+        if end.request:
+            candidates = [end.request]
         else:
-            candidates = get_scan_paths_for_instance(config, self._real_instance())
+            config = self.app.config_manager.get()
+            candidates = get_scan_paths_for_instance(config, self._real_instance(end))
         for candidate in candidates[:3]:
             try:
                 return await remote_file_ops.resolve_folder(conn, candidate)
@@ -519,27 +589,43 @@ class FilesScreen(WorkspaceScreen):
         except Exception as exc:  # noqa: BLE001 - closing must never raise
             logger.debug("Releasing the connection failed (%s)", type(exc).__name__)
 
-    async def _release_connection(self) -> None:
-        if self._conn is None:
+    async def _release_connection(self, side: str) -> None:
+        end = self._ends[side]
+        if end.conn is None:
             return
-        self._conn = None
-        await self._release_acquired(self.server_id)
+        end.conn = None
+        await self._release_acquired(self._real_id(end))
 
-    async def _switch_server(self, row: dict) -> None:
-        # The picker lists the displayed rows (demo mode shows stand-in ids).
-        if str(row.get("id")) == str(self._instance.get("id")):
-            if self._connection_failed_state:
-                self.reconnect()  # picking the same server again is a retry
+    def _supersede(self, side: str) -> None:
+        """Stop whatever connects this pane's end: its source is about to change."""
+        self._ends[side].generation += 1
+        self.workers.cancel_group(self, self._connect_group(side))
+
+    async def _show_local(self, side: str, path: str) -> None:
+        end = self._ends[side]
+        pane = self._pane(side)
+        if end.is_local:
+            await pane.go(path)
             return
-        self._connect_generation += 1
-        self.workers.cancel_group(self, CONNECT_GROUP)
-        await self._release_connection()
-        self._instance = row
-        self._remote_request = None
-        remote = self._pane("remote")
-        remote.set_source(_PendingSource(self._server_name()), "/")
+        self._supersede(side)
+        await self._release_connection(side)
+        end.instance, end.request, end.state = None, None, STATE_CONNECTED
+        pane.set_source(LocalSource(), path)
         self._refresh_names()
-        await self._connect()
+
+    async def _show_server(self, side: str, row: dict) -> None:
+        end = self._ends[side]
+        # The picker lists the displayed rows (demo mode shows stand-in ids).
+        if end.instance is not None and str(row.get("id")) == str(end.instance.get("id")):
+            if end.failed:
+                self.reconnect(side)  # picking the same server again is a retry
+            return
+        self._supersede(side)
+        await self._release_connection(side)
+        end.instance, end.request, end.state = row, None, STATE_CONNECTING
+        self._pane(side).set_source(_PendingSource(self._server_name(end)), "/")
+        self._refresh_names()
+        await self._connect(side)
 
     # ------------------------------------------------------------------
     # Layout state: narrow, actions, demo mode
@@ -570,14 +656,14 @@ class FilesScreen(WorkspaceScreen):
         try:
             active = self._active_pane()
             count = len(active.selection())
-            to_server = not active.source.is_remote
-            arrow = "→" if to_server else "←"
+            arrow = files_ends.arrow(self._active_side)
             number = f" {count}" if count else ""
-            target = self._shown_server() if to_server else "this computer"
+            other = self._ends[files_ends.other_side(self._active_side)]
+            target = LOCAL_TARGET if other.is_local else self._shown_name(other)
             narrow = self._narrow
             labels = {
                 "files_copy": (f"Copy{number} {arrow}" if narrow else f"Copy{number} {arrow} {target}", "F5"),
-                "files_move": (f"Move{number} {arrow}" if not narrow else "Move", "F6"),
+                "files_move": ("Move" if narrow else f"Move{number} {arrow} {target}", "F6"),
                 "files_new_folder": ("Folder" if narrow else "New folder", "F7"),
                 "files_rename": ("Rename", "F2"),
                 "files_delete": ("Delete", "F8"),
@@ -592,6 +678,7 @@ class FilesScreen(WorkspaceScreen):
                 button.refresh(layout=True)
         except NoMatches:
             return
+        self._sync_console_link()
         self.call_after_refresh(self._fit_hint)
 
     def _fit_hint(self) -> None:
@@ -669,8 +756,7 @@ class FilesScreen(WorkspaceScreen):
         if not self._pane_has_focus():
             self.focus_next()
             return
-        side = "remote" if self._active_side == "local" else "local"
-        self._set_active(side, focus=True)
+        self._set_active(files_ends.other_side(self._active_side), focus=True)
 
     def action_open(self) -> None:
         self._active_pane().open_cursor()
@@ -690,8 +776,8 @@ class FilesScreen(WorkspaceScreen):
 
     def action_refresh(self) -> None:
         pane = self._active_pane()
-        if pane.source.is_remote and self._connection_failed_state:
-            self.reconnect()
+        if pane.source.is_remote and self._ends[pane.side].failed:
+            self.reconnect(pane.side)
             return
         pane.start_listing(pane.path, keep_cursor=True)
 
@@ -707,7 +793,8 @@ class FilesScreen(WorkspaceScreen):
         self.app.pop_screen()
 
     def action_console(self) -> None:
-        open_console(self.app, self._instance, working_folder=self._pane("remote").path)
+        side = files_ends.context_side(self._ends, self._active_side)
+        open_console(self.app, self._ends[side].instance, working_folder=self._pane(side).path)
 
     def action_path(self) -> None:
         self._spawn(self._path_flow(), "files_path")
@@ -818,46 +905,49 @@ class FilesScreen(WorkspaceScreen):
 
     def on_file_pane_source_pressed(self, message: FilePane.SourcePressed) -> None:
         message.stop()
-        if message.pane.source.is_remote:
-            self._spawn(self._pick_server(), "files_pick_server")
-        else:
-            self._spawn(self._pick_local_place(message.pane), "files_pick_place")
+        self._spawn(self._pick_source(message.pane), "files_pick_source")
 
     def on_file_pane_places_pressed(self, message: FilePane.PlacesPressed) -> None:
         message.stop()
-        self._spawn(self._pick_remote_place(), "files_places")
+        self._spawn(self._pick_remote_place(message.pane), "files_places")
 
-    async def _pick_server(self) -> None:
+    async def _pick_source(self, pane: FilePane) -> None:
+        """One menu for either pane: the servers, and this computer's places when allowed."""
+        end = self._ends[pane.side]
         rows = [row for row in (getattr(self.app, "instances", None) or []) if isinstance(row, dict)]
-        row = await self.app.push_screen_wait(ServerPickerModal(rows, self.server_id))
-        if row:
-            await self._switch_server(row)
+        places = None
+        if files_ends.offers_local(self._ends, pane.side):
+            places = [(label, path) for label, path in local_files.local_places()]
+        current = None if end.is_local else self._real_id(end)
+        result = await self.app.push_screen_wait(
+            ServerPickerModal(rows, current, places=places, title="Show in this pane"),
+        )
+        if isinstance(result, dict) and LOCAL_PLACE_KEY in result:
+            await self._show_local(pane.side, result[LOCAL_PLACE_KEY])
+        elif result:
+            await self._show_server(pane.side, result)
         self._focus_active()
 
-    async def _pick_local_place(self, pane: FilePane) -> None:
-        options = [(path, label) for label, path in local_files.local_places()]
-        path = await self.app.push_screen_wait(ChoiceMenuModal("This computer", options))
-        if path:
-            await pane.go(path)
-        self._focus_active()
-
-    async def _pick_remote_place(self) -> None:
-        paths = get_scan_paths_for_instance(self.app.config_manager.get(), self._real_instance())
+    async def _pick_remote_place(self, pane: FilePane) -> None:
+        end = self._ends[pane.side]
+        if end.is_local:
+            return
+        paths = get_scan_paths_for_instance(self.app.config_manager.get(), self._real_instance(end))
         path = await self.app.push_screen_wait(
             ChoiceMenuModal("Places", [(p, p) for p in paths]),
         )
         if path:
-            await self._go_remote(path)
+            await self._go_remote(pane.side, path)
         self._focus_active()
 
-    async def _go_remote(self, path: str) -> None:
-        if self._connection_failed_state:
-            self.reconnect(path)  # the folder asked for is where the new connection starts
+    async def _go_remote(self, side: str, path: str) -> None:
+        end = self._ends[side]
+        if end.failed:
+            self.reconnect(side, path)  # the folder asked for is where the new connection starts
             return
-        if self._conn is None:
-            self._notify("Not connected to the server yet.", "warning")
+        if not self._require_connection(side):
             return
-        target = self._target()
+        target = self._target(side)
         try:
             resolved = await remote_file_ops.resolve_folder(target.conn, path)
         except _OP_ERRORS as exc:
@@ -865,7 +955,7 @@ class FilesScreen(WorkspaceScreen):
             return
         if self._target_changed(target):
             return  # another server is shown now: this folder is not on it
-        await self._pane("remote").go(resolved)
+        await self._pane(side).go(resolved)
 
     async def _path_flow(self) -> None:
         pane = self._active_pane()
@@ -876,7 +966,7 @@ class FilesScreen(WorkspaceScreen):
         if not value:
             return
         if pane.source.is_remote:
-            await self._go_remote(value.strip())
+            await self._go_remote(pane.side, value.strip())
             return
         target = os.path.abspath(os.path.expanduser(value.strip()))
         if not os.path.isdir(target):
@@ -897,15 +987,15 @@ class FilesScreen(WorkspaceScreen):
         options: List[Tuple[str, str]] = []
         if remote and remote_file_ops.is_log_like(entry["path"]):
             options.append(("follow", "Follow in Console"))
-        options.append(
-            ("copy", "Copy to this computer" if remote else f"Copy to {self._shown_server()}"),
-        )
+        other = self._ends[files_ends.other_side(pane.side)]
+        target = LOCAL_TARGET if other.is_local else self._shown_name(other)
+        options.append(("copy", f"Copy to {target}"))
         options += [("rename", "Rename"), ("delete", "Delete"), ("path", "Copy path")]
         choice = await self.app.push_screen_wait(
             ChoiceMenuModal(str(entry["name"]), options),
         )
         if choice == "follow":
-            open_console(self.app, self._instance, follow_path=entry["path"])
+            open_console(self.app, self._ends[pane.side].instance, follow_path=entry["path"])
         elif choice == "copy":
             await self._transfer_flow(move=False, source_pane=pane, entries=[entry])
         elif choice == "rename":
@@ -921,22 +1011,28 @@ class FilesScreen(WorkspaceScreen):
     # Copy and move
     # ------------------------------------------------------------------
 
-    def _require_connection(self) -> bool:
-        # _conn is only set once the first folder resolved, so this is also
-        # false while the screen still says "connecting…".
-        if self._conn is None:
-            self._notify("Not connected to the server yet.", "warning")
+    def _require_connection(self, side: str) -> bool:
+        """True when the pane's server end is connected (false while it still says "connecting…")."""
+        end = self._ends[side]
+        if end.is_local:
+            return True
+        if end.conn is None:
+            self._notify(f"Not connected to {self._shown_name(end)} yet.", "warning")
             return False
         return True
 
-    def _target(self) -> _Target:
+    def _target(self, side: str) -> _Target:
+        end = self._ends[side]
+        if end.is_local:
+            return _Target(side, None, end.generation, None, LOCAL_NAME)
         return _Target(
-            self._conn, self._connect_generation, self._real_instance(), self._server_name(),
+            side, end.conn, end.generation, self._real_instance(end), self._server_name(end),
         )
 
     def _target_changed(self, target: _Target) -> bool:
-        """True when the server was switched or reconnected since *target* was read."""
-        return self._connect_generation != target.generation or self._conn is not target.conn
+        """True when the pane was switched or reconnected since *target* was read."""
+        end = self._ends[target.side]
+        return end.generation != target.generation or end.conn is not target.conn
 
     @staticmethod
     def _join_in(remote: bool, folder: str, name: str) -> str:
@@ -983,56 +1079,151 @@ class FilesScreen(WorkspaceScreen):
         self, move: bool, source_pane: Optional[FilePane], entries: Optional[List[dict]],
     ) -> None:
         src = source_pane or self._active_pane()
-        dst = self._pane("remote" if src.side == "local" else "local")
+        dst = self._pane(files_ends.other_side(src.side))
         entries = entries if entries is not None else src.selection()
+        kind = self._transfer_precheck(src, dst, entries)
+        if kind is None:
+            return
+        # One reading of both ends for the check and for the queue.
+        src_target, dst_target = self._target(src.side), self._target(dst.side)
+        dst_folder = dst.path
+        sources = await self._source_entries(src_target.conn, src, entries)
+        chosen = await self._plan_choice(
+            src, dst, (src_target, dst_target), sources, kind, move,
+        )
+        if chosen is None:
+            return
+        if move and kind in ("relay", "in_place"):
+            folders = (src.path, dst_folder)
+            if not await self._confirm_move(chosen, (src_target, dst_target), folders, kind):
+                return
+        if (
+            self._target_changed(src_target) or self._target_changed(dst_target)
+            or dst.path != dst_folder or dst.is_loading
+        ):
+            # The folder that was checked is not the one now shown.
+            self._notify("The folder changed while checking. Nothing was copied.", "warning")
+            return
+        self._enqueue(src, (src_target, dst_target), dst_folder, chosen, kind, move)
+
+    def _transfer_precheck(
+        self, src: FilePane, dst: FilePane, entries: List[dict],
+    ) -> Optional[str]:
+        """The transfer kind, or None (the user was told why) when nothing can start."""
         if not entries:
             self._notify("Nothing selected to copy.", "warning")
-            return
-        if not self._require_connection():
-            return
+            return None
+        src_end, dst_end = self._ends[src.side], self._ends[dst.side]
+        kind = files_ends.transfer_kind(
+            src_end, dst_end, self._real_id(src_end), self._real_id(dst_end),
+        )
+        if not (self._require_connection(src.side) and self._require_connection(dst.side)):
+            return None
         if dst.is_loading:
             self._notify("The other folder is still loading. Try again in a moment.", "warning")
-            return
-        # One reading of the destination for the check and for the queue.
-        target = self._target()
+            return None
+        if kind in ("relay", "in_place"):
+            self._check_server_names(kind, entries, dst.path)
+        return kind
+
+    async def _plan_choice(
+        self, src: FilePane, dst: FilePane, targets: Tuple[_Target, _Target],
+        sources: List[SourceEntry], kind: str, move: bool,
+    ) -> Optional[List[SourceEntry]]:
+        """The entries to transfer after any conflict answer; None when nothing goes on."""
+        src_target, dst_target = targets
         dst_folder = dst.path
-        dst_remote = dst.source.is_remote
-        upload = not src.source.is_remote
-        sources = await self._source_entries(target.conn, src, entries)
-        dest_paths = {e.name: self._join_in(dst_remote, dst_folder, e.name) for e in sources}
-        found = await self._stat(target.conn, dst_remote, list(dest_paths.values()))
+        dest_paths = {
+            e.name: self._join_in(dst.source.is_remote, dst_folder, e.name) for e in sources
+        }
+        found = await self._stat(dst_target.conn, dst.source.is_remote, list(dest_paths.values()))
         existing = {n: found[p] for n, p in dest_paths.items() if p in found}
         plan = plan_copy(sources, existing)
         chosen = sources
         if plan.conflicts:
-            answer = await self._conflict_answer(plan, sources, upload, move)
+            ends = (self._ends[src.side], self._ends[dst.side])
+            answer = await self._conflict_answer(
+                plan, sources, kind, move, ends, (src.path, dst_folder),
+            )
             if answer is None or answer is ConflictAnswer.CANCEL:
-                return
+                return None
             chosen = apply_answer(sources, plan, answer)
         if not chosen:
             self._notify("Nothing to copy: every item was skipped.")
-            return
-        if self._target_changed(target) or dst.path != dst_folder or dst.is_loading:
-            # The folder that was checked is not the one now shown.
-            self._notify("The folder changed while checking. Nothing was copied.", "warning")
-            return
-        self._enqueue(src, target, dst_folder, chosen, upload, move)
+            return None
+        return chosen
+
+    @staticmethod
+    def _check_server_names(kind: str, entries: List[dict], dst_folder: str) -> None:
+        """Refuse names that are not one plain entry, and an in-place copy onto itself."""
+        for entry in entries:
+            remote_file_ops.validate_name(str(entry["name"]))
+            if kind == "in_place" and files_ends.same_or_nested(str(entry["path"]), dst_folder):
+                raise ValueError("The source and the target are the same folder.")
+
+    async def _confirm_move(
+        self, chosen: List[SourceEntry], targets: Tuple[_Target, _Target],
+        folders: Tuple[str, str], kind: str,
+    ) -> bool:
+        """Ask before a server-to-server move: both paths, every item, the bytes that cross."""
+        src, dst = targets
+        busy = self.query_one("#files_busy", BusyIndicator)
+        busy.start(self._busy_text("Reading sizes"))
+        try:
+            sized = [await self._move_row(src.conn, entry) for entry in chosen]
+        except _OP_ERRORS as exc:
+            self._report(exc)
+            return False
+        finally:
+            busy.stop()
+        sizes = [size for _, size in sized]
+        total = None if any(size is None for size in sizes) else sum(sizes)  # type: ignore[arg-type]
+        confirmed = await self.app.push_screen_wait(MoveConfirmModal(
+            [row for row, _ in sized],
+            f"{src.server_name}:{folders[0]}", f"{dst.server_name}:{folders[1]}",
+            files_ends.bytes_crossing_text(total, relayed=kind == "relay"),
+            relayed=kind == "relay",
+        ))
+        self._focus_active()
+        return confirmed is True
+
+    async def _move_row(self, conn: Any, entry: SourceEntry) -> Tuple[MoveRow, Optional[int]]:
+        if not entry.is_dir:
+            detail = format_file_size(entry.size) if entry.size is not None else "file"
+            return MoveRow(entry.path, detail), entry.size
+        summary = await remote_file_ops.summarise(conn, entry.path)
+        if summary is None:
+            return MoveRow(entry.path, "folder · size unknown"), None
+        return MoveRow(entry.path, _folder_detail(*summary)), summary[1]
+
+    def _headings(
+        self, kind: str, ends: Tuple[PaneEnd, PaneEnd], folders: Tuple[str, str],
+    ) -> Tuple[str, str]:
+        """What the conflict dialog calls the source side and the target side."""
+        src_end, dst_end = ends
+        if kind == "in_place":
+            return f"In {self._shown_text(folders[0])}", f"In {self._shown_text(folders[1])}"
+        if kind == "relay":
+            return f"On {self._shown_name(src_end)}", f"On {self._shown_name(dst_end)}"
+        server = dst_end if kind == "upload" else src_end
+        return "On this computer", f"On {self._shown_name(server)}"
 
     async def _conflict_answer(
-        self, plan: Any, sources: List[SourceEntry], upload: bool, move: bool,
+        self, plan: Any, sources: List[SourceEntry], kind: str, move: bool,
+        ends: Tuple[PaneEnd, PaneEnd], folders: Tuple[str, str],
     ) -> Optional[ConflictAnswer]:
         manager = self.app.transfer_manager
         if manager.remembered_conflict_answer is not None:
             return manager.remembered_conflict_answer
         conflict_names = {row.name for row in plan.conflicts}
-        rows = [self._compare_row(row, upload) for row in plan.conflicts]
+        source_is_here = kind != "download"
+        rows = [self._compare_row(row, source_is_here) for row in plan.conflicts]
         new_names = [e.name for e in sources if e.name not in conflict_names]
         verb = "Move" if move else "Copy"
         title = f"{verb} {len(sources)} item{'' if len(sources) == 1 else 's'}"
+        here, there = self._headings(kind, ends, folders)
         result = await self.app.push_screen_wait(CopyConflictModal(
-            title, rows, new_names,
-            here_heading="On this computer",
-            there_heading=f"On {self._shown_server()}",
+            title, rows, new_names, here_heading=here, there_heading=there,
         ))
         if result is None:
             return None
@@ -1043,26 +1234,32 @@ class FilesScreen(WorkspaceScreen):
         return answer
 
     @staticmethod
-    def _compare_row(row: Any, upload: bool) -> CompareRow:
+    def _compare_row(row: Any, source_is_here: bool) -> CompareRow:
         # "newer" next to two identical minutes reads as a mistake: show the seconds.
         seconds = _needs_seconds(row.source_mtime, row.dest_mtime)
         source = _side_text(row.source_size, row.source_mtime, row.is_dir, seconds)
         dest = _side_text(row.dest_size, row.dest_mtime, row.is_dir, seconds)
-        here, there = (source, dest) if upload else (dest, source)
-        source_side, dest_side = ("here", "there") if upload else ("there", "here")
+        here, there = (source, dest) if source_is_here else (dest, source)
+        source_side, dest_side = ("here", "there") if source_is_here else ("there", "here")
         newer = {"source": source_side, "destination": dest_side}.get(row.newer, "same")
         return CompareRow(row.name, here, there, newer, row.is_dir)  # type: ignore[arg-type]
 
     def _enqueue(
-        self, src: FilePane, target: _Target, dst_folder: str, chosen: List[SourceEntry],
-        upload: bool, move: bool,
+        self, src: FilePane, targets: Tuple[_Target, _Target], dst_folder: str,
+        chosen: List[SourceEntry], kind: str, move: bool,
     ) -> None:
+        src_target, dst_target = targets
+        # The server a request names: the destination, except a download's source.
+        server = src_target if kind == "download" else dst_target
+        between_servers = kind in ("relay", "in_place")
         requests = [
             TransferRequest(
-                direction="upload" if upload else "download",
-                instance=target.instance, server_name=target.server_name,
+                direction=kind, instance=server.instance,  # type: ignore[arg-type]
+                server_name=server.server_name,
                 source=entry.path, destination_dir=dst_folder, name=entry.name,
                 is_dir=entry.is_dir, size=entry.size, delete_source_after=move,
+                source_instance=src_target.instance if between_servers else None,
+                source_server_name=src_target.server_name if between_servers else "",
             )
             for entry in chosen
         ]
@@ -1098,21 +1295,41 @@ class FilesScreen(WorkspaceScreen):
             return path.rstrip("/") or "/"
         return os.path.normcase(os.path.normpath(path))
 
+    def _shows_server(self, pane: FilePane, server_key: str) -> bool:
+        end = self._ends[pane.side]
+        return not end.is_local and bool(server_key) and self._real_id(end) == server_key
+
+    def _pane_shows_destination(self, pane: FilePane, item: Any) -> bool:
+        """Whether *pane* lists the folder *item* was written to."""
+        if item.direction == "download":
+            shows_end = self._ends[pane.side].is_local
+        else:
+            shows_end = self._shows_server(pane, item.server_key)
+        remote = pane.source.is_remote
+        return shows_end and (
+            self._folder_key(pane.path, remote) == self._folder_key(item.destination_dir, remote)
+        )
+
+    def _pane_shows_source(self, pane: FilePane, item: Any) -> bool:
+        """Whether *pane* lists the folder a moved *item* was taken from."""
+        if item.direction == "upload":
+            shows_end = self._ends[pane.side].is_local
+        elif item.direction == "relay":
+            shows_end = self._shows_server(pane, item.source_server_key)
+        else:
+            shows_end = self._shows_server(pane, item.server_key)
+        remote = pane.source.is_remote
+        moved_from = self._folder_key(self._dirname(item.source, remote), remote)
+        return shows_end and self._folder_key(pane.path, remote) == moved_from
+
     def _refresh_after(self, finished: List[Any]) -> None:
         if not self.is_attached:
             return
         for pane in (self._pane("local"), self._pane("remote")):
-            remote = pane.source.is_remote
-            here = self._folder_key(pane.path, remote)
             for item in finished:
-                # An upload's destination is on the server and its source is local.
-                dest_remote = item.direction == "upload"
-                destination = moved_from = None
-                if remote == dest_remote:
-                    destination = self._folder_key(item.destination_dir, remote)
-                else:
-                    moved_from = self._folder_key(self._dirname(item.source, remote), remote)
-                if here == destination or (item.delete_source_after and here == moved_from):
+                if self._pane_shows_destination(pane, item) or (
+                    item.delete_source_after and self._pane_shows_source(pane, item)
+                ):
                     pane.refresh_soon()  # never cancels a folder the user is opening
                     break
 
@@ -1141,7 +1358,7 @@ class FilesScreen(WorkspaceScreen):
 
     async def _new_folder_flow(self, pane: FilePane) -> None:
         folder, remote = pane.path, pane.source.is_remote
-        target = self._target()
+        target = self._target(pane.side)
         name = await self.app.push_screen_wait(NameInputModal("New folder", parent=folder))
         self._focus_active()
         if not name:
@@ -1149,7 +1366,7 @@ class FilesScreen(WorkspaceScreen):
         try:
             path = self._join_in(remote, folder, name)
             if remote:
-                if not self._require_connection() or self._target_changed(target):
+                if not self._require_connection(pane.side) or self._target_changed(target):
                     return
                 await remote_file_ops.make_folder(target.conn, path)
             else:
@@ -1161,7 +1378,7 @@ class FilesScreen(WorkspaceScreen):
 
     async def _rename_flow(self, pane: FilePane, entry: dict) -> None:
         folder, remote = pane.path, pane.source.is_remote
-        target = self._target()
+        target = self._target(pane.side)
         name = await self.app.push_screen_wait(
             NameInputModal("Rename", initial=str(entry["name"]), parent=folder),
         )
@@ -1171,7 +1388,7 @@ class FilesScreen(WorkspaceScreen):
         try:
             new_path = self._join_in(remote, folder, name)
             if remote:
-                if not self._require_connection() or self._target_changed(target):
+                if not self._require_connection(pane.side) or self._target_changed(target):
                     return
                 await remote_file_ops.rename(target.conn, entry["path"], new_path)
             else:
@@ -1195,9 +1412,7 @@ class FilesScreen(WorkspaceScreen):
                 summary = None
         if summary is None:
             return "folder · size unknown"
-        count, total = summary
-        noun = "file" if count == 1 else "files"
-        return f"folder · {count} {noun} · {format_file_size(total)}"
+        return _folder_detail(*summary)
 
     def _delete_timeout(self) -> Optional[float]:
         try:
@@ -1210,10 +1425,10 @@ class FilesScreen(WorkspaceScreen):
 
     async def _delete_flow(self, pane: FilePane, entries: List[dict]) -> None:
         remote = pane.source.is_remote
-        if remote and not self._require_connection():
+        if remote and not self._require_connection(pane.side):
             return
         folder = pane.path
-        target = self._target()
+        target = self._target(pane.side)
         busy = self.query_one("#files_busy", BusyIndicator)
         busy.start(self._busy_text("Reading sizes"))
         try:

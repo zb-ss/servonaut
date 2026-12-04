@@ -190,7 +190,8 @@ async def test_deep_return_applies_navigation_preference_and_retains_selected_se
             app, screen_type, required=("#workspace_navigation",),
         )
         assert isinstance(tool, screen_type)
-        assert tool._instance["id"] == app.instances[1]["id"]
+        shown = tool._ends["remote"].instance if isinstance(tool, FilesScreen) else tool._instance
+        assert shown["id"] == app.instances[1]["id"]
         await wait_until(lambda: tool.query_one(Sidebar).display is visible)
         assert tool.query_one(Sidebar).display is visible
         await _click_navigation(app, pilot)
@@ -220,7 +221,7 @@ async def test_navigation_letters_are_muted_and_escape_returns_without_popping(
         origin = screen.query_one(screen.AUTO_FOCUS)
         await wait_until(lambda: app.focused is origin)
         if screen_type is FilesScreen:
-            await wait_until(lambda: screen._conn is not None and not screen._active_pane().is_loading)
+            await wait_until(lambda: screen._ends["remote"].conn is not None and not screen._active_pane().is_loading)
             listings = lambda: screen._active_pane()._generation  # noqa: E731
         sidebar = await enter_navigation(pilot, screen)
         if screen_type is FilesScreen:
@@ -255,7 +256,7 @@ async def test_files_binds_f2_to_rename_and_ctrl_g_still_toggles_chat(monkeypatc
     async with app.run_test(size=(160, 50)) as pilot:
         screen = FilesScreen(_server("web-1"))
         await app.push_screen(screen)
-        await wait_until(lambda: screen._conn is not None)
+        await wait_until(lambda: screen._ends["remote"].conn is not None)
         bound = {binding.key: binding.action for binding in screen.BINDINGS}
         assert bound["f2"] == "rename"
         assert not screen.query(ChatPanel)

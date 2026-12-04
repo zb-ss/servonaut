@@ -4,25 +4,35 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Sequence, Tuple
 
-# OSC (window titles, OSC 8 hyperlinks) ends with BEL or ST; an unterminated
-# one runs to the end of the line. CSI covers SGR colours and cursor moves.
+# String sequences: OSC (window titles, OSC 8 hyperlinks) ends with BEL or ST;
+# DCS (sixel and friends), SOS, PM and APC end with ST only. A string with no
+# terminator runs to the end of the line, or to the next introducer (which
+# aborts it, as in a terminal). Every body excludes all introducers and the
+# terminators, so a body is never rescanned from another start position and
+# nothing here can backtrack: matching is linear on any input.
+_INTRODUCERS = "\x1b\x9b\x9d\x90\x98\x9e\x9f"
 _ANSI_SEQUENCE = re.compile(
-    r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)"
+    r"(?:\x1b\]|\x9d)[^\x07\x9c" + _INTRODUCERS + r"]*(?:\x07|\x1b\\|\x9c)?"
+    r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x9c" + _INTRODUCERS + r"]*(?:\x1b\\|\x9c)?"
     r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|\x1b[()*+][0-9A-Za-z]"
     r"|\x1b[@-Z\\-_=>78]"
 )
+ANSI_SEQUENCE = _ANSI_SEQUENCE
+_HAS_INTRODUCER = re.compile("[" + _INTRODUCERS + "]")
 
 # bash -i job-control noise is not the command's output.
 _SHELL_NOISE = ("no job control", "terminal process group")
 
 
 def strip_ansi(text: str) -> str:
-    """*text* without CSI (colours, cursor moves) and OSC (titles, links) sequences.
+    """*text* without CSI (colours, cursor moves), OSC (titles, links) and DCS/SOS/PM/APC strings.
 
     Cosmetic only: nested input can leave a live sequence behind, so the result
     must always go through ``inert_text`` before it is displayed.
     """
+    if not _HAS_INTRODUCER.search(text):
+        return text
     return _ANSI_SEQUENCE.sub("", text)
 
 

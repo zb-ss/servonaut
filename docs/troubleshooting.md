@@ -140,6 +140,10 @@ Console runs each command as its own SSH run with `bash -ic` for shell initializ
 
 **Ctrl+C behavior** — Pressing Ctrl+C stops the running command or stream of the current tab without leaving Console. Press Escape to leave the command input, then again to go back.
 
+**No colours** — Console shows colours only when the setting is on (Settings → Console logs → **Show colours from the server**) and the program sends them. Many tools print colours only to a terminal; look for a force-colour flag such as `--color=always`.
+
+**Colours are hard to read on a light theme** — The 16 basic colours follow the theme. 256-colour and RGB colours are shown as the program sent them; turn colours off in Settings for such output.
+
 **Commands that never end** — Use Ctrl+T to run the typed command in its own tab, or follow a log with `L`. Closing the tab (Ctrl+W) stops the remote process.
 
 ## Files Issues
@@ -149,6 +153,24 @@ Files connects via SSH to list directory contents. If the server pane fails:
 1. **Connection issues** — Same as SSH troubleshooting above
 2. **Permissions** — The SSH user must have read access to the directories
 3. **Key auto-discovery** — If no key is configured, Files attempts auto-discovery from the instance's `key_name`
+
+**Copying between two servers** — A copy or move from one server to another is streamed through this computer with `tar`. Both servers need `tar`, and the receiving server also needs `find`. Ordinary file modes are kept; setuid and setgid bits are dropped on arrival. File owners, ACLs and extended attributes are not carried over.
+
+- `<server>: tar is not installed` — install `tar` on that server.
+- `<server>: find is not installed` — install `find` (the `findutils` package) on the receiving server.
+- `The entry is a link; copy the file or folder it points to instead` — a link selected on its own is refused; copy what it points to.
+- `the copy holds a device file, which is not accepted` — a folder holding a device file is refused, and nothing is put in place.
+- `A link with this name already exists; remove it first` — a link in the target folder is never overwritten; remove it there and copy again. Nothing was changed, and a move keeps its source.
+- `The source and the target are the same folder` — the two servers reach the same storage (one host saved twice, or a shared mount), so the target folder is the source's own folder. Nothing was copied or deleted; pick another target folder.
+- `The target folder is inside the source folder` — the two servers reach the same storage and the target folder lies inside the folder being copied or moved. Nothing was streamed, copied or deleted; pick a target folder outside the source.
+- `could not check whether the target folder is inside the source folder` — the check on the source server failed (for example a subfolder it may not read). The item is refused and nothing is changed; fix the permission or the connection and try again.
+- `A link inside the target folder has the same name as an incoming entry; remove it first` — merging into an existing folder never writes through a link. Remove or rename that link on the target and copy again. Nothing was changed, and a move keeps its source.
+- `Only N of M entries arrived (a socket or other special file cannot be copied); the originals are kept` — a move of a folder is only finished when every entry arrived. Sockets and similar special files cannot be copied; remove them from the source, or copy instead of move.
+- `could not check the copy for device files` — `find` failed on the receiving server; nothing is put in place.
+- `<server>: a file changed while it was being copied; try again when it is not being written` — the item failed because a file was written during the copy. A move keeps its source.
+- A failure names the server that failed, for example `web-1: No space left on device` or `db-1: Permission denied`. Open Details to see that server's own error.
+- A copy of a large amount of data that times out: raise `mcp.transfer_timeout_seconds`.
+- A `.servonaut-partial-…` folder in the target folder is where a copy is received. It is removed when the copy ends or is cancelled; one can stay behind if this computer lost power or network mid-copy, and you can delete it. When a failure could not remove it, the item's Details name the folder, the target folder and the server.
 
 Files keeps one shared SSH connection per open server. On Windows, which cannot share connections, Files opens one connection per action, so listing and transfers can start more slowly.
 

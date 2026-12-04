@@ -253,6 +253,7 @@ async def test_setup_screen_tests_and_saves_a_token(tui, seed, providers):
         await t.wait_for_screen("SettingsScreen")
         # Provider panels sit in a collapsed "Cloud Providers" group.
         await t.nav("navbtn_hetzner")
+        await t.wait_for_settings_panel("hetzner")
         status = t.on_screen("#hetzner_status_label")
         await t.wait_until(lambda: "Not configured" in str(status.render()), desc="panel status")
         await t.click("#btn_hetzner_setup")

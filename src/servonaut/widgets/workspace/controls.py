@@ -138,7 +138,9 @@ class WorkspaceControls(Horizontal):
             open_files(self.app, instance, show_transfers=True)
 
 
-_ARROWS = {"upload": "↑", "download": "↓", "mixed": "↕"}
+_ARROWS = {
+    "upload": "↑", "download": "↓", "mixed": "↕", "relay": "⇄", "in_place": "⇄",
+}
 
 
 def transfers_label(summary) -> str:

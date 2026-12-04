@@ -1965,6 +1965,8 @@ class AppConfig:
         files_sort: The order of each Files pane, by side (``local`` and
             ``remote``), as "<column> <direction>" such as "modified
             descending". A missing or unreadable entry means Name ascending.
+        console_colours: Show the colours a server sends in Console output.
+            Off draws every line plain.
         repair_stale_install_paths: On launch, repoint coding-agent MCP
             entries and the terminal shortcut that still name a removed
             Servonaut install at the running one, and in the macOS desktop
@@ -2018,6 +2020,7 @@ class AppConfig:
     log_viewer_scan_max_depth: int = 2
     log_viewer_max_lines: int = 10000
     log_viewer_tail_lines: int = 100
+    console_colours: bool = True
     cloudtrail_default_region: str = ""
     cloudtrail_max_events: int = 500
     cloudtrail_default_lookback_hours: int = 24

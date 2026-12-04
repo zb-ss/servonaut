@@ -50,6 +50,14 @@ class DeleteRow:
     detail: str
 
 
+@dataclass
+class MoveRow:
+    """One item to move: its exact full source path and a size/count detail."""
+
+    path: str
+    detail: str
+
+
 class _Redacting:
     """Mixin: demo-mode display redaction plus single-line literal text."""
 
@@ -217,6 +225,78 @@ class DeleteConfirmModal(_Redacting, ModalScreen[bool]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         self.dismiss(event.button.id == "delete_confirm")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+
+MOVE_NOT_CARRIED_TEXT = "File owners, ACLs and extended attributes are not carried over."
+
+
+class MoveConfirmModal(_Redacting, ModalScreen[bool]):
+    """Name both ends, every item and the bytes that cross this computer."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    AUTO_FOCUS = "#move_cancel"
+    VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
+
+    def __init__(
+        self, rows: List[MoveRow], source: str, target: str, crossing: str,
+        relayed: bool = True,
+    ) -> None:
+        super().__init__(classes="dialog-screen")
+        self._relayed = relayed
+        self._rows = list(rows)
+        self._source = source
+        self._target = target
+        self._crossing = crossing
+
+    def _noun(self) -> str:
+        count = len(self._rows)
+        return f"{count} {'item' if count == 1 else 'items'}"
+
+    def _status(self) -> str:
+        crossing = self._crossing[:1].upper() + self._crossing[1:]
+        crossing = crossing if crossing.endswith(".") else crossing + "."
+        return f"{crossing} The originals are deleted after each item has arrived."
+
+    def compose(self) -> ComposeResult:
+        rows = [
+            Horizontal(
+                Static(literal(self._shown(row.path)), classes="move-path"),
+                Static(literal(self._shown(row.detail), "dim"), classes="move-detail"),
+                classes="move-row",
+            )
+            for row in self._rows
+        ]
+        notice = (
+            [Static(literal(MOVE_NOT_CARRIED_TEXT, "dim"), id="move_not_carried")]
+            if self._relayed else []
+        )
+        yield DialogNotificationSpace()
+        yield DialogFrame(
+            heading=Static(f"Move {self._noun()}?", id="move_title", markup=False),
+            body=DialogBody(
+                Static(literal(f"From {self._shown(self._source)}"), id="move_from"),
+                Static(literal(f"To {self._shown(self._target)}"), id="move_to"),
+                *notice,
+                *rows,
+                id="move_body",
+            ),
+            status=Static(literal(self._shown(self._status())), id="move_crossing"),
+            actions=DialogActions(
+                Button("Cancel", id="move_cancel"),
+                Button(f"Move {self._noun()}", variant="warning", id="move_confirm"),
+                id="move_buttons",
+            ),
+            id="move_container",
+            # Standard: as tall as its rows, and the item list scrolls when there are many.
+            size="standard",
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.dismiss(event.button.id == "move_confirm")
 
     def action_cancel(self) -> None:
         self.dismiss(False)

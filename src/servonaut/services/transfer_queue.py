@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from servonaut.utils.demo_display import connection_instance, display_text
 from servonaut.services import local_files, remote_file_ops, transfer_commands
 from servonaut.services.transfer_conflicts import ConflictAnswer
+from servonaut.services.transfer_relay import InPlaceJob, RelayJob, SubprocessRelayRunner
 from servonaut.utils.markup import single_line_text
 from servonaut.utils.scp_client import remote_path_value
 
@@ -36,7 +37,9 @@ STILL_REMOVING = "the server is still removing the original"
 class TransferRequest:
     """What the caller wants copied: one source into a destination folder."""
 
-    direction: str  # 'upload' | 'download'
+    # 'upload' | 'download' | 'relay' | 'in_place'. For the last two, instance
+    # and server_name are the DESTINATION server.
+    direction: str
     instance: dict
     server_name: str
     source: str
@@ -45,6 +48,8 @@ class TransferRequest:
     is_dir: bool = False
     size: Optional[int] = None
     delete_source_after: bool = False
+    source_instance: Optional[dict] = None
+    source_server_name: str = ''
 
 
 @dataclass
@@ -70,10 +75,15 @@ class TransferItem:
     # The real server id, fixed at enqueue: demo mode redacts the row's own id in place.
     server_key: str = ""
     note: str = ""
+    source_instance: Optional[dict] = None
+    source_server_name: str = ""
+    source_server_key: str = ""
+    # An on-server copy builds in a hidden folder first; this is the entry inside it.
+    staging_path: str = ""
 
     @property
     def destination_path(self) -> str:
-        if self.direction == "upload":
+        if self.direction != "download":
             return posixpath.join(self.destination_dir.rstrip("/") or "/", self.name)
         return os.path.join(self.destination_dir, self.name)
 
@@ -91,7 +101,7 @@ class TransferSummary:
     done: int
     failed: int
     percent: Optional[int]
-    direction: Optional[str]  # 'upload' | 'download' | 'mixed' | None
+    direction: Optional[str]  # 'upload' | 'download' | 'relay' | 'in_place' | 'mixed' | None
     cancelled: int = 0
     paused: bool = False  # Pause all holds the queued rows; running ones finish
 
@@ -154,6 +164,13 @@ class SubprocessScpRunner:
             pass  # exited between the check and the kill
 
 
+class _RunState:
+    """What the failure text of a scp item needs from its run."""
+
+    def __init__(self) -> None:
+        self.resolved: Any = None
+
+
 class _Progress:
     """Smoothed speed from successive destination sizes."""
 
@@ -168,10 +185,12 @@ class TransferManager:
     def __init__(
         self, app: Any, *, clock: Callable[[], float] = time.monotonic,
         runner_factory: Optional[Callable[[], Any]] = None,
+        relay_runner_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         self._app = app
         self._clock = clock
         self._runner_factory = runner_factory or self._default_runner
+        self._relay_runner_factory = relay_runner_factory or self._default_relay_runner
         self._items: List[TransferItem] = []
         self._counter = 0
         self._paused = False
@@ -258,6 +277,12 @@ class TransferManager:
                 total_bytes=None if request.is_dir else request.size,
                 delete_source_after=request.delete_source_after,
                 server_key=self._real_server_key(request.instance),
+                source_instance=request.source_instance,
+                source_server_name=request.source_server_name,
+                source_server_key=(
+                    self._real_server_key(request.source_instance)
+                    if request.direction == "relay" and request.source_instance else ""
+                ),
             )
             self._items.append(item)
             self._count_server(item, +1)
@@ -266,13 +291,24 @@ class TransferManager:
         self._pump()
         return created
 
-    def _real_server_key(self, instance: dict) -> str:
+    def _real_server_key(self, instance: Optional[dict]) -> str:
+        if not instance:
+            return ""
         real = connection_instance(self._app, instance) or instance
         return str(real.get("id", ""))
 
     @staticmethod
     def _key(item: TransferItem) -> str:
         return item.server_key or str(item.instance.get("id", ""))
+
+    def _servers(self, item: TransferItem) -> List[Tuple[str, dict]]:
+        """The (key, instance) pairs an item holds a pool reference for."""
+        pairs = [(self._key(item), item.instance)]
+        if item.direction == "relay" and item.source_instance:
+            source_key = item.source_server_key or str(item.source_instance.get("id", ""))
+            if source_key != pairs[0][0]:
+                pairs.append((source_key, item.source_instance))
+        return pairs
 
     def retry(self, item_id: str) -> None:
         item = self._find(item_id)
@@ -284,6 +320,7 @@ class TransferManager:
         item.bytes_done = 0
         item.speed_bps = 0.0
         item.error = item.error_details = ""
+        item.staging_path = ""
         self._count_server(item, +1)
         self._notify()
         self._pump()
@@ -313,9 +350,11 @@ class TransferManager:
         item.error = "Cancelled"
         item.error_details = "Cancelled before it started."
         if was_running:
-            item.error_details = (
-                f"Cancelled while copying. A partly copied file may remain at {item.destination_path}."
-            )
+            item.error_details = "Cancelled while copying."
+            if item.direction in ("upload", "download"):
+                item.error_details = (
+                    f"Cancelled while copying. A partly copied file may remain at {item.destination_path}."
+                )
             # The worker's cleanup counts the item down once the process has ended.
             runner = self._runners.get(item.id)
             if runner is not None:
@@ -357,13 +396,19 @@ class TransferManager:
         except (AttributeError, TypeError, ValueError):
             return 1.0
 
-    def _default_runner(self) -> SubprocessScpRunner:
+    def _transfer_timeout(self) -> Optional[float]:
         try:
             timeout = self._app.config_manager.get().mcp.transfer_timeout_seconds
         except AttributeError:
             timeout = None
         valid = isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
-        return SubprocessScpRunner(timeout if valid else None)
+        return timeout if valid else None
+
+    def _default_runner(self) -> SubprocessScpRunner:
+        return SubprocessScpRunner(self._transfer_timeout())
+
+    def _default_relay_runner(self) -> SubprocessRelayRunner:
+        return SubprocessRelayRunner(self._transfer_timeout())
 
     def _pump(self) -> None:
         if self._closed or self._paused:
@@ -383,14 +428,13 @@ class TransferManager:
             self._notify()
 
     def _count_server(self, item: TransferItem, delta: int) -> None:
-        key = self._key(item)
-        self._active_per_server[key] = self._active_per_server.get(key, 0) + delta
+        for key, _instance in self._servers(item):
+            self._active_per_server[key] = self._active_per_server.get(key, 0) + delta
 
     # -- the pool reference ------------------------------------------------
 
-    async def _connection(self, item: TransferItem) -> Any:
+    async def _connection(self, key: str, instance: dict) -> Any:
         """The server's shared connection, held while it has unfinished items."""
-        key = self._key(item)
         lock = self._connection_locks.setdefault(key, asyncio.Lock())
         # One acquire per server at a time: two items starting together would
         # both acquire and only one release would follow.
@@ -401,7 +445,7 @@ class TransferManager:
             if pool is None:
                 return None
             try:
-                conn = await pool.acquire(item.instance)
+                conn = await pool.acquire(instance)
             except Exception as exc:  # noqa: BLE001 - transfers also work without progress
                 logger.debug("No shared connection for a transfer (%s)", type(exc).__name__)
                 return None
@@ -409,7 +453,10 @@ class TransferManager:
             return conn
 
     async def _release_if_idle(self, item: TransferItem) -> None:
-        key = self._key(item)
+        for key, _instance in self._servers(item):
+            await self._release_key_if_idle(key)
+
+    async def _release_key_if_idle(self, key: str) -> None:
         if self._active_per_server.get(key, 0) > 0 or key not in self._held:
             return
         self._held.pop(key, None)
@@ -421,35 +468,25 @@ class TransferManager:
     # -- running one item ---------------------------------------------------
 
     async def _run_item(self, item: TransferItem) -> None:
-        poller = None
-        resolved = None
+        state = _RunState()
         try:
-            conn = await self._connection(item)
-            await self._measure_total(item, conn)
-            self._notify()
-            real = connection_instance(self._app, item.instance) or item.instance
-            resolved = await transfer_commands.resolved_transfer_options(self._app, real)
-            if item.state == "cancelled":
-                return
-            command = self._command(item, resolved)
-            runner = self._runner_factory()
-            self._runners[item.id] = runner
-            if conn is not None:
-                poller = asyncio.ensure_future(self._poll_loop(item, conn))
-                self._tasks[item.id] = poller
-            returncode, stdout, stderr = await runner.run(command)
-            await self._finish(item, conn, resolved, returncode, stdout, stderr)
+            if item.direction == "relay":
+                await RelayJob(self, item).run()
+            elif item.direction == "in_place":
+                await InPlaceJob(self, item).run()
+            else:
+                await self._run_scp(item, state)
         except asyncio.CancelledError:
             if item.state in ("running", "finishing"):
                 self._fail(item, "Interrupted", "The transfer was stopped before it finished.")
             raise
         except Exception as exc:  # noqa: BLE001 - one item's failure must not stop the queue
             logger.warning("Transfer failed: %s", type(exc).__name__)
-            self._fail(item, transfer_commands.describe_exception(self._app, resolved, exc), str(exc))
+            self._fail(item, transfer_commands.describe_exception(self._app, state.resolved, exc), str(exc))
         finally:
-            if poller is not None:
-                poller.cancel()
-            self._tasks.pop(item.id, None)
+            task = self._tasks.pop(item.id, None)
+            if task is not None:
+                task.cancel()
             self._runners.pop(item.id, None)
             self._workers.pop(item.id, None)
             if item.state in ("done", "failed", "cancelled"):
@@ -457,6 +494,24 @@ class TransferManager:
             await self._release_if_idle(item)
             self._notify()
             self._pump()
+
+    async def _run_scp(self, item: TransferItem, state: "_RunState") -> None:
+        conn = await self._connection(self._key(item), item.instance)
+        await self._measure_total(item, conn)
+        self._notify()
+        real = connection_instance(self._app, item.instance) or item.instance
+        state.resolved = resolved = await transfer_commands.resolved_transfer_options(self._app, real)
+        if item.state == "cancelled":
+            return
+        command = self._command(item, resolved)
+        runner = self._runner_factory()
+        self._runners[item.id] = runner
+        if conn is not None:
+            self.track_progress(
+                item, lambda: self._read_destination(item, conn), lambda: self._poll_factor(item, conn),
+            )
+        returncode, stdout, stderr = await runner.run(command)
+        await self._finish(item, conn, resolved, returncode, stdout, stderr)
 
     def _command(self, item: TransferItem, resolved: Any) -> List[str]:
         if item.direction == "upload":
@@ -485,11 +540,19 @@ class TransferManager:
             return await remote_file_ops.current_size(conn, item.destination_path, item.is_dir)
         return await asyncio.to_thread(local_files.current_size, item.destination_path, item.is_dir)
 
-    async def _poll_loop(self, item: TransferItem, conn: Any) -> None:
+    def track_progress(
+        self, item: TransferItem, read: Callable[[], Any], factor: Callable[[], int] = lambda: 1,
+    ) -> None:
+        """Follow *item*'s progress: *read* gives the bytes done so far, about once a poll."""
+        self._tasks[item.id] = asyncio.ensure_future(self._poll_loop(item, read, factor))
+
+    async def _poll_loop(
+        self, item: TransferItem, read: Callable[[], Any], factor: Callable[[], int],
+    ) -> None:
         progress = _Progress(self._clock())
         while True:
-            await asyncio.sleep(self._poll_seconds() * self._poll_factor(item, conn))
-            await self._poll_once(item, conn, progress)
+            await asyncio.sleep(self._poll_seconds() * factor())
+            self._record_progress(item, await read(), progress)
 
     def _poll_factor(self, item: TransferItem, conn: Any) -> int:
         """Remote polls without a shared connection are full logins: poll far less often."""
@@ -502,7 +565,10 @@ class TransferManager:
 
     async def _poll_once(self, item: TransferItem, conn: Any, progress: _Progress) -> None:
         """Read the destination size once and update bytes and speed."""
-        size = await self._read_destination(item, conn)
+        self._record_progress(item, await self._read_destination(item, conn), progress)
+
+    def _record_progress(self, item: TransferItem, size: Optional[int], progress: _Progress) -> None:
+        """Apply one reading of the bytes done: cap it, smooth the speed, tell the listeners."""
         if size is None or item.state != "running":
             return
         if item.total_bytes:

@@ -110,6 +110,7 @@ async def test_theme_chosen_in_the_palette_is_saved_and_kept_by_settings(tui, se
         await t.wait_until(lambda: _active_cards(t) == ["nord"], desc="Appearance cards follow")
 
         await t.click("#navbtn_general")
+        await t.wait_for_settings_panel("general")
         await t.fill("#general_username", "deploy")
         await t.click("#save_general")
         await t.wait_for_toast(r"^Saved$")

@@ -38,7 +38,7 @@ All services implement abstract interfaces from `interfaces.py`. Services are st
 | `RemoteSession` | — | Resolves the login, key (including vault and Bitwarden keys), host-key and bastion options for one server and runs remote commands |
 | `RemoteListing` | — | Directory listing over SSH (sudo retry, symlink resolution, literal paths, refusal classification); used by the Files panes and `RemoteTree` |
 | `ServerConnectionPool` / `ControlMaster` | — | One shared SSH connection per open server for Files; falls back to one connection per command where multiplexing is unavailable |
-| `TransferManager` | — | App-level transfer queue; progress comes from polling the destination file size, so transfers keep running after Files is closed |
+| `TransferManager` | — | App-level transfer queue; progress comes from polling the destination file size (uploads and downloads) or counting the bytes streamed through this computer (copies between servers), so transfers keep running after Files is closed |
 | `StreamController` | — | Streaming SSH process, reader thread, queue, flush timer, pause and stop, with demo-mode scrubbing; shared by Run commands and log tabs |
 | `TerminalService` | `TerminalServiceInterface` | Terminal emulator detection and SSH session launching |
 
@@ -51,7 +51,7 @@ Each screen is a `textual.screen.Screen` (or `ModalScreen`) subclass:
 | `MainMenuScreen` | Screen | Main menu with 6 options |
 | `InstanceListScreen` | Screen | Instance DataTable with search, status bar, progress indicator |
 | `ServerActionsScreen` | Screen | Actions menu for selected instance |
-| `FilesScreen` | Screen | This computer and the server in two flat panes, with the transfer queue |
+| `FilesScreen` | Screen | Two flat panes, each showing this computer or a server, with the transfer queue |
 | `ConsoleScreen` | Screen | Run tab with a working folder, plus one tab per followed log |
 | `ScanResultsScreen` | Screen | Keyword scan results viewer |
 | `SearchScreen` | Screen | Search across instances and scan results |
@@ -127,13 +127,25 @@ All CSS lives in a single `app.css` file using Textual's CSS-like syntax with de
 - Each finished command prints its exit code and duration
 - Missing connection profiles are detected and warned about on mount
 - Ctrl+C stops the running command without leaving Console
+- Output keeps the colours and the bold, dim, italic, underline and reverse styles a server sends. Every other escape sequence (cursor moves, screen erase, window titles, links, device control strings such as sixel images) is dropped; a link's text stays. The 16 basic colours follow the theme, so they stay readable on light themes; 256-colour and RGB colours are shown as sent. A colour pair too close to read is dropped (for reversed text, both colours, keeping the reverse)
+- The filter, Copy all, Select and Send to AI always use the plain text of each line, the same with colours on or off
+- Settings → Console logs → **Show colours from the server** (`console_colours`) turns colours off for every tab
 - Command history navigable with Up/Down arrows
 
 ## Files Details
 
 - One `ControlMaster` connection per open server, reference counted and closed when the last user releases it; where multiplexing is unsupported (Windows) each action opens its own connection
 - Remote write operations (new folder, rename, move, delete) build their commands with the quoting helpers in `utils/remote_shell.py`
-- Progress is the size of the destination file, polled about once a second (remote through the shared connection, local with `os.stat`)
+- Uploads and downloads show progress as the size of the destination file, polled about once a second (remote through the shared connection, local with `os.stat`)
+- Either pane can show this computer or any server. At most one pane is this computer, and the same server can be shown on both sides. F5 (copy) and F6 (move) work in every direction, and the screen title names both ends, for example `Files · db-1 ⇄ web-1`
+- A copy between two servers is streamed through this computer with tar (`ssh db-1 tar | ssh web-1 tar`) and nothing is saved on local disk. Each connection uses that server's own key, login user, bastion and vault or CA credential. No agent is forwarded and the servers never connect to each other. Both servers need `tar`, and the receiving server also needs `find`
+- The target receives into a hidden `.servonaut-partial-…` folder next to the destination, and entries are moved into place only when the whole stream arrived. The partial folder is readable only by the login user while it fills. Cancelling, a failure or a lost connection removes the partial folder
+- Before anything is streamed, a pre-flight check makes the item's partial folder on the target, asks the source server whether it can see that folder beside the source entry or, for a folder, anywhere inside it, and removes the folder again. If it can, both servers reach the same storage and the target is the source's own folder or lies inside it: the item fails and nothing is streamed, moved into place or deleted. The same question is asked again after the stream, and an answer other than a clear "no" (an error, a time-out, an unreadable subfolder) fails the item
+- A merge into an existing target folder is refused when an incoming entry has the same name as a link inside that folder, so a merge never writes through a link
+- Before a move deletes a folder, the entries of the source tree are counted on the source and the entries that arrived are counted on the target. Different counts (for example a socket that `tar` skipped without an error) or a count that fails keep the original and discard the partial folder. A moved file is checked by its size
+- A move deletes the source only after the item has arrived on the target; a cancelled or failed move keeps every source file
+- With the same server on both sides, the copy or move runs on the server itself (`cp -a` / `mv`) and nothing crosses this computer
+- Progress of a copy between servers counts the bytes passing through this computer against the size of the source; a folder is one bar for its whole tree
 
 ## Config Migration
 

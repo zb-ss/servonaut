@@ -78,6 +78,8 @@ def _button(app) -> Button:
     (_summary(running=2, percent=71), "↑ 2 transfers · 71%  Show"),
     (_summary(running=1, percent=5, direction="download"), "↓ 1 transfer · 5%  Show"),
     (_summary(running=1, queued=1, percent=40, direction="mixed"), "↕ 2 transfers · 40%  Show"),
+    (_summary(running=1, percent=10, direction="relay"), "⇄ 1 transfer · 10%  Show"),
+    (_summary(running=1, percent=10, direction="in_place"), "⇄ 1 transfer · 10%  Show"),
     (_summary(running=0, queued=3, percent=None), "↑ 3 transfers  Show"),
     (_summary(running=0, queued=1, percent=0, paused=True), "↑ 1 transfer · 0% · paused  Show"),
     # Pause all holds only the queue: with nothing queued there is nothing on hold.

@@ -25,6 +25,7 @@ from servonaut.config.schema import AppConfig
 from servonaut.screens.choice_menu import ChoiceMenuModal
 from servonaut.screens.files import FilesScreen
 from servonaut.screens.instance_list import InstanceListScreen
+from servonaut.screens.server_picker import ServerPickerModal
 from servonaut.screens.files_dialogs import (
     CopyConflictModal,
     DeleteConfirmModal,
@@ -122,6 +123,10 @@ class FakeManager:
                 destination_dir=request.destination_dir, name=request.name,
                 is_dir=request.is_dir, total_bytes=request.size,
                 delete_source_after=request.delete_source_after,
+                server_key=str(request.instance.get("id", "")),
+                source_instance=request.source_instance,
+                source_server_name=request.source_server_name,
+                source_server_key=str((request.source_instance or {}).get("id", "")),
             )
             self.items.append(item)
             created.append(item)
@@ -262,7 +267,7 @@ async def open_files(app: FilesApp, pilot, **kwargs) -> FilesScreen:
     screen = FilesScreen(SERVER, **kwargs)
     await app.push_screen(screen)
     await wait_until(lambda: isinstance(app.screen, FilesScreen))
-    await wait_until(lambda: screen._conn is not None and screen._pane("remote").entries != [])
+    await wait_until(lambda: screen._ends["remote"].conn is not None and screen._pane("remote").entries != [])
     await pilot.pause()
     return screen
 
@@ -322,7 +327,7 @@ async def test_both_panes_list_and_title_reports_connection(home, ops, opened):
         assert screen._pane("local").path == str(home)
         assert screen._pane("remote").path == "/srv"
         title = screen.query_one("#files_title", Static).render().plain
-        assert title == "Files · web-1 · connected"
+        assert title == "Files · This computer ⇄ web-1 · connected"
         assert app.pool.acquired == ["id-web-1"]
         assert screen.query_one("#workspace_context", Static).render().plain == "Files · web-1"
 
@@ -409,7 +414,7 @@ async def test_action_labels_follow_selection_and_pane(home, ops, opened):
         mark_names(local, "report.txt", "data.bin", "photos")
         await pause(pilot)
         assert label_of(screen, "files_copy").startswith("Copy 3 → web-1")
-        assert label_of(screen, "files_move").startswith("Move 3 →")
+        assert label_of(screen, "files_move").startswith("Move 3 → web-1")
         await pilot.press("tab")
         await pause(pilot)
         assert label_of(screen, "files_copy").startswith("Copy ← this computer") \
@@ -766,10 +771,11 @@ async def test_local_source_button_lists_places(home, ops, opened):
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_files(app, pilot)
         screen._pane("local").query_one(".pane-source", Button).press()
-        modal = await wait_modal(app, ChoiceMenuModal)
-        ids = [o for o, _ in modal._options]
-        assert str(home) in ids
-        modal.query_one("#choice_list").action_select()  # Home
+        modal = await wait_modal(app, ServerPickerModal)
+        assert str(home) in [entry[1]["local_place"] for entry in modal._entries() if "local_place" in entry[1]]
+        options = modal.query_one("#server_picker_list")
+        await wait_until(lambda: options.option_count >= 3)  # places and two servers
+        options.action_select()  # the first place
         await wait_until(lambda: screen._pane("local").path == str(home.parent))
 
 
@@ -895,7 +901,7 @@ async def test_server_switch_releases_old_and_acquires_new(home, ops, opened, mo
         await wait_until(lambda: app.pool.acquired == ["id-web-1", "id-db-1"])
         assert app.pool.released == ["id-web-1"]
         await wait_until(lambda: screen.query_one("#files_title", Static).render().plain
-                         == "Files · db-1 · connected")
+                         == "Files · This computer ⇄ db-1 · connected")
         assert screen.server_id == "id-db-1"
         assert screen._pane("remote").path == "/srv"
 
@@ -911,7 +917,7 @@ async def test_failed_connection_is_reported_in_the_pane(home, ops, opened):
     async with app.run_test(size=(160, 50)) as pilot:
         screen = FilesScreen(SERVER)
         await app.push_screen(screen)
-        await wait_until(lambda: screen._state == "not connected")
+        await wait_until(lambda: screen._ends["remote"].state == "not connected")
         await wait_until(lambda: screen._pane("remote").listing_error is not None)
         assert "Connection refused" in screen._pane("remote").listing_error
         assert screen.query_one("#files_title", Static).render().plain.endswith("not connected")
@@ -1097,16 +1103,16 @@ async def open_failed(app, pilot, ops, error) -> FilesScreen:
     ops.resolve_error = error
     screen = FilesScreen(SERVER)
     await app.push_screen(screen)
-    await wait_until(lambda: screen._state == "not connected")
+    await wait_until(lambda: screen._ends["remote"].state == "not connected")
     await wait_until(lambda: screen._pane("remote").listing_error is not None)
     return screen
 
 
 async def reconnected(app, screen, ops, acquired: int) -> None:
     ops.resolve_error = None
-    await wait_until(lambda: len(app.pool.acquired) == acquired and screen._state == "connected")
+    await wait_until(lambda: len(app.pool.acquired) == acquired and screen._ends["remote"].state == "connected")
     await wait_until(lambda: screen._pane("remote").entries != [])
-    assert screen._conn is not None
+    assert screen._ends["remote"].conn is not None
 
 
 @pytest.mark.asyncio
@@ -1115,7 +1121,7 @@ async def test_failed_first_command_releases_the_connection_and_blocks_writes(ho
     async with app.run_test(size=(160, 50)) as pilot:
         failed = remote_file_ops.RemoteOpError("Permission denied (publickey).", connection_failed=True)
         screen = await open_failed(app, pilot, ops, failed)
-        assert screen._conn is None
+        assert screen._ends["remote"].conn is None
         assert app.pool.released == ["id-web-1"]
         mark_names(screen._pane("local"), "data.bin")
         await pilot.press("f5")
@@ -1149,16 +1155,16 @@ async def test_failed_connection_reconnects(home, ops, opened, how):
         elif how == "retry":
             remote.query_one(".pane-retry", Button).press()
         elif how == "places":
-            await screen._go_remote("/other")
+            await screen._go_remote("remote", "/other")
         elif how == "path":
             screen._set_active("remote", focus=True)
-            await screen._go_remote("/srv")
+            await screen._go_remote("remote", "/srv")
         else:
-            await screen._switch_server(SERVER)
+            await screen._show_server("remote", SERVER)
         await reconnected(app, screen, ops, acquired=2)
         if how == "places":
             assert remote.path == "/other"
-        assert screen._state == "connected"
+        assert screen._ends["remote"].state == "connected"
 
 
 @pytest.mark.asyncio
@@ -1168,9 +1174,9 @@ async def test_failed_connection_keeps_the_requested_folder_for_the_retry(home, 
         ops.resolve_error = remote_file_ops.RemoteOpError("down", connection_failed=True)
         screen = FilesScreen(SERVER, remote_path="/other")
         await app.push_screen(screen)
-        await wait_until(lambda: screen._state == "not connected")
+        await wait_until(lambda: screen._ends["remote"].state == "not connected")
         ops.resolve_error = None
-        screen.reconnect()
+        screen.reconnect("remote")
         await reconnected(app, screen, ops, acquired=2)
         assert screen._pane("remote").path == "/other"
 
@@ -1251,7 +1257,7 @@ async def test_console_gets_the_displayed_row_in_demo_mode(home, ops, opened):
         await pilot.press("tab")
         await pilot.press("c")
         await wait_until(lambda: bool(opened))
-        assert opened[-1]["instance"] is screen._instance
+        assert opened[-1]["instance"] is screen._ends["remote"].instance
         assert opened[-1]["instance"] is not real
         assert app.pool.acquired == ["id-web-1"]
 
@@ -1341,8 +1347,8 @@ async def test_writes_are_blocked_while_connecting(home, ops, opened, monkeypatc
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await open_files(app, pilot)
         monkeypatch.setattr(remote_file_ops, "resolve_folder", slow_resolve)
-        switching = asyncio.ensure_future(screen._switch_server(OTHER))
-        await wait_until(lambda: screen._state == "connecting…" and screen._conn is None)
+        switching = asyncio.ensure_future(screen._show_server("remote", OTHER))
+        await wait_until(lambda: screen._ends["remote"].state == "connecting…" and screen._ends["remote"].conn is None)
         await pause(pilot)
         mark_names(screen._pane("local"), "data.bin")
         await pilot.press("f5")
@@ -1421,8 +1427,8 @@ async def test_switch_server_compares_the_displayed_row_id(home, ops, opened):
     async with app.run_test(size=(160, 50)) as pilot:
         screen = FilesScreen(shown)
         await app.push_screen(screen)
-        await wait_until(lambda: screen._conn is not None)
-        await screen._switch_server(dict(shown))  # the same server, as the picker lists it
+        await wait_until(lambda: screen._ends["remote"].conn is not None)
+        await screen._show_server("remote", dict(shown))  # the same server, as the picker lists it
         await pause(pilot)
         assert app.pool.acquired == ["id-web-1"] and app.pool.released == []
 
@@ -1454,11 +1460,11 @@ def test_conflict_dates_show_seconds_only_when_the_minutes_match():
         return ConflictRow(name="data.bin", is_dir=False, source_size=10, source_mtime=source_mtime,
                            dest_size=10, dest_mtime=dest_mtime, newer="destination")
 
-    same_minute = FilesScreen._compare_row(row(_local_time(23, 5), _local_time(23, 40)), upload=True)
+    same_minute = FilesScreen._compare_row(row(_local_time(23, 5), _local_time(23, 40)), source_is_here=True)
     assert same_minute.here.endswith("2026-12-02 10:23:05")
     assert same_minute.there.endswith("2026-12-02 10:23:40")
     assert same_minute.newer == "there"
-    other_minute = FilesScreen._compare_row(row(_local_time(23, 5), _local_time(24, 40)), upload=True)
+    other_minute = FilesScreen._compare_row(row(_local_time(23, 5), _local_time(24, 40)), source_is_here=True)
     assert other_minute.here.endswith("2026-12-02 10:23")
     assert other_minute.there.endswith("2026-12-02 10:24")
 

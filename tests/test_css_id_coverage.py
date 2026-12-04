@@ -1287,6 +1287,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         'ip_lookup',
         'ip_lookup_abuseipdb_key',
         'log_viewer',
+        'lv_console_colours',
         'lv_custom_paths',
         'lv_default_paths',
         'lv_max_lines',

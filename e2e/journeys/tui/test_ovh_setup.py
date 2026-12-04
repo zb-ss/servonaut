@@ -28,6 +28,7 @@ async def _open_settings_panel(t, panel_id: str) -> None:
         await t.click(section.query_one("Button.section-header"))
         await t.wait_until(lambda: not section.collapsed, desc=f"{panel_id} group expanded")
     await press(t, button)
+    await t.wait_for_settings_panel(panel_id)
 
 
 async def test_setup_wizard_tests_and_enables_ovh(tui, seed, providers):

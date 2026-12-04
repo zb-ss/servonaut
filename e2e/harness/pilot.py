@@ -315,6 +315,33 @@ class TuiDriver:
         )
         return found[0]
 
+    async def wait_for_settings_panel(
+        self, panel_id: str, *, timeout: float = DEFAULT_TIMEOUT
+    ) -> Any:
+        """The Settings panel *panel_id*, once it is shown and holds the config.
+
+        Settings builds a panel on its first visit. Its Save button exists as
+        soon as the panel composes, the widgets of nested rows a few frames
+        later, and the values arrive when the panel loads on mount. A journey
+        that reads or types into a field before then races that build. This
+        waits until the panel is the active one, has loaded, and has finished
+        re-baselining its unsaved-changes check.
+        """
+
+        def loaded() -> Optional[list[Any]]:
+            current_panel = getattr(self.app.screen, "_current_panel", None)
+            panel = current_panel() if current_panel is not None else None
+            if panel is None or getattr(panel, "PANEL_ID", None) != panel_id:
+                return None
+            if not getattr(panel, "_loaded", False) or getattr(panel, "_settling", True):
+                return None
+            return [panel]
+
+        found = await self.wait_until(
+            loaded, timeout=timeout, desc=f"the {panel_id} settings panel to load"
+        )
+        return found[0]
+
     async def wait_for_text(
         self, *needles: str, screen_only: bool = False, timeout: float = DEFAULT_TIMEOUT
     ) -> str:

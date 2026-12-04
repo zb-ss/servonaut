@@ -247,7 +247,12 @@ async def test_tab_out_and_mouse_hide_leave_navigation_without_stealing_focus() 
         await _click(pilot, "#workspace_navigation")
         await enter_navigation(pilot, screen)
         await _click(pilot, "#workspace_navigation")
-        await wait_until(lambda: not sidebar.display and not sidebar.navigation_mode)
+        # Focus returns only once the reflow layout settles.
+        await wait_until(
+            lambda: not sidebar.display
+            and not sidebar.navigation_mode
+            and app.focused is table
+        )
         assert app.focused is table
 
 

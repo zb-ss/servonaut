@@ -73,3 +73,18 @@ def seed_app_1_behind_bastion(world: SshWorld, seeder: Any, home: Path, **config
     saved = seeder.config(**bastion_config(), **config)
     seeder.cache(fleet.cache_rows(), fresh=True)
     return saved
+
+
+def seed_web_1_and_app_1(world: SshWorld, seeder: Any, home: Path, **config: Any) -> Any:
+    """Both servers in the fleet: ``web-1`` (custom) and ``app-1`` (AWS, via the bastion).
+
+    They reach the same loopback SSH server and the same files, but they are
+    two fleet entries, so a copy between them runs through the relay.
+    """
+    assert APP_1.private_ip is not None
+    world.install_client_key(home, WEB_1_KEY)
+    world.install_client_key(home, f"{APP_1.key_name}.pem")
+    world.route(APP_1.private_ip)
+    saved = seeder.config(custom_servers=[web_1(world)], **bastion_config(), **config)
+    seeder.cache(fleet.cache_rows(), fresh=True)
+    return saved
