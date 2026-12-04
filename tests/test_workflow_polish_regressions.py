@@ -2101,3 +2101,79 @@ async def test_the_opening_note_does_not_stay_behind_the_vault_key_dialog(tmp_pa
         await wait_until(lambda: "Opening vault key binding" not in bar._note)
         # Let the dialog finish mounting before the app shuts down.
         await wait_until(lambda: modal.is_mounted and len(modal.query("SelectOverlay")) == 2)
+
+
+def _custom_servers_host(tmp_path):
+    cm = ConfigManager(config_path=str(tmp_path / "config.json"))
+    cm.save(AppConfig())
+    stored = [CustomServer(name=f"host-{i}", host=f"10.0.1.{i}", username="ubuntu", ssh_key="", port=22)
+              for i in range(1, 4)]
+    rows = [
+        {"id": f"custom-{s.name}", "name": s.name, "public_ip": s.host, "private_ip": s.host,
+         "is_custom": True, "state": "running", "type": "custom", "region": "custom", "key_name": ""}
+        for s in stored
+    ]
+
+    class _CustomHost(App):
+        CSS_PATH = CSS_FILES
+        demo_mode = False
+        redaction_service = None
+        vault_available = False
+        vault_command_service = None
+        auth_service = None
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.instances = rows
+            self.pushed: list = []
+            self.config_manager = cm
+            self.ssh_service = SimpleNamespace(
+                list_available_keys=lambda: [], check_key_permissions=lambda _p: True,
+            )
+            self.custom_server_service = SimpleNamespace(
+                list_servers=lambda: list(stored),
+                get_server=lambda name: next((s for s in stored if s.name == name), None),
+                add_server=lambda srv: stored.append(srv),
+                update_server=lambda name, srv: True,
+                list_as_instances=lambda: list(rows),
+            )
+
+        def on_mount(self) -> None:
+            self.push_screen(CustomServersScreen())
+
+    return _CustomHost()
+
+
+@pytest.mark.asyncio
+async def test_custom_servers_enter_on_a_row_opens_that_server_not_the_form(tmp_path) -> None:
+    app = _custom_servers_host(tmp_path)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, CustomServersScreen))
+        screen = app.screen
+        table = screen.query_one("#custom_servers_table", DataTable)
+        await wait_until(lambda: table.row_count == 3)
+        # Record the opened screen instead of mounting the real server page.
+        app.push_screen = lambda target, *args, **kwargs: app.pushed.append(target)  # type: ignore[method-assign]
+        table.focus()
+        await wait_until(lambda: app.focused is table)
+        table.move_cursor(row=0)
+        await pilot.pause()
+        await pilot.press("enter")
+        await wait_until(lambda: bool(app.pushed) or screen.query_one("#add_form").display)
+        assert not screen.query_one("#add_form").display
+        assert len(app.pushed) == 1 and isinstance(app.pushed[0], ServerActionsScreen)
+        assert app.pushed[0]._instance["name"] == "host-1"
+
+
+@pytest.mark.asyncio
+async def test_custom_servers_e_still_opens_the_edit_form(tmp_path) -> None:
+    app = _custom_servers_host(tmp_path)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, CustomServersScreen))
+        screen = app.screen
+        table = screen.query_one("#custom_servers_table", DataTable)
+        await wait_until(lambda: table.row_count == 3)
+        table.focus()
+        await wait_until(lambda: app.focused is table)
+        await pilot.press("e")
+        await wait_until(lambda: screen.query_one("#add_form").display)
