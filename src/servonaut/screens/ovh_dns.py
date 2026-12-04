@@ -54,6 +54,8 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     }
     """
 
+    # The default would be the scroll container; a zone is picked first.
+    AUTO_FOCUS = "#domains_table"
     CHAT_REFLOW = True
     # Container padding and scrollbar plus the zone and record columns beside
     # the chat column (as the provider managers).
@@ -89,7 +91,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     _account: str = ""
     _domains: List[str]
     _records: List[dict]
-    _selected_zone: Optional[str]
+    _selected_zone: Optional[str] = None
     _edit_record_id: Optional[int]
     _edit_target_raw: str
     _edit_target_display: str
@@ -266,10 +268,18 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     # ------------------------------------------------------------------
 
     def _hide_form(self) -> None:
-        self.query_one("#record_form").display = False
+        self._hide_keeping_focus("#record_form", "#records_table")
 
     def _hide_rdns_form(self) -> None:
-        self.query_one("#rdns_form").display = False
+        self._hide_keeping_focus("#rdns_form", "#rdns_table")
+
+    def _hide_keeping_focus(self, form_id: str, table_id: str) -> None:
+        """Hide a form; a focus inside it moves to the form's table first."""
+        form = self.query_one(form_id)
+        # Hiding the focused control would pass the focus to another hidden one.
+        if self.focused is not None and form in self.focused.ancestors_with_self:
+            self.set_focus(self.query_one(table_id), scroll_visible=False)
+        form.display = False
 
     def _show_rdns_form(self, ip: str, ip_block: str, current_hostname: str = "") -> None:
         self._edit_rdns_ip = ip
@@ -333,8 +343,14 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#input_subdomain", Input).value = ""
         self.query_one("#input_target", Input).value = ""
         self.query_one("#input_ttl", Input).value = "3600"
-        self.query_one("#record_form").display = True
-        self.query_one("#input_type", Input).focus()
+        self._open_record_form("#input_type")
+
+    def _open_record_form(self, first_field: str) -> None:
+        form = self.query_one("#record_form")
+        form.display = True
+        self.query_one(first_field, Input).focus(scroll_visible=False)
+        # The hidden form has no usable geometry until the next layout pass.
+        self.call_after_refresh(form.scroll_visible, animate=False)
 
     def _show_edit_form(self, record: dict) -> None:
         self._edit_record_id = record.get("id")
@@ -346,8 +362,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#input_subdomain", Input).value = self._edit_subdomain_display
         self.query_one("#input_target", Input).value = self._edit_target_display
         self.query_one("#input_ttl", Input).value = str(record.get("ttl", 3600))
-        self.query_one("#record_form").display = True
-        self.query_one("#input_target", Input).focus()
+        self._open_record_form("#input_target")
 
     def _display_record_target(self, record: dict) -> str:
         """Free-form DNS values may contain verification tokens or embedded hosts."""
@@ -501,6 +516,22 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                 cell(self._display_record_target(rec)),
                 cell(rec.get("ttl", "")),
             )
+
+    def _select_record(self, zone_name: str, record_id: object, fields: dict) -> None:
+        """Put the cursor on a saved record: by id, else the last one with *fields*."""
+        if zone_name != self._selected_zone:
+            return
+        rows = [i for i, rec in enumerate(self._records)
+                if record_id is not None and rec.get("id") == record_id]
+        if not rows and fields:
+            rows = [i for i, rec in enumerate(self._records)
+                    if all(str(rec.get(k, "")) == v for k, v in fields.items())]
+        if not rows:
+            return
+        table = self.query_one("#records_table", DataTable)
+        table.move_cursor(row=rows[-1])
+        if self.focused is table:
+            self.call_after_refresh(table.scroll_visible, animate=False)
 
     async def _load_rdns(self) -> None:
         """Load reverse DNS entries for all IP blocks on the account."""
@@ -710,7 +741,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify("OVH DNS service not available", severity="error")
             return
         try:
-            await svc.create_record(zone_name, field_type, sub_domain, target, ttl)
+            created = await svc.create_record(zone_name, field_type, sub_domain, target, ttl)
             audit = getattr(self.app, "ovh_audit", None)
             if audit:
                 audit.log_action(
@@ -725,6 +756,11 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             await svc.refresh_zone(zone_name)
             self.notify(f"Record created in {self.redact_rdns_host(zone_name)}", severity="information")
             await self._load_records(zone_name)
+            self._select_record(
+                zone_name,
+                created.get("id") if isinstance(created, dict) else None,
+                {"fieldType": field_type, "subDomain": sub_domain, "target": target},
+            )
         except Exception as exc:
             logger.error("_create_record failed: %s", exc)
             self.notify(f"Error creating record: {self._provider_error(exc)}", severity="error", markup=False)
@@ -758,6 +794,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             label = "Record" if self.app.demo_mode else f"Record {record_id}"
             self.notify(f"{label} updated in {self.redact_rdns_host(zone_name)}", severity="information")
             await self._load_records(zone_name)
+            self._select_record(zone_name, record_id, {})
         except Exception as exc:
             logger.error("_update_record failed: %s", exc)
             self.notify(f"Error updating record: {self._provider_error(exc)}", severity="error", markup=False)
