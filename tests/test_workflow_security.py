@@ -33,6 +33,7 @@ SHA_PINNED_WORKFLOWS = (
     "release-install-scripts.yml",
     "release-mirror.yml",
     "release.yml",
+    "waiting-for-author.yml",
 )
 
 _PINNED_USES = re.compile(
@@ -134,6 +135,25 @@ def test_actions_are_pinned_to_commit_shas(workflow: str) -> None:
         if reference.startswith("./"):
             continue
         assert _PINNED_USES.fullmatch(reference), f"{workflow}: {reference}"
+
+
+def test_only_issues_waiting_for_their_author_are_closed() -> None:
+    jobs = _jobs((WORKFLOWS / "waiting-for-author.yml").read_text(encoding="utf-8"))
+    assert set(jobs) == {"close-unanswered", "author-replied"}
+    sweep = jobs["close-unanswered"]
+    assert "only-labels: waiting-for-author" in sweep
+    assert "days-before-pr-stale: -1" in sweep and "days-before-pr-close: -1" in sweep
+    assert "days-before-stale:" not in sweep and "days-before-close:" not in sweep
+    # A manual run only logs what it would do unless asked otherwise.
+    assert "debug-only: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}" in sweep
+    reply = jobs["author-replied"]
+    assert "github.event.comment.user.login == github.event.issue.user.login" in reply
+    assert "!github.event.issue.pull_request" in reply
+    assert "permissions:\n      issues: write\n" in reply
+    # Anyone can comment, so event values reach the shell only through env.
+    for step in _steps(reply):
+        script = step.split("run:", 1)[1] if "run:" in step else ""
+        assert "${{" not in script, step
 
 
 def test_nothing_downloads_a_moving_latest_release() -> None:

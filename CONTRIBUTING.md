@@ -9,6 +9,7 @@ This document provides guidelines for contributing to this project.
 ### Reporting Bugs
 *   Ensure the bug was not already reported by searching on GitHub under [Issues](https://github.com/zb-ss/servonaut/issues).
 *   If you're unable to find an open issue addressing the problem, [open a new one](https://github.com/zb-ss/servonaut/issues/new). Be sure to include a **title and clear description**, as much relevant information as possible, and a **code sample or an executable test case** demonstrating the expected behavior that is not occurring.
+*   If your issue is labelled `waiting-for-author`, it needs more information from you. After two weeks without a reply it gets a reminder, and a week later it is closed. Your reply removes the label.
 
 ### Suggesting Enhancements
 *   Open a new issue to discuss your enhancement. Clearly describe the proposed enhancement and its potential benefits.

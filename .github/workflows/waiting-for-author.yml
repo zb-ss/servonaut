@@ -1,0 +1,72 @@
+name: Waiting for author
+
+# An issue labelled `waiting-for-author` needs a reply from the person who
+# opened it. Without one it gets a reminder, then closes. A reply from the
+# issue's author takes it out of the queue at once. Issues without that label
+# and every pull request are left alone.
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only log what would change; label, comment and close nothing
+        type: boolean
+        default: true
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  close-unanswered:
+    if: github.event_name != 'issue_comment'
+    runs-on: ubuntu-latest
+    permissions:
+      # The action keeps its progress between runs in the Actions cache.
+      actions: write
+      issues: write
+      pull-requests: read
+    env:
+      REMIND_AFTER_DAYS: 14
+      CLOSE_AFTER_REMINDER_DAYS: 7
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          only-labels: waiting-for-author
+          days-before-issue-stale: ${{ env.REMIND_AFTER_DAYS }}
+          days-before-issue-close: ${{ env.CLOSE_AFTER_REMINDER_DAYS }}
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          stale-issue-label: stale
+          close-issue-reason: not_planned
+          stale-issue-message: >-
+            This issue is waiting for a reply from its author. Without one it
+            will be closed in ${{ env.CLOSE_AFTER_REMINDER_DAYS }} days; a
+            reply keeps it open.
+          close-issue-message: >-
+            Closed because the author did not reply. Comment here with the
+            requested details and it can be reopened.
+          debug-only: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+
+  author-replied:
+    if: >-
+      github.event_name == 'issue_comment'
+      && !github.event.issue.pull_request
+      && github.event.comment.user.login == github.event.issue.user.login
+      && contains(github.event.issue.labels.*.name, 'waiting-for-author')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      NUMBER: ${{ github.event.issue.number }}
+    steps:
+      - name: Take the issue out of the waiting queue
+        run: gh api -X DELETE "repos/${REPO}/issues/${NUMBER}/labels/waiting-for-author" --silent
+      - name: Remove the reminder label
+        if: contains(github.event.issue.labels.*.name, 'stale')
+        run: gh api -X DELETE "repos/${REPO}/issues/${NUMBER}/labels/stale" --silent

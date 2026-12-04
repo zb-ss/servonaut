@@ -258,7 +258,12 @@ jobs:
 
       # The release branch may carry older tooling; always use this run's.
       - name: Keep this run's release tooling
-        run: cp .github/scripts/release-policy.py .github/scripts/release-push.sh "$RUNNER_TEMP/"
+        run: |
+          set -euo pipefail
+          cp .github/scripts/release-policy.py .github/scripts/release-push.sh \
+            .github/scripts/release-notes.py "$RUNNER_TEMP/"
+          # The notes script reads the changelog configuration as JSON.
+          yq -o=json '.' .github/release.yml > "$RUNNER_TEMP/release-notes.json"
 
       - name: Cut the candidate
         env:
@@ -293,10 +298,17 @@ jobs:
             echo "::notice::$TAG already has a release. If it is a draft, publish it to upload the candidate to PyPI."
             exit 0
           fi
+          # GitHub's generated notes leave out pull requests cherry-picked onto
+          # the release branch; these list every pull request that reached $TAG.
+          notes="$RUNNER_TEMP/release-notes.md"
+          gh api --paginate "repos/$REPO/pulls?state=closed&per_page=100" \
+            | python3 "$RUNNER_TEMP/release-notes.py" --repo "$REPO" --previous "$LAST" \
+                --tag "$TAG" --config "$RUNNER_TEMP/release-notes.json" > "$notes" \
+            || { echo "::error::$TAG is pushed but its release notes could not be written. Run the candidate stage again to create only the pre-release."; exit 1; }
           draft_flag=""
           [ "$DRAFT" = "true" ] && draft_flag="--draft"
           gh release create "$TAG" --title "$TAG" --prerelease --verify-tag \
-            --generate-notes --notes-start-tag "$LAST" $draft_flag \
+            --notes-file "$notes" $draft_flag \
             || { echo "::error::$TAG is pushed but its pre-release could not be created. Run the candidate stage again to create only the pre-release."; exit 1; }
           if [ -n "$draft_flag" ]; then
             echo "Draft pre-release $TAG created on $BRANCH — publish it to upload it to PyPI." >> "$GITHUB_STEP_SUMMARY"
@@ -353,8 +365,11 @@ jobs:
 
       - name: Keep this run's release tooling
         run: |
+          set -euo pipefail
           cp .github/scripts/release-policy.py .github/scripts/release-push.sh \
-            .github/scripts/candidate-on-pypi.sh "$RUNNER_TEMP/"
+            .github/scripts/release-notes.py .github/scripts/candidate-on-pypi.sh "$RUNNER_TEMP/"
+          # The notes script reads the changelog configuration as JSON.
+          yq -o=json '.' .github/release.yml > "$RUNNER_TEMP/release-notes.json"
 
       # Approval can take days. Go ahead only with what was approved, and
       # only while it is still what the release branch and tags say.
@@ -463,10 +478,17 @@ jobs:
             echo "::notice::$TAG already has a release. If it is a draft, publish it to ship."
             exit 0
           fi
+          # GitHub's generated notes leave out pull requests cherry-picked onto
+          # the release branch; these list every pull request that reached $TAG.
+          notes="$RUNNER_TEMP/release-notes.md"
+          gh api --paginate "repos/$REPO/pulls?state=closed&per_page=100" \
+            | python3 "$RUNNER_TEMP/release-notes.py" --repo "$REPO" --previous "$LAST" \
+                --tag "$TAG" --config "$RUNNER_TEMP/release-notes.json" > "$notes" \
+            || { echo "::error::$TAG is tagged but its release notes could not be written. Run the final stage again: after approval it creates only the release."; exit 1; }
           draft_flag=""
           [ "$DRAFT" = "true" ] && draft_flag="--draft"
           gh release create "$TAG" --title "$TAG" --verify-tag \
-            --generate-notes --notes-start-tag "$LAST" $draft_flag \
+            --notes-file "$notes" $draft_flag \
             || { echo "::error::$TAG is tagged but its release could not be created. Run the final stage again: after approval it creates only the release."; exit 1; }
           if [ -n "$draft_flag" ]; then
             echo "Draft release $TAG created — publish it to ship." >> "$GITHUB_STEP_SUMMARY"
