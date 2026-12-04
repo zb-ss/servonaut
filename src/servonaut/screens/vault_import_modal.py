@@ -32,6 +32,7 @@ from textual.widgets import Button, Checkbox, Input, Static
 from servonaut.utils.markup import literal
 
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.screens.bw_unlock_modal import BwUnlockModal
 from servonaut.screens.confirm_action import ConfirmActionScreen
@@ -56,6 +57,7 @@ from servonaut.services.vault.errors import (
     vault_failure_reason,
 )
 from servonaut.services.vault.display import markup_literal, terminal_safe
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 
 
@@ -72,7 +74,7 @@ def _which_key(position: int, total: int) -> str:
     return "the key" if total == 1 else f"key {position} of {total}"
 
 
-class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
+class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary | None]):
     """Choose a local or Bitwarden SSH key and import it into one vault.
 
     The dismissal result is deliberately metadata-only. ``references`` carries
@@ -84,7 +86,15 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
     # On a short terminal the dialog gives up spacing so the key list keeps rows.
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel"), *PICKER_BINDINGS]
+    # The dialog has a search box and a CIDR field: ctrl+ keys only.
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        *PICKER_BINDINGS,
+        Binding("ctrl+l", "press_button('vault_import_local')", "Local SSH files", show=False),
+        Binding("ctrl+o", "press_button('vault_import_bitwarden')", "Bitwarden", show=False),
+        Binding("ctrl+t", "press_button('vault_import_sort')", "Sort", show=False),
+        Binding("ctrl+s", "press_button('vault_import_confirm')", "Import selected", show=False),
+    ]
 
     DEFAULT_CSS = """
     VaultImportModal { align: center middle; }
@@ -188,6 +198,11 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
             cidr_input.display = bool(show_box and checked)
 
     def on_mount(self) -> None:
+        # The sort button belongs to the picker and relabels itself on each press,
+        # so its key is told in a tooltip rather than on the label.
+        sort_buttons = self.query("#vault_import_sort")
+        if sort_buttons:
+            sort_buttons.first(Button).tooltip = "Change the sort order (Ctrl+T)"
         self._sync_demo_cidr_mask()
         self._sync_break_glass_controls()
         if self._initial_source in {"bitwarden", "ssh"}:
@@ -255,8 +270,8 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
                 id="vault_import_intro",
             ),
             Horizontal(
-                Button("Local SSH files", id="vault_import_local"),
-                Button("Bitwarden", id="vault_import_bitwarden"),
+                Button(action_label("Local SSH files", "ctrl+l"), id="vault_import_local"),
+                Button(action_label("Bitwarden", "ctrl+o"), id="vault_import_bitwarden"),
                 id="vault_import_choices",
             ),
         ]
@@ -285,8 +300,11 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
                 BusyIndicator(id="vault_import_busy"),
             ),
             actions=DialogActions(
-                Button("Cancel", id="vault_import_cancel"),
-                Button("Import selected", variant="primary", id="vault_import_confirm", disabled=True),
+                Button(action_label("Cancel", "esc"), id="vault_import_cancel"),
+                Button(
+                    action_label("Import selected", "ctrl+s"), variant="primary",
+                    id="vault_import_confirm", disabled=True,
+                ),
                 id="vault_import_actions",
             ),
             size="large",
@@ -333,7 +351,7 @@ class VaultImportModal(PickerActions, ModalScreen[ImportSummary | None]):
 
     def _label_confirm(self, text: str) -> None:
         button = self._confirm()
-        button.label = text
+        button.label = action_label(text, "ctrl+s")
         # A label change alone keeps the button's old width and clips the count.
         button.refresh(layout=True)
 

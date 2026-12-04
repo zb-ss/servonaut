@@ -22,6 +22,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Select, Static
 
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import connection_instance, display_text, replace_instances, team_rows
 from servonaut.services.shared_servers import is_shared_row
 from servonaut.services.vault import crypto
@@ -39,7 +40,7 @@ from servonaut.services.vault.auto_bind import (
 from servonaut.services.vault.display import strip_terminal_controls, terminal_safe
 from servonaut.services.vault.ec2_host_keys import key_family_from_public_key
 from servonaut.services.vault.errors import vault_failure_reason
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -76,12 +77,16 @@ class _AutoBindTrustCheckbox(Checkbox):
         return self.render().get_height(self.styles, width) if width else 0
 
 
-class AutoBindFetchConfirmModal(ModalScreen[bool]):
+class AutoBindFetchConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Confirm connecting once to record host keys."""
 
     DEFAULT_CLASSES = "dialog-screen"
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        # The key confirms; focus stays on Cancel so a stray Enter still cancels.
+        Binding("y", "press_button('auto_bind_confirm_yes')", "Connect", show=False),
+    ]
 
     def __init__(self, message: str) -> None:
         super().__init__()
@@ -95,8 +100,8 @@ class AutoBindFetchConfirmModal(ModalScreen[bool]):
             heading=heading,
             body=DialogBody(Static(escape(self._message), id="auto_bind_confirm_message")),
             actions=DialogActions(
-                Button("Cancel", id="auto_bind_confirm_no"),
-                Button("Connect", variant="primary", id="auto_bind_confirm_yes"),
+                Button(action_label("Cancel", "esc"), id="auto_bind_confirm_no"),
+                Button(action_label("Connect", "y"), variant="primary", id="auto_bind_confirm_yes"),
                 id="auto_bind_confirm_actions",
             ),
             severity="warning", id="auto_bind_confirm_container",
@@ -119,12 +124,16 @@ class _AutoBindReviewBody(DialogBody):
         return VerticalScroll.allow_focus(self)
 
 
-class VaultAutoBindReviewModal(ModalScreen[bool]):
+class VaultAutoBindReviewModal(ButtonKeysMixin, ModalScreen[bool]):
     """Review host keys and fingerprints before binding."""
 
     DEFAULT_CLASSES = "dialog-screen"
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        # Disabled until the fingerprints are ticked or all verified: then the key does nothing.
+        Binding("ctrl+s", "press_button('vault_auto_bind_review_confirm')", "Bind", show=False),
+    ]
 
     def __init__(
         self,
@@ -182,8 +191,11 @@ class VaultAutoBindReviewModal(ModalScreen[bool]):
                 disabled=False,
             ),
             actions=DialogActions(
-                Button("Cancel", id="vault_auto_bind_review_cancel"),
-                Button("Bind", variant="primary", id="vault_auto_bind_review_confirm", disabled=not self._all_verified),
+                Button(action_label("Cancel", "esc"), id="vault_auto_bind_review_cancel"),
+                Button(
+                    action_label("Bind", "ctrl+s"), variant="primary",
+                    id="vault_auto_bind_review_confirm", disabled=not self._all_verified,
+                ),
                 id="auto_bind_review_actions",
             ),
             size="large", id="auto_bind_review_container",
@@ -204,7 +216,7 @@ class VaultAutoBindReviewModal(ModalScreen[bool]):
         self.dismiss(False)
 
 
-class VaultAutoBindScreen(WorkspaceScreen):
+class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
     """Review and bind vault SSH keys to the servers named like them."""
 
     CHAT_REFLOW = True
@@ -234,6 +246,11 @@ class VaultAutoBindScreen(WorkspaceScreen):
         Binding("space", "toggle_row", "Select", show=True),
         Binding("f", "fetch_host_keys", "Fetch host keys", show=True),
         Binding("r", "reload", "Check again", show=True),
+        Binding("b", "press_button('auto_bind_apply')", "Bind selected", show=True),
+        Binding("a", "press_button('auto_bind_all')", "Select all", show=True),
+        Binding("n", "press_button('auto_bind_none')", "Select none", show=True),
+        Binding("c", "press_button('auto_bind_create_vault')", "Create vault", show=False),
+        Binding("p", "press_button('auto_bind_import_key')", "Import SSH key", show=False),
     ]
 
     def __init__(self) -> None:
@@ -276,8 +293,8 @@ class VaultAutoBindScreen(WorkspaceScreen):
                             )
                         yield Static(INTRO, id="auto_bind_intro", markup=False)
                         with Horizontal(id="auto_bind_empty_bridges", classes="-hidden"):
-                            yield Button("Create vault…", id="auto_bind_create_vault", variant="primary")
-                            yield Button("Import SSH key…", id="auto_bind_import_key", variant="default")
+                            yield Button(action_label("Create vault…", "c"), id="auto_bind_create_vault", variant="primary")
+                            yield Button(action_label("Import SSH key…", "p"), id="auto_bind_import_key", variant="default")
                     yield BusyIndicator(id="auto_bind_busy")
                     yield Static("", id="auto_bind_status", markup=False)
                     with Horizontal(id="auto_bind_workspace"):
@@ -304,13 +321,13 @@ class VaultAutoBindScreen(WorkspaceScreen):
                         with Vertical(id="auto_bind_binding_actions"):
                             yield Static("Binding", classes="credential_action_heading")
                             with ActionRow(classes="credential_binding_buttons"):
-                                yield ActionButton("Bind selected", role="primary", id="auto_bind_apply")
+                                yield ActionButton("Bind selected", "b", role="primary", id="auto_bind_apply")
                                 yield ActionButton("Fetch host keys", "f", short="Fetch", id="auto_bind_fetch_keys")
                         with Vertical(id="auto_bind_selection_actions"):
                             yield Static("Selection", classes="credential_action_heading")
                             with ActionRow(classes="credential_selection_buttons"):
-                                yield ActionButton("Select all", id="auto_bind_all")
-                                yield ActionButton("Select none", id="auto_bind_none")
+                                yield ActionButton("Select all", "a", id="auto_bind_all")
+                                yield ActionButton("Select none", "n", id="auto_bind_none")
                                 yield ActionButton("Back", "esc", id="auto_bind_back")
         yield Footer()
 
@@ -520,6 +537,7 @@ class VaultAutoBindScreen(WorkspaceScreen):
         if apply.words != label:
             apply.set_text(label)
         apply.disabled = count == 0
+        self.refresh_bindings()
 
     # ------------------------------------------------------------------
     # Loading the review
@@ -554,6 +572,7 @@ class VaultAutoBindScreen(WorkspaceScreen):
         import_btn = self.query_one("#auto_bind_import_key", Button)
         create_btn.display = show_create
         import_btn.display = show_import
+        self.refresh_bindings()
         if show_import and not show_create:
             import_btn.variant = "primary"
         else:

@@ -16,6 +16,7 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Select, Selectio
 from textual.widgets.text_area import Selection
 
 from servonaut.screens.vault import (
+    VaultScreen,
     VaultAddDeviceModal, VaultCreateModal, VaultExposureActionModal,
     VaultImportedReferenceModal, VaultImportedTeamBindingModal,
     VaultMemberApprovalModal, VaultPendingDeviceModal,
@@ -105,6 +106,8 @@ CASES = (
 
 # Populate only from a separate hash-qualified original native run. Missing
 # records fail closed rather than choosing a new focus or Escape contract.
+# Escape is Cancel on the secret, recovery, SAS, pending-device, create and
+# imported-reference dialogs.
 ORIGINAL_BASELINES: dict[tuple[str, tuple[int, int]], Mapping[str, Any]] = {
     ('reveal', (100, 30)): {
         'focused_id': 'vault_reveal_close',
@@ -118,33 +121,33 @@ ORIGINAL_BASELINES: dict[tuple[str, tuple[int, int]], Mapping[str, Any]] = {
     },
     ('secret', (100, 30)): {
         'focused_id': 'vault_secret_input',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [None],
     },
     ('secret', (160, 50)): {
         'focused_id': 'vault_secret_input',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [None],
     },
     ('recovery', (100, 30)): {
         'focused_id': 'vault_recovery_group_6',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [False],
     },
     ('recovery', (160, 50)): {
         'focused_id': 'vault_recovery_group_1',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [False],
     },
     ('sas', (100, 30)): {
         'focused_id': 'vault_sas_no',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [False],
     },
     ('sas', (160, 50)): {
         'focused_id': 'vault_sas_no',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [False],
     },
     ('member', (100, 30)): {
         'focused_id': 'vault_member_skip',
@@ -158,13 +161,13 @@ ORIGINAL_BASELINES: dict[tuple[str, tuple[int, int]], Mapping[str, Any]] = {
     },
     ('pending', (100, 30)): {
         'focused_id': 'vault_pending_device_later',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [False],
     },
     ('pending', (160, 50)): {
         'focused_id': 'vault_pending_device_later',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [False],
     },
     ('exposure', (100, 30)): {
         'focused_id': 'vault_exposure_resolution',
@@ -178,13 +181,13 @@ ORIGINAL_BASELINES: dict[tuple[str, tuple[int, int]], Mapping[str, Any]] = {
     },
     ('reference', (100, 30)): {
         'focused_id': 'vault_import_bind_list',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [None],
     },
     ('reference', (160, 50)): {
         'focused_id': 'vault_import_bind_list',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [None],
     },
     ('team-binding', (100, 30)): {
         'focused_id': 'vault_import_bind_server',
@@ -198,13 +201,13 @@ ORIGINAL_BASELINES: dict[tuple[str, tuple[int, int]], Mapping[str, Any]] = {
     },
     ('create', (100, 30)): {
         'focused_id': 'vault_create_target',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [None],
     },
     ('create', (160, 50)): {
         'focused_id': 'vault_create_target',
-        'stays_open': True,
-        'results': [],
+        'stays_open': False,
+        'results': [None],
     },
     ('add-device', (100, 30)): {
         'focused_id': 'vault_add_device_start',
@@ -660,6 +663,8 @@ async def test_native_vault_callers_resume_after_safe_cancellation(route: str) -
             modal_type, cancel = VaultSecretPromptModal, "vault_secret_cancel"
         elif route == "recovery":
             await press_source("#vault_recovery_rotate")
+            await wait_until(lambda: len(app.screen.query("#btn_confirm_yes")) > 0)
+            app.screen.query_one("#btn_confirm_yes", Button).press()
             modal_type, cancel = VaultRecoveryConfirmModal, "vault_recovery_cancel"
         elif route == "sas":
             await press_source("#vault_devices")
@@ -729,3 +734,214 @@ async def test_native_vault_callers_resume_after_safe_cancellation(route: str) -
         assert not service.operations and app._exception is None
         release.set()
         await worker.wait()
+
+
+async def _open_modal(app: _VaultHost, modal: ModalScreen) -> tuple[Any, list[Any]]:
+    # The fleet screen opens once; later dialogs reopen over the vault screen it leads to.
+    origin = app.screen if isinstance(app.screen, VaultScreen) else await stable_open(app, "vault")
+    results: list[Any] = []
+    await _push(app, modal, results)
+    return origin, results
+
+
+@pytest.mark.asyncio
+async def test_sas_has_no_accepting_key_and_enter_on_the_default_focus_refuses() -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        origin, results = await _open_modal(app, VaultSasConfirmModal("1234 5678"))
+        assert app.focused.id == "vault_sas_no"
+        await pilot.press("y")
+        await pilot.pause()
+        assert app.screen is not origin
+        assert results == []
+        await pilot.press("n")
+        await wait_until(lambda: app.screen is origin)
+
+        _, results = await _open_modal(app, VaultSasConfirmModal("1234 5678"))
+        await pilot.press("enter")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [False]
+
+        _, results = await _open_modal(app, VaultSasConfirmModal("1234 5678"))
+        await pilot.press("n")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [False]
+
+
+@pytest.mark.asyncio
+async def test_secret_prompt_enter_returns_the_typed_value_and_escape_cancels() -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        origin, results = await _open_modal(app, VaultSecretPromptModal("Example", "Type it."))
+        await pilot.press("e", "x", "enter")
+        await wait_until(lambda: app.screen is origin)
+        assert results == ["ex"]
+
+        _, results = await _open_modal(app, VaultSecretPromptModal("Example", "Type it."))
+        await pilot.press("e", "escape")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [None]
+
+
+@pytest.mark.asyncio
+async def test_recovery_escape_is_cancel_and_enter_walks_the_fields() -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        origin, results = await _open_modal(app, VaultRecoveryConfirmModal(RECOVERY_KEY))
+        await pilot.press("escape")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [False]
+
+        modal = VaultRecoveryConfirmModal(RECOVERY_KEY)
+        _, results = await _open_modal(app, modal)
+        first, second = (modal.query_one(f"#vault_recovery_group_{index}", Input) for index in modal._checks)
+        assert app.focused is first
+        first.value = modal._groups[modal._checks[0]]
+        await pilot.press("enter")
+        assert app.focused is second
+        # Enter in the last field with an empty one confirms nothing.
+        second.value = ""
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.screen is modal and results == []
+        second.value = modal._groups[modal._checks[1]]
+        await pilot.press("enter")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [True] and not modal.was_cancelled
+
+
+@pytest.mark.asyncio
+async def test_member_pending_device_and_add_device_keys_press_their_buttons() -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        origin, results = await _open_modal(app, VaultMemberApprovalModal(
+            {"display_name": "Example member", "role": "member"}, "1234 5678", False,
+        ))
+        assert app.focused.id == "vault_member_skip"
+        await pilot.press("y")
+        await pilot.pause()
+        assert app.screen is not origin
+        assert results == []
+        await pilot.press("escape")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [False]
+
+        _, results = await _open_modal(app, VaultPendingDeviceModal({"device_name": "Example", "platform": "OS"}))
+        await pilot.press("r")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [True]
+
+        _, results = await _open_modal(app, VaultAddDeviceModal("Example", key_file_missing=False))
+        await pilot.press("r")
+        await wait_until(lambda: app.screen is origin)
+        assert results == ["recover"]
+
+
+@pytest.mark.asyncio
+async def test_create_modal_ctrl_s_creates_from_the_picker() -> None:
+    app = _VaultHost(False)
+    option = {"team": None, "label": "Personal example"}
+    async with app.run_test(size=(100, 30)) as pilot:
+        origin, results = await _open_modal(app, VaultCreateModal([option]))
+        assert isinstance(app.focused, Select)
+        await pilot.press("ctrl+s")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [option]
+
+
+@pytest.mark.asyncio
+async def test_exposure_continue_key_does_nothing_while_the_button_is_disabled() -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        modal = VaultExposureActionModal(rotation=False)
+        origin, results = await _open_modal(app, modal)
+        assert modal.query_one("#vault_exposure_confirm", Button).disabled
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert app.screen is modal and results == []
+        await pilot.press("escape")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [None]
+
+
+@pytest.mark.asyncio
+async def test_reference_escape_keeps_references_and_ctrl_s_chooses_the_selected_one() -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        origin, results = await _open_modal(app, VaultImportedReferenceModal(_references()))
+        await pilot.press("escape")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [None]
+
+        _, results = await _open_modal(app, VaultImportedReferenceModal(_references()))
+        await pilot.press("ctrl+s")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [_references()[0]]
+
+
+@pytest.mark.asyncio
+async def test_fetch_confirm_key_connects_while_cancel_keeps_the_focus() -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        origin, results = await _open_modal(app, AutoBindFetchConfirmModal("Read example host keys."))
+        assert app.focused.id == "auto_bind_confirm_no"
+        await pilot.press("y")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [True]
+
+
+@pytest.mark.asyncio
+async def test_review_ctrl_s_binds_only_once_the_fingerprints_are_confirmed() -> None:
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        modal = VaultAutoBindReviewModal(
+            _review_rows(False), server_name_fn=lambda row: str(row.instance["name"]), scrub_fn=str,
+        )
+        origin, results = await _open_modal(app, modal)
+        assert modal.query_one("#vault_auto_bind_review_confirm", Button).disabled
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert app.screen is modal and results == []
+        modal.query_one("#vault_auto_bind_review_use_trusted", Checkbox).value = True
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await wait_until(lambda: app.screen is origin)
+        assert results == [True]
+
+
+def test_dialogs_with_text_fields_bind_only_ctrl_keys_to_buttons() -> None:
+    """A printable key would be typed into the field, so these dialogs use ctrl+ keys."""
+    from servonaut.screens.server_actions import VaultBindingModal
+    from servonaut.screens.vault_import_modal import VaultImportModal
+    from tests.button_key_rows import binding_entries, press_button_target
+
+    for cls in (VaultSecretPromptModal, VaultRecoveryConfirmModal, VaultExposureActionModal,
+                VaultImportedTeamBindingModal, VaultBindingModal, VaultImportModal):
+        for key, action in binding_entries(cls):
+            if press_button_target(action):
+                assert key == "escape" or key.startswith("ctrl+"), (cls.__name__, key)
+
+
+@pytest.mark.asyncio
+async def test_import_sort_button_tells_its_key() -> None:
+    from pathlib import Path
+    from unittest.mock import AsyncMock, MagicMock
+
+    from servonaut.screens.instance_list import InstanceListScreen
+    from servonaut.screens.vault_import_modal import VaultImportModal
+
+    service = MagicMock()
+    service.stored_keys = AsyncMock(return_value={})
+
+    app = _VaultHost(False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, InstanceListScreen))
+        await app.push_screen(VaultImportModal(service, "vault-1", Path("/nonexistent-keys")))
+        await wait_until(lambda: isinstance(app.screen, VaultImportModal))
+        await pilot.pause()
+        sort = app.screen.query_one("#vault_import_sort", Button)
+        assert "Ctrl+T" in str(sort.tooltip)
+        before = str(sort.label)
+        await pilot.press("ctrl+t")
+        await pilot.pause()
+        assert str(sort.label) != before

@@ -13,6 +13,7 @@ from servonaut.screens.vault_import_modal import VaultImportModal
 from servonaut.services.bw_key_import import DecryptedKey, KeyImportError, ScannedKey
 from servonaut.services.bw_resolver import BwResolver
 from servonaut.services.bw_session_service import BwAuthState, BwItemSummary, BwSessionService
+from servonaut.widgets.action_button import label_words
 from servonaut.widgets.filterable_selection import FilterableSelection
 from tests._async_bounds import wait_until
 
@@ -225,8 +226,8 @@ async def test_modal_journey_renders_source_choice_without_key_content(tmp_path:
     app = Host()
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        assert app.screen.query_one("#vault_import_local").label == "Local SSH files"
-        assert app.screen.query_one("#vault_import_bitwarden").label == "Bitwarden"
+        assert label_words(app.screen.query_one("#vault_import_local")) == "Local SSH files"
+        assert label_words(app.screen.query_one("#vault_import_bitwarden")) == "Bitwarden"
         assert "private" not in str(app.screen.query_one("#vault_import_intro").render()).lower()
 
 
@@ -1028,15 +1029,15 @@ async def test_import_button_counts_selected_keys_hidden_by_the_filter(tmp_path:
         async with app.run_test(size=(160, 50)) as pilot:
             modal, picker = await _open_many(app, pilot, "local", 12)
             button = modal.query_one("#vault_import_confirm", Button)
-            assert button.label.plain == "Import selected (12)"
+            assert label_words(button) == "Import selected (12)"
             modal.query_one("#vault_import_search").value = "key-7"
             await wait_until(lambda: picker.shown == 1)
-            assert button.label.plain == "Import selected (12)"
+            assert label_words(button) == "Import selected (12)"
             await _press(app, pilot, "#vault_import_none")
-            await wait_until(lambda: button.label.plain == "Import selected (11)")
+            await wait_until(lambda: label_words(button) == "Import selected (11)")
             modal.query_one("#vault_import_search").value = ""
             await _press(app, pilot, "#vault_import_none")
-            await wait_until(lambda: button.disabled and button.label.plain == "Import selected (0)")
+            await wait_until(lambda: button.disabled and label_words(button) == "Import selected (0)")
 
 
 @pytest.mark.asyncio

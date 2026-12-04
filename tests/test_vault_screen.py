@@ -1090,7 +1090,7 @@ async def test_bound_vault_actions_show_their_key_and_headings_are_sentence_case
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30), (80, 24)])
-async def test_recovery_modal_shows_cancel_hint_and_stays_blocking(size) -> None:
+async def test_recovery_modal_shows_cancel_hint_and_escape_is_cancel(size) -> None:
     from servonaut.screens.vault import VaultRecoveryConfirmModal
     from servonaut.services.vault.crypto import format_recovery_key
     from servonaut.widgets.dialogs.frame import DialogBody
@@ -1098,11 +1098,13 @@ async def test_recovery_modal_shows_cancel_hint_and_stays_blocking(size) -> None
     key = format_recovery_key(bytes(range(32)))
     hint = "Cancel to set up later."
 
+    results: list[bool] = []
+
     class Host(App):
         CSS_PATH = CSS_FILES
 
         def on_mount(self) -> None:
-            self.push_screen(VaultRecoveryConfirmModal(key, cancel_hint=hint))
+            self.push_screen(VaultRecoveryConfirmModal(key, cancel_hint=hint), results.append)
 
     app = Host()
     async with app.run_test(size=size) as pilot:
@@ -1125,9 +1127,11 @@ async def test_recovery_modal_shows_cancel_hint_and_stays_blocking(size) -> None
             # part of this test.
             if size[1] >= 30:
                 assert frame.contains_region(region)
+        # Escape runs the Cancel button's own path, so the hint's promise holds.
         await pilot.press("escape")
         await pilot.pause()
-        assert app.screen is modal
+        assert app.screen is not modal
+        assert results == [False] and modal.was_cancelled
 
 
 @pytest.mark.asyncio
@@ -1180,3 +1184,77 @@ async def test_recovery_modal_without_hint_adds_no_hint_line() -> None:
     async with app.run_test(size=(100, 30)) as pilot:
         await wait_until(lambda: isinstance(app.screen, VaultRecoveryConfirmModal))
         assert not app.screen.query("#vault_recovery_cancel_hint")
+
+
+@pytest.mark.asyncio
+async def test_c_opens_the_create_dialog_like_the_button() -> None:
+    from servonaut.screens.vault import VaultCreateModal
+
+    service = _OnboardingService()
+    app = _VaultHost(service)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: "Create your personal vault" in _status_text(screen))
+        assert not screen.query_one("#vault_create", Button).disabled
+
+        await pilot.press("c")
+
+        await wait_until(lambda: isinstance(app.screen, VaultCreateModal))
+        await pilot.press("escape")
+        await wait_until(lambda: app.screen is screen)
+        assert service.created == []
+
+
+@pytest.mark.asyncio
+async def test_a_key_does_nothing_while_its_button_is_disabled() -> None:
+    from servonaut.screens.vault import VaultCreateModal
+
+    app = _VaultHost(_VaultStatusService(remote_identity=None))
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "first_user" and not screen._busy_work)
+        assert screen.query_one("#vault_create", Button).disabled
+
+        await pilot.press("c", "x", "R", "X", "D")
+        await pilot.pause()
+
+        assert app.screen is screen and not isinstance(app.screen, VaultCreateModal)
+        # The footer lists only keys that can act: Create is held back, Setup is not.
+        assert screen.check_action("press_button", ("vault_create",)) is False
+        assert screen.check_action("press_button", ("vault_setup",)) is True
+
+
+@pytest.mark.asyncio
+async def test_f_confirms_the_identity_like_the_button() -> None:
+    service = _OnboardingService(trust="pending_confirmation")
+    app = _VaultHost(service)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: "Confirm your vault identity" in _status_text(screen))
+
+        await pilot.press("f")
+
+        await wait_until(lambda: "Create your personal vault" in _status_text(screen))
+
+
+@pytest.mark.asyncio
+async def test_x_opens_the_delete_confirm_and_deletes_nothing_before_it() -> None:
+    from servonaut.screens.confirm_action import ConfirmActionScreen
+    from tests.test_vault_key_names_tui import _Host as _KeysHost, _Service as _KeysService, _loaded
+
+    service = _KeysService()
+    app = _KeysHost(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+
+        await pilot.press("x")
+
+        await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
+        assert app.screen.query_one("#btn_confirm", Button).disabled
+        assert service.delete_calls == []
+        await pilot.press("escape")
+        await wait_until(lambda: app.screen is screen)
+        assert service.delete_calls == []
