@@ -38,6 +38,7 @@ from textual.content import Content
 from textual.widgets import Button, DataTable, Footer, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._browser import open_browser_url
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import connection_instance
@@ -183,7 +184,7 @@ def _status_markup(status: str) -> Content:
 _NARROW_TABLE_WIDTH = 116
 
 
-class FindingsScreen(WorkspaceScreen):
+class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
     """Findings inbox — fleet-wide, or scoped to one instance."""
 
     CHAT_REFLOW = True
@@ -202,6 +203,9 @@ class FindingsScreen(WorkspaceScreen):
         Binding("u", "open_upgrade", "Upgrade", show=False),
         Binding("o", "open_docs", "Docs", show=False),
         Binding("l", "open_login", "Sign in", show=False),
+        # The relay bridge row is hidden unless the relay is down; the keys follow it.
+        Binding("c", "press_button('btn_findings_reconnect_relay')", "Reconnect relay", show=True),
+        Binding("t", "press_button('btn_findings_relay_settings')", "Relay settings", show=True),
     ]
 
     # Actions that only make sense when the findings table is active —
@@ -213,6 +217,8 @@ class FindingsScreen(WorkspaceScreen):
     })
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         if action in self._DATA_ACTIONS and self._gate_state != "active":
             return False
         if action == "open_upgrade" and self._gate_state != "upgrade":
@@ -221,7 +227,7 @@ class FindingsScreen(WorkspaceScreen):
             return False
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(self, instance: Optional[dict] = None) -> None:
         """``instance``: scope the inbox to one server (from
@@ -276,8 +282,8 @@ class FindingsScreen(WorkspaceScreen):
                 yield Static("", id="findings_progress", classes="hidden")
                 yield VerticalScroll(id="findings_state_body", classes="hidden")
                 yield ActionRow(
-                    ActionButton("Reconnect relay", role="primary", id="btn_findings_reconnect_relay"),
-                    ActionButton("Relay settings", id="btn_findings_relay_settings"),
+                    ActionButton("Reconnect relay", "c", short="Reconnect", role="primary", id="btn_findings_reconnect_relay"),
+                    ActionButton("Relay settings", "t", short="Relay", id="btn_findings_relay_settings"),
                     id="findings_relay_bridge",
                     classes="hidden",
                 )
@@ -389,6 +395,7 @@ class FindingsScreen(WorkspaceScreen):
         bridge.set_class(not show, "hidden")
         if show:
             sync_compact_buttons(self)
+        self.refresh_bindings()
 
     def _show_state_body(self, show: bool) -> None:
         """Toggle between the state-card body and the findings table."""
@@ -911,7 +918,7 @@ class FindingsScreen(WorkspaceScreen):
         self.app.switch_screen(LoginScreen())
 
 
-class FindingDetailScreen(WorkspaceScreen):
+class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
     """One finding, full detail + triage + guarded remediation.
 
     Dismisses with ``True`` when a triage or remediation changed the
@@ -932,6 +939,14 @@ class FindingDetailScreen(WorkspaceScreen):
         Binding("a", "ack", "Acknowledge", show=True),
         Binding("r", "resolve", "Resolve", show=True),
         Binding("x", "suppress", "Suppress", show=True),
+        # Run options are numbered in the order shown; e is the first one.
+        Binding("e", "run_option(1)", "Run", show=True),
+        *(
+            Binding(str(n), f"run_option({n})", f"Run {n}", show=False)
+            for n in range(1, 10)
+        ),
+        Binding("u", "press_button('btn_finding_revert')", "Undo", show=True),
+        Binding("i", "press_button('btn_finding_open_ip_ban')", "IP ban", show=True),
         Binding("pageup", "body_page(-1)", "Scroll", show=False),
         Binding("pagedown", "body_page(1)", "Scroll", show=False),
         Binding("home", "body_home", "Top", show=False),
@@ -939,9 +954,15 @@ class FindingDetailScreen(WorkspaceScreen):
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
+        if action == "run_option":
+            position = parameters[0] if parameters else 0
+            if position > len(self._remediation_buttons):
+                return False
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(self, finding: Dict[str, Any]) -> None:
         super().__init__()
@@ -981,7 +1002,7 @@ class FindingDetailScreen(WorkspaceScreen):
                         id="finding_detail_actions",
                     )
                     yield ActionRow(
-                        ActionButton("Configure IP ban", role="primary", id="btn_finding_open_ip_ban"),
+                        ActionButton("Configure IP ban", "i", short="IP ban", role="primary", id="btn_finding_open_ip_ban"),
                         id="finding_remediation_bridge",
                         classes="hidden",
                     )
@@ -1129,11 +1150,14 @@ class FindingDetailScreen(WorkspaceScreen):
                         and is_automatable):
                     button_id = f"btn_finding_remediate_{index}"
                     self._remediation_buttons[button_id] = dict(rem)
+                    position = len(self._remediation_buttons)
                     # ActionButton labels are literal, so the server-authored
                     # text needs no escaping.
                     run_label = str(rem.get("label") or action)[:40]
                     children.append(ActionButton(
                         f"Run: {run_label}…",
+                        # e runs the first option, a digit the Nth.
+                        "e" if position == 1 else (str(position) if position < 10 else None),
                         id=button_id,
                         classes="finding_remediation_run",
                         role="warning",
@@ -1166,6 +1190,7 @@ class FindingDetailScreen(WorkspaceScreen):
                 ),
                 ActionButton(
                     "Undo remediation…",
+                    "u",
                     id="btn_finding_revert",
                     classes="finding_remediation_run",
                     role="warning",
@@ -1177,6 +1202,8 @@ class FindingDetailScreen(WorkspaceScreen):
                     classes="findings_card_note",
                 ),
             ))
+        # The buttons mount asynchronously; the footer lists the keys that now work.
+        self.call_after_refresh(self.refresh_bindings)
 
     @staticmethod
     def _can_undo(finding: Dict[str, Any]) -> bool:
@@ -1262,6 +1289,12 @@ class FindingDetailScreen(WorkspaceScreen):
             severity="information", markup=False,
         )
         self._render_finding()
+
+    def action_run_option(self, position: int) -> None:
+        """Press the Nth Run button (in the order shown), as a click on it would."""
+        for button_id in list(self._remediation_buttons)[position - 1:position]:
+            for button in self.query(f"#{button_id}").results(Button):
+                self.press_if_pressable(button)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
@@ -1431,6 +1464,7 @@ class FindingDetailScreen(WorkspaceScreen):
             return
         bridge.remove_class("hidden")
         sync_compact_buttons(self)
+        self.refresh_bindings()
 
     def _open_ip_ban_settings(self) -> None:
         from servonaut.screens.settings import SettingsScreen

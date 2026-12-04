@@ -11,6 +11,7 @@ from textual.widgets import Button, Checkbox, Static
 
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.services.memory.crypto import short_fingerprint
+from servonaut.widgets.action_button import label_words
 from servonaut.services.memory.team_wraps import KeyChange
 from tests._async_bounds import wait_for_screen_ready, wait_until
 
@@ -92,7 +93,7 @@ async def test_share_mode_needs_every_member_ticked():
         screen = await _opened(app)
         confirm = screen.query_one("#keychange-btn-confirm", Button)
         boxes = list(screen.query(Checkbox))
-        assert str(confirm.label) == "Trust and share" and confirm.disabled
+        assert label_words(confirm) == "Trust and share" and confirm.disabled
         # Each tick reaches the screen as a message, so wait for the button to follow.
         boxes[0].value = True
         boxes[1].value = True
@@ -109,7 +110,7 @@ async def test_share_again_has_its_own_button_label():
     app = _Host([_change()], "share", again=True)
     async with app.run_test(size=(120, 50)):
         await _opened(app)
-        assert str(app.screen.query_one("#keychange-btn-confirm", Button).label) == "Trust and share again"
+        assert label_words(app.screen.query_one("#keychange-btn-confirm", Button)) == "Trust and share again"
 
 
 async def test_catch_up_mode_needs_one_and_returns_only_the_ticked():
@@ -118,7 +119,7 @@ async def test_catch_up_mode_needs_one_and_returns_only_the_ticked():
         screen = await _opened(app)
         confirm = screen.query_one("#keychange-btn-confirm", Button)
         boxes = list(screen.query(Checkbox))
-        assert str(confirm.label) == "Trust checked keys" and confirm.disabled
+        assert label_words(confirm) == "Trust checked keys" and confirm.disabled
         boxes[1].value = True
         await wait_until(lambda: not confirm.disabled)
         boxes[1].value = False  # none ticked again

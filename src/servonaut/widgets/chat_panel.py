@@ -58,6 +58,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, Label, Static, TextArea
 
 from servonaut.services.memory.provider import instance_provider
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.link_button import LinkButton
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.utils.markup import literal
@@ -411,7 +412,7 @@ def _respond_by(value: Any) -> Optional[float]:
 _VOICE_PROMPT_MAX_CHARS = 200
 
 
-class ChatPanel(Widget):
+class ChatPanel(ButtonKeysMixin, Widget):
     """Right-docked sidebar for chatting with the Servonaut DevOps assistant."""
 
     BINDINGS = [
@@ -448,6 +449,22 @@ class ChatPanel(Widget):
         # it (closing modals, popping screens).
         Binding(
             "escape", "convo_interrupt", "Interrupt reply",
+            show=False, priority=True,
+        ),
+        # Header and banner buttons. priority=True so they work while the chat
+        # input has focus; the keycaps live in the tooltips because the header
+        # row has no room for them at the panel's narrowest width. f5-f8 belong
+        # to the Files screen. The pinned-error keys act only while that banner
+        # is shown (check_action asks the mixin).
+        Binding("f4", "press_button('btn-chat-new')", "New chat", show=False, priority=True),
+        Binding("f9", "press_button('btn-chat-history')", "History", show=False, priority=True),
+        Binding("f12", "press_button('btn-chat-provider')", "Provider", show=False, priority=True),
+        Binding(
+            "ctrl+r", "press_button('btn-pinned-resubscribe')", "Resubscribe",
+            show=False, priority=True,
+        ),
+        Binding(
+            "ctrl+l", "press_button('btn-pinned-add-provider')", "Add a provider",
             show=False, priority=True,
         ),
     ]
@@ -569,8 +586,14 @@ class ChatPanel(Widget):
             with Vertical(id="chat-header"):
                 yield Static(SERVONAUT_LOGO, id="chat-logo")
                 with Horizontal(id="chat-controls"):
-                    yield Button("New chat", id="btn-chat-new", classes="chat-btn")
-                    yield Button("History", id="btn-chat-history", classes="chat-btn")
+                    yield Button(
+                        "New chat", id="btn-chat-new", classes="chat-btn",
+                        tooltip="Start a new chat · F4",
+                    )
+                    yield Button(
+                        "History", id="btn-chat-history", classes="chat-btn",
+                        tooltip="Saved chats · F9",
+                    )
                     # Per-session provider indicator (S/O/A/G/L). Click
                     # to open the picker and override for this session
                     # only — does NOT mutate ai.provider_preference.
@@ -578,6 +601,7 @@ class ChatPanel(Widget):
                         _PROVIDER_INDICATOR_DEFAULT,
                         id="btn-chat-provider",
                         classes="chat-btn",
+                        tooltip="Choose the provider for this chat · F12",
                     )
                     yield Button("End chat", id="btn-chat-close", classes="chat-btn error")
             # Session history list (hidden by default)
@@ -606,10 +630,12 @@ class ChatPanel(Widget):
                         "Resubscribe",
                         id="btn-pinned-resubscribe",
                         variant="primary",
+                        tooltip="Resubscribe to Servonaut AI · ctrl+r",
                     )
                     yield Button(
                         "Add a provider",
                         id="btn-pinned-add-provider",
+                        tooltip="Add an AI provider in Settings · ctrl+l",
                     )
             # Message area
             yield VerticalScroll(id="chat-messages")
@@ -2105,6 +2131,9 @@ class ChatPanel(Widget):
         Returning False deactivates the binding so the key falls through
         to normal handling (e.g. activating a focused panel button).
         """
+        if action == "press_button":
+            # The mixin decides (button shown and enabled, panel on the active screen).
+            return super().check_action(action, parameters)
         if action == "send_from_input":
             focused = self.app.focused
             return getattr(focused, "id", None) == "chat-input"

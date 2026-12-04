@@ -13,6 +13,7 @@ from textual.screen import Screen
 from textual.widgets import Button, Static
 
 from servonaut.config.schema import MemoryConfig
+from servonaut.widgets.action_button import label_words
 from servonaut.styles import CSS_FILES
 from servonaut.screens.memory_keys import PassphraseEnrolModal
 from servonaut.screens.memory_sync_setup import (
@@ -148,7 +149,7 @@ async def test_sync_card_repaints_and_job_survives_navigation() -> None:
         async with app.run_test(headless=True, size=(120, 40)) as pilot:
             await pilot.pause()
             button = app.screen.query_one("#msync_btn_sync_now", Button)
-            assert str(button.label) == "Sync all local memory"
+            assert label_words(button) == "Sync all local memory"
 
             await click_action(pilot, "#msync_btn_sync_now")
             await asyncio.wait_for(sync.second_batch_started.wait(), timeout=2)
@@ -342,7 +343,7 @@ async def _open(app: _CustodyApp, pilot) -> None:
 
 
 def _label(app: App, widget_id: str) -> str:
-    return str(app.screen.query_one(f"#{widget_id}", Button).label)
+    return label_words(app.screen.query_one(f"#{widget_id}", Button))
 
 
 @pytest.mark.asyncio
@@ -875,7 +876,8 @@ async def test_disable_holds_in_vault_mode_until_the_user_enables_it_again(host:
     ):
         async with app.run_test(headless=True, size=(160, 50)) as pilot:
             await _open(app, pilot)
-            await _press(app, pilot, "msync_btn_disable", lambda: "msync_btn_enable" in _ids(app))
+            await _press(app, pilot, "msync_btn_disable")
+            await _press(app, pilot, "btn_confirm_yes", lambda: "msync_btn_enable" in _ids(app))
             # The flag survives: no marker-says-vault card, no unlock trigger.
             assert app.config_manager.memory.sync_disabled is True
             assert "msync_btn_unlock_vault" not in _ids(app)

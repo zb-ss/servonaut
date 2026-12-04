@@ -91,8 +91,8 @@ class AITopUpModal(ModalScreen[Optional[str]]):
     }
 
     AITopUpModal .ai_topup_pack Button {
-        width: 10;
-        min-width: 10;
+        width: 14;
+        min-width: 14;
         height: 3;
     }
 

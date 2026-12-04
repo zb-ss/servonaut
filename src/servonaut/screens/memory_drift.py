@@ -25,6 +25,7 @@ from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.utils.markup import literal
 from servonaut.utils.theme_text import rebuild_keeping_cursor, themed_text
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -451,7 +452,7 @@ def compose_drift_container(*, include_busy: bool = True, extra_classes: str = "
                     ActionButton("Unacknowledged only", "u", short="Unack only", id="btn-drift-unack"),
                     ActionButton("Open server", "o", short="Server", id="btn-drift-open-server"),
                     ActionButton("Open memory", "m", short="Memory", id="btn-drift-open-memory"),
-                    ActionButton("Open Memory Sync", short="Memory Sync", id="btn-drift-open-sync"),
+                    ActionButton("Open Memory Sync", "y", short="Memory Sync", id="btn-drift-open-sync"),
                     id="drift-actions",
                 ),
                 id="drift-tools",
@@ -729,6 +730,8 @@ class _MemoryDriftContentMixin:
                 set_role("primary" if not configured else "default")
         except NoMatches:
             return
+        # The y key follows the button.
+        self.screen.refresh_bindings()
         try:
             self.query_one("#drift-actions", ActionRow).fit()
         except NoMatches:
@@ -803,7 +806,7 @@ class _MemoryDriftContentMixin:
         return True
 
 
-class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
+class MemoryDriftScreen(ButtonKeysMixin, _MemoryDriftContentMixin, WorkspaceScreen):
     """Screen for viewing and managing memory drift events.
 
     Lists drift events from the ``DriftService`` with columns:
@@ -834,9 +837,13 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
         Binding("enter", "view_diff", "Diff", show=True),
         Binding("o", "open_server", "Open server", show=True),
         Binding("m", "open_memory", "Open memory", show=True),
+        # Shown only while Memory Sync is not set up (the button is hidden after).
+        Binding("y", "press_button('btn-drift-open-sync')", "Memory Sync", show=True),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         if action in ("open_server", "open_memory"):
             inv, mem = self._cursor_drift_targets()
             if action == "open_server" and inv is None:
@@ -845,7 +852,7 @@ class MemoryDriftScreen(_MemoryDriftContentMixin, WorkspaceScreen):
                 return False
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(self) -> None:
         super().__init__()

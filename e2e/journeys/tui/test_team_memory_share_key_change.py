@@ -21,6 +21,7 @@ import nacl.public
 import pytest
 
 from e2e.harness.memory_sync import open_envelope, plain
+from servonaut.widgets.action_button import label_words
 from e2e.journeys.tui.test_team_memory_share import (
     FIRST_SYNC,
     GRANT_PATH,
@@ -88,7 +89,7 @@ async def test_a_rotated_member_is_confirmed_before_the_share(tui, seed, fake_cl
         await t.wait_for_screen("MemberKeyChangeScreen")
         await t.wait_for_text(NAME, "New key:", "Key fingerprint", screen_only=True)
         confirm = t.on_screen("#keychange-btn-confirm")
-        assert confirm.disabled and plain(confirm.label) == "Trust and share"
+        assert confirm.disabled and label_words(confirm) == "Trust and share"
 
         # Cancel (Escape) sends nothing and says who cannot read it.
         await t.press("escape")

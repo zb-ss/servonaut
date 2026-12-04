@@ -24,7 +24,9 @@ from servonaut.services.memory.team_service import display_name
 from servonaut.services.memory.team_wraps import KeyChange
 from textual.content import Content
 
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal, scrub
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
@@ -44,7 +46,7 @@ def _changed_on(raw: Optional[str]) -> Optional[str]:
     return stamp.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-class MemberKeyChangeScreen(WorkspaceScreen):
+class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
     """Lists changed member keys and asks the user to confirm each one.
 
     Args:
@@ -58,7 +60,12 @@ class MemberKeyChangeScreen(WorkspaceScreen):
     CHAT_MIN_CONTENT_WIDTH = 64
     CONTENT_NARROW_WIDTH = 96
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    # ctrl+s: the screen is the review (Cancel is focused, Confirm waits for the ticks),
+    # and the key does nothing while Confirm is disabled.
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("ctrl+s", "press_button('keychange-btn-confirm')", "Trust", show=True),
+    ]
 
     def __init__(self, changes: List[KeyChange], *, mode: Mode = "share", again: bool = False) -> None:
         super().__init__()
@@ -139,7 +146,7 @@ class MemberKeyChangeScreen(WorkspaceScreen):
                     with Horizontal(id="keychange-btn-row"):
                         yield Button("Cancel", id="keychange-btn-cancel")
                         yield Button(
-                            self._confirm_label(), variant="primary",
+                            action_label(self._confirm_label(), "ctrl+s"), variant="primary",
                             id="keychange-btn-confirm", disabled=True,
                         )
         yield Footer()
@@ -170,6 +177,7 @@ class MemberKeyChangeScreen(WorkspaceScreen):
         ticked = len(self._ticked())
         ready = ticked == len(self._changes) if self._mode == "share" else ticked > 0
         self.query_one("#keychange-btn-confirm", Button).disabled = not ready
+        self.refresh_bindings()
 
     def action_cancel(self) -> None:
         self.dismiss(None)

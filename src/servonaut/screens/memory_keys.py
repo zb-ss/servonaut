@@ -16,6 +16,8 @@ from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static, Switch
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.secret_input import SecretInput
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
@@ -46,7 +48,7 @@ class PassphraseResult:
     remember: bool = False
 
 
-class PassphraseEnrolModal(ModalScreen[Optional[PassphraseResult]]):
+class PassphraseEnrolModal(ButtonKeysMixin, ModalScreen[Optional[PassphraseResult]]):
     """Modal dialog for enrolling the memory-sync encryption passphrase.
 
     Show the active rules, two inputs, strength, and validation feedback.
@@ -136,6 +138,8 @@ class PassphraseEnrolModal(ModalScreen[Optional[PassphraseResult]]):
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
         Binding("enter", "confirm", "Enrol", show=False),
+        # ctrl+s, not ctrl+r: the passphrase field uses ctrl+r to reveal.
+        Binding("ctrl+s", "press_button('enrol-btn-confirm')", "Enrol", show=False),
     ]
 
     def __init__(
@@ -200,7 +204,7 @@ class PassphraseEnrolModal(ModalScreen[Optional[PassphraseResult]]):
             ),
             actions=DialogActions(
                 Button("Cancel", variant="default", id="enrol-btn-cancel"),
-                Button(btn_label, variant="primary", id="enrol-btn-confirm", disabled=True),
+                Button(action_label(btn_label, "ctrl+s"), variant="primary", id="enrol-btn-confirm", disabled=True),
                 id="enrol-btn-row",
             ),
             id="enrol-container",
