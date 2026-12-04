@@ -126,6 +126,14 @@ class TestLiveStatsPanel:
         # Unparsable fields degrade to '?', never raise.
         assert out.count("?") >= 4
 
+    def test_the_running_card_names_the_key_that_stops_it(self):
+        from servonaut.screens.server_actions import ServerActionsScreen
+        from servonaut.utils.live_stats import LiveStats
+        from servonaut.utils.live_stats_panel import format_live_stats
+        stop_keys = {b.key.lower() for b in ServerActionsScreen.BINDINGS if b.action == "toggle_live"}
+        assert stop_keys == {"w"}
+        assert "press [b]w[/b] to stop" in format_live_stats(LiveStats())
+
     def test_bar_thresholds(self):
         from servonaut.utils.live_stats_panel import stats_bar
         assert "$text-success" in stats_bar(10.0)
