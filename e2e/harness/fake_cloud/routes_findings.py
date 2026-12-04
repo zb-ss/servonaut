@@ -165,7 +165,12 @@ class FindingsCloud:
             "status": "detected",
             "detected_at": stamp,
             "last_seen_at": stamp,
-            # ``source_ip`` names the address a block_ip remediation bans.
+            # What the finding is about, as the service keys it ("ip:<addr>"
+            # for an address); a ban takes its address from here.
+            "dimension": "",
+            # The service stores the model's citations as a list of strings
+            # and adds "source ip: <addr>" when they do not name it. A dict
+            # with ``source_ip`` (older journeys) names the address too.
             "evidence": {},
             "remediations": [],
             "last_remediation": None,
@@ -451,10 +456,18 @@ REVERT_DRY_RUN_PLAN: dict[str, Any] = {
 
 
 def _address(finding: dict[str, Any]) -> str:
+    """The address a ban acts on: the ``ip:`` dimension, else what the evidence names."""
+    dimension = str(finding.get("dimension") or "")
+    if dimension.startswith("ip:") and dimension[3:]:
+        return dimension[3:]
     evidence = finding.get("evidence")
-    return (evidence.get("source_ip") if isinstance(evidence, dict) else None) or (
-        "the reported address"
-    )
+    if isinstance(evidence, dict) and evidence.get("source_ip"):
+        return str(evidence["source_ip"])
+    if isinstance(evidence, list):
+        for line in evidence:
+            if isinstance(line, str) and line.lower().startswith("source ip:"):
+                return line.split(":", 1)[1].strip()
+    return "the reported address"
 
 
 def _declared_methods(option: dict[str, Any]) -> frozenset[str]:

@@ -62,7 +62,14 @@ def _seed(seed, fake_cloud) -> str:
         title=FLOOD,
         description="One address sent most of the requests in the last five minutes.",
         severity="high",
-        evidence={"source_ip": SOURCE_IP, "requests_5m": 4200},
+        dimension=f"ip:{SOURCE_IP}",
+        # As the service stores it: the analysis' citations, plus the
+        # address line it adds when they do not name it.
+        evidence=[
+            f"source ip: {SOURCE_IP}",
+            "4,200 requests in 5 minutes, 0 blocked",
+            "abuse score 87",
+        ],
         remediations=[waf_ban_remediation(SOURCE_IP)],
     )
     fake_cloud.findings.add(
@@ -151,7 +158,7 @@ async def test_inbox_dry_run_remediate_and_undo(tui, seed, fake_cloud):
 
         await _open_flood(t)
         assert _text(t, "#finding_detail_pill") == "high · detected · personal"
-        await t.wait_for_text(f"source_ip: {SOURCE_IP}")
+        await t.wait_for_text(f"source ip: {SOURCE_IP}")
         # The offer as the service words it (the card sits below the fold).
         assert _text(t, ".finding_remediation_label") == "Ban the IP  (medium risk · reversible)"
 
