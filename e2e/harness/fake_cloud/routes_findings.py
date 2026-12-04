@@ -226,7 +226,7 @@ class FindingsCloud:
                 return 404, _body("not_found", "No such finding")
             if revert:
                 handle = (finding.get("last_remediation") or {}).get("revert") or {}
-                if handle.get("executable") is not True:
+                if handle.get("executable") is not True or finding["status"] != "resolved":
                     return 409, _body("remediation_bad_status", "Nothing to revert")
                 action, method = "unblock_ip", handle.get("method")
             else:
@@ -373,10 +373,10 @@ class FindingsCloud:
             "dispatched_at": run.dispatched_at,
         }
         if run.kind == "revert":
+            # As the service does: the finding stays resolved and its
+            # remediation, revert handle included, stays as it was.
             finding["status"] = "resolved"
             finding["last_revert"] = outcome
-            if not run.dry_run:
-                finding["last_remediation"]["revert"] = {"executable": False}
             return
         if run.dry_run:
             finding["status"] = run.prior_status

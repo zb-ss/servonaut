@@ -188,7 +188,13 @@ async def test_inbox_dry_run_remediate_and_undo(tui, seed, fake_cloud):
         assert "medium risk · not reversible" in _text(t, "#remediation_confirm_header")
         assert _text(t, "#remediation_confirm_revert") == "No clean revert is available for this action."
         await _confirm(t)
-        await t.wait_for_toast(r"^Undo succeeded — the IP is no longer blocked\.$")
+        await t.wait_for_toast(
+            r"^Undo succeeded — the IP is no longer blocked\. The finding stays resolved; "
+            r"if the issue comes back, a new detection reopens it\.$"
+        )
+        # The undo is done: neither a Run nor a second Undo is offered.
+        await t.wait_until(lambda: not t.find("#btn_finding_revert"), desc="no second Undo")
+        assert not t.find("#btn_finding_remediate_0")
 
     assert fake_cloud.findings.executed() == [
         {"finding_id": flood, "kind": "remediate", "action": "block_ip",

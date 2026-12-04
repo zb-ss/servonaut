@@ -28,6 +28,7 @@ Pinned invariants:
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from rich.markup import escape
@@ -181,6 +182,31 @@ def _status_markup(status: str) -> Content:
 
 # Below this many cells the inbox drops its detector column and trims the rest.
 _NARROW_TABLE_WIDTH = 116
+
+
+def _undone_since(last_revert: Any, remediation: Dict[str, Any]) -> bool:
+    """Whether *last_revert* is a live Undo that succeeded after *remediation*."""
+    if not isinstance(last_revert, dict):
+        return False
+    if last_revert.get("status") != "succeeded" or last_revert.get("dry_run") is True:
+        return False
+    undone = _instant(last_revert.get("dispatched_at"))
+    applied = _instant(remediation.get("dispatched_at"))
+    if undone is None or applied is None:
+        # An Undo can only follow a remediation, so without both times the
+        # succeeded Undo is taken to be of the remediation on record.
+        return True
+    return undone >= applied
+
+
+def _instant(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 class FindingsScreen(WorkspaceScreen):
@@ -1198,18 +1224,23 @@ class FindingDetailScreen(WorkspaceScreen):
     def _can_undo(finding: Dict[str, Any]) -> bool:
         """Whether to render the Undo button for *finding*.
 
-        Gated on ``last_remediation.revert.executable is True`` — the single
-        server-side, handle-gated flag (true only after a successful,
-        revertible remediation). Defensive against missing/oddly-typed
-        nesting so a malformed payload never raises from the render path.
+        The server accepts an Undo only while the finding is resolved and
+        its remediation left a revert handle (``last_remediation.revert.
+        executable``). It keeps that handle after an Undo succeeds, so the
+        button also goes once a live Undo has run since that remediation:
+        a second one would only repeat it. Defensive against missing or
+        oddly typed nesting, so a malformed payload never raises from the
+        render path.
         """
+        if str(finding.get("status") or "") != "resolved":
+            return False
         last = finding.get("last_remediation")
         if not isinstance(last, dict):
             return False
         revert = last.get("revert")
-        if not isinstance(revert, dict):
+        if not isinstance(revert, dict) or revert.get("executable") is not True:
             return False
-        return revert.get("executable") is True
+        return not _undone_since(finding.get("last_revert"), last)
 
     # ------------------------------------------------------------------
     # Triage
@@ -1879,17 +1910,18 @@ class FindingDetailScreen(WorkspaceScreen):
         # dry_run_failed | revert_dispatch_error. slug carries the detail.
         outcome = str(last.get("status") or "")
         slug = str(last.get("slug") or "")
-        # A revert leaves last_remediation untouched except after a
-        # successful undo, where the server reports revert.executable=false
-        # and the Undo card must go. Every other outcome only moves the
-        # additive last_revert block.
+        # Only the additive last_revert block moves: the server keeps
+        # last_remediation (and its revert handle) as it was, and _can_undo
+        # drops the Undo card once a live undo has succeeded.
         self._finding["last_revert"] = last or None
 
         if outcome == "succeeded":
             fresh = finding.get("last_remediation")
             if isinstance(fresh, dict):
                 self._finding["last_remediation"] = fresh
-            message = "Undo succeeded — the IP is no longer blocked."
+            message = ("Undo succeeded — the IP is no longer blocked. The finding "
+                       "stays resolved; if the issue comes back, a new detection "
+                       "reopens it.")
             severity = "information"
             self._changed = True  # inbox should re-fetch the updated finding
         elif outcome == "dry_run_passed":

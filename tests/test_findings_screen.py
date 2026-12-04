@@ -1325,7 +1325,30 @@ class TestFindingRevertGating:
         assert FindingDetailScreen._can_undo(
             {"last_remediation": {"revert": {"executable": "true"}}}) is False
         assert FindingDetailScreen._can_undo(
-            {"last_remediation": {"revert": {"executable": True}}}) is True
+            {"status": "resolved", "last_remediation": {"revert": {"executable": True}}}) is True
+
+    def test_undo_needs_a_resolved_finding(self):
+        # The server accepts an Undo only on a resolved finding. A finding
+        # detected again keeps its old handle, and an Undo there is refused.
+        assert FindingDetailScreen._can_undo(_revertible_finding(status="detected")) is False
+        assert FindingDetailScreen._can_undo(_revertible_finding(status="acked")) is False
+        assert FindingDetailScreen._can_undo(_revertible_finding()) is True
+
+    def test_undo_goes_once_a_live_undo_succeeded_after_the_remediation(self):
+        def finding(last_revert, applied_at="2026-12-04T10:00:00Z"):
+            f = _revertible_finding(last_revert=last_revert)
+            f["last_remediation"]["dispatched_at"] = applied_at
+            return f
+
+        undone = {"status": "succeeded", "dry_run": False, "dispatched_at": "2026-12-04T10:05:00Z"}
+        assert FindingDetailScreen._can_undo(finding(undone)) is False
+        # Without both times the succeeded Undo is taken to be of this ban.
+        assert FindingDetailScreen._can_undo(finding({"status": "succeeded"}, applied_at=None)) is False
+        # A dry run, a failed Undo or an Undo of an earlier ban leaves it.
+        assert FindingDetailScreen._can_undo(finding({**undone, "dry_run": True})) is True
+        assert FindingDetailScreen._can_undo(finding({**undone, "status": "failed"})) is True
+        assert FindingDetailScreen._can_undo(
+            finding(undone, applied_at="2026-12-04T11:00:00Z")) is True
 
 
 class TestFindingRevertCardAfterUndo:
@@ -1360,7 +1383,9 @@ class TestFindingRevertCardAfterUndo:
 
     @pytest.mark.asyncio
     async def test_undo_card_dropped_after_succeeded_undo(self):
-        has_button, can_undo = await self._run_undo("succeeded", False)
+        # The server keeps the revert handle executable after an Undo; the
+        # card must still go, or a second Undo repeats the first.
+        has_button, can_undo = await self._run_undo("succeeded", True)
         assert has_button is False
         assert can_undo is False
 
