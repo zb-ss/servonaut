@@ -207,7 +207,7 @@ async def test_programs_that_need_a_terminal_are_not_run(tui, seed, journey, ssh
             lambda: "vim needs a real terminal and is not run here" in cs.text_of(t),
             desc="the refusal",
         )
-        assert "Press s to open an SSH session." in cs.text_of(t)
+        assert "Use SSH connect to open an SSH session." in cs.text_of(t)
         # SSH connect is offered as a button, and nothing ran on the server.
         await t.wait_until(lambda: t.on_screen("#console_ssh_connect").display, desc="SSH connect")
         await t.wait_for_text("SSH connect")

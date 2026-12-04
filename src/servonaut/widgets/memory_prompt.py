@@ -2,7 +2,7 @@
 
 Shown once per session per instance on the InstanceListScreen after the
 user's first successful SSH connect for that server.  A single keystroke
-(``y``) dispatches a background ``MemoryService.build`` for the current
+(``B``) dispatches a background ``MemoryService.build`` for the current
 instance; any other key (or the dismiss button) hides the banner and
 increments ``AppConfig.memory_first_connect_dismissed_count``.
 
@@ -69,8 +69,9 @@ class MemoryPrompt(Widget):
     """
 
     BINDINGS = [
-        Binding("y", "accept", "Build memory", show=True),
-        Binding("n", "dismiss_banner", "Not now", show=True),
+        # Capitals: the fleet table binds y and n to Copy row and Add server.
+        Binding("B", "accept", "Build memory", show=True),
+        Binding("N", "dismiss_banner", "Not now", show=True),
         Binding("escape", "dismiss_banner", "Dismiss", show=False),
     ]
 
@@ -92,17 +93,17 @@ class MemoryPrompt(Widget):
             " for ",
             literal(str(name), "$text-accent"),
             "?  Press ",
-            Content.styled("y", "bold $text-warning"),
+            Content.styled("B", "bold $text-warning"),
             " to probe, ",
-            Content.styled("n", "bold"),
+            Content.styled("N", "bold"),
             " to dismiss.",
         )
 
     def compose(self) -> ComposeResult:
         yield Horizontal(
             Static(self._label_content(), id="memory_prompt_label"),
-            ActionButton("Build", "y", role="primary", id="memory_prompt_accept"),
-            ActionButton("Dismiss", "n", id="memory_prompt_dismiss"),
+            ActionButton("Build", "B", role="primary", id="memory_prompt_accept"),
+            ActionButton("Dismiss", "N", id="memory_prompt_dismiss"),
             id="memory_prompt_row",
         )
 
@@ -127,15 +128,15 @@ class MemoryPrompt(Widget):
             self.action_dismiss_banner()
 
     def on_key(self, event: Key) -> None:
-        """Swallow single-char 'y'/'n' keys so the banner handles them.
+        """Swallow single-char 'B'/'N' keys so the banner handles them.
 
         Without this override the bindings don't fire when the host screen's
         DataTable has focus; we explicitly consume the event here.
         """
-        if event.character == "y":
+        if event.character == "B":
             self.action_accept()
             event.stop()
-        elif event.character == "n":
+        elif event.character == "N":
             self.action_dismiss_banner()
             event.stop()
 

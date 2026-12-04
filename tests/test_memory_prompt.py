@@ -249,6 +249,14 @@ class _FakeApp:
             pass
 
 
+@pytest.fixture(autouse=True)
+def _unbind_app():
+    """_bind_app sets a class attribute; drop it so later tests mount a real widget."""
+    yield
+    if "app" in MemoryPrompt.__dict__:
+        del MemoryPrompt.app
+
+
 def _bind_app(prompt: MemoryPrompt, app: _FakeApp) -> None:
     """Make prompt.app return *app* without actually mounting the widget."""
     type(prompt).app = property(lambda self, _a=app: _a)  # type: ignore[assignment]
@@ -340,21 +348,33 @@ class TestActionPathways:
         prompt.on_button_pressed(event)
         assert calls == [], "Unknown button id must not trigger any side effects"
 
-    def test_on_key_accepts_y(self) -> None:
+    def test_on_key_accepts_capital_b(self) -> None:
         prompt, app, calls = self._make_prompt(memory_service=MagicMock())
         event = MagicMock()
-        event.character = "y"
+        event.character = "B"
         prompt.on_key(event)
         assert any(c[0] == "run_worker" for c in app.worker_calls)
         event.stop.assert_called_once()
 
-    def test_on_key_dismisses_n(self) -> None:
+    def test_on_key_dismisses_capital_n(self) -> None:
         prompt, app, calls = self._make_prompt()
         event = MagicMock()
-        event.character = "n"
+        event.character = "N"
         prompt.on_key(event)
-        assert app.config_manager.saved, "n key must persist a dismissal"
+        assert app.config_manager.saved, "N key must persist a dismissal"
         event.stop.assert_called_once()
+
+    def test_on_key_leaves_lowercase_y_and_n_to_the_screen(self) -> None:
+        for character in ("y", "n"):
+            prompt, app, calls = self._make_prompt()
+            event = MagicMock()
+            event.character = character
+            prompt.on_key(event)
+            event.stop.assert_not_called()
+
+    def test_label_names_the_capital_keys(self) -> None:
+        prompt, app, calls = self._make_prompt()
+        assert "Press B to probe, N to dismiss." in prompt._label_content().plain
 
     def test_on_key_ignores_other_chars(self) -> None:
         prompt, app, calls = self._make_prompt()
