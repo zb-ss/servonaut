@@ -567,3 +567,23 @@ async def test_nested_scan_roots_characterises_caller_result(route: str) -> None
             assert app.config.db_scan_roots == {"id-web-1": ["/srv/app"]}, stack
             assert tools.db_scan_stage.await_args_list == stages, stack
         assert tools.db_setup_save.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_roots_letters_are_typed_not_run_while_path_field_has_focus() -> None:
+    case = _case("roots")
+    app = case.app_factory(True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        roots = await open_case(case, app, pilot)
+        field = roots.query_one("#db_roots_input", Input)
+        field.focus()
+        await wait_until(lambda: app.focused is field)
+        subtitle = roots.query_one("#db_roots_subtitle")
+        before = str(subtitle.render())
+        await pilot.press("a", "b", "d")
+        await wait_until(lambda: field.value == "abd")
+        await pilot.pause()
+        # Every action reports through the subtitle when it runs.
+        assert str(subtitle.render()) == before
+        assert roots._roots == ["/srv/app"]
+        assert roots.query_one("#db_roots_list", OptionList).option_count == 1
