@@ -14,7 +14,9 @@ import uuid
 from typing import NoReturn
 
 from servonaut.mcp.audit import audit_call_context
+from servonaut.mcp.install_watch import INSTALL_CHANGED_MESSAGE, InstallWatch
 from servonaut.mcp.reconnect import MCPDisplayText, PIPX_GENERATION_CURRENT, PipxReconnectHint
+from servonaut.utils.code_load import code_load_failure, code_load_failure_message
 
 logger = logging.getLogger(__name__)
 
@@ -365,6 +367,7 @@ async def _dispatch_tool(
     *,
     client: str = "",
     session_id: str = "",
+    install_watch: InstallWatch | None = None,
 ):
     """Dispatch one tool call, converting any handler failure into an error
     result instead of letting it crash the server loop.
@@ -383,6 +386,8 @@ async def _dispatch_tool(
         tools: The ``ServonautTools`` instance (method name == tool name).
         name: Requested tool name.
         arguments: Keyword arguments for the handler.
+        install_watch: Refuses every tool once an update has replaced the
+            installation this process loads its code from.
 
     Returns:
         The handler's result or an error string, with a separate reconnect
@@ -403,6 +408,10 @@ async def _dispatch_tool(
         client=safe_client,
         session_id=session_id,
     ) as call_ctx:
+        if install_watch is not None and install_watch.changed():
+            if audit is not None:
+                audit.log(name, _fallback_audit_args(safe_args), "", False, "install_changed")
+            return [TextContent(type="text", text=INSTALL_CHANGED_MESSAGE)]
         if name not in TOOL_SCHEMAS:
             if audit is not None:
                 audit.log(name, _fallback_audit_args(safe_args), "", False, "unknown_tool")
@@ -429,6 +438,14 @@ async def _dispatch_tool(
                     )
                 message = format_update_required_message(update, client_kind="mcp")
                 return [TextContent(type="text", text=f"Error: {message[:500]}")]
+            if failure := code_load_failure(exc):
+                logger.exception("MCP tool %r could not load code", name)
+                if audit is not None and call_ctx.logged_count == 0:
+                    audit.log(
+                        name, _fallback_audit_args(safe_args), "", False,
+                        f"code_load_failed:{type(failure).__name__}",
+                    )
+                return [TextContent(type="text", text=f"Error: {code_load_failure_message(failure)}")]
             # Log the full traceback for diagnosis and bound the returned error.
             logger.exception("MCP tool %r raised", name)
             if audit is not None and call_ctx.logged_count == 0:
@@ -590,6 +607,8 @@ def create_mcp_server():
         )
 
     session_id = uuid.uuid4().hex[:12]
+    # Taken when the server starts, so a later update is noticed.
+    install_watch = InstallWatch.for_this_process()
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):
@@ -604,10 +623,12 @@ def create_mcp_server():
             reconnect,
             client=_extract_mcp_client_label(server),
             session_id=session_id,
+            install_watch=install_watch,
         )
 
     server.servonaut_tools = tools
     server.reconnect_hint = reconnect
+    server.install_watch = install_watch
     return server
 
 

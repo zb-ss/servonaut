@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, List, Literal, Optional
 
 from servonaut.services.shared_servers import has_team_access, is_shared_row, team_key_fallback
+from servonaut.utils.code_load import code_load_failure, code_load_failure_message
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +188,8 @@ class SshRefResolver:
             result = resolver(instance)
             lease = await result if inspect.isawaitable(result) else result
         except Exception as exc:  # A configured native binding fails closed.
+            if failure := code_load_failure(exc):
+                raise VaultResolutionError(code_load_failure_message(failure)) from exc
             raise VaultResolutionError("Native Vault SSH credential could not be verified") from exc
         if lease is None:
             if binding_present:
