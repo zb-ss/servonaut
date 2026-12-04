@@ -12,6 +12,7 @@ from servonaut.utils.ssh_utils import (
     validate_key_path,
     get_key_permissions,
     parse_ssh_output,
+    run_ssh_attached,
     run_ssh_subprocess,
     ssh_diagnostics_tail,
 )
@@ -184,3 +185,68 @@ class TestSshDiagnosticsTail:
         assert ssh_diagnostics_tail("debug1: anything else\n** WARNING: a notice") == []
         long_line = "Couldn't open logfile /tmp/" + "x" * 1000 + ": No such file or directory"
         assert ssh_diagnostics_tail(long_line) == [long_line[:300]]
+
+
+SAVED_KEY = "Warning: Permanently added '[10.0.0.5]:2222' (ED25519) to the list of known hosts."
+HOP_SAVED_KEY = "Warning: Permanently added 'bastion-1' (ED25519) to the list of known hosts."
+REFUSED = "deploy@10.0.0.5: Permission denied (publickey)."
+
+
+def _fake_ssh(tmp_path, *, exit_code: int = 0):
+    """An executable named ``ssh`` that logs like OpenSSH and runs no command.
+
+    It writes the saved-key note and a refusal to its ``-E`` log, a bastion
+    hop's own note to the log the environment names, and "hi" to stdout.
+    """
+    program = tmp_path / "ssh"
+    program.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "log = sys.argv[sys.argv.index('-E') + 1]\n"
+        f"open(os.environ['SERVONAUT_SSH_LOG'], 'a').write({HOP_SAVED_KEY!r} + '\\n')\n"
+        f"open(log, 'a').write({SAVED_KEY!r} + '\\n' + {REFUSED!r} + '\\n')\n"
+        "print('hi')\n"
+        f"sys.exit({exit_code})\n"
+    )
+    program.chmod(0o700)
+    return str(program)
+
+
+@pytest.mark.real_ssh_process  # a local script named ssh, so SshLog adds -E
+@pytest.mark.skipif(os.name == "nt", reason="the fake ssh is a POSIX script")
+class TestSavedHostKeyNote:
+    """ssh's note that it saved a new host key never reaches command output."""
+
+    @pytest.mark.asyncio
+    async def test_unattended_runs_leave_it_out_and_keep_real_messages(self, tmp_path):
+        result = await run_ssh_subprocess([_fake_ssh(tmp_path, exit_code=255)])
+        stdout, stderr = result
+
+        assert stdout == b"hi\n"
+        assert b"Permanently added" not in stderr
+        assert "Permanently added" not in result.diagnostics
+        assert REFUSED in result.diagnostics
+        assert REFUSED.encode() in stderr
+
+    def test_a_terminal_run_leaves_it_out_of_stderr(self, tmp_path, capfd):
+        assert run_ssh_attached([_fake_ssh(tmp_path, exit_code=3)]) == 3
+
+        out, err = capfd.readouterr()
+        assert out == "hi\n"
+        assert "Permanently added" not in err
+        assert REFUSED in err
+
+    def test_a_terminal_run_with_nothing_to_say_prints_nothing(self, tmp_path, capfd):
+        program = tmp_path / "ssh"
+        program.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            "log = sys.argv[sys.argv.index('-E') + 1]\n"
+            f"open(log, 'a').write({SAVED_KEY!r} + '\\n')\n"
+            "print('hi')\n"
+        )
+        program.chmod(0o700)
+
+        assert run_ssh_attached([str(program)]) == 0
+
+        assert capfd.readouterr() == ("hi\n", "")
