@@ -50,7 +50,8 @@ def test_the_fleet_keys_are_listed_in_the_case_they_are_bound(help_text: str) ->
     for key in ("s", "b", "c", "t", "l", "a", "r", "y", "Y", "o", "m", "k", "v", "D"):
         # Keys bound to one action share a row ("`b` / `t`").
         assert any(f"{head}`{key}`{tail}" in fleet for head in ("| ", "/ ") for tail in (" |", " /")), key
-    for wrong in ("`S`", "`B`", "`R`", "`d`"):
+    # B and N are bound capitals (the memory banner), so they are not wrong-case keys.
+    for wrong in ("`S`", "`R`", "`d`"):
         assert wrong not in fleet, wrong
 
 

@@ -410,6 +410,9 @@ class TestCustomServersRemoveToast:
             with patch.object(screen, "query_one", return_value=table), \
                     patch.object(screen, "_populate_table"), patch.object(screen, "_refresh_app_instances"):
                 screen.action_remove_server()
+                # The removal waits for the confirm dialog's answer.
+                mock_app.custom_server_service.remove_server.assert_not_called()
+                mock_app.push_screen.call_args.args[1](True)
         mock_app.custom_server_service.remove_server.assert_called_once_with("acme-web-1")
         toast = mock_app.notify.call_args.args[0]
         assert "acme-web-1" not in toast

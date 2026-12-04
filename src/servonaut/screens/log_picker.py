@@ -21,7 +21,9 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -45,7 +47,7 @@ _MAX_VISIBLE = 50
 _DEBOUNCE_SECONDS = 0.15
 
 
-class LogPickerModal(ModalScreen[str]):
+class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
     """Modal for picking a log file from available and discovered logs.
 
     Dismisses with the selected log path, ADD_PATH_SENTINEL for add-path,
@@ -55,6 +57,8 @@ class LogPickerModal(ModalScreen[str]):
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
         Binding("f2", "manage_paths", "Manage paths", show=True),
+        # The search box has focus, so Add path is a ctrl+ key.
+        Binding("ctrl+n", "press_button('log_picker_add')", "Add path", show=False),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -118,7 +122,7 @@ class LogPickerModal(ModalScreen[str]):
                 id="log_picker_body",
             ),
             actions=DialogActions(
-                Button("Add path", id="log_picker_add", variant="primary"),
+                Button(action_label("Add path", "ctrl+n"), id="log_picker_add", variant="primary"),
                 Button("Manage paths (F2)", id="log_picker_manage"),
                 Button("Cancel", id="log_picker_cancel"),
             ),
@@ -525,7 +529,7 @@ class AddDirectoryModal(ModalScreen[str]):
         self.app.pop_screen()
 
 
-class ManagePathsModal(ModalScreen[str]):
+class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
     """Modal for managing custom log paths for a server.
 
     Shows the current custom paths (files and directories) and lets the user:
@@ -544,6 +548,11 @@ class ManagePathsModal(ModalScreen[str]):
 
     BINDINGS = [
         Binding("escape", "close_modal", "Close", show=True),
+        Binding("b", "press_button('manage_browse')", "Browse", show=False),
+        Binding("n", "press_button('manage_add_file')", "Add file", show=False),
+        Binding("N", "press_button('manage_add_dir')", "Add directory", show=False),
+        Binding("e", "press_button('manage_edit')", "Edit", show=False),
+        Binding("d", "press_button('manage_remove')", "Remove", show=False),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -574,11 +583,11 @@ class ManagePathsModal(ModalScreen[str]):
             # The option list is its own scroll owner.
             body=OptionList(id="manage_paths_list"),
             actions=DialogActions(
-                Button("Browse", id="manage_browse", variant="primary"),
-                Button("+ File", id="manage_add_file"),
-                Button("+ Dir", id="manage_add_dir"),
-                Button("Edit", id="manage_edit"),
-                Button("Remove", id="manage_remove", variant="error"),
+                Button(action_label("Browse", "b"), id="manage_browse", variant="primary"),
+                Button(action_label("+ File", "n"), id="manage_add_file"),
+                Button(action_label("+ Dir", "N"), id="manage_add_dir"),
+                Button(action_label("Edit", "e"), id="manage_edit"),
+                Button(action_label("Remove", "d"), id="manage_remove", variant="error"),
                 Button("Close", id="manage_close"),
                 id="manage_paths_buttons",
             ),
@@ -672,7 +681,24 @@ class ManagePathsModal(ModalScreen[str]):
         if not path:
             self.notify("Select a path first", severity="warning")
             return
-        self.dismiss(f"{REMOVE_PATH_SENTINEL}{path}")
+        from textual.content import Content
+
+        from servonaut.screens.snapshot_manager import ConfirmModal
+        from servonaut.utils.markup import literal
+
+        def done(confirmed: Optional[bool]) -> None:
+            if confirmed:
+                self.dismiss(f"{REMOVE_PATH_SENTINEL}{path}")
+
+        shown = path[4:] if path.startswith("dir:") else path
+        self.app.push_screen(
+            ConfirmModal(
+                title="Remove path",
+                message=Content.assemble("Remove ", literal(shown), " from this server's custom paths?"),
+                danger=True,
+            ),
+            done,
+        )
 
     def action_close_modal(self) -> None:
         """Close without changes."""

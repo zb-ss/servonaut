@@ -42,7 +42,7 @@ from servonaut.utils.live_stats_panel import format_live_stats
 from servonaut.utils.ssh_names import SSHRefusal
 from servonaut.utils.markup import literal, scrub
 from servonaut.utils.memory_panel import render_memory_panel
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets._layout_refit import LayoutRefitMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
@@ -51,6 +51,7 @@ from servonaut.widgets.dialogs import (
 )
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._busy_work import BusyJob, BusyWork
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
 from servonaut.services.vault.auto_bind import MATCHED_BY_KEY_FILE, MATCHED_BY_KEY_PAIR, match_ssh_key
 from servonaut.config.schema import (
@@ -338,7 +339,7 @@ class VaultBindingScopeModal(ModalScreen[Optional[str]]):
         self.dismiss(None)
 
 
-class OwnKeyUpdateModal(ModalScreen[bool]):
+class OwnKeyUpdateModal(ButtonKeysMixin, ModalScreen[bool]):
     """After a team key is set on the user's own server: also move their own binding to it?
 
     Keep is the default (Escape and Enter): the user's binding only changes
@@ -346,7 +347,10 @@ class OwnKeyUpdateModal(ModalScreen[bool]):
     """
 
     DEFAULT_CLASSES = "dialog-screen"
-    BINDINGS = [Binding("escape", "keep", "Keep mine", show=False)]
+    BINDINGS = [
+        Binding("escape", "keep", "Keep mine", show=False),
+        Binding("u", "press_button('own_key_update')", "Update mine", show=False),
+    ]
 
     def __init__(self, body: str) -> None:
         super().__init__()
@@ -360,7 +364,7 @@ class OwnKeyUpdateModal(ModalScreen[bool]):
             body=DialogBody(Static(Text(self._body), id="own_key_body")),
             actions=DialogActions(
                 Button("Keep mine", id="own_key_keep"),
-                Button("Update mine", id="own_key_update", variant="primary"),
+                Button(action_label("Update mine", "u"), id="own_key_update", variant="primary"),
                 id="own_key_buttons",
             ),
             id="own_key_modal",
@@ -376,7 +380,7 @@ class OwnKeyUpdateModal(ModalScreen[bool]):
         self.dismiss(event.button.id == "own_key_update")
 
 
-class ConfirmSshVerifyModal(ModalScreen[bool]):
+class ConfirmSshVerifyModal(ButtonKeysMixin, ModalScreen[bool]):
     """Brief blocking confirmation for the SSH probe action.
 
     Returns True on Confirm, False on Cancel (including Escape).
@@ -388,6 +392,7 @@ class ConfirmSshVerifyModal(ModalScreen[bool]):
 
     BINDINGS = [
         Binding("escape", "action_cancel", "Cancel", show=False),
+        Binding("y", "press_button('btn_ssh_verify_confirm')", "Confirm", show=False),
     ]
 
     def __init__(self, host: str, has_ref: bool, *, vault: bool = False) -> None:
@@ -440,7 +445,7 @@ class ConfirmSshVerifyModal(ModalScreen[bool]):
             body=DialogBody(Static(body_text, id="ssh_verify_modal_body")),
             actions=DialogActions(
                 Button("Cancel", variant="default", id="btn_ssh_verify_cancel"),
-                Button(confirm_label, variant="primary", id="btn_ssh_verify_confirm"),
+                Button(action_label(confirm_label, "y"), variant="primary", id="btn_ssh_verify_confirm"),
                 classes="ssh_verify_actions_row",
             ),
             id="ssh_verify_modal_container",
@@ -462,7 +467,7 @@ class ConfirmSshVerifyModal(ModalScreen[bool]):
 _BIND_BUTTON = ("#vault_bind_confirm",)
 
 
-class VaultBindingModal(ModalScreen[Optional[dict]]):
+class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
     """Pick the vault SSH key for this server from what the user can read.
 
     A shared server belongs to its team, so only that team's vault is offered;
@@ -487,7 +492,14 @@ class VaultBindingModal(ModalScreen[Optional[dict]]):
     #vault_bind_message { display: none; }
     """
     AUTO_FOCUS = ""
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    # The dialog is full of search and login fields: ctrl+ keys only.
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("ctrl+n", "press_button('vault_bind_create_vault')", "Create vault", show=False),
+        Binding("ctrl+o", "press_button('vault_bind_import_key')", "Import SSH key", show=False),
+        Binding("ctrl+t", "press_button('vault_bind_fetch_host_key')", "Fetch host key", show=False),
+        Binding("ctrl+s", "press_button('vault_bind_confirm')", "Bind", show=False),
+    ]
 
     def __init__(
         self,
@@ -545,7 +557,7 @@ class VaultBindingModal(ModalScreen[Optional[dict]]):
             Input(placeholder="Search vaults…", id="vault_bind_vault_search"),
             Select([], prompt="Loading vaults…", id="vault_bind_vault", disabled=True),
             Horizontal(
-                Button("Create vault…", id="vault_bind_create_vault"),
+                Button(action_label("Create vault…", "ctrl+n"), id="vault_bind_create_vault"),
                 id="vault_bind_vault_actions",
                 classes="-hidden",
             ),
@@ -553,7 +565,7 @@ class VaultBindingModal(ModalScreen[Optional[dict]]):
             Input(placeholder="Search keys by name or fingerprint…", id="vault_bind_item_search"),
             Select([], prompt="Choose a vault first", id="vault_bind_item", disabled=True),
             Horizontal(
-                Button("Import SSH key…", id="vault_bind_import_key", disabled=True),
+                Button(action_label("Import SSH key…", "ctrl+o"), id="vault_bind_import_key", disabled=True),
                 id="vault_bind_key_actions",
                 classes="-hidden",
             ),
@@ -566,7 +578,7 @@ class VaultBindingModal(ModalScreen[Optional[dict]]):
         else:
             rows.extend((
                 Static("Checking the host keys this machine trusts…", id="vault_bind_trusted"),
-                Button("Fetch host key", id="vault_bind_fetch_host_key", classes="-hidden"),
+                Button(action_label("Fetch host key", "ctrl+t"), id="vault_bind_fetch_host_key", classes="-hidden"),
             ))
             if not self._team:
                 rows.append(Checkbox("I checked these fingerprints: pin them", value=False, id="vault_bind_use_trusted",
@@ -581,8 +593,8 @@ class VaultBindingModal(ModalScreen[Optional[dict]]):
             body=DialogBody(*rows),
             status=BusyIndicator(id="vault_bind_busy"),
             actions=DialogActions(
-                Button("Cancel", id="vault_bind_cancel"),
-                Button("Bind", variant="primary", id="vault_bind_confirm"),
+                Button(action_label("Cancel", "esc"), id="vault_bind_cancel"),
+                Button(action_label("Bind", "ctrl+s"), variant="primary", id="vault_bind_confirm"),
                 id="vault_bind_footer",
             ),
             size="large",
@@ -1097,12 +1109,16 @@ class VaultBindingModal(ModalScreen[Optional[dict]]):
         })
 
 
-class TeamTargetModal(ModalScreen[Optional[dict[str, Any]]]):
+class TeamTargetModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, Any]]]):
     """Pick an owner/admin team when sharing a server."""
 
     DEFAULT_CLASSES = "dialog-screen"
     AUTO_FOCUS = "#team_target_select"
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    # A Select has focus, so the key is a ctrl+ one.
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("ctrl+s", "press_button('team_target_confirm')", "Continue", show=False),
+    ]
     DEFAULT_CSS = """
     TeamTargetModal #team_target_modal {
         width: 72;
@@ -1154,7 +1170,7 @@ class TeamTargetModal(ModalScreen[Optional[dict[str, Any]]]):
             ),
             actions=DialogActions(
                 Button("Cancel", id="team_target_cancel"),
-                Button("Continue", variant="primary", id="team_target_confirm"),
+                Button(action_label("Continue", "ctrl+s"), variant="primary", id="team_target_confirm"),
             ),
             id="team_target_modal",
         )
@@ -1199,7 +1215,7 @@ class _ActionsBody(LayoutRefitMixin, Vertical):
             self.call_after_refresh(sync)
 
 
-class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
+class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
     """Screen displaying available actions for a selected EC2 instance.
 
     Shows server information and action buttons:
@@ -1247,6 +1263,17 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
         Binding("question_mark", "app.show_help", "All keys", show=True),
         Binding("9", "back", "Back", show=False),
         Binding("escape", "back", "Back", show=False),
+        # Provider cards: the key does nothing on a server whose card is not shown.
+        Binding("z", "press_button('btn_ovh_resize')", "Resize", show=False),
+        Binding("n", "press_button('btn_ovh_snapshots')", "Snapshots", show=False),
+        Binding("F", "press_button('btn_ovh_firewall')", "Firewall", show=False),
+        Binding("I", "press_button('btn_ovh_reinstall')", "Reinstall OS", show=False),
+        Binding("g", "press_button('btn_power_start')", "Start", show=False),
+        Binding("x", "press_button('btn_power_stop')", "Stop", show=False),
+        Binding("X", "press_button('btn_power_reboot')", "Reboot", show=False),
+        Binding("L", "press_button('btn_local_key')", "Local key", show=False),
+        Binding("i", "press_button('btn_copy_id')", "Copy ID", show=False),
+        Binding("y", "press_button('btn_copy_summary')", "Copy summary", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -1345,6 +1372,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
             pass
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         if action == "edit_custom_server" and (
             self._instance.get("is_custom") is not True or self._instance.get("is_shared") is True
         ):
@@ -1368,10 +1397,10 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                 Vertical(
                     Static("[bold]OVH[/bold]", classes="sa-card-title"),
                     _card_actions(
-                        ActionButton("Resize / upgrade", short="Resize", id="btn_ovh_resize", tooltip=_tip("btn_ovh_resize")),
-                        ActionButton("Snapshots", id="btn_ovh_snapshots", tooltip=_tip("btn_ovh_snapshots")),
-                        ActionButton("Firewall", id="btn_ovh_firewall", tooltip=_tip("btn_ovh_firewall")),
-                        ActionButton("Reinstall OS", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
+                        ActionButton("Resize / upgrade", "z", short="Resize", id="btn_ovh_resize", tooltip=_tip("btn_ovh_resize")),
+                        ActionButton("Snapshots", "n", id="btn_ovh_snapshots", tooltip=_tip("btn_ovh_snapshots")),
+                        ActionButton("Firewall", "F", id="btn_ovh_firewall", tooltip=_tip("btn_ovh_firewall")),
+                        ActionButton("Reinstall OS", "I", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
                     ),
                     id="sa-provider",
                     classes="sa-section",
@@ -1389,21 +1418,21 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                     Static(f"[bold]{provider_title}[/bold]", classes="sa-card-title"),
                     _card_actions(
                         ActionButton(
-                            "Start",
+                            "Start", "g",
                             id="btn_power_start",
                             role="primary" if can_start else "default",
                             disabled=not can_start,
                             tooltip=start_tip,
                         ),
                         ActionButton(
-                            "Stop",
+                            "Stop", "x",
                             id="btn_power_stop",
                             role="warning",
                             disabled=not can_stop,
                             tooltip=stop_tip,
                         ),
                         ActionButton(
-                            "Reboot",
+                            "Reboot", "X",
                             id="btn_power_reboot",
                             disabled=not can_reboot,
                             tooltip=reboot_tip,
@@ -1500,8 +1529,8 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                             Vertical(
                                 Static(identity, id="server_identity"),
                                 _card_actions(
-                                    ActionButton("Copy instance ID", short="Copy ID", id="btn_copy_id", tooltip=_tip("btn_copy_id")),
-                                    ActionButton("Copy summary", short="Summary", id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
+                                    ActionButton("Copy instance ID", "i", short="Copy ID", id="btn_copy_id", tooltip=_tip("btn_copy_id")),
+                                    ActionButton("Copy summary", "y", short="Summary", id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
                                 ),
                                 *(
                                     (
@@ -1529,7 +1558,7 @@ class ServerActionsScreen(ServerAccountMixin, WorkspaceScreen):
                                     ActionButton("Bitwarden key", "r", short="BW key", id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
                                 ),
                                 _card_actions(
-                                    ActionButton("Local key…", short="Local", id="btn_local_key", tooltip=_tip("btn_local_key")),
+                                    ActionButton("Local key…", "L", short="Local", id="btn_local_key", tooltip=_tip("btn_local_key")),
                                     ActionButton("Verify SSH", "v", short="Verify", id="btn_verify_ssh", tooltip=_tip("btn_verify_ssh")),
                                 ),
                                 id="card_network",

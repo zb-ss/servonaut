@@ -328,3 +328,101 @@ async def test_marked_rows_get_a_row_tint_taken_from_the_theme() -> None:
             return {str(span.style) for key in ("name", "state") for span in cells[key].spans if "on " in str(span.style)}
         new, changed, plain = tints(ROWS[0]), tints(ROWS[1]), tints(ROWS[2])
         assert new and changed and new != changed and not plain
+
+
+# ---- keys of the fleet screen and its add-server dialog ---------------------
+
+
+@pytest.mark.asyncio
+async def test_x_clears_both_filters_and_types_x_into_the_search_box(tmp_path) -> None:
+    from textual.widgets import Input
+
+    from servonaut.screens._fleet_filter import FleetFilter
+    from servonaut.screens.instance_list import InstanceListScreen
+    from tests.test_workflow_polish_regressions import _make_offline_app
+
+    app = _make_offline_app(tmp_path, instances=[dict(row) for row in ROWS])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, InstanceListScreen)
+        screen._set_filter(FleetFilter(state="running", provider="aws"))
+        await pilot.pause()
+        screen.query_one(InstanceTable).focus()
+        await pilot.press("x")
+        await pilot.pause()
+        assert screen._filter == FleetFilter()
+        # In the search box the key is text, not a shortcut.
+        screen._set_filter(FleetFilter(state="running"))
+        search = screen.query_one("#search_input", Input)
+        search.focus()
+        await pilot.press("x")
+        await pilot.pause()
+        assert search.value == "x"
+        assert screen._filter == FleetFilter(state="running")
+
+
+@pytest.mark.asyncio
+async def test_empty_fleet_keys_do_nothing_while_the_card_is_hidden(tmp_path) -> None:
+    from servonaut.screens.instance_list import InstanceListScreen
+    from tests.test_workflow_polish_regressions import _make_offline_app
+
+    app = _make_offline_app(tmp_path, instances=[dict(row) for row in ROWS])
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, InstanceListScreen)
+        assert not screen.query_one("#empty_fleet_card").display
+        await pilot.press("C", "G", "T")
+        await pilot.pause()
+        assert app.screen is screen
+
+
+class _AddServerHost(App):
+    def __init__(self, *, hetzner: bool) -> None:
+        super().__init__()
+        self.hetzner = hetzner
+        self.results: list = []
+
+    def on_mount(self) -> None:
+        from servonaut.screens.instance_list import AddServerModal
+
+        self.push_screen(AddServerModal(), self.results.append)
+
+
+@pytest.mark.asyncio
+async def test_add_server_keys_pick_the_same_choice_as_the_buttons() -> None:
+    from unittest.mock import patch
+
+    with patch("servonaut.widgets.sidebar.provider_ready", side_effect=lambda _app, p: p == "hetzner"):
+        app = _AddServerHost(hetzner=True)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("c")
+            await pilot.pause()
+        assert app.results == ["custom"]
+
+        app = _AddServerHost(hetzner=True)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("h")
+            await pilot.pause()
+        assert app.results == ["hetzner"]
+
+
+@pytest.mark.asyncio
+async def test_add_server_key_of_a_choice_that_is_not_offered_does_nothing() -> None:
+    from unittest.mock import patch
+
+    with patch("servonaut.widgets.sidebar.provider_ready", return_value=False):
+        app = _AddServerHost(hetzner=False)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("h", "a", "o")
+            await pilot.pause()
+            assert app.results == []
+            await pilot.press("p")
+            await pilot.pause()
+        assert app.results == ["connect_provider"]

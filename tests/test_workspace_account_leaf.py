@@ -18,6 +18,7 @@ from servonaut.screens.bug_report_consent_modal import BugReportConsentModal
 from servonaut.screens.custom_servers import CustomServersScreen
 from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.screens.key_management import KeyManagementScreen
+from servonaut.screens.snapshot_manager import ConfirmModal
 from servonaut.services.bug_report_service import BugReportService
 from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.relay_indicator import RelayStatusScreen
@@ -452,6 +453,8 @@ async def test_custom_server_add_and_remove_still_run_from_content() -> None:
         table.focus()
         await wait_until(lambda: app.focused is table and table.cursor_row == 1)
         await pilot.press("d")
+        await wait_until(lambda: isinstance(app.screen, ConfirmModal))
+        await pilot.press("y")
         await wait_until(lambda: table.row_count == 2)
         app.custom_server_service.remove_server.assert_called_once_with("db-1")
         app.reconcile_team_memory.assert_called_once_with()
