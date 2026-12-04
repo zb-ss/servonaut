@@ -32,6 +32,7 @@ from servonaut.mcp.audit_classifier import (
     is_entry_failed_or_denied,
 )
 from servonaut.utils.markup import single_line_text
+from servonaut.utils.text_fit import cut
 
 # Chunk size for reverse file scanning (64 KiB).
 _REVERSE_CHUNK_BYTES = 64 * 1024
@@ -590,8 +591,12 @@ def _full_search_blob(entry: Mapping[str, Any]) -> str:
     return " ".join(parts).lower()
 
 
-def format_access_line(entry: Mapping[str, Any]) -> str:
-    """Format one audit entry as a compact, single-line Apache-style log entry."""
+# Padding of the fixed columns of an access line, in display order after the timestamp.
+_ACCESS_PADS = (16, 6, 22, 7, 24, 17, 7)
+
+
+def _access_fields(entry: Mapping[str, Any]) -> tuple:
+    """The fixed column values of one audit entry, and its trailing return code and command."""
     ts = parse_timestamp(entry.get("timestamp"))
     ts_str = ts.strftime("%Y-%m-%d %H:%M:%SZ") if ts else single_line_text(str(entry.get("timestamp") or "-"))[:20]
 
@@ -624,26 +629,50 @@ def format_access_line(entry: Mapping[str, Any]) -> str:
     dur = entry.get("duration_ms")
     dur_str = format_duration_ms(dur)
     rc_str = f"rc={exit_code}" if isinstance(exit_code, int) else ""
-
     summary = entry_command_summary(entry, max_len=120)
-    parts = [
-        ts_str,
-        f"{origin_col:<16}",
-        f"{status:<6}",
-        f"{tool:<22}",
-        f"{transport:<7}",
-        f"{target:<24}",
-        f"{category:<17}",
-        f"{dur_str:>7}",
-    ]
-    if rc_str:
-        parts.append(rc_str)
+    columns = (origin_col, status, tool, transport, target, category, dur_str)
+    trailing = [rc_str] if rc_str else []
     if summary != "-":
         # Quoted as written: the summary is already one line and ends the
         # row, and JSON escaping would double every backslash in a command
         # or a blocklist pattern (--json is the machine-readable form).
-        parts.append(f'"{summary}"')
+        trailing.append(f'"{summary}"')
+    return ts_str, columns, trailing
+
+
+def _join_access_fields(ts_str: str, columns, trailing, widths) -> str:
+    parts = [ts_str]
+    parts.extend(
+        f"{value:>{pad}}" if index == len(columns) - 1 else f"{value:<{pad}}"
+        for index, (value, pad) in enumerate(zip(columns, widths))
+    )
+    parts.extend(trailing)
     return "  ".join(parts)
+
+
+def format_access_line(entry: Mapping[str, Any]) -> str:
+    """Format one audit entry as a compact, single-line Apache-style log entry."""
+    ts_str, columns, trailing = _access_fields(entry)
+    return _join_access_fields(ts_str, columns, trailing, _ACCESS_PADS)
+
+
+def format_access_lines(entries, width: Optional[int] = None) -> List[str]:
+    """Format audit entries as access lines, fitted to *width* terminal cells.
+
+    Without a width every line is exactly what :func:`format_access_line`
+    returns. With one, each column is as wide as its longest value on this
+    page (never wider than its usual padding) and a line that is still too
+    long is cut with an ellipsis. The command comes last, so it is what is
+    shortened.
+    """
+    fields = [_access_fields(entry) for entry in entries]
+    if width is None:
+        return [_join_access_fields(*item, _ACCESS_PADS) for item in fields]
+    widths = tuple(
+        min(pad, max((len(item[1][index]) for item in fields), default=0))
+        for index, pad in enumerate(_ACCESS_PADS)
+    )
+    return [cut(_join_access_fields(*item, widths), width) for item in fields]
 
 
 def format_summary_text(summary: AuditSummary) -> str:

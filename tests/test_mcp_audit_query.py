@@ -7,12 +7,14 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from rich.cells import cell_len
 
 from servonaut.cli.mcp_audit import add_mcp_parser, handle_mcp_command
 from servonaut.mcp.audit_query import (
     AuditFilter,
     AuditQueryService,
     format_access_line,
+    format_access_lines,
     format_summary_text,
     parse_since,
 )
@@ -285,3 +287,61 @@ class TestCLIMcpAudit:
         ns_bad = parser.parse_args(["mcp", "audit", "--audit-path", str(bad_dir)])
         assert handle_mcp_command(ns_bad) == 1
         assert "Error reading audit log" in capsys.readouterr().err
+
+
+class TestAuditRowFitting:
+    """Rows printed to a terminal fit its width; piped or --wide output stays full."""
+
+    COMMAND_TAIL = "x" * 60
+
+    def _log(self, tmp_path):
+        now = datetime.now(timezone.utc)
+        live = tmp_path / "mcp_audit.jsonl"
+        _write_rows(live, [
+            _row(
+                now - timedelta(minutes=index),
+                allowed=False,
+                args={
+                    "instance_id": "i-web1",
+                    "command": f"systemctl restart service-{index} {self.COMMAND_TAIL}",
+                    "transport": "auto",
+                },
+                target={"id": "i-web1", "name": "production-web-server-01"},
+                command_category="service-management",
+            )
+            for index in range(3)
+        ])
+        return live
+
+    def _run(self, live, monkeypatch, capsys, *, tty: bool, wide: bool = False):
+        monkeypatch.setenv("COLUMNS", "142")
+        monkeypatch.setattr("sys.stdout.isatty", lambda: tty, raising=False)
+        parser = argparse.ArgumentParser(prog="servonaut")
+        add_mcp_parser(parser.add_subparsers(dest="subcommand"))
+        argv = ["mcp", "audit", "--denied", "--audit-path", str(live)]
+        if wide:
+            argv.append("--wide")
+        assert handle_mcp_command(parser.parse_args(argv)) == 0
+        return [line for line in capsys.readouterr().out.splitlines() if "systemctl" in line]
+
+    def test_terminal_rows_fit_the_width_and_keep_the_command_start(self, tmp_path, monkeypatch, capsys):
+        rows = self._run(self._log(tmp_path), monkeypatch, capsys, tty=True)
+        assert len(rows) == 3
+        for row in rows:
+            assert cell_len(row) <= 142
+            assert "systemctl restart" in row
+            assert row.endswith("…")
+
+    def test_piped_rows_keep_the_whole_command(self, tmp_path, monkeypatch, capsys):
+        rows = self._run(self._log(tmp_path), monkeypatch, capsys, tty=False)
+        assert len(rows) == 3
+        assert all(self.COMMAND_TAIL in row and len(row) > 142 for row in rows)
+
+    def test_wide_prints_full_rows_on_a_terminal(self, tmp_path, monkeypatch, capsys):
+        rows = self._run(self._log(tmp_path), monkeypatch, capsys, tty=True, wide=True)
+        assert len(rows) == 3
+        assert all(self.COMMAND_TAIL in row and len(row) > 142 for row in rows)
+
+    def test_without_a_width_lines_match_format_access_line(self, tmp_path):
+        page = AuditQueryService(self._log(tmp_path)).query(AuditFilter())
+        assert format_access_lines(page.entries) == [format_access_line(e) for e in page.entries]
