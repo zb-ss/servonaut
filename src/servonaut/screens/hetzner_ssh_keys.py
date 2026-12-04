@@ -36,6 +36,7 @@ from servonaut.screens._ssh_key_sources import (
 )
 from servonaut.utils.markup import inert_text, literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_service,
@@ -45,7 +46,7 @@ from servonaut.screens._provider_accounts import (
 )
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.widgets.account_picker import AccountPicker
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -57,7 +58,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class HetznerSSHKeysScreen(WorkspaceScreen):
+class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     """Manage Hetzner Cloud project SSH keys."""
 
     AUTO_FOCUS = "#hetzner_ssh_keys_container"
@@ -71,6 +72,8 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
         Binding("n", "add_key", "Add", show=True),
         Binding("d", "delete_key", "Delete", show=True),
         Binding("r", "refresh", "Refresh", show=True),
+        Binding("ctrl+s", "press_button('btn_hetzner_ssh_save')", "Save", show=True),
+        Binding("ctrl+o", "press_button('btn_hetzner_ssh_pick_vault')", "From vault", show=True),
     ]
 
     # Label of the chosen project; "" is the default project.
@@ -85,7 +88,7 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(
         self,
@@ -159,7 +162,7 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
                             id="hetzner_ssh_select_local_pub",
                         ),
                         Button(
-                            "Pick public key from vault",
+                            action_label("Pick public key from vault", "ctrl+o"),
                             id="btn_hetzner_ssh_pick_vault",
                         ),
                         Label("Key name:"),
@@ -184,11 +187,11 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
                 Vertical(
                     Horizontal(
                         Button(
-                            "Save", id="btn_hetzner_ssh_save",
+                            action_label("Save", "ctrl+s"), id="btn_hetzner_ssh_save",
                             variant="primary",
                         ),
                         Button(
-                            "Cancel", id="btn_hetzner_ssh_cancel",
+                            action_label("Cancel", "esc"), id="btn_hetzner_ssh_cancel",
                         ),
                         id="hetzner_ssh_add_form_actions",
                         classes="hidden",
@@ -389,6 +392,14 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
         self._populate_local_public_keys()
         self.query_one("#hetzner_ssh_input_name", Input).focus()
 
+    def _close_open_form(self) -> bool:
+        """Close the add form like its Cancel; False when it is not open."""
+        if self.query_one("#hetzner_ssh_add_form").has_class("hidden"):
+            return False
+        self._hide_form()
+        self.query_one("#hetzner_ssh_keys_table").focus()
+        return True
+
     def _hide_form(self) -> None:
         for sel in (
             "#hetzner_ssh_add_form", "#hetzner_ssh_add_form_actions",
@@ -450,6 +461,8 @@ class HetznerSSHKeysScreen(WorkspaceScreen):
         )
 
     def action_back(self) -> None:
+        if self._close_open_form():
+            return
         self.dismiss(self._last_added_key_name or self._keys_mutated)
 
     def action_refresh(self) -> None:

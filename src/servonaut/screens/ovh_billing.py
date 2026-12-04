@@ -19,6 +19,7 @@ from textual.widgets import Button, DataTable, Footer, Static
 
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     ovh_services,
@@ -33,6 +34,7 @@ from servonaut.services.ovh_billing_service import (
 from servonaut.utils.theme_text import themed_text
 from servonaut.utils.markup import cell, literal
 from servonaut.widgets.account_picker import AccountPicker
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -106,7 +108,7 @@ _CARD_TIMEOUT_SECONDS = 45
 _LOAD_GROUP = "ovh_billing_load"
 
 
-class OVHBillingScreen(WorkspaceScreen):
+class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
     """OVH billing dashboard — shows usage, history, invoices, and services."""
 
     CHAT_REFLOW = True
@@ -115,6 +117,8 @@ class OVHBillingScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("left_square_bracket", "press_button('btn_prev_page')", "Previous page", show=True),
+        Binding("right_square_bracket", "press_button('btn_next_page')", "Next page", show=True),
     ]
 
     _all_invoices: List[dict]
@@ -129,7 +133,7 @@ class OVHBillingScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # Compose
@@ -171,8 +175,8 @@ class OVHBillingScreen(WorkspaceScreen):
                         RedrawnTable(id="invoices_table"),
                         Static("", id="invoices_page_info"),
                         Horizontal(
-                            Button("Previous", id="btn_prev_page", variant="default"),
-                            Button("Next", id="btn_next_page", variant="default"),
+                            Button(action_label("Previous", "["), id="btn_prev_page", variant="default"),
+                            Button(action_label("Next", "]"), id="btn_next_page", variant="default"),
                             id="invoice_pagination",
                         ),
                         classes="resource-panel provider-billing-invoices",

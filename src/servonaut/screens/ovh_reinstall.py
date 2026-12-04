@@ -17,6 +17,8 @@ from servonaut.utils.markup import with_bold_values
 from servonaut.screens._demo_resolve import real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -24,7 +26,7 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 logger = logging.getLogger(__name__)
 
 
-class OVHReinstallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
+class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
     """Screen for reinstalling a VPS with a new OS image.
 
     Fetches available images from OVHcloud, shows them in a DataTable,
@@ -41,6 +43,7 @@ class OVHReinstallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("r", "press_button('btn_reinstall')", "Reinstall", show=True),
     ]
 
     AUTO_FOCUS = "#reinstall_container"
@@ -101,7 +104,7 @@ class OVHReinstallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                         ),
                         Horizontal(
                             Button(
-                                "Reinstall selected",
+                                action_label("Reinstall selected", "r"),
                                 variant="error",
                                 id="btn_reinstall",
                             ),

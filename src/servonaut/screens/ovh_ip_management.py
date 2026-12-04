@@ -20,6 +20,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._demo_resolve import fleet_server_name
 from servonaut.utils.markup import cell, literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     ovh_services,
@@ -28,6 +29,7 @@ from servonaut.screens._provider_accounts import (
     with_account,
 )
 from servonaut.widgets.account_picker import AccountPicker
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -39,7 +41,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class OVHIPManagementScreen(WorkspaceScreen):
+class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     """IP management — list IPs, move failover IPs, configure reverse DNS."""
 
     DEFAULT_CSS = """
@@ -55,6 +57,10 @@ class OVHIPManagementScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("m", "press_button('btn_move')", "Move IP", show=True),
+        Binding("r", "press_button('btn_rdns')", "Reverse DNS", show=True),
+        Binding("d", "press_button('btn_rdns_delete')", "Delete rDNS", show=True),
+        Binding("ctrl+s", "press_button('btn_move_confirm')", "Confirm move", show=True),
     ]
 
     # Label of the chosen account; "" is the default account.
@@ -69,7 +75,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # State
@@ -127,9 +133,9 @@ class OVHIPManagementScreen(WorkspaceScreen):
                             classes="provider-account-selection", markup=False,
                         ),
                         Horizontal(
-                            Button("Move IP", variant="default", id="btn_move"),
+                            Button(action_label("Move IP", "m"), variant="default", id="btn_move"),
                             Button(
-                                "Set reverse DNS", variant="default", id="btn_rdns"
+                                action_label("Set reverse DNS", "r"), variant="default", id="btn_rdns"
                             ),
                             Button("Back", variant="default", id="btn_back"),
                             id="ip_actions",
@@ -144,7 +150,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
                                 id="input_move_target",
                             ),
                             Button(
-                                "Confirm move",
+                                action_label("Confirm move", "ctrl+s"),
                                 variant="warning",
                                 id="btn_move_confirm",
                             ),
@@ -164,7 +170,7 @@ class OVHIPManagementScreen(WorkspaceScreen):
                                     "Set", variant="default", id="btn_rdns_set"
                                 ),
                                 Button(
-                                    "Delete", variant="error", id="btn_rdns_delete"
+                                    action_label("Delete", "d"), variant="error", id="btn_rdns_delete"
                                 ),
                                 id="rdns_btn_row",
                             ),
@@ -273,7 +279,21 @@ class OVHIPManagementScreen(WorkspaceScreen):
         context.update(literal(f"Selected IP\n{address}"))
 
     def action_back(self) -> None:
+        if self._close_open_form():
+            return
         self.app.pop_screen()
+
+    def _close_open_form(self) -> bool:
+        """Close an open Move or rDNS form like its Cancel; False when none is open."""
+        for panel_id, hide in (
+            ("move_form_panel", self._hide_move_form),
+            ("rdns_form_panel", self._hide_rdns_form),
+        ):
+            if not self.query_one(f"#{panel_id}").has_class("hidden"):
+                hide()
+                self.query_one("#ip_table").focus()
+                return True
+        return False
 
     # ------------------------------------------------------------------
     # Form visibility helpers

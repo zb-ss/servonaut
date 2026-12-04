@@ -18,6 +18,7 @@ from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.screens.ovh_setup import OVHSetupScreen
 from servonaut.services.hetzner_service import HetznerService
 from servonaut.services.ovh_service import OVHService
+from servonaut.widgets.action_button import label_words
 from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
@@ -118,7 +119,7 @@ def _kind(screen: WorkspaceScreen) -> str:
 async def _ready(screen: WorkspaceScreen) -> None:
     ids = IDS[_kind(screen)]
     await wait_until(lambda: screen.query_one(ids.token, Input).value != "")
-    assert screen.query_one(ids.test, Button).label.plain == "Test connection"
+    assert label_words(screen.query_one(ids.test, Button)) == "Test connection"
 
 
 def _seed(screen: WorkspaceScreen) -> None:

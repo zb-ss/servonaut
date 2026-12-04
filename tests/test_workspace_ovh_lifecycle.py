@@ -577,3 +577,33 @@ async def test_manager_create_wizard_result_contract(route: str) -> None:
         assert cloud.delete_instance.await_count == 0
         assert app.config_manager.save.call_count == 0
         assert app._exception is None
+
+
+@pytest.mark.asyncio
+async def test_r_on_the_reinstall_screen_asks_like_the_click_and_is_idle_while_disabled() -> None:
+    from servonaut.screens.ovh_reinstall import OVHReinstallScreen
+    from tests.test_ovh_vps_actions import VPS, VpsHostApp, _reinstall_service, _wait_for
+
+    service = _reinstall_service()
+    app = VpsHostApp(service)
+    async with app.run_test(size=(155, 47)) as pilot:
+        screen = OVHReinstallScreen(dict(VPS))
+        await app.push_screen(screen)
+        await _wait_for(
+            pilot, lambda: screen.query_one("#images_table", DataTable).row_count == 1, "images",
+        )
+        screen.query_one("#images_table", DataTable).focus()
+        await pilot.press("r")
+        await _wait_for(pilot, lambda: isinstance(app.screen, ConfirmActionScreen), "the confirmation")
+        service.reinstall.assert_not_awaited()
+        await _wait_for(pilot, lambda: app.screen.focused is not None, "the confirmation's focus")
+        await pilot.press("escape")
+        await _wait_for(pilot, lambda: app.screen is screen, "the screen back")
+        button = screen.query_one("#btn_reinstall", Button)
+        await _wait_for(pilot, lambda: not button.disabled, "Reinstall offered again")
+        # A disabled button, as while a reinstall runs: the key does nothing.
+        button.disabled = True
+        await pilot.press("r")
+        await pilot.pause(0.1)
+        assert app.screen is screen
+        service.reinstall.assert_not_awaited()

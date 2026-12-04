@@ -33,6 +33,8 @@ from servonaut.services.object_storage_regions import (
     canonical_ovh_s3_region,
 )
 from servonaut.runtime import RuntimeCapabilityError, detect_runtime
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.secret_input import SecretInput
@@ -43,7 +45,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class OVHSetupScreen(WorkspaceScreen):
+class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     """Guided setup wizard for OVHcloud API credentials.
 
     Supports both classic 3-key auth (Application key + Secret + Consumer key)
@@ -61,6 +63,11 @@ class OVHSetupScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        # Ctrl keys only: the form is all text fields (ctrl+r shows/hides a secret).
+        Binding("ctrl+t", "press_button('btn_ovh_test')", "Test", show=True),
+        Binding("ctrl+s", "press_button('btn_ovh_save')", "Save", show=True),
+        Binding("ctrl+n", "press_button('btn_ovh_add_account')", "Add account", show=True),
+        Binding("ctrl+y", "press_button('btn_ovh_request_ck')", "Consumer key", show=True),
     ]
 
     DEFAULT_CSS = """
@@ -303,7 +310,7 @@ class OVHSetupScreen(WorkspaceScreen):
                 classes="setting_row ovh-classic-auth",
             ),
             Button(
-                "Request consumer key",
+                action_label("Request consumer key", "ctrl+y"),
                 id="btn_ovh_request_ck",
                 variant="default",
                 classes="ovh-classic-auth",
@@ -447,18 +454,18 @@ class OVHSetupScreen(WorkspaceScreen):
         ]
 
     def _action_buttons(self) -> List[Widget]:
-        test = Button("Test connection", id="btn_ovh_test", variant="default")
+        test = Button(action_label("Test connection", "ctrl+t"), id="btn_ovh_test", variant="default")
         back = Button("Back", id="btn_ovh_back")
         if self._account_mode:
-            return [test, Button("Test & save", id="btn_ovh_save", variant="primary"), back]
-        save = Button("Save & enable", id="btn_ovh_save", variant="primary")
+            return [test, Button(action_label("Test & save", "ctrl+s"), id="btn_ovh_save", variant="primary"), back]
+        save = Button(action_label("Save & enable", "ctrl+s"), id="btn_ovh_save", variant="primary")
         keep_off = Button("Save", id="btn_ovh_disable")
         self._label_save_buttons(save, keep_off, self.app.config_manager.get().ovh.enabled)
         return [
             test,
             save,
             keep_off,
-            Button("Add another account", id="btn_ovh_add_account"),
+            Button(action_label("Add another account", "ctrl+n"), id="btn_ovh_add_account"),
             back,
         ]
 
@@ -470,7 +477,8 @@ class OVHSetupScreen(WorkspaceScreen):
         "Disable OVH" while it is on, a plain "Save" while it is off (an
         Object-Storage-only setup saves its keys without listing servers).
         """
-        save.label = "Save" if enabled else "Save & enable"
+        save.label = action_label("Save" if enabled else "Save & enable", "ctrl+s")
+        # No key: Disable saves at once, with no confirm.
         keep_off.label = "Disable OVH" if enabled else "Save"
         keep_off.variant = "error" if enabled else "default"
 

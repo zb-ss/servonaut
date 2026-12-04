@@ -17,6 +17,8 @@ from servonaut.utils.markup import with_bold_values
 from servonaut.screens._demo_resolve import real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -24,7 +26,7 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 logger = logging.getLogger(__name__)
 
 
-class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
+class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
     """Screen for upgrading/resizing a VPS to a larger plan.
 
     Fetches available upgrade models from OVHcloud, shows them in a DataTable,
@@ -41,6 +43,7 @@ class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("u", "press_button('btn_upgrade')", "Upgrade", show=True),
     ]
 
     AUTO_FOCUS = "#resize_container"
@@ -101,7 +104,7 @@ class OVHResizeScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                         ),
                         Horizontal(
                             Button(
-                                "Upgrade selected",
+                                action_label("Upgrade selected", "u"),
                                 variant="warning",
                                 id="btn_upgrade",
                             ),

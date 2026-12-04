@@ -112,6 +112,7 @@ class ProviderActionsMixin:
         "stop",
         "shutdown",
         "reboot",
+        "power_off",
         "terminate",
         "delete",
     )
