@@ -370,6 +370,49 @@ class TestFindingDetailScreen:
             assert len(screen._remediation_buttons) == 1
 
     @pytest.mark.asyncio
+    async def test_a_re_render_swaps_the_cards_without_drawing_an_empty_detail(self):
+        # After every run, undo or triage change the detail is rebuilt. The
+        # old cards go and the new ones arrive in one screen update; drawn
+        # in between, the detail flashed empty.
+        app = _WrapperApp(
+            screen=FindingDetailScreen(_finding()),
+            auth=_mock_auth(),
+            findings_service=_mock_findings_service(),
+        )
+        async with app.run_test(headless=True) as pilot:
+            screen = await _wait_for_screen(app, FindingDetailScreen)
+            await wait_until(lambda: "Detector" in _rendered_text(app))
+            body = screen.query_one("#finding_detail_body")
+            batched: list[tuple[str, bool]] = []
+            remove, mount_all = body.remove_children, body.mount_all
+
+            def recording_remove(*args, **kwargs):
+                batched.append(("remove", app._batch_count > 0))
+                return remove(*args, **kwargs)
+
+            def recording_mount_all(*args, **kwargs):
+                batched.append(("mount", app._batch_count > 0))
+                return mount_all(*args, **kwargs)
+
+            body.remove_children = recording_remove
+            body.mount_all = recording_mount_all
+            mount = body.mount
+
+            def recording_mount(*args, **kwargs):
+                batched.append(("mount", app._batch_count > 0))
+                return mount(*args, **kwargs)
+
+            body.mount = recording_mount
+            screen._finding["status"] = "acked"
+            screen._render_finding()
+            await wait_until(lambda: "acked" in _rendered_text(app))
+            await pilot.pause()
+
+            assert batched and batched[0] == ("remove", True)
+            assert all(inside for _, inside in batched), batched
+            assert "Detector" in _rendered_text(app)
+
+    @pytest.mark.asyncio
     async def test_no_run_buttons_for_resolved_finding(self):
         app = _WrapperApp(
             screen=FindingDetailScreen(_finding(status="resolved")),

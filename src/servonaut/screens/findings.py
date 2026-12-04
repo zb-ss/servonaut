@@ -1010,9 +1010,8 @@ class FindingDetailScreen(WorkspaceScreen):
         f = self._finding
         title = self.query_one("#finding_detail_title", Static)
         pill = self.query_one("#finding_detail_pill", Static)
-        body = self.query_one("#finding_detail_body", VerticalScroll)
         self.query_one("#finding_remediation_bridge", ActionRow).add_class("hidden")
-        body.remove_children()
+        cards: list = []
         # Rebuilt below alongside the DOM buttons — clear here so a
         # re-render with no remediations can't leave a stale mapping.
         self._remediation_buttons = {}
@@ -1039,7 +1038,7 @@ class FindingDetailScreen(WorkspaceScreen):
             ("Last seen", literal(str(f.get("last_seen_at") or "—"))),
             ("Finding id", literal(str(f.get("id") or "—"), "dim")),
         ]
-        body.mount(self._card(
+        cards.append(self._card(
             "Details",
             Vertical(
                 *[
@@ -1056,14 +1055,14 @@ class FindingDetailScreen(WorkspaceScreen):
 
         description = str(f.get("description") or "")
         if description:
-            body.mount(self._card(
+            cards.append(self._card(
                 "Description",
                 Static(literal(redact_demo_text(self.app, description))),
             ))
 
         lines = evidence_lines(f.get("evidence"))
         if lines:
-            body.mount(self._card(
+            cards.append(self._card(
                 "Evidence",
                 *[
                     Static(
@@ -1150,7 +1149,7 @@ class FindingDetailScreen(WorkspaceScreen):
                     "run them manually or via a supported Run action.[/dim]"
                 )
             children.append(Static(note, classes="findings_card_note"))
-            body.mount(self._card("Suggested remediations", *children))
+            cards.append(self._card("Suggested remediations", *children))
 
         # Undo (revert): offered when the server reports this finding's
         # applied remediation is revertible AND a real handle was captured.
@@ -1158,7 +1157,7 @@ class FindingDetailScreen(WorkspaceScreen):
         # so we render the button purely on that flag — the server re-checks
         # and 409s if the state has moved on since.
         if self._can_undo(f):
-            body.mount(self._card(
+            cards.append(self._card(
                 "Undo",
                 Static(
                     "This finding's remediation can be reverted.",
@@ -1177,6 +1176,23 @@ class FindingDetailScreen(WorkspaceScreen):
                     classes="findings_card_note",
                 ),
             ))
+        self._show_cards(cards)
+
+    def _show_cards(self, cards: list) -> None:
+        """Replace the detail's cards in one screen update.
+
+        Removing the old cards and mounting the new ones as separate steps
+        let the screen draw an empty detail in between: a visible blank
+        after every run, undo or triage change.
+        """
+        body = self.query_one("#finding_detail_body", VerticalScroll)
+
+        async def swap() -> None:
+            async with body.batch():
+                await body.remove_children()
+                await body.mount_all(cards)
+
+        self.call_next(swap)
 
     @staticmethod
     def _can_undo(finding: Dict[str, Any]) -> bool:
