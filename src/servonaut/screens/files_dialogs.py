@@ -13,7 +13,7 @@ from typing import List, Literal, Optional
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Grid, Horizontal, Vertical
 from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Static, TextArea
@@ -106,24 +106,21 @@ class CopyConflictModal(_Redacting, ModalScreen["tuple[str, bool] | None"]):
 
     def compose(self) -> ComposeResult:
         body: list = [Static(self._intro(), id="conflict_intro", markup=False)]
-        body.append(
-            Horizontal(
-                Static("Name", classes="conflict-name conflict-head", markup=False),
-                Static(self._here_heading, classes="conflict-here conflict-head", markup=False),
-                Static(self._there_heading, classes="conflict-there conflict-head", markup=False),
-                classes="conflict-row",
-            )
-        )
+        # One grid, so each side column is as wide as its widest entry in
+        # every row, and the name column takes the rest of the width.
+        cells: list = [
+            Static("Name", classes="conflict-name conflict-head", markup=False),
+            Static(self._here_heading, classes="conflict-here conflict-head", markup=False),
+            Static(self._there_heading, classes="conflict-there conflict-head", markup=False),
+        ]
         for row in self._rows:
             name = self._shown(row.name) + ("/" if row.is_dir else "")
-            body.append(
-                Horizontal(
-                    Static(literal(name), classes="conflict-name"),
-                    Static(self._side(row.here, row.newer == "here"), classes="conflict-here"),
-                    Static(self._side(row.there, row.newer == "there"), classes="conflict-there"),
-                    classes="conflict-row",
-                )
-            )
+            cells += [
+                Static(literal(name), classes="conflict-name"),
+                Static(self._side(row.here, row.newer == "here"), classes="conflict-here"),
+                Static(self._side(row.there, row.newer == "there"), classes="conflict-there"),
+            ]
+        body.append(Grid(*cells, id="conflict_table"))
         new_line = self._new_line()
         if new_line:
             body.append(Static(literal(new_line), id="conflict_new_line"))
@@ -149,7 +146,8 @@ class CopyConflictModal(_Redacting, ModalScreen["tuple[str, bool] | None"]):
             status=Vertical(Checkbox("Use this answer for the rest of this session", id="conflict_remember")),
             actions=DialogActions(*buttons, id="conflict_buttons"),
             id="conflict_container",
-            size="large",
+            # Standard: as tall as its rows, and the rows scroll when there are many.
+            size="standard",
         )
 
     def _finish(self, answer: str) -> None:
