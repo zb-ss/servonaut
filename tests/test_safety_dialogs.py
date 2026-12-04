@@ -126,8 +126,10 @@ async def test_remediation_trims_run_but_input_enter_never_executes(
         await pilot.press("enter")
         await pilot.pause()
         assert app.screen is screen and results == []
+        assert screen.focused is execute
         assert_exposed(app, screen, execute)
-        assert await pilot.click(execute)
+        # A second Enter presses the focused Execute button: never the dry run.
+        await pilot.press("enter")
         await pilot.pause()
         assert results == ["confirm"]
 
