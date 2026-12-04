@@ -1,10 +1,12 @@
 """Journey: the findings inbox and a gated, reversible remediation.
 
 A signed-in Solo user opens Findings and sees what the (fake) service
-detected. They open a request flood against edge-1 and run "Block the
-source address": the server-signed preview shows the exact command under a
-LIVE banner; they ask for a dry run first, type RUN, and the dry run passes
-without touching the finding. Then the live run: Execute stays disarmed
+detected. They open a request flood from one address, raised fleet-wide by
+the WAF detector, and run "Ban the IP": the offer declares that it needs a
+ban method, so the client sends the configured WAF plane, and the
+server-signed preview shows the exact command under a LIVE banner; they ask
+for a dry run first, type RUN, and the dry run passes without touching the
+finding. Then the live run: Execute stays disarmed
 until RUN is typed exactly, the client polls while the finding is
 remediating, and it settles as resolved. The applied ban can be undone the
 same way (preview, RUN, poll).
@@ -24,7 +26,7 @@ import pytest
 from rich.text import Text
 
 from e2e.harness import fleet
-from e2e.harness.fake_cloud.routes_findings import block_ip_remediation
+from e2e.harness.fake_cloud.routes_findings import waf_ban_remediation
 from e2e.harness.fake_cloud.wire import expected
 from e2e.harness.session_seed import seed_session
 
@@ -53,15 +55,15 @@ def _seed(seed, fake_cloud) -> str:
     )
     seed.cache(fleet.cache_rows(), fresh=True)
     seed_session(seed.home, fake_cloud)
+    # Fleet-scoped, as the WAF detector raises it: no instance.
     flood = fake_cloud.findings.add(
-        instance_id=fleet.EDGE_1.instance_id,
-        detector="web_traffic",
-        rule="request_flood",
+        detector="malicious_traffic",
+        rule="ip_flood",
         title=FLOOD,
         description="One address sent most of the requests in the last five minutes.",
         severity="high",
         evidence={"source_ip": SOURCE_IP, "requests_5m": 4200},
-        remediations=[block_ip_remediation()],
+        remediations=[waf_ban_remediation(SOURCE_IP)],
     )
     fake_cloud.findings.add(
         instance_id=fleet.APP_1.instance_id,
@@ -143,18 +145,22 @@ async def test_inbox_dry_run_remediate_and_undo(tui, seed, fake_cloud):
         await t.wait_for_screen("FindingsScreen")
         rows = await t.wait_until(lambda: t.table_rows("#findings_table"), desc="findings")
         assert [[_plain(cell) for cell in row[:5]] for row in rows] == [
-            ["high", "detected", "edge-1", "web_traffic", FLOOD],
+            ["high", "detected", "", "malicious_traffic", FLOOD],
             ["low", "acked", "app-1", "tls", CERT],
         ]
 
         await _open_flood(t)
         assert _text(t, "#finding_detail_pill") == "high · detected · personal"
         await t.wait_for_text(f"source_ip: {SOURCE_IP}")
+        # The offer as the service words it (the card sits below the fold).
+        assert _text(t, ".finding_remediation_label") == "Ban the IP  (medium risk · reversible)"
 
         # The live preview offers a dry run first.
         await _open_preview(t, "#btn_finding_remediate_0", "LIVE EXECUTION")
+        assert "medium risk · reversible" in _text(t, "#remediation_confirm_header")
         command = _text(t, "#remediation_confirm_command")
         assert f"ban {SOURCE_IP} via waf" in command
+        assert _text(t, "#remediation_confirm_revert") == f"Unban {SOURCE_IP} from waf"
         await t.click("#remediation_confirm_dry_run")
         await t.wait_until(
             lambda: "DRY RUN" in _text(t, "#remediation_confirm_header"), desc="dry-run preview"
@@ -197,9 +203,9 @@ async def test_inbox_dry_run_remediate_and_undo(tui, seed, fake_cloud):
         assert not t.find("#btn_finding_remediate_0")
 
     assert fake_cloud.findings.executed() == [
-        {"finding_id": flood, "kind": "remediate", "action": "block_ip",
+        {"finding_id": flood, "kind": "remediate", "action": "ban_ip",
          "dry_run": True, "method": "waf"},
-        {"finding_id": flood, "kind": "remediate", "action": "block_ip",
+        {"finding_id": flood, "kind": "remediate", "action": "ban_ip",
          "dry_run": False, "method": "waf"},
         {"finding_id": flood, "kind": "revert", "action": "unblock_ip",
          "dry_run": False, "method": "waf"},

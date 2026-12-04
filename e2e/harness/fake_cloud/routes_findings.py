@@ -18,8 +18,10 @@ This module owns everything under ``/api/v1/findings``. :class:`FindingsCloud`
 * the outcome settles while the client polls ``GET /{id}``: a run settles
   on the first read unless :meth:`FindingsCloud.hold_next_run` keeps it
   ``remediating`` for a few reads; then a dry run restores the prior status
-  and a live run resolves it. A live ``block_ip`` leaves a revertible
-  handle;
+  and a live run resolves it. A live ban (``block_ip``, or ``ban_ip``, the
+  fleet WAF detector's name for it) leaves a revertible handle. A ban needs
+  a ``method`` from the offer's declared ``params``, as the service
+  requires;
 * ``GET /{id}/revert/preview`` and ``POST /{id}/revert`` undo it the same
   way, signed over the method of the ban being undone (the finding stays
   ``resolved``; the outcome is in ``last_revert``).
@@ -47,7 +49,15 @@ from e2e.harness.fake_cloud.state import ScenarioStore
 
 FINDINGS = "/api/v1/findings"
 TOKEN_TTL_SECONDS = 300
-BLOCK_METHODS = frozenset({"waf", "security_group", "nacl", "nftables", "ufw", "firewalld"})
+# The ban planes the service accepts: an instance-scoped finding takes all
+# six, a fleet-scoped one (cloud edge) only the first three.
+INSTANCE_METHODS = ("waf", "security_group", "nacl", "nftables", "ufw", "firewalld")
+EDGE_METHODS = INSTANCE_METHODS[:3]
+BLOCK_METHODS = frozenset(INSTANCE_METHODS)
+# Actions that ban an address; the service builds both with the block_ip verb.
+BAN_ACTIONS = frozenset({"block_ip", "ban_ip"})
+# The service's answer to a ban it cannot build (no method, or a wrong one).
+_UNBUILDABLE = "The remediation could not be built for this finding."
 _TRIAGE = {"ack": "acked", "resolve": "resolved", "suppress": "suppressed"}
 _REMEDIABLE = frozenset({"detected", "acked"})
 
@@ -83,15 +93,39 @@ class _Run:
     dispatched_at: str
 
 
+def _method_param(methods: tuple[str, ...]) -> dict[str, Any]:
+    return {"name": "method", "type": "string", "required": True, "enum": list(methods)}
+
+
 def block_ip_remediation() -> dict[str, Any]:
-    """A playbook entry for banning the address a finding names."""
+    """The SSH brute-force playbook's ban, as the service offers it."""
     return {
         "action": "block_ip",
-        "label": "Block the source address",
-        "description": "Add the address to the configured IP-ban plane.",
-        "risk_tier": "low",
+        "label": "Block the source IP",
+        "description": (
+            "Block the offending ip at the firewall, or enable fail2ban to automate "
+            "repeat-offender bans."
+        ),
+        "risk_tier": "medium",
         "reversible": True,
         "automatable": True,
+        "params": [_method_param(INSTANCE_METHODS)],
+    }
+
+
+def waf_ban_remediation(address: str) -> dict[str, Any]:
+    """The fleet WAF detector's ban (``malicious_traffic`` / ``ip_flood``), as the service offers it."""
+    return {
+        "action": "ban_ip",
+        "label": "Ban the IP",
+        "description": (
+            f"Add ip:{address} to the fronting WAF IP set / security group to drop "
+            "its traffic. Reversible \u2014 remove the entry to unban."
+        ),
+        "risk_tier": "medium",
+        "reversible": True,
+        "automatable": True,
+        "params": [_method_param(EDGE_METHODS)],
     }
 
 
@@ -225,10 +259,10 @@ class FindingsCloud:
             if finding is None:
                 return 404, _body("not_found", "No such finding")
             if revert:
-                handle = (finding.get("last_remediation") or {}).get("revert") or {}
-                if handle.get("executable") is not True or finding["status"] != "resolved":
+                plan = (finding.get("last_remediation") or {}).get("revert") or {}
+                if plan.get("executable") is not True or finding["status"] != "resolved":
                     return 409, _body("remediation_bad_status", "Nothing to revert")
-                action, method = "unblock_ip", handle.get("method")
+                action, method = "unblock_ip", _handle_method(plan)
             else:
                 action, method = query.get("action", ""), query.get("method")
                 problem = self._remediation_problem(finding, action, method)
@@ -236,13 +270,14 @@ class FindingsCloud:
                     return problem
             human = _command(finding, action, method, dry_run)
             token, ticket = self._issue(finding_id, action, dry_run, method, human)
+        ban = action in BAN_ACTIONS
         preview: dict[str, Any] = {
             "finding_id": finding_id,
-            # An undo re-opens the box to the address, so the service rates
-            # a live one higher.
-            "exec_risk": "medium" if revert and not dry_run else "low",
+            # A live ban, and a live undo (it re-opens the box to the
+            # address), are rated higher than their dry runs.
+            "exec_risk": "medium" if (ban or revert) and not dry_run else "low",
             "dry_run": dry_run,
-            "command": {"verb": action, "human": human},
+            "command": {"verb": "block_ip" if ban else action, "human": human},
             "confirm_token": token,
             "expires_at": ticket.expires_at.isoformat(),
         }
@@ -253,11 +288,13 @@ class FindingsCloud:
             preview["revert_plan"] = dict(REVERT_DRY_RUN_PLAN if dry_run else REVERT_LIVE_PLAN)
         else:
             preview["action"] = action
-            preview["reversible"] = action == "block_ip"
-            preview["revert_plan"] = {
-                "human": "Undo removes the address from the ban plane again.",
-                "executable": action == "block_ip",
-            }
+            preview["reversible"] = ban
+            if dry_run:
+                preview["revert_plan"] = dict(REVERT_DRY_RUN_PLAN)
+            elif ban:
+                preview["revert_plan"] = _ban_revert_plan(finding, method)
+            else:
+                preview["revert_plan"] = dict(REVERT_LIVE_PLAN)
         return 200, preview
 
     def _remediation_problem(
@@ -265,10 +302,18 @@ class FindingsCloud:
     ) -> Optional[tuple[int, dict[str, Any]]]:
         offered = {r.get("action"): r for r in finding.get("remediations") or []}
         option = offered.get(action)
-        if option is None or option.get("automatable") is False:
+        if option is None:
+            return 422, _body(
+                "remediation_action_unknown",
+                f'Action "{action}" is not a valid remediation for this finding.',
+            )
+        if option.get("automatable") is False:
             return 422, _body("remediation_action_not_available", f"{action!r} is not offered")
-        if action == "block_ip" and method not in BLOCK_METHODS:
-            return 422, _body("block_ip_method_required", "block_ip needs a method")
+        if action in BAN_ACTIONS:
+            if not method:
+                return 422, _body("block_ip_method_required", _UNBUILDABLE)
+            if method not in _declared_methods(option):
+                return 422, _body("block_ip_method_invalid", _UNBUILDABLE)
         if finding["status"] not in _REMEDIABLE:
             return 409, _body("remediation_bad_status", f"status is {finding['status']}")
         return None
@@ -326,8 +371,7 @@ class FindingsCloud:
             if revert:
                 # The method is the applied ban's, never the caller's.
                 action = "unblock_ip"
-                handle = (finding.get("last_remediation") or {}).get("revert") or {}
-                method = handle.get("method")
+                method = _handle_method((finding.get("last_remediation") or {}).get("revert") or {})
             else:
                 action, method = str(body.get("action") or ""), body.get("method")
             token = str(body.get("confirm_token") or "")
@@ -382,14 +426,17 @@ class FindingsCloud:
             finding["status"] = run.prior_status
         else:
             finding["status"] = "resolved"
-        executable = run.action == "block_ip" and not run.dry_run
+        ban = run.action in BAN_ACTIONS
         finding["last_remediation"] = {
             **outcome,
+            "verb": "block_ip" if ban else run.action,
             "action": run.action,
-            "revert": {
-                "executable": executable,
-                "method": run.method if executable else None,
-            },
+            # A live ban keeps the plan its preview showed; it is what an
+            # undo is built from.
+            "revert": (
+                _ban_revert_plan(finding, run.method)
+                if ban and not run.dry_run else dict(REVERT_LIVE_PLAN)
+            ),
         }
 
 
@@ -403,16 +450,44 @@ REVERT_DRY_RUN_PLAN: dict[str, Any] = {
 }
 
 
-def _command(finding: dict[str, Any], action: str, method: Optional[str], dry_run: bool = False) -> str:
-    """The byte-for-byte command string a preview shows."""
+def _address(finding: dict[str, Any]) -> str:
     evidence = finding.get("evidence")
-    address = (evidence.get("source_ip") if isinstance(evidence, dict) else None) or (
+    return (evidence.get("source_ip") if isinstance(evidence, dict) else None) or (
         "the reported address"
     )
-    if action == "block_ip":
-        return f"ban {address} via {method}"
+
+
+def _declared_methods(option: dict[str, Any]) -> frozenset[str]:
+    """The ban methods *option* accepts: its ``method`` param's enum, else all."""
+    for param in option.get("params") or ():
+        if isinstance(param, dict) and param.get("name") == "method" and param.get("enum"):
+            return frozenset(param["enum"])
+    return BLOCK_METHODS
+
+
+def _ban_revert_plan(finding: dict[str, Any], method: Optional[str]) -> dict[str, Any]:
+    """The undo a live ban leaves, as the service describes it."""
+    address = _address(finding)
+    return {
+        "tier": 1, "strategy": "inverse_op", "executable": True,
+        "human": f"Unban {address} from {method}",
+        "handle": {"ip": address, "method": method, "applied_strategy": None, "rule_id": None},
+    }
+
+
+def _handle_method(plan: dict[str, Any]) -> Optional[str]:
+    handle = plan.get("handle")
+    return handle.get("method") if isinstance(handle, dict) else None
+
+
+def _command(finding: dict[str, Any], action: str, method: Optional[str], dry_run: bool = False) -> str:
+    """The byte-for-byte command string a preview shows."""
+    address = _address(finding)
+    suffix = " (dry run)" if dry_run else ""
+    if action in BAN_ACTIONS:
+        return f"ban {address} via {method}{suffix}"
     if action == "unblock_ip":
-        return f"unblock {address} via {method}" + (" (dry run)" if dry_run else "")
+        return f"unblock {address} via {method}{suffix}"
     return f"{action} on {finding.get('instance_id')}"
 
 
