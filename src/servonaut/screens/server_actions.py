@@ -1036,6 +1036,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 box.add_class("-hidden")
             fetch.set_class(not self._can_fetch_host_key, "-hidden")
             self._show_trusted(self._no_trusted_keys_text(failure))
+            if self._can_fetch_host_key:
+                self.call_after_refresh(self._reveal_fetch_host_key, fetch)
             return
         fetch.add_class("-hidden")
         self._trusted_keys = list(keys)
@@ -1047,6 +1049,18 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         if box is not None:
             box.disabled = False
             box.remove_class("-hidden")
+
+    def _reveal_fetch_host_key(self, fetch: Button) -> None:
+        """Scroll the offered button into the dialog body, unless a search is being typed."""
+        if self.focused is not None and self.focused.id in {box.lstrip("#") for box in self._SEARCH_BOX.values()}:
+            return
+        fetch.scroll_visible(animate=False)
+
+    def _offer_fetch_host_key(self) -> None:
+        """Put the focus on Fetch host key, when the dialog offers it for missing keys."""
+        for fetch in self.query("#vault_bind_fetch_host_key").results(Button):
+            if not self._trusted_keys and not fetch.has_class("-hidden"):
+                fetch.focus()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         # A redraw that restores the same vault is not a new choice.
@@ -1099,6 +1113,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             host_keys = [*(self._trusted_keys if use_trusted else []), *typed]
         if not self._team and not host_keys:
             self._say(self._missing_host_keys_text())
+            self._offer_fetch_host_key()
             return
         self.dismiss({
             "team": self._team or "",

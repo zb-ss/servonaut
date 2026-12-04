@@ -623,3 +623,28 @@ async def test_binding_trusted_keys_and_long_form_scroll_preserve_pinned_status_
             assert app.service.visits == []
         finally:
             gate.release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(142, 35), (160, 50)])
+async def test_fetch_host_key_is_brought_into_view_when_it_is_offered(size: tuple[int, int]) -> None:
+    app = _Host()
+    async with app.run_test(size=size) as pilot:
+        modal = await _open(app, pilot, "binding")
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        await wait_until(lambda: not fetch.has_class("-hidden"))
+        body = modal.query_one(DialogBody)
+        await wait_until(lambda: fetch.region.height > 0)
+        await wait_until(lambda: body.scrollable_content_region.contains_region(fetch.region))
+
+
+@pytest.mark.asyncio
+async def test_binding_without_host_keys_moves_focus_to_fetch_host_key() -> None:
+    app = _Host()
+    async with app.run_test(size=(142, 35)) as pilot:
+        modal = await _open(app, pilot, "binding")
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        await wait_until(lambda: not fetch.has_class("-hidden"))
+        modal.query_one("#vault_bind_confirm", Button).press()
+        await wait_until(lambda: app.focused is fetch)
+        assert app.screen is modal
