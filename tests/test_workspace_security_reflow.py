@@ -628,6 +628,37 @@ async def test_ip_ban_empty_short_view_keeps_table_header_and_audit_readable(
         app.ip_ban_service.unban_ip.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_ip_ban_preselects_its_only_configuration_and_lists_its_bans() -> None:
+    app = _SecurityHost()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = IPBanScreen()
+        await app.push_screen(screen)
+        selector = screen.query_one("#ban_config_selector", Select)
+        table = screen.query_one("#banned_table", DataTable)
+        await wait_until(lambda: selector.value == "example-waf")
+        await wait_until(lambda: table.row_count == 2)
+        app.ip_ban_service.list_banned.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ip_ban_leaves_the_choice_open_with_several_configurations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _SecurityHost()
+    monkeypatch.setattr(app.ip_ban_service, "get_configs", lambda: [
+        SimpleNamespace(name="example-waf", method="waf", account=""),
+        SimpleNamespace(name="example-sg", method="security_group", account=""),
+    ])
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = IPBanScreen()
+        await app.push_screen(screen)
+        table = screen.query_one("#banned_table", DataTable)
+        await wait_until(lambda: len(table.columns) == 4)
+        await pilot.pause()
+        assert screen.query_one("#ban_config_selector", Select).value is Select.NULL
+        app.ip_ban_service.list_banned.assert_not_awaited()
+
 
 def _gated_scan(app: _SecurityHost) -> tuple[asyncio.Event, asyncio.Event]:
     """Make the scan stream wait until released; return (started, release)."""
