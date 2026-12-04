@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / ".github/scripts/release-policy.py"
 PUSH = ROOT / ".github/scripts/release-push.sh"
 PYPI_CHECK = ROOT / ".github/scripts/candidate-on-pypi.sh"
+NOTES = ROOT / ".github/scripts/release-notes.py"
+# .github/release.yml as the release jobs' tooling step converts it.
+NOTES_CONFIG = {"changelog": {"exclude": {"labels": ["skip-changelog"]}}}
 WORKFLOWS = ROOT / ".github/workflows"
 
 
@@ -1576,11 +1579,17 @@ def test_candidate_job_runs_only_for_a_planned_candidate() -> None:
     assert "environment:" not in candidate
 
 
-def test_releases_are_created_with_generated_notes_and_right_channel() -> None:
+def test_releases_are_created_with_listed_notes_and_right_channel() -> None:
     cut = step_script("release.yml", "Cut the candidate")
     promote = step_script("release.yml", "Promote the candidate")
     for script in (cut, promote):
-        assert '--generate-notes --notes-start-tag "$LAST"' in script
+        # GitHub's generated notes miss pull requests cherry-picked onto the branch.
+        assert "--generate-notes" not in script
+        assert 'gh api --paginate "repos/$REPO/pulls?state=closed&per_page=100"' in script
+        assert (
+            'python3 "$RUNNER_TEMP/release-notes.py" --repo "$REPO" --previous "$LAST"'
+        ) in script
+        assert '--notes-file "$notes"' in script
         assert "--verify-tag" in script
         assert 'bash "$RUNNER_TEMP/release-push.sh" --atomic' in script
         assert "--force-with-lease=" in script
@@ -1741,6 +1750,8 @@ def runner_temp(tmp_path: Path) -> Path:
     directory.mkdir(exist_ok=True)
     shutil.copy(POLICY, directory / "release-policy.py")
     shutil.copy(PUSH, directory / "release-push.sh")
+    shutil.copy(NOTES, directory / "release-notes.py")
+    (directory / "release-notes.json").write_text(json.dumps(NOTES_CONFIG), encoding="utf-8")
     return directory
 
 
@@ -1753,6 +1764,7 @@ RELEASE_LOOKUP = (
     "api --paginate repos/example/project/releases"
     ' --jq .[] | select(.tag_name == "{tag}") | .id'
 )
+PULLS_LOOKUP = "api --paginate repos/example/project/pulls?state=closed&per_page=100"
 
 
 def python_shim() -> str:
@@ -1805,11 +1817,114 @@ def test_cut_opens_the_branch_and_tags_the_first_candidate(
     assert git(origin, "log", "-1", "--format=%s%n%an", head) == (
         "chore: bump version to 1.2.4rc1\ngithub-actions[bot]"
     )
+    notes = tmp_path / "runner-temp/release-notes.md"
     assert gh_calls(tmp_path) == [
         RELEASE_LOOKUP.format(tag="v1.2.4rc1"),
+        PULLS_LOOKUP,
         "release create v1.2.4rc1 --title v1.2.4rc1 --prerelease --verify-tag"
-        " --generate-notes --notes-start-tag v1.2.3",
+        f" --notes-file {notes}",
     ]
+    # No pull request reached the candidate, so the notes only link the changes.
+    assert notes.read_text(encoding="utf-8") == (
+        "**Full Changelog**: https://github.com/example/project/compare/v1.2.3...v1.2.4rc1\n"
+    )
+
+
+def closed_pull(number: int, title: str, merge: str, *labels: str) -> dict[str, Any]:
+    """A merged pull request as the pulls API lists it."""
+    return {
+        "number": number,
+        "title": title,
+        "user": {"login": "octocat"},
+        "labels": [{"name": label} for label in labels],
+        "html_url": f"https://github.com/example/project/pull/{number}",
+        "merged_at": f"2025-01-0{number % 10}T12:00:00Z",
+        "merge_commit_sha": merge,
+    }
+
+
+def test_cut_lists_every_pull_request_that_reached_the_candidate(
+    repo: Path, origin: Path, tmp_path: Path
+) -> None:
+    commit(repo, "src/servonaut/one.py", "Merge pull request #1 from example/one")
+    merged = git(repo, "rev-parse", "HEAD")
+    commit(repo, "src/servonaut/two.py", "fix: squashed into one commit")
+    squashed = git(repo, "rev-parse", "HEAD")
+    commit(repo, "src/servonaut/three.py", "Merge pull request #3 from example/three")
+    internal = git(repo, "rev-parse", "HEAD")
+    git(repo, "push", "origin", "master")
+    pulls = tmp_path / "pulls.json"
+    pulls.write_text(json.dumps([
+        closed_pull(1, "fix: correct output", merged),
+        closed_pull(2, "feat: squashed change", squashed),
+        closed_pull(3, "test: internal only", internal, "skip-changelog"),
+    ]), encoding="utf-8")
+    log = tmp_path / "gh.log"
+    gh = (
+        f'gh() {{ printf "%s\\n" "$*" >> "{log}"; case "$*" in\n'
+        f'  "{PULLS_LOOKUP}") cat "{pulls}" ;;\n'
+        "esac; }\n"
+    )
+    result = run_step(
+        "release.yml",
+        "Cut the candidate",
+        prelude=gh + python_shim(),
+        cwd=checkout(origin, tmp_path, "runner"),
+        RUNNER_TEMP=str(runner_temp(tmp_path)),
+        GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+        GH_TOKEN="test-token",
+        REPO="example/project",
+        DRAFT="false",
+        ACTION="new",
+        TAG="v1.2.4rc1",
+        BRANCH="release/1.2.4",
+        BASE=internal,
+        LAST="v1.2.3",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    notes = tmp_path / "runner-temp/release-notes.md"
+    assert gh_calls(tmp_path)[-1] == (
+        f"release create v1.2.4rc1 --title v1.2.4rc1 --prerelease --verify-tag --notes-file {notes}"
+    )
+    assert notes.read_text(encoding="utf-8") == (
+        "## What's Changed\n"
+        "* fix: correct output by @octocat in https://github.com/example/project/pull/1\n"
+        "* feat: squashed change by @octocat in https://github.com/example/project/pull/2\n"
+        "\n"
+        "**Full Changelog**: https://github.com/example/project/compare/v1.2.3...v1.2.4rc1\n"
+    )
+
+
+def test_both_release_jobs_keep_the_notes_script_and_its_configuration() -> None:
+    jobs = release_jobs()
+    for name in ("candidate", "promote"):
+        assert ".github/scripts/release-notes.py" in jobs[name]
+        assert (
+            "yq -o=json '.' .github/release.yml > \"$RUNNER_TEMP/release-notes.json\""
+        ) in jobs[name]
+
+
+def test_the_notes_configuration_stand_in_matches_the_repository_file() -> None:
+    yaml = pytest.importorskip("yaml")
+    config = yaml.safe_load((ROOT / ".github/release.yml").read_text(encoding="utf-8"))
+    assert config == NOTES_CONFIG
+
+
+needs_yq = pytest.mark.skipif(
+    shutil.which("yq") is None,
+    reason="The release jobs convert the changelog configuration with yq",
+)
+
+
+@needs_yq
+def test_the_tooling_step_converts_the_changelog_configuration(tmp_path: Path) -> None:
+    result = run_step(
+        "release.yml", "Keep this run's release tooling", cwd=ROOT, RUNNER_TEMP=str(tmp_path),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "release-notes.py").read_bytes() == NOTES.read_bytes()
+    config = json.loads((tmp_path / "release-notes.json").read_text(encoding="utf-8"))
+    assert config == NOTES_CONFIG
 
 
 def test_cut_adds_the_next_candidate_to_the_open_branch(
@@ -1895,11 +2010,15 @@ def test_promotion_changes_only_the_version(
     assert git(origin, "rev-parse", "master^") == master
     assert versions(origin, "master") == ("1.2.4", "1.2.4")
     assert git(origin, "log", "-1", "--format=%s", "master") == "chore: bump version to 1.2.4"
+    notes = tmp_path / "runner-temp/release-notes.md"
     assert gh_calls(tmp_path) == [
         RELEASE_LOOKUP.format(tag="v1.2.4"),
-        "release create v1.2.4 --title v1.2.4 --verify-tag"
-        " --generate-notes --notes-start-tag v1.2.3",
+        PULLS_LOOKUP,
+        f"release create v1.2.4 --title v1.2.4 --verify-tag --notes-file {notes}",
     ]
+    assert notes.read_text(encoding="utf-8") == (
+        "**Full Changelog**: https://github.com/example/project/compare/v1.2.3...v1.2.4\n"
+    )
 
 
 def test_promotion_raises_the_master_that_moved_while_it_waited(
