@@ -627,21 +627,23 @@ async def test_ca_revoke_modal_focus_no_enter_submit_and_validation() -> None:
 
         serial_inp = app.screen.query_one("#ca_revoke_serial", Input)
         serial_inp.focus()
-        serial_inp.value = "42"
+        # Enter presses the Review button, so an invalid serial is refused
+        # exactly as a click on it is.
+        serial_inp.value = "abc"
         await pilot.press("enter")
-        assert serial_inp.has_focus
+        await wait_until(lambda: len(app.notes) == 1)
         assert dismissed == []
         assert isinstance(app.screen, CaRevokeModal)
 
-        serial_inp.value = "abc"
         await click_action(pilot, "#ca_revoke_confirm")
-        await wait_until(lambda: bool(app.notes))
+        await wait_until(lambda: len(app.notes) == 2)
         assert isinstance(app.screen, CaRevokeModal)
 
         await wait_until(lambda: not app.screen.query_one("#ca_revoke_confirm", Button).has_class("-active"))
         serial_inp.value = "42"
         app.screen.query_one("#ca_revoke_note", Input).value = "Compromised laptop"
-        await click_action(pilot, "#ca_revoke_confirm")
+        serial_inp.focus()
+        await pilot.press("enter")
         await wait_until(lambda: bool(dismissed))
     assert dismissed == [(42, "Compromised laptop")]
 
@@ -2318,6 +2320,11 @@ async def test_server_actions_custom_edit_rename_and_delete_lifecycle(tmp_path) 
         cs_svc.remove_server("my-box-renamed")
         app.instances = []
         cs2._last_saved_name = None
+        # Back does what the form's Cancel does, also when the form was opened
+        # from the server page: it closes the form and stays on the screen.
+        cs2.action_back()
+        await wait_until(lambda: not cs2.query_one("#add_form").display)
+        assert app.screen is cs2
         cs2.action_back()
         await wait_until(lambda: app.screen is not cs2)
         await wait_until(lambda: app.screen is not sa)

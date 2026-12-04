@@ -17,8 +17,10 @@ from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, SelectionList, Static
 from textual.widgets.selection_list import Selection
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.services.team_sharing import SHARE_ADDRESS, share_address
 from servonaut.services.vault.display import terminal_safe
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -35,7 +37,7 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
-class ShareServersConfirmModal(ModalScreen[Optional[List[dict]]]):
+class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]]):
     """Ask which of *servers* Share All may send to the team.
 
     Dismisses with the ticked servers (in the order given), or ``None`` when
@@ -43,7 +45,12 @@ class ShareServersConfirmModal(ModalScreen[Optional[List[dict]]]):
     app redacts in place in demo mode, so they are shown as they are.
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("ctrl+l", "press_button('share_confirm_all')", "Select all", show=False),
+        Binding("ctrl+n", "press_button('share_confirm_none')", "Select none", show=False),
+        Binding("ctrl+s", "press_button('share_confirm_share')", "Share", show=False),
+    ]
 
     # Shorter terminals get a shorter list, so Cancel and Share stay on screen.
     VERTICAL_BREAKPOINTS = [(0, "-short"), (30, "-medium"), (40, "-tall")]
@@ -99,8 +106,8 @@ class ShareServersConfirmModal(ModalScreen[Optional[List[dict]]]):
             body=DialogBody(
                 Static("", id="share_confirm_intro"),
                 Horizontal(
-                    Button("Select all", id="share_confirm_all"),
-                    Button("Select none", id="share_confirm_none"),
+                    Button(action_label("Select all", "ctrl+l"), id="share_confirm_all"),
+                    Button(action_label("Select none", "ctrl+n"), id="share_confirm_none"),
                     id="share_confirm_pick",
                 ),
                 SelectionList(id="share_confirm_list"),
@@ -116,7 +123,7 @@ class ShareServersConfirmModal(ModalScreen[Optional[List[dict]]]):
             ),
             actions=DialogActions(
                 Button("Cancel", id="share_confirm_cancel"),
-                Button("", variant="primary", id="share_confirm_share"),
+                Button(action_label("Share", "ctrl+s"), variant="primary", id="share_confirm_share"),
                 id="share_confirm_actions",
             ),
             id="share_confirm_modal",
@@ -256,7 +263,7 @@ class ShareServersConfirmModal(ModalScreen[Optional[List[dict]]]):
     def _render_confirm(self) -> None:
         count = len(self._list().selected)
         button = self.query_one("#share_confirm_share", Button)
-        button.label = f"Share {_plural(count, 'server')}"
+        button.label = action_label(f"Share {_plural(count, 'server')}", "ctrl+s")
         button.disabled = count == 0
 
     # ------------------------------------------------------------------

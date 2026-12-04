@@ -11,6 +11,8 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogFrame, DialogNotificationSpace,
 )
@@ -46,7 +48,7 @@ _UNSUPPORTED_SERVER = (
 )
 
 
-class SshRefEditorModal(ModalScreen[bool]):
+class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
     """Per-instance BW SSH ref manager.
 
     Returns True if a ref was saved or deleted (so the caller can refresh
@@ -55,7 +57,11 @@ class SshRefEditorModal(ModalScreen[bool]):
 
     DEFAULT_CLASSES = "dialog-screen"
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("ctrl+o", "press_button('pick_btn')", "Pick from vault", show=False),
+        Binding("ctrl+s", "press_button('save_btn')", "Save", show=False),
+    ]
 
     DEFAULT_CSS = ""  # all styling lives in the styles/ bundle
 
@@ -153,7 +159,7 @@ class SshRefEditorModal(ModalScreen[bool]):
         ]
         if self._edit_mode:
             buttons.append(Button("Delete", variant="error", id="delete_btn"))
-        buttons.append(Button("Save", variant="primary", id="save_btn"))
+        buttons.append(Button(action_label("Save", "ctrl+s"), variant="primary", id="save_btn"))
 
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -164,7 +170,7 @@ class SshRefEditorModal(ModalScreen[bool]):
             body=DialogBody(
                 Static(self._selected_text(), id="ssh_ref_selected"),
                 Horizontal(
-                    Button("Pick from vault…", variant="primary", id="pick_btn"),
+                    Button(action_label("Pick from vault…", "ctrl+o"), variant="primary", id="pick_btn"),
                     classes="ssh_ref_pick_row",
                 ),
                 Collapsible(

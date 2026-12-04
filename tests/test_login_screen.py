@@ -347,6 +347,8 @@ class TestLoginScreenLogout:
             await pilot.pause()
             # Trigger logout
             await click_action(pilot, "#btn_logout")
+            await wait_until(lambda: app.screen.query("#btn_confirm_yes"))
+            app.screen.query_one("#btn_confirm_yes", Button).press()
             for _ in range(5):
                 await pilot.pause()
 
@@ -462,3 +464,56 @@ def test_every_feature_the_plan_map_names_has_a_label():
     named |= set(AuthService._KNOWN_BOOL_FEATURES)
     shown = named - _UNRELEASED_FEATURES - _ADMIN_ONLY_FEATURES
     assert sorted(shown - set(_FEATURE_LABELS)) == []
+
+
+# ---------------------------------------------------------------------------
+# Keys that press the buttons
+# ---------------------------------------------------------------------------
+
+
+class TestLoginScreenButtonKeys:
+    @pytest.mark.asyncio
+    async def test_l_starts_the_sign_in_like_the_click(self):
+        auth = _make_auth_service(authenticated=False)
+        # Keep the authorization pending, as a real browser step is, so the
+        # device-flow section stays on screen to be checked.
+        async def pending_poll(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        auth.poll_for_token = AsyncMock(side_effect=pending_poll)
+        app = _WrapperApp(auth_service=auth)
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.press("l")
+            await wait_until(lambda: auth.start_device_flow.await_count == 1)
+            await wait_until(lambda: auth.poll_for_token.await_count == 1)
+            assert app.screen.query_one("#device_flow_container").display is True
+
+    @pytest.mark.asyncio
+    async def test_x_opens_the_typed_confirm_and_keeps_the_session(self):
+        from servonaut.screens.confirm_action import ConfirmActionScreen
+
+        auth = _make_auth_service(authenticated=True, plan="solo")
+        app = _WrapperApp(auth_service=auth)
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            await pilot.press("x")
+            await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
+            auth.sign_out_locally.assert_not_called()
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is screen)
+            auth.sign_out_locally.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_keys_for_buttons_that_are_hidden_do_nothing(self):
+        from servonaut.screens.confirm_action import ConfirmActionScreen
+
+        auth = _make_auth_service(authenticated=False)
+        app = _WrapperApp(auth_service=auth)
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.press("x", "c")  # sign-out and cancel-login are hidden when signed out
+            await pilot.pause()
+            assert not isinstance(app.screen, ConfirmActionScreen)
+            assert app.screen.query_one("#btn_login", Button).display is True

@@ -16,6 +16,7 @@ from servonaut.config.schema import AppConfig, ConnectionProfile, CustomServer
 from servonaut.screens.team_management import TeamManagementScreen
 from servonaut.screens.team_share_confirm import ShareServersConfirmModal
 from servonaut.services.redaction_service import RedactionService
+from servonaut.widgets.action_button import label_words
 from tests.test_team_management_screen import (
     _WrapperApp,
     _capture_notifications,
@@ -112,7 +113,7 @@ class TestShareAllConfirmation:
                 "Not listed: 1 server without an address."
             )
             assert modal.query_one("#share_confirm_cancel", Button).has_focus
-            assert str(modal.query_one("#share_confirm_share", Button).label) == "Share 3 servers"
+            assert label_words(modal.query_one("#share_confirm_share", Button)) == "Share 3 servers"
             team_svc.push_server.assert_not_called()
 
     async def test_escape_cancels_and_shares_nothing(self):
@@ -146,7 +147,7 @@ class TestShareAllConfirmation:
             listing = modal.query_one("#share_confirm_list", SelectionList)
             listing.deselect(1)  # db-1
             button = modal.query_one("#share_confirm_share", Button)
-            await _until(pilot, lambda: str(button.label) == "Share 2 servers", "the count to follow")
+            await _until(pilot, lambda: label_words(button) == "Share 2 servers", "the count to follow")
             button.press()
             await _until(pilot, lambda: any("Share all:" in msg for _, msg in notes), "the summary")
 
@@ -161,10 +162,10 @@ class TestShareAllConfirmation:
             button = modal.query_one("#share_confirm_share", Button)
             modal.query_one("#share_confirm_none", Button).press()
             await _until(pilot, lambda: button.disabled, "Share to be disabled")
-            assert str(button.label) == "Share 0 servers"
+            assert label_words(button) == "Share 0 servers"
             modal.query_one("#share_confirm_all", Button).press()
             await _until(pilot, lambda: not button.disabled, "Share to be enabled")
-            assert str(button.label) == "Share 3 servers"
+            assert label_words(button) == "Share 3 servers"
 
     @pytest.mark.parametrize("size", [(160, 50), (100, 30), (80, 24)], ids=["160x50", "100x30", "80x24"])
     async def test_cancel_and_share_stay_on_screen_with_a_long_list(self, size):

@@ -13,6 +13,8 @@ from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static
 
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
     DialogActions,
@@ -62,10 +64,13 @@ def format_local_public_key_options(
     return options
 
 
-class VaultPublicKeyPickerModal(ModalScreen[Optional[dict[str, str]]]):
+class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, str]]]):
     """Pick an SSH key from an own-server-eligible Vault and return only its name and public key."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("ctrl+s", "press_button('vault_pubkey_confirm')", "Use public key", show=False),
+    ]
     AUTO_FOCUS = "#vault_pubkey_vault"
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
 
@@ -89,7 +94,7 @@ class VaultPublicKeyPickerModal(ModalScreen[Optional[dict[str, str]]]):
             ),
             actions=DialogActions(
                 Button("Cancel", id="vault_pubkey_cancel"),
-                Button("Use public key", id="vault_pubkey_confirm", variant="primary", disabled=True),
+                Button(action_label("Use public key", "ctrl+s"), id="vault_pubkey_confirm", variant="primary", disabled=True),
             ),
             id="vault_pubkey_modal",
             size="standard",

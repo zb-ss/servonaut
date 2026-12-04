@@ -21,7 +21,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Select, SelectionL
 from textual.widgets.selection_list import Selection
 
 from servonaut.utils.markup import cell, with_bold_values
-from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, connection_instance, real_fleet_rows, refuse_unresolved
 from servonaut.screens.confirm_action import ConfirmActionScreen
@@ -32,6 +32,7 @@ from servonaut.screens._vault_bind import (
     format_vault_bind_error,
     remember_team_vault_binding,
 )
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -135,11 +136,39 @@ class _TeamBindPromptModal(ModalScreen[bool]):
         self.dismiss(False)
 
 
-class TeamManagementScreen(WorkspaceScreen):
+class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     """Team management: list teams, manage members, share servers."""
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("l", "press_button('btn_team_open_login')", "Sign in", show=True),
+        Binding("n", "press_button('btn_create_team')", "Create team", show=True),
+        Binding("v", "press_button('btn_view_team')", "View team", show=True),
+        Binding("i", "press_button('btn_invite')", "Invite", show=True),
+        Binding("r", "press_button('btn_change_role')", "Role", show=False),
+        Binding("s", "press_button('btn_resend')", "Resend invite", show=False),
+        Binding("c", "press_button('btn_copy_url')", "Copy URL", show=False),
+        Binding("d", "press_button('btn_remove')", "Remove member", show=False),
+        Binding("o", "press_button('btn_connect_shared')", "Connect", show=True),
+        Binding("h", "press_button('btn_share')", "Share server", show=True),
+        Binding("a", "press_button('btn_share_all')", "Share all", show=False),
+        Binding("b", "press_button('btn_bind_shared_key')", "Bind key", show=False),
+        Binding("x", "press_button('btn_remove_server')", "Remove server", show=False),
+        Binding("X", "press_button('btn_remove_servers')", "Remove servers", show=False),
+        Binding("p", "press_button('btn_push_config')", "Push config", show=True),
+        Binding("u", "press_button('btn_pull_config')", "Pull config", show=False),
+        Binding("g", "press_button('btn_team_onboarding_go')", "Next step", show=False),
+        Binding("z", "press_button('btn_team_onboarding_dismiss')", "Dismiss", show=False),
+        # Each open form has its own submit; the mixin skips the ones whose button is not shown.
+        Binding("ctrl+s", "press_button('btn_save_team')", "Save team", show=False),
+        Binding("ctrl+s", "press_button('btn_send_invite')", "Send invite", show=False),
+        Binding("ctrl+s", "press_button('btn_save_role')", "Save role", show=False),
+        Binding("ctrl+s", "press_button('btn_confirm_share')", "Share", show=False),
+        Binding("ctrl+s", "press_button('btn_confirm_push_config')", "Push", show=False),
+        Binding("ctrl+l", "press_button('btn_push_servers_all')", "Select all", show=False),
+        Binding("ctrl+n", "press_button('btn_push_servers_none')", "Select none", show=False),
+        Binding("ctrl+o", "press_button('btn_team_add_custom')", "Add custom server", show=False),
+        Binding("ctrl+t", "press_button('btn_team_conn_settings')", "Connection settings", show=False),
     ]
 
     # Below this content width the five member buttons wrap onto a grid (see
@@ -197,9 +226,9 @@ class TeamManagementScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self._server_busy:
             return False
-        if self.navigation_focused:
-            return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        # The mixin holds printable keys back while typing and hides keys
+        # whose button cannot be pressed; the workspace guards the rail.
+        return super().check_action(action, parameters)
 
     def __init__(self) -> None:
         super().__init__()
@@ -255,7 +284,7 @@ class TeamManagementScreen(WorkspaceScreen):
                         id="no_auth_notice",
                     ),
                     Horizontal(
-                        Button("Sign in", variant="primary", id="btn_team_open_login"),
+                        Button(action_label("Sign in", "l"), variant="primary", id="btn_team_open_login"),
                         id="no_auth_actions",
                     ),
 
@@ -266,8 +295,8 @@ class TeamManagementScreen(WorkspaceScreen):
                         BusyIndicator(id="team_list_busy"),
                         RedrawnTable(id="teams_table"),
                         Horizontal(
-                            Button("Create team", variant="primary", id="btn_create_team"),
-                            Button("View team", variant="default", id="btn_view_team"),
+                            Button(action_label("Create team", "n"), variant="primary", id="btn_create_team"),
+                            Button(action_label("View team", "v"), variant="default", id="btn_view_team"),
                             classes="add_row",
                             id="team_actions_row",
                         ),
@@ -276,8 +305,8 @@ class TeamManagementScreen(WorkspaceScreen):
                             Static("Team name", classes="team_field_label"),
                             Input(placeholder="Team name", id="input_team_name"),
                             Horizontal(
-                                Button("Save team", variant="primary", id="btn_save_team"),
-                                Button("Cancel", variant="default", id="btn_cancel_create_team"),
+                                Button(action_label("Save team", "ctrl+s"), variant="primary", id="btn_save_team"),
+                                Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_create_team"),
                                 classes="form_actions_row",
                             ),
                             id="create_team_form",
@@ -297,11 +326,11 @@ class TeamManagementScreen(WorkspaceScreen):
                             Static("Review member roles and invitation status. Owner and admin permissions govern changes.", classes="team_section_hint"),
                             RedrawnTable(id="members_table"),
                             Horizontal(
-                                Button("Invite member", variant="primary", id="btn_invite"),
-                                Button("Change role", variant="default", id="btn_change_role"),
-                                Button("Resend invite", variant="default", id="btn_resend"),
-                                Button("Copy accept URL", variant="default", id="btn_copy_url"),
-                                Button("Remove member", variant="error", id="btn_remove"),
+                                Button(action_label("Invite", "i"), variant="primary", id="btn_invite"),
+                                Button(action_label("Change role", "r"), variant="default", id="btn_change_role"),
+                                Button(action_label("Resend", "s"), variant="default", id="btn_resend"),
+                                Button(action_label("Copy URL", "c"), variant="default", id="btn_copy_url"),
+                                Button(action_label("Remove", "d"), variant="error", id="btn_remove"),
                                 classes="add_row",
                                 id="member_actions_row",
                             ),
@@ -317,8 +346,8 @@ class TeamManagementScreen(WorkspaceScreen):
                                     id="select_invite_role",
                                 ),
                                 Horizontal(
-                                    Button("Send invite", variant="primary", id="btn_send_invite"),
-                                    Button("Cancel", variant="default", id="btn_cancel_invite"),
+                                    Button(action_label("Send invite", "ctrl+s"), variant="primary", id="btn_send_invite"),
+                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_invite"),
                                     classes="form_actions_row",
                                 ),
                                 id="invite_form",
@@ -333,8 +362,8 @@ class TeamManagementScreen(WorkspaceScreen):
                                     id="select_change_role",
                                 ),
                                 Horizontal(
-                                    Button("Save role", variant="primary", id="btn_save_role"),
-                                    Button("Cancel", variant="default", id="btn_cancel_change_role"),
+                                    Button(action_label("Save role", "ctrl+s"), variant="primary", id="btn_save_role"),
+                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_change_role"),
                                     classes="form_actions_row",
                                 ),
                                 id="change_role_form",
@@ -350,8 +379,8 @@ class TeamManagementScreen(WorkspaceScreen):
                             Vertical(
                                 Static("", id="team_onboarding_text"),
                                 Horizontal(
-                                    Button("Share server", variant="primary", compact=True, id="btn_team_onboarding_go"),
-                                    Button("Dismiss", variant="default", compact=True, id="btn_team_onboarding_dismiss"),
+                                    Button(action_label("Share server", "g"), variant="primary", compact=True, id="btn_team_onboarding_go"),
+                                    Button(action_label("Dismiss", "z"), variant="default", compact=True, id="btn_team_onboarding_dismiss"),
                                     classes="team_onboarding_actions",
                                 ),
                                 id="team_onboarding_strip",
@@ -359,16 +388,16 @@ class TeamManagementScreen(WorkspaceScreen):
                             BusyIndicator(id="team_servers_busy"),
                             PlannedTable(id="servers_table"),
                             Horizontal(
-                                Button("Connect", variant="success", id="btn_connect_shared"),
-                                Button("Share server", variant="primary", id="btn_share"),
-                                Button("Share all", variant="default", id="btn_share_all"),
-                                Button("Bind vault key", variant="default", id="btn_bind_shared_key"),
+                                Button(action_label("Connect", "o"), variant="success", id="btn_connect_shared"),
+                                Button(action_label("Share server", "h"), variant="primary", id="btn_share"),
+                                Button(action_label("Share all", "a"), variant="default", id="btn_share_all"),
+                                Button(action_label("Bind vault key", "b"), variant="default", id="btn_bind_shared_key"),
                                 classes="add_row",
                                 id="server_actions_row",
                             ),
                             Horizontal(
-                                Button("Remove server", variant="error", id="btn_remove_server"),
-                                Button("Remove multiple", variant="error", id="btn_remove_servers"),
+                                Button(action_label("Remove server", "x"), variant="error", id="btn_remove_server"),
+                                Button(action_label("Remove multiple", "X"), variant="error", id="btn_remove_servers"),
                                 classes="add_row",
                                 id="server_remove_actions_row",
                             ),
@@ -382,7 +411,7 @@ class TeamManagementScreen(WorkspaceScreen):
                                     id="select_share_instance",
                                 ),
                                 Horizontal(
-                                    Button("Add custom server", variant="default", id="btn_team_add_custom"),
+                                    Button(action_label("Add custom server", "ctrl+o"), variant="default", id="btn_team_add_custom"),
                                     id="share_empty_actions",
                                 ),
                                 Select(
@@ -404,8 +433,8 @@ class TeamManagementScreen(WorkspaceScreen):
                                     type="integer",
                                 ),
                                 Horizontal(
-                                    Button("Share", variant="primary", id="btn_confirm_share"),
-                                    Button("Cancel", variant="default", id="btn_cancel_share"),
+                                    Button(action_label("Share", "ctrl+s"), variant="primary", id="btn_confirm_share"),
+                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_share"),
                                     classes="form_actions_row",
                                 ),
                                 id="share_server_form",
@@ -429,8 +458,8 @@ class TeamManagementScreen(WorkspaceScreen):
                             ),
                             RedrawnTable(id="configs_table"),
                             Horizontal(
-                                Button("Push current", variant="primary", id="btn_push_config"),
-                                Button("Pull latest", variant="default", id="btn_pull_config"),
+                                Button(action_label("Push current", "p"), variant="primary", id="btn_push_config"),
+                                Button(action_label("Pull latest", "u"), variant="default", id="btn_pull_config"),
                                 classes="add_row",
                                 id="config_actions_row",
                             ),
@@ -439,8 +468,8 @@ class TeamManagementScreen(WorkspaceScreen):
                                 Static("", id="push_config_servers_label"),
                                 SelectionList(id="push_config_servers"),
                                 Horizontal(
-                                    Button("Select all", variant="default", id="btn_push_servers_all"),
-                                    Button("Select none", variant="default", id="btn_push_servers_none"),
+                                    Button(action_label("Select all", "ctrl+l"), variant="default", id="btn_push_servers_all"),
+                                    Button(action_label("Select none", "ctrl+n"), variant="default", id="btn_push_servers_none"),
                                     classes="form_actions_row",
                                     id="push_config_server_actions",
                                 ),
@@ -452,8 +481,8 @@ class TeamManagementScreen(WorkspaceScreen):
                                     id="input_push_description",
                                 ),
                                 Horizontal(
-                                    Button("Push", variant="primary", id="btn_confirm_push_config"),
-                                    Button("Cancel", variant="default", id="btn_cancel_push_config"),
+                                    Button(action_label("Push", "ctrl+s"), variant="primary", id="btn_confirm_push_config"),
+                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_push_config"),
                                     classes="form_actions_row",
                                 ),
                                 id="push_config_form",
@@ -469,12 +498,12 @@ class TeamManagementScreen(WorkspaceScreen):
                                     id="pull_config_warning",
                                 ),
                                 Horizontal(
-                                    Button("Open connection settings", variant="default", id="btn_team_conn_settings"),
+                                    Button(action_label("Open connection settings", "ctrl+t"), variant="default", id="btn_team_conn_settings"),
                                     id="pull_config_refused_actions",
                                 ),
                                 Horizontal(
                                     Button("Apply", variant="warning", id="btn_confirm_pull_config"),
-                                    Button("Cancel", variant="default", id="btn_cancel_pull_config"),
+                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_pull_config"),
                                     classes="form_actions_row",
                                 ),
                                 id="pull_config_form",
@@ -578,10 +607,12 @@ class TeamManagementScreen(WorkspaceScreen):
         self.query_one("#section_teams").display = False
         self.query_one("#teams_table").display = False
         self.query_one("#team_actions_row").display = False
+        self.call_after_refresh(self.refresh_bindings)
 
     def _hide_no_auth_notice(self) -> None:
         self.query_one("#no_auth_notice").display = False
         self.query_one("#no_auth_actions").display = False
+        self.call_after_refresh(self.refresh_bindings)
 
     def _hide_detail_section(self) -> None:
         # Detail-only sections are wrapped in .settings_section cards;
@@ -592,20 +623,27 @@ class TeamManagementScreen(WorkspaceScreen):
     def _show_detail_section(self) -> None:
         for widget_id in _DETAIL_SECTIONS:
             self.query_one(f"#{widget_id}").display = True
+        self.call_after_refresh(self.refresh_bindings)
 
     def _hide_create_form(self) -> None:
         self.query_one("#create_team_form").display = False
+        self.call_after_refresh(self.refresh_bindings)
 
     def _show_create_form(self) -> None:
+        self._close_forms_except("create_team_form")
         self.query_one("#create_team_form").display = True
+        self.call_after_refresh(self.refresh_bindings)
         self.query_one("#input_team_name", Input).value = ""
         self.query_one("#input_team_name", Input).focus()
 
     def _hide_invite_form(self) -> None:
         self.query_one("#invite_form").display = False
+        self.call_after_refresh(self.refresh_bindings)
 
     def _show_invite_form(self) -> None:
+        self._close_forms_except("invite_form")
         self.query_one("#invite_form").display = True
+        self.call_after_refresh(self.refresh_bindings)
         self.query_one("#input_invite_email", Input).value = ""
         role_select = self.query_one("#select_invite_role", Select)
         # Reset to "member" and gate the Admin option behind owner status.
@@ -615,9 +653,11 @@ class TeamManagementScreen(WorkspaceScreen):
 
     def _hide_change_role_form(self) -> None:
         self.query_one("#change_role_form").display = False
+        self.call_after_refresh(self.refresh_bindings)
 
     def _hide_share_server_form(self) -> None:
         self.query_one("#share_server_form").display = False
+        self.call_after_refresh(self.refresh_bindings)
         self.query_one("#share_empty_actions").display = False
         self._refresh_onboarding_strip()
 
@@ -630,8 +670,10 @@ class TeamManagementScreen(WorkspaceScreen):
         the value is the instance id so we can look up the source dict on
         submit without depending on label collision behaviour.
         """
+        self._close_forms_except("share_server_form")
         form = self.query_one("#share_server_form")
         form.display = True
+        self.call_after_refresh(self.refresh_bindings)
         # The form opens at the foot of the servers card: bring it into view
         # once laid out, so its fields and Share are not below the fold.
         self.call_after_refresh(form.scroll_visible, animate=False)
@@ -754,8 +796,10 @@ class TeamManagementScreen(WorkspaceScreen):
         return options
 
     def _show_change_role_form(self, member: dict) -> None:
+        self._close_forms_except("change_role_form")
         form = self.query_one("#change_role_form")
         form.display = True
+        self.call_after_refresh(self.refresh_bindings)
         email = self._member_display_email(member)
         display_email = (
             self.app.redaction_service.scrub_stream(email)
@@ -810,6 +854,7 @@ class TeamManagementScreen(WorkspaceScreen):
             self._hide_change_role_form()
             self._hide_share_server_form()
         self._refresh_onboarding_strip()
+        self.call_after_refresh(self.refresh_bindings)
 
     def _refresh_onboarding_strip(self) -> None:
         strip = self.query_one("#team_onboarding_strip")
@@ -831,18 +876,18 @@ class TeamManagementScreen(WorkspaceScreen):
             if not has_local:
                 self._onboarding_action = "add_custom"
                 text.update("Next step: add a custom server or refresh cloud servers to share with this team.")
-                go_btn.label = "Add custom server"
+                go_btn.label = action_label("Add custom server", "g")
             else:
                 self._onboarding_action = "share"
                 text.update("Next step: share a server with your team, then bind a team vault SSH key.")
-                go_btn.label = "Share server"
+                go_btn.label = action_label("Share server", "g")
             strip.display = True
             return
         unbound = any(self._shared_key_status(row) == "Not bound" for row in self._shared_servers)
         if unbound:
             self._onboarding_action = "bind"
             text.update("Next step: bind a team vault SSH key so members connect without manual key files.")
-            go_btn.label = "Bind vault key"
+            go_btn.label = action_label("Bind vault key", "g")
             strip.display = True
             return
         strip.display = False
@@ -1394,6 +1439,7 @@ class TeamManagementScreen(WorkspaceScreen):
         # the CTA when we know the user already owns one — server still 403s
         # if they bypass the UI.
         self.query_one("#btn_create_team").display = owned_count == 0
+        self.call_after_refresh(self.refresh_bindings)
         self.query_one("#team_workspace_summary", Static).update(
             f"{len(teams)} team{'s' if len(teams) != 1 else ''} available. Select a team and choose View team."
             if teams else "No teams yet. Create a team or ask a team owner to invite you."
@@ -1457,9 +1503,11 @@ class TeamManagementScreen(WorkspaceScreen):
 
     def _hide_push_config_form(self) -> None:
         self.query_one("#push_config_form").display = False
+        self.call_after_refresh(self.refresh_bindings)
 
     def _hide_pull_config_form(self) -> None:
         self.query_one("#pull_config_form").display = False
+        self.call_after_refresh(self.refresh_bindings)
         self.query_one("#pull_config_refused_actions").display = False
 
     def _show_push_config_form(self) -> None:
@@ -1479,8 +1527,10 @@ class TeamManagementScreen(WorkspaceScreen):
         self._render_push_config_servers(servers, selected=set())
         self._render_push_config_preview(config)
         self.query_one("#input_push_description", Input).value = ""
+        self._close_forms_except("push_config_form")
         form = self.query_one("#push_config_form")
         form.display = True
+        self.call_after_refresh(self.refresh_bindings)
         if servers:
             self.query_one("#push_config_servers", SelectionList).focus()
         else:
@@ -1661,8 +1711,10 @@ class TeamManagementScreen(WorkspaceScreen):
         self.query_one("#pull_config_preview", Static).update("\n".join(lines))
         self.query_one("#pull_config_refused_actions").display = bool(diff["refused_options"])
         self._pending_pull_payload = remote_payload
+        self._close_forms_except("pull_config_form")
         form = self.query_one("#pull_config_form")
         form.display = True
+        self.call_after_refresh(self.refresh_bindings)
 
     @staticmethod
     def _shared_key_status(server: dict, *, redactor: Any = None) -> str:
@@ -2370,6 +2422,11 @@ class TeamManagementScreen(WorkspaceScreen):
         if not isinstance(config_data, dict):
             self.notify("Team config payload is malformed; cannot apply.", severity="error")
             return
+        # The fetch runs in the background: closing a form the user opened since
+        # would drop what they typed and send their next letters to screen keys.
+        if self._another_form_is_open("pull_config_form"):
+            self.notify("Close the open form, then pull again.", severity="warning")
+            return
         # Surface the apply preview inline; user confirms via the form's Apply button.
         self._show_pull_config_form(config_data)
 
@@ -2782,7 +2839,49 @@ class TeamManagementScreen(WorkspaceScreen):
     def action_back(self) -> None:
         if self._server_busy:
             return
+        if self._close_open_form():
+            return
         self.app.pop_screen()
+
+    def _inline_forms(self) -> tuple:
+        """(form id, hide method, table to refocus) for every inline form."""
+        return (
+            ("create_team_form", self._hide_create_form, "teams_table"),
+            ("invite_form", self._hide_invite_form, "members_table"),
+            ("change_role_form", self._hide_change_role_form, "members_table"),
+            ("share_server_form", self._hide_share_server_form, "servers_table"),
+            ("push_config_form", self._hide_push_config_form, "configs_table"),
+            ("pull_config_form", self._hide_pull_config_form, "configs_table"),
+        )
+
+    def _another_form_is_open(self, form_id: str) -> bool:
+        """True when an inline form other than *form_id* is displayed."""
+        return any(
+            other_id != form_id and self.query_one(f"#{other_id}").display
+            for other_id, _hide, _table_id in self._inline_forms()
+        )
+
+    def _close_forms_except(self, keep_form_id: str) -> None:
+        """Opening a form closes the others, so Ctrl+S has one submit to press."""
+        for form_id, hide, _table_id in self._inline_forms():
+            if form_id == keep_form_id or not self.query_one(f"#{form_id}").display:
+                continue
+            hide()
+            if form_id == "pull_config_form":
+                self._pending_pull_payload = None
+
+    def _close_open_form(self) -> bool:
+        """Close the open inline form like its Cancel; False when none is open."""
+        for form_id, hide, table_id in self._inline_forms():
+            # The detail forms stay "displayed" inside a hidden detail section.
+            if not all(node.display for node in self.query_one(f"#{form_id}").ancestors_with_self):
+                continue
+            hide()
+            if form_id == "pull_config_form":
+                self._pending_pull_payload = None
+            self.query_one(f"#{table_id}").focus()
+            return True
+        return False
 
     def navigation_hold_reason(self) -> str | None:
         return "Wait for the server changes to finish before leaving." if self._server_busy else None

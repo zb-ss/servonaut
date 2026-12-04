@@ -105,3 +105,38 @@ async def test_remove_mapping_notifies_when_override_disappeared_before_confirm(
             severity == "warning" and "i-0123456789abcdef0" in msg
             for msg, severity in app.notifications
         )
+
+
+@pytest.mark.asyncio
+async def test_ctrl_s_with_the_default_key_field_focused_saves_like_set_default(tmp_path) -> None:
+    # Set default refuses a path that does not exist, so the key must be a real file.
+    key_file = tmp_path / "example_key"
+    key_file.write_text("key")
+    app = _KeyHostApp({})
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, KeyManagementScreen))
+        screen = app.screen_under_test
+        field = screen.query_one("#input_default_key", Input)
+        field.focus()
+        field.value = str(key_file)
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await wait_until(lambda: app.ssh_service.set_default_key.called)
+        app.ssh_service.set_default_key.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_letter_key_is_typed_and_the_delete_button_stays_keyless() -> None:
+    app = _KeyHostApp({})
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, KeyManagementScreen))
+        field = app.screen_under_test.query_one("#input_mapping_key", Input)
+        field.focus()
+        await pilot.press("r", "d")
+        assert field.value == "rd"
+        remove = app.screen_under_test.query_one("#btn_remove_mapping", Button)
+        assert not any(
+            "press_button" in binding.action and "btn_remove_mapping" in binding.action
+            for binding in KeyManagementScreen.BINDINGS
+        )
+        assert remove.label.plain.endswith("Del▌")

@@ -306,6 +306,24 @@ class TestTeamManagementCreateTeam:
             assert form.display is True
 
     @pytest.mark.asyncio
+    async def test_escape_closes_the_open_form_before_leaving(self):
+        auth = _make_auth_service(authenticated=True)
+        team_svc = _make_team_service()
+        app = _WrapperApp(auth_service=auth, team_service=team_svc)
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.pause()
+            await _open_create_team_form(app, pilot)
+            screen = app.screen
+            await pilot.press("escape")
+            await pilot.pause()
+            assert app.screen is screen
+            assert screen.query_one("#create_team_form").display is False
+            assert app.focused is screen.query_one("#teams_table")
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is not screen)
+
+    @pytest.mark.asyncio
     async def test_save_team_calls_create_team(self):
         auth = _make_auth_service(authenticated=True)
         team_svc = _make_team_service()
@@ -2054,3 +2072,166 @@ class TestAgentRulesCard:
         assert "web-01" not in text
         assert ": Admin dangerous" in text
         assert "10.50.20.1" not in text
+
+
+# ---------------------------------------------------------------------------
+# Keys that press the buttons
+# ---------------------------------------------------------------------------
+
+
+class TestTeamManagementButtonKeys:
+    async def _view_team(self, app, pilot):
+        await wait_until(lambda: app.team_service.list_teams.await_count == 1)
+        await pilot.pause()
+        screen = app.screen
+        table = screen.query_one("#teams_table", DataTable)
+        await wait_until(lambda: table.row_count > 0)
+        table.focus()
+        await pilot.pause()
+        await pilot.press("v")
+        await wait_until(lambda: screen._has_team_detail and screen._current_team_role)
+        await pilot.pause()
+        return screen
+
+    @pytest.mark.asyncio
+    async def test_v_loads_the_team_like_the_click(self):
+        team_svc = _make_team_service(_SAMPLE_TEAMS)
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
+        async with app.run_test(headless=True, size=(160, 50)) as pilot:
+            await self._view_team(app, pilot)
+            team_svc.get_team.assert_awaited_once_with("eng")
+
+    @pytest.mark.asyncio
+    async def test_d_opens_the_typed_confirm_and_removes_nobody_before_it(self):
+        from servonaut.screens.confirm_action import ConfirmActionScreen
+
+        team_svc = _make_team_service(_SAMPLE_TEAMS)
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
+        async with app.run_test(headless=True, size=(160, 50)) as pilot:
+            screen = await self._view_team(app, pilot)
+            members = screen.query_one("#members_table", DataTable)
+            members.focus()
+            members.move_cursor(row=1)
+            await pilot.pause()
+            await pilot.press("d")
+            await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
+            team_svc.remove_member.assert_not_awaited()
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is screen)
+            team_svc.remove_member.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_ctrl_s_presses_only_the_open_forms_submit(self):
+        team_svc = _make_team_service(_SAMPLE_TEAMS)
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
+        async with app.run_test(headless=True, size=(160, 50)) as pilot:
+            screen = await self._view_team(app, pilot)
+            await pilot.press("ctrl+s")  # no form is open
+            await pilot.pause()
+            team_svc.invite_member.assert_not_awaited()
+            team_svc.create_team.assert_not_awaited()
+            await pilot.press("i")
+            await wait_until(lambda: screen.query_one("#invite_form").display)
+            screen.query_one("#input_invite_email", Input).value = "new@example.com"
+            await pilot.press("ctrl+s")
+            await wait_until(lambda: team_svc.invite_member.await_count == 1)
+            team_svc.create_team.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_opening_a_form_closes_the_other_so_ctrl_s_never_submits_it(self):
+        team_svc = _make_team_service(_SAMPLE_TEAMS)
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
+        async with app.run_test(headless=True, size=(160, 50)) as pilot:
+            screen = await self._view_team(app, pilot)
+            await pilot.press("i")
+            await wait_until(lambda: screen.query_one("#invite_form").display)
+            screen.query_one("#input_invite_email", Input).value = "new@example.com"
+            screen._show_share_server_form([{"id": "i-1", "name": "web-1", "hostname": "198.51.100.7"}])
+            await pilot.pause()
+            assert not screen.query_one("#invite_form").display
+            assert screen.query_one("#share_server_form").display
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+            team_svc.invite_member.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_letter_is_typed_into_the_invite_email_field(self):
+        team_svc = _make_team_service(_SAMPLE_TEAMS)
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
+        async with app.run_test(headless=True, size=(160, 50)) as pilot:
+            screen = await self._view_team(app, pilot)
+            await pilot.press("i")
+            await wait_until(lambda: screen.query_one("#invite_form").display)
+            field = screen.query_one("#input_invite_email", Input)
+            assert app.focused is field
+            await pilot.press("v", "d")
+            await pilot.pause()
+            assert field.value == "vd"
+            assert screen.query_one("#invite_form").display
+
+    @pytest.mark.asyncio
+    async def test_a_key_for_a_hidden_button_does_nothing(self):
+        team_svc = _make_team_service(_SAMPLE_TEAMS)
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
+        async with app.run_test(headless=True, size=(160, 50)) as pilot:
+            screen = await self._view_team(app, pilot)
+            screen.query_one("#btn_invite").display = False
+            screen.query_one("#teams_table").focus()
+            await pilot.pause()
+            await pilot.press("i")
+            await pilot.pause()
+            assert screen.query_one("#invite_form").display is False
+
+    @pytest.mark.asyncio
+    async def test_ctrl_l_ticks_every_server_while_the_description_field_has_focus(self):
+        from textual.widgets import SelectionList
+
+        from servonaut.config.schema import AppConfig, CustomServer
+
+        config = AppConfig()
+        config.custom_servers = [
+            CustomServer(name="web-1", host="10.0.0.5"),
+            CustomServer(name="web-2", host="10.0.0.6"),
+        ]
+        team_svc = _make_team_service(_SAMPLE_TEAMS)
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
+        app.config_manager = MagicMock()
+        app.config_manager.get.return_value = config
+        async with app.run_test(headless=True, size=(160, 50)) as pilot:
+            screen = await self._view_team(app, pilot)
+            screen._show_push_config_form()
+            await wait_until(lambda: screen.query_one("#push_config_form").display)
+            field = screen.query_one("#input_push_description", Input)
+            field.focus()
+            await pilot.pause()
+            assert app.focused is field
+            await pilot.press("ctrl+l")
+            await pilot.pause()
+            listing = screen.query_one("#push_config_servers", SelectionList)
+            assert sorted(listing.selected) == ["web-1", "web-2"]
+            assert field.value == ""
+
+    @pytest.mark.asyncio
+    async def test_a_late_pull_result_leaves_the_form_being_typed_in_alone(self):
+        from servonaut.config.schema import AppConfig
+
+        team_svc = _make_team_service(_SAMPLE_TEAMS)
+        team_svc.get_latest_team_config = AsyncMock(return_value={"config_data": {}})
+        app = _WrapperApp(auth_service=_make_auth_service(), team_service=team_svc)
+        app.config_manager = MagicMock()
+        app.config_manager.get.return_value = AppConfig()
+        async with app.run_test(headless=True, size=(160, 50)) as pilot:
+            screen = await self._view_team(app, pilot)
+            notes = _capture_notifications(screen)
+            await pilot.press("i")
+            await wait_until(lambda: screen.query_one("#invite_form").display)
+            field = screen.query_one("#input_invite_email", Input)
+            await pilot.press("a", "b")
+            # The pull was started before the invite form opened; its result lands now.
+            await screen._do_pull_config("eng")
+            await pilot.pause()
+            assert screen.query_one("#invite_form").display
+            assert not screen.query_one("#pull_config_form").display
+            assert app.focused is field
+            assert field.value == "ab"
+            assert any("Close the open form" in message for _, message in notes), notes

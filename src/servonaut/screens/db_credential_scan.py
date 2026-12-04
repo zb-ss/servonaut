@@ -35,10 +35,12 @@ from textual.widgets import Button, Footer, Input, Static
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.services.db_credential_scanner import (
     connection_text,
     engine_display_name,
 )
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -128,7 +130,7 @@ class _DbLabelPromptModal(ModalScreen[Optional[str]]):
         self.dismiss(None)
 
 
-class DbCredentialScanScreen(WorkspaceScreen):
+class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
     """Scan a server for database settings, review masked rows, store them."""
 
     CHAT_REFLOW = True
@@ -141,6 +143,7 @@ class DbCredentialScanScreen(WorkspaceScreen):
         Binding("escape", "back", "Back", show=True),
         Binding("s", "rescan", "Rescan", show=True),
         Binding("p", "edit_roots", "Scan roots", show=True),
+        Binding("t", "press_button('db_scan_store')", "Store", show=True),
     ]
 
     def __init__(self, instance: dict) -> None:
@@ -228,7 +231,7 @@ class DbCredentialScanScreen(WorkspaceScreen):
                         Static("", id="db_scan_roots_line", classes="db-scan-scope"),
                         Static("Scanning…", id="db_scan_status", classes="db-status-band"),
                         Horizontal(
-                            Button("Store", id="db_scan_store", variant="success"),
+                            Button(action_label("Store", "t"), id="db_scan_store", variant="success"),
                             Button("Rescan", id="db_scan_rescan"),
                             Button("Scan roots…", id="db_scan_roots_btn"),
                             id="db_scan_buttons",

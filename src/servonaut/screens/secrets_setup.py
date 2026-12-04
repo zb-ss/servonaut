@@ -37,6 +37,8 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -70,10 +72,13 @@ def _signal_bws_proc(proc: asyncio.subprocess.Process, sig: int) -> None:
         pass
 
 
-class BwsInstallConfirmModal(ModalScreen[bool]):
+class BwsInstallConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Confirm running the external package manager command to install ``bws``."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("y", "press_button('bws_install_confirm')", "Install", show=False),
+    ]
     AUTO_FOCUS = "#bws_install_cancel"
 
     def __init__(self, command: str) -> None:
@@ -93,7 +98,7 @@ class BwsInstallConfirmModal(ModalScreen[bool]):
             ),
             actions=DialogActions(
                 Button("Cancel", id="bws_install_cancel"),
-                Button("Install bws", id="bws_install_confirm", variant="warning"),
+                Button(action_label("Install bws", "y"), id="bws_install_confirm", variant="warning"),
             ),
             id="bws_install_modal",
             size="compact",
@@ -107,7 +112,7 @@ class BwsInstallConfirmModal(ModalScreen[bool]):
         self.dismiss(False)
 
 
-class SecretsSetupScreen(WorkspaceScreen):
+class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     """Guided bws onboarding wizard.
 
     Stateful only in the sense that it remembers the token env-var name
@@ -131,6 +136,12 @@ class SecretsSetupScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        # An Input has focus here, so the keys are ctrl+ keys.
+        Binding("ctrl+n", "press_button('setup_install_bws')", "Install bws", show=True),
+        Binding("ctrl+l", "press_button('list_projects')", "List projects", show=True),
+        Binding("ctrl+t", "press_button('test_conn')", "Test connection", show=True),
+        Binding("ctrl+s", "press_button('save')", "Save", show=True),
+        Binding("ctrl+o", "press_button('setup_open_login')", "Open login", show=False),
     ]
 
     def __init__(self) -> None:
@@ -163,7 +174,7 @@ class SecretsSetupScreen(WorkspaceScreen):
                         with Vertical(id="secrets_setup_readiness"):
                             yield Static("Before you connect", classes="secrets_section_title")
                             yield Static("", id="setup_preflight")
-                            yield Button("Install bws", id="setup_install_bws")
+                            yield Button(action_label("Install bws", "ctrl+n"), id="setup_install_bws")
                         with Vertical(id="secrets_setup_project"):
                             yield Static("Personal secret store", classes="secrets_section_title")
                             yield Static("Token environment variable name", classes="setup_label")
@@ -182,10 +193,10 @@ class SecretsSetupScreen(WorkspaceScreen):
                     with VerticalScroll(id="secrets_setup_feedback"):
                         yield Static("", id="setup_status")
                     with Horizontal(id="setup_buttons"):
-                        yield Button("List projects", id="list_projects", variant="primary")
-                        yield Button("Test connection", id="test_conn")
-                        yield Button("Save", id="save", variant="success")
-                        yield Button("Open login", id="setup_open_login")
+                        yield Button(action_label("List projects", "ctrl+l"), id="list_projects", variant="primary")
+                        yield Button(action_label("Test connection", "ctrl+t"), id="test_conn")
+                        yield Button(action_label("Save", "ctrl+s"), id="save", variant="success")
+                        yield Button(action_label("Open login", "ctrl+o"), id="setup_open_login")
                         yield Button("Back", id="setup_back")
         yield Footer()
 
