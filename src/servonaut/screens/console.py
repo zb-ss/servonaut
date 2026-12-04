@@ -247,6 +247,7 @@ class ConsoleScreen(WorkspaceScreen):
         self._run_busy = False
         self._ai_screen_pushed = False
         self._picker_open = False
+        self._log_picker: Optional[LogPickerModal] = None  # while the picker is open
         self._logs_probed = False
         self._available_logs: List[str] = []
         self._discovered_logs: List[str] = []
@@ -1382,6 +1383,8 @@ class ConsoleScreen(WorkspaceScreen):
             logger.debug("Background scan failed: %s", exc)
             return
         self._discovered_logs = list(discovered or [])
+        if self._log_picker is not None:
+            self._log_picker.set_discovered_logs(self._discovered_logs)
         extra = len(set(self._discovered_logs) - set(self._available_logs))
         if extra > 0:
             self.notify(f"Discovered {extra} additional log files", markup=False)
@@ -1402,17 +1405,15 @@ class ConsoleScreen(WorkspaceScreen):
                 return
             current = next((p for p, t in self._follow_tabs.items() if t == self._active_tab_id()), None)
             service = self.app.log_viewer_service
-            self.app.push_screen(
-                LogPickerModal(
-                    available_logs=self._available_logs,
-                    discovered_logs=self._discovered_logs,
-                    current_log=current,
-                    classify_fn=service.classify_log_file,
-                    instance=self._instance,
-                    log_viewer_service=service,
-                ),
-                callback=self._on_log_picked,
+            self._log_picker = LogPickerModal(
+                available_logs=self._available_logs,
+                discovered_logs=self._discovered_logs,
+                current_log=current,
+                classify_fn=service.classify_log_file,
+                instance=self._instance,
+                log_viewer_service=service,
             )
+            self.app.push_screen(self._log_picker, callback=self._on_log_picked)
         except Exception:
             self._picker_open = False
             raise
@@ -1437,6 +1438,7 @@ class ConsoleScreen(WorkspaceScreen):
         path; any other string is a log to follow.
         """
         self._picker_open = False
+        self._log_picker = None
         if result is None:
             return
         if result == ADD_PATH_SENTINEL:

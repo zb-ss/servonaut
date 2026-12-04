@@ -92,10 +92,7 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
         self._option_map: Dict[str, str] = {}
         self._debounce_timer: Optional[Timer] = None
         self._first_selectable: Optional[int] = None
-        # Pre-compute the discovered-only set once
-        self._discovered_only: List[str] = [
-            p for p in discovered_logs if p not in set(available_logs)
-        ]
+        self._discovered_only: List[str] = self._not_available(discovered_logs)
         # Load saved custom paths (shown even if not readable)
         self._custom_paths: List[str] = []
         if instance and log_viewer_service:
@@ -107,6 +104,25 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
                 p for p in all_custom
                 if not p.startswith("dir:") and p not in available_set
             ]
+
+    def _not_available(self, paths: List[str]) -> List[str]:
+        available = set(self._available_logs)
+        return [path for path in paths if path not in available]
+
+    def set_discovered_logs(self, paths: List[str]) -> None:
+        """List files found after the picker opened, keeping the filter and highlight."""
+        self._discovered_logs = paths
+        self._discovered_only = self._not_available(paths)
+        if not self.is_mounted:
+            return  # on_mount lists them
+        option_list = self.query_one("#log_picker_list", OptionList)
+        highlighted = option_list.highlighted_option
+        if self._debounce_timer is not None:
+            self._debounce_timer.stop()
+            self._debounce_timer = None
+        self._rebuild_options(self.query_one("#log_picker_search", Input).value.strip().lower())
+        if highlighted is not None and highlighted.id in self._option_map:
+            option_list.highlighted = option_list.get_option_index(highlighted.id)
 
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
