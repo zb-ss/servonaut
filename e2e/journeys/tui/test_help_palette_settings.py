@@ -199,6 +199,8 @@ async def _open_settings_panel(t, search: str, panel_id: str) -> None:
     await t.wait_until(
         lambda: t.is_reachable(t.on_screen(f"#save_{panel_id}")), desc=f"{panel_id} panel shown"
     )
+    # Save is there before the panel's nested fields and their values are.
+    await t.wait_for_settings_panel(panel_id)
 
 
 async def test_ip_lookup_key_is_saved_as_an_env_reference(tui, seed):

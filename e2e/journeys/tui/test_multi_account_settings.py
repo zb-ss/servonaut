@@ -47,6 +47,7 @@ async def _open_settings_panel(t: Any, panel_id: str) -> None:
     await t.wait_until(
         lambda: t.on_screen(f"#panel_{panel_id}").display, desc=f"the {panel_id} panel"
     )
+    await t.wait_for_settings_panel(panel_id)
 
 
 def _accounts(t: Any, provider: str) -> dict[str, list[str]]:

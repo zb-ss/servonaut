@@ -20,6 +20,7 @@ pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 async def _open_general_settings(t):
     await t.nav("nav_settings")
     await t.wait_for_screen("SettingsScreen")
+    await t.wait_for_settings_panel("general")
     field = t.on_screen("#general_username")
     await t.wait_until(lambda: field.value != "", desc="General panel loaded")
     return field
