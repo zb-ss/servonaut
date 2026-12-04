@@ -244,17 +244,18 @@ or shows only "connection closed", start the server by hand:
 servonaut --mcp < /dev/null
 ```
 
-`MCP SDK not installed` means Servonaut was installed without the `mcp`
-extra. Reinstall with it, naming any other extras you use:
+`MCP SDK not installed` or `MCP SDK 2.x is not supported` means the
+environment lacks an MCP SDK that Servonaut can use, for example after
+`pipx inject servonaut mcp` added the newest one. Servonaut installs a
+supported SDK itself, so reinstall it, naming any other extras you use:
 
 ```bash
-pipx install --force 'servonaut[mcp]'   # or 'servonaut[all]'
-pip install 'servonaut[mcp]'            # pip
+pipx install --force servonaut          # or 'servonaut[all]'
+pip install 'mcp>=1.30.0,<2'            # pip
 ```
 
 `pipx install` does nothing when Servonaut is already installed, so keep
-`--force`. Avoid `pipx inject servonaut mcp`: it installs the newest MCP SDK
-rather than a version Servonaut supports.
+`--force`.
 
 Then restart the agent, or reconnect its MCP servers, so it starts the
 server again. Other start-up errors are written to the log described below.

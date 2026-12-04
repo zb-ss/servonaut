@@ -182,9 +182,19 @@ def _build(store: InstallState, path: Path, identifier: str, target: str, wheel:
     _probe(store, path, target, min(deadline, time.monotonic() + prefs.health_timeout))
 
 
+# Imports the app and the MCP server, then fails when the copy's MCP SDK lacks
+# the server API it calls: an import alone passes with an unsupported SDK, and
+# the MCP server would then exit at every start. Older releases have no check.
+_IMPORT_PROBE = (
+    "import servonaut.app, servonaut.mcp.server as server; "
+    "check = getattr(server, 'unsupported_mcp_sdk', None); "
+    "raise SystemExit(1 if check is not None and check() is not None else 0)"
+)
+
+
 def _probe(store: InstallState, path: Path, target: str, deadline: float) -> None:
     commands = (
-        [str(python_for(path)), "-c", "import servonaut.app, servonaut.mcp.server"],
+        [str(python_for(path)), "-c", _IMPORT_PROBE],
         [str(console_for(path)), "--version"],
     )
     for command in commands:

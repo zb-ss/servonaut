@@ -617,8 +617,9 @@ def test_builder_probe_imports_app_and_mcp_from_neutral_directory(install, monke
     builder._build(store, destination, READY, TARGET, wheel, profile, None, state.Preferences(),
                    time.monotonic() + 30)
     assert [command[1:] for command, _cwd in commands] == [
-        ["-c", "import servonaut.app, servonaut.mcp.server"], ["--version"],
+        ["-c", builder._IMPORT_PROBE], ["--version"],
     ]
+    assert builder._IMPORT_PROBE.startswith("import servonaut.app, servonaut.mcp.server")
     assert all(cwd == store.directory for _command, cwd in commands)
 
 
