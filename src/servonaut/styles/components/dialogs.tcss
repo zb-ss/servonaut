@@ -307,3 +307,9 @@ RemediationConfirmModal .remediation-undo {
 }
 
 RemediationConfirmModal.-undo-compact .remediation-undo { max-height: 1; }
+
+/* Execute waits for the typed phrase: dim the button once, not its label twice. */
+RemediationConfirmModal #remediation_confirm_run:disabled {
+    text-opacity: 100%;
+    opacity: 60%;
+}
