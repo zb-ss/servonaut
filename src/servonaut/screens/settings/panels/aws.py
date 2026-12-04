@@ -253,6 +253,9 @@ class AwsPanel(SettingsPanel):
         self.query_one(AwsAccountsSection).refresh_accounts()
         self._snapshot_now()
 
+    def close_open_form(self) -> bool:
+        return self.query_one(AwsAccountsSection).close_open_form()
+
     def refresh_after_demo_toggle(self) -> None:
         """Re-show the redacted fields and redraw the accounts table."""
         super().refresh_after_demo_toggle()

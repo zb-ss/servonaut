@@ -232,6 +232,38 @@ class TestAwsAccounts:
             ("staging", "staging-ro", ["us-east-1", "eu-west-1"]),
         ]
 
+    async def test_escape_hook_closes_the_open_form_and_refocuses_the_table(self, tmp_path) -> None:
+        app = Host(AwsPanel, _manager(tmp_path, _aws_config()))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.pause()
+            assert app.panel.close_open_form() is False  # no form open yet
+            await _press(pilot, app.panel, "btn_aws_account_add")
+            assert app.panel.query_one("#aws_account_form").display
+            assert app.panel.close_open_form() is True
+            await pilot.pause()
+            assert not app.panel.query_one("#aws_account_form").display
+            assert app.focused is app.panel.query_one("#aws_accounts_table", DataTable)
+            assert app.panel.close_open_form() is False
+
+    async def test_settings_escape_closes_the_form_before_leaving(self) -> None:
+        from types import SimpleNamespace
+
+        from servonaut.screens.settings.shell import SettingsScreen
+
+        calls: list[str] = []
+        panel = SimpleNamespace(
+            close_open_form=lambda: calls.append("close") or True,
+            has_unsaved_changes=lambda: calls.append("dirty") or False,
+        )
+        shell = SimpleNamespace(
+            _current_panel=lambda: panel, _do_back=lambda: calls.append("leave"),
+        )
+        SettingsScreen.action_back(shell)
+        assert calls == ["close"]  # stayed: no unsaved check, no leaving
+        panel.close_open_form = lambda: False
+        SettingsScreen.action_back(shell)
+        assert calls == ["close", "dirty", "leave"]
+
     @pytest.mark.parametrize(
         "label, profile, regions, field, message",
         [
@@ -306,6 +338,53 @@ class TestAwsAccounts:
             assert app.rebuilds == 1
             assert [row[0] for row in _table_rows(app.panel, "aws")] == ["aws"]
         assert _reread(tmp_path).aws.accounts == []
+
+    async def test_account_keys_open_forms_and_confirm_removal(self, tmp_path) -> None:
+        app = Host(AwsPanel, _manager(tmp_path, _aws_config()))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.pause()
+            form = app.panel.query_one("#aws_account_form")
+            table = app.panel.query_one("#aws_accounts_table", DataTable)
+            table.focus()
+            await _select_row(pilot, app.panel, "aws", 1)
+            await pilot.press("n")
+            await pilot.pause()
+            assert form.display
+            assert app.panel.close_open_form() is True
+            await pilot.pause()
+            await pilot.press("e")
+            await pilot.pause()
+            assert form.display
+            assert app.panel.query_one("#aws_account_profile", Input).value == "prod-admin"
+            # Typing in the form inputs types the letters.
+            label = app.panel.query_one("#aws_account_label", Input)
+            label.focus()
+            label.value = ""
+            for key in ("n", "e", "d", "p"):
+                await pilot.press(key)
+            assert label.value == "nedp"
+            assert app.panel.close_open_form() is True
+            await pilot.pause()
+            table.focus()
+            await pilot.press("d")
+            await _answer_confirmation(app, "confirm_no_btn")
+            await pilot.pause()
+            assert len(_reread(tmp_path).aws.accounts) == 1
+            await pilot.press("d")
+            await _answer_confirmation(app, "confirm_yes_btn")
+            await pilot.pause()
+            await pilot.pause()
+        assert _reread(tmp_path).aws.accounts == []
+
+    async def test_add_from_profiles_key_is_p(self, tmp_path, monkeypatch) -> None:
+        _profiles(monkeypatch, ["staging-ro"])
+        app = Host(AwsPanel, _manager(tmp_path, _aws_config()))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.pause()
+            app.panel.query_one("#aws_accounts_table", DataTable).focus()
+            await pilot.press("p")
+            await pilot.pause()
+            assert app.panel.query_one("#aws_account_form").display
 
     async def test_declining_the_removal_keeps_the_account(self, tmp_path) -> None:
         app = Host(AwsPanel, _manager(tmp_path, _aws_config()))

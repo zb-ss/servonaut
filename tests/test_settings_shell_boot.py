@@ -244,3 +244,79 @@ async def test_search_filters_nav_buttons():
         screen._apply_filter("")
         await pilot.pause()
         assert screen.query_one("#navbtn_aws").display is True
+
+
+async def _open_panel(app, pilot, panel_id: str):
+    screen = app.screen
+    screen._switch_to(panel_id)
+    await pilot.pause()
+    await pilot.pause()
+    return screen._panels[panel_id]
+
+
+@pytest.mark.asyncio
+async def test_ctrl_s_saves_the_panel_like_its_button():
+    """ctrl+s from a focused field persists once, as a click on Save changes does."""
+    app = _SettingsBootApp()
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        panel = await _open_panel(app, pilot, "mcp")
+        panel.persist = MagicMock()
+        panel.query_one("#mcp_max_output_lines").focus()
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert panel.persist.call_count == 1
+        panel.query_one("#save_mcp").press()
+        await pilot.pause()
+        assert panel.persist.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_ctrl_s_on_the_appearance_panel_does_nothing():
+    app = _SettingsBootApp()
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        panel = await _open_panel(app, pilot, "appearance")
+        assert not panel.query("#save_appearance")
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert app.screen is app.screen_stack[-1]
+        assert type(app.screen).__name__ == "SettingsScreen"
+
+
+@pytest.mark.asyncio
+async def test_ctrl_s_saves_the_open_account_form_not_the_panel():
+    from unittest.mock import patch
+
+    from servonaut.screens.settings.aws_accounts import AwsAccountsSection
+
+    app = _SettingsBootApp()
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.pause()
+        panel = await _open_panel(app, pilot, "aws")
+        panel.persist = MagicMock()
+        section = panel.query_one(AwsAccountsSection)
+        with patch.object(section, "_save_form") as save_form:
+            section.query_one("#btn_aws_account_add").press()
+            await pilot.pause()
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+        assert save_form.call_count == 1
+        panel.persist.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_discard_dialog_d_discards_and_default_focus_keeps_editing():
+    from servonaut.screens.settings.shell import DiscardChangesModal
+
+    for key, expected in (("d", True), ("enter", False)):
+        app = _SettingsBootApp()
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            results: list = []
+            app.push_screen(DiscardChangesModal("Demo"), results.append)
+            await pilot.pause()
+            await pilot.press(key)
+            await pilot.pause()
+            assert results == [expected]

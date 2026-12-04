@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from rich.markup import escape
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Static
 
@@ -31,7 +32,9 @@ from servonaut.config.accounts import (
     primary_label,
     primary_label_problems,
 )
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import shown_label
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
@@ -380,7 +383,7 @@ def save_extra_accounts(app: Any, provider: str, accounts: List[Any]) -> None:
 # ---------------------------------------------------------------------------
 
 
-class AccountsSection(Vertical):
+class AccountsSection(ButtonKeysMixin, Vertical):
     """The Accounts section of one provider's settings panel.
 
     Lists the primary account and the extra ones with their state, the
@@ -390,6 +393,15 @@ class AccountsSection(Vertical):
     """
 
     PROVIDER: str = ""
+
+    # Widget-level: active while focus is inside the section (the table, a
+    # button); the mixin holds the letters back while a form Input has focus.
+    BINDINGS = [
+        Binding("n", "account_add", "Add", show=False),
+        Binding("e", "account_edit", "Edit", show=False),
+        Binding("d", "account_remove", "Remove", show=False),
+    ]
+
     # What one account of this provider is called ("project" for Hetzner).
     NOUN: str = "account"
     HEADING: str = "Accounts"
@@ -463,14 +475,14 @@ class AccountsSection(Vertical):
         p = self.PROVIDER
         return [
             Button(
-                f"Add {self.NOUN}",
+                action_label(f"Add {self.NOUN}", "n"),
                 id=f"btn_{p}_account_add",
                 variant="primary",
                 classes="accounts-action",
             ),
-            Button("Edit", id=f"btn_{p}_account_edit", classes="accounts-action"),
+            Button(action_label("Edit", "e"), id=f"btn_{p}_account_edit", classes="accounts-action"),
             Button(
-                "Remove",
+                action_label("Remove", "d"),
                 id=f"btn_{p}_account_remove",
                 variant="error",
                 classes="accounts-action",
@@ -536,6 +548,15 @@ class AccountsSection(Vertical):
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
+
+    def action_account_add(self) -> None:
+        self.action_press_button(f"btn_{self.PROVIDER}_account_add")
+
+    def action_account_edit(self) -> None:
+        self.action_press_button(f"btn_{self.PROVIDER}_account_edit")
+
+    def action_account_remove(self) -> None:
+        self.action_press_button(f"btn_{self.PROVIDER}_account_remove")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         p = self.PROVIDER
