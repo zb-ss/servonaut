@@ -140,13 +140,18 @@ class LogPickerModal(ModalScreen[str]):
         option_list = self.query_one("#log_picker_list", OptionList)
 
         if event.key == "down" and search.has_focus:
+            self._apply_pending_filter()
             option_list.focus()
             if self._first_selectable is not None:
                 option_list.highlighted = self._first_selectable
+            # Handled here: if the key went on to the app, the list would by
+            # then have focus and its own Down binding would skip a row.
+            event.stop()
             event.prevent_default()
         elif event.key == "up" and option_list.has_focus:
             if option_list.highlighted is not None and option_list.highlighted == self._first_selectable:
                 search.focus()
+                event.stop()
                 event.prevent_default()
 
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -157,8 +162,25 @@ class LogPickerModal(ModalScreen[str]):
             self._debounce_timer.stop()
         query = event.value.strip().lower()
         self._debounce_timer = self.set_timer(
-            _DEBOUNCE_SECONDS, lambda: self._rebuild_options(query)
+            _DEBOUNCE_SECONDS, lambda: self._run_debounced_filter(query)
         )
+
+    def _run_debounced_filter(self, query: str) -> None:
+        self._debounce_timer = None
+        self._rebuild_options(query)
+
+    def _apply_pending_filter(self) -> None:
+        """Filter by what is typed now, if the debounce has not done it yet.
+
+        Down and Enter act on the list, so they must see the typed query: a
+        rebuild that lands after them would act on, or clear, a stale list.
+        """
+        if self._debounce_timer is None:
+            return
+        self._debounce_timer.stop()
+        self._debounce_timer = None
+        query = self.query_one("#log_picker_search", Input).value.strip().lower()
+        self._rebuild_options(query)
 
     def _rebuild_options(self, query: str) -> None:
         """Rebuild the option list filtered by query, capped for performance.
@@ -318,6 +340,7 @@ class LogPickerModal(ModalScreen[str]):
         """Select first visible option on Enter in search field."""
         if event.input.id != "log_picker_search":
             return
+        self._apply_pending_filter()
         option_list = self.query_one("#log_picker_list", OptionList)
         for i in range(option_list.option_count):
             option = option_list.get_option_at_index(i)

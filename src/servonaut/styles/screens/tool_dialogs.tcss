@@ -1,19 +1,28 @@
 /* Files/Console redesign: tool_dialogs styles */
 
-.conflict-row {
+/* Wider than other dialogs where the screen allows, so names fit. */
+#conflict_container {
+    width: 110;
+}
+
+/* Each side column is as wide as its widest entry, so the "newer" marker
+   stays on its line; the name column takes the rest of the width. */
+#conflict_table {
+    grid-size: 3;
+    grid-columns: 1fr auto auto;
+    grid-gutter: 0 2;
+    grid-rows: auto;
     height: auto;
     width: 100%;
 }
 
-.conflict-name {
-    width: 14;
+#conflict_table > .conflict-name {
+    width: 100%;
 }
 
-/* The gap keeps the "newer" marker off the next column at 100 columns. */
-.conflict-here,
-.conflict-there {
-    width: 1fr;
-    margin-right: 2;
+#conflict_table > .conflict-here,
+#conflict_table > .conflict-there {
+    width: auto;
 }
 
 .conflict-head {
