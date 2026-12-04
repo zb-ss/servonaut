@@ -626,3 +626,90 @@ async def test_ip_ban_empty_short_view_keeps_table_header_and_audit_readable(
         app.ip_ban_service.list_banned.assert_not_awaited()
         app.ip_ban_service.ban_ip.assert_not_awaited()
         app.ip_ban_service.unban_ip.assert_not_awaited()
+
+
+
+def _gated_scan(app: _SecurityHost) -> tuple[asyncio.Event, asyncio.Event]:
+    """Make the scan stream wait until released; return (started, release)."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def stream(**kwargs: object):
+        started.set()
+        await release.wait()
+        yield {"event": "scan.completed", "data": {"findings_count": 1}}
+
+    app.findings_service.stream_scan = Mock(side_effect=stream)
+    return started, release
+
+
+@pytest.mark.asyncio
+async def test_findings_open_with_focus_on_the_table() -> None:
+    app = _SecurityHost()
+    async with app.run_test(size=(142, 35)) as pilot:
+        screen = FindingsScreen()
+        await app.push_screen(screen)
+        table = screen.query_one("#findings_table", DataTable)
+        await wait_until(lambda: screen._gate_state == "active" and table.row_count == 1)
+        await wait_until(lambda: app.focused is table)
+
+
+@pytest.mark.asyncio
+async def test_findings_scan_ends_with_focus_on_the_table() -> None:
+    app = _SecurityHost()
+    started, release = _gated_scan(app)
+    async with app.run_test(size=(142, 35)) as pilot:
+        screen = FindingsScreen()
+        await app.push_screen(screen)
+        table = screen.query_one("#findings_table", DataTable)
+        await wait_until(lambda: screen._gate_state == "active" and table.row_count == 1)
+        await pilot.press("s")
+        await wait_until(started.is_set)
+        release.set()
+        await wait_until(lambda: not screen._scanning)
+        await wait_until(lambda: app.focused is table)
+
+
+@pytest.mark.asyncio
+async def test_findings_scan_keeps_a_focus_the_user_chose() -> None:
+    app = _SecurityHost()
+    started, release = _gated_scan(app)
+    async with app.run_test(size=(142, 35)) as pilot:
+        screen = FindingsScreen()
+        await app.push_screen(screen)
+        table = screen.query_one("#findings_table", DataTable)
+        await wait_until(lambda: screen._gate_state == "active" and table.row_count == 1)
+        await pilot.press("s")
+        await wait_until(started.is_set)
+        scan_button = screen.query_one("#btn_findings_scan")
+        scan_button.focus()
+        await wait_until(lambda: app.focused is scan_button)
+        release.set()
+        await wait_until(lambda: not screen._scanning)
+        await pilot.pause()
+        assert app.focused is scan_button
+
+
+@pytest.mark.asyncio
+async def test_finding_detail_opens_on_its_text_and_one_tab_reaches_run() -> None:
+    finding = _finding(
+        title="Long finding",
+        evidence=[f"evidence line {index} " + "word " * 12 for index in range(30)],
+        remediations=[
+            {"label": f"Fix {index}", "description": "Apply the fix.",
+             "action": "harden_sshd_password_auth", "risk_tier": "low", "reversible": True}
+            for index in range(2)
+        ],
+    )
+    app = _SecurityHost()
+    async with app.run_test(size=(142, 35)) as pilot:
+        screen = FindingDetailScreen(finding)
+        await app.push_screen(screen)
+        body = screen.query_one("#finding_detail_body", VerticalScroll)
+        await wait_until(lambda: bool(screen.query(".finding_remediation_run")))
+        await wait_until(lambda: app.focused is body)
+        await pilot.press("down", "down")
+        await wait_until(lambda: body.scroll_y > 0)
+        await pilot.press("tab")
+        run = screen.query(".finding_remediation_run").first()
+        await wait_until(lambda: app.focused is run)
+        await wait_until(lambda: run.region.height > 0 and screen.region.contains_region(run.region))
