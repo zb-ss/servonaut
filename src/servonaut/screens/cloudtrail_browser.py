@@ -166,6 +166,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
 
     # Label of the AWS account whose trail is read ("" = default).
     _account: str = ""
+    _refocus_after_fetch: bool = False
 
     def __init__(self) -> None:
         super().__init__()
@@ -825,6 +826,25 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
     def action_back(self) -> None:
         self.app.pop_screen()
 
+    def _hold_fetch(self) -> None:
+        """Disable Fetch while it runs, remembering whether it had the focus."""
+        button = self.query_one("#ct_btn_fetch", Button)
+        had_focus = self.focused is button
+        button.disabled = True
+        if had_focus:
+            # Textual would hand the focus to Back, where Enter leaves the screen.
+            self._refocus_after_fetch = True
+            self.set_focus(None)
+
+    def _finish_fetch(self, found: bool = False) -> None:
+        """Re-enable Fetch and place a focus it held, unless the user moved on."""
+        button = self.query_one("#ct_btn_fetch", Button)
+        button.disabled = False
+        refocus, self._refocus_after_fetch = self._refocus_after_fetch, False
+        if refocus and self.focused is None:
+            target = self.query_one("#cloudtrail_table", DataTable) if found else button
+            target.focus()
+
     def action_fetch(self) -> None:
         region_select = self.query_one("#ct_select_region", Select)
         region = region_select.value
@@ -840,7 +860,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
         resource_type = selections["resource_type"]
 
         self._fetch_error = None
-        self.query_one("#ct_btn_fetch", Button).disabled = True
+        self._hold_fetch()
         self.query_one("#event_detail_text", Static).update("Loading...")
         self.query_one("#cloudtrail_table", DataTable).clear()
         self._events = []
@@ -888,7 +908,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
             self._fetch_error = message
             if self._render_fetch_error():
                 self.app.notify(message, severity="error", markup=False)
-            self.query_one("#ct_btn_fetch", Button).disabled = False
+            self._finish_fetch()
             return
 
         self._fetch_error = None
@@ -902,7 +922,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
         self._populate_table()
         self._update_pager()
 
-        self.query_one("#ct_btn_fetch", Button).disabled = False
+        self._finish_fetch(found=bool(events))
         count = len(events)
         if count == 0:
             self.query_one("#event_detail_text", Static).update("No events found.")

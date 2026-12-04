@@ -372,3 +372,71 @@ async def test_unavailable_demo_redaction_hides_errors_and_preserves_fetch_recov
             assert detail.render().plain == masked
             assert service.await_count == count
             assert app._exception is None
+
+
+REGIONS = {"watch": "cw_select_region", "trail": "ct_select_region"}
+
+
+def _gated(app: _SecurityHost, kind: str, events: list[dict[str, Any]]) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the fetch open until released; return (started, release)."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def held(**kwargs: Any) -> Any:
+        started.set()
+        await release.wait()
+        return _response(kind, events)
+
+    _service(app, kind).side_effect = held
+    return started, release
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["watch", "trail"])
+async def test_fetch_from_the_button_ends_with_focus_on_the_results(kind: str) -> None:
+    app = _host(False)
+    started, release = _gated(app, kind, _events(kind, "Focus"))
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        screen = await _open(app, pilot, kind)
+        await _fetch(pilot, screen, kind)
+        await wait_until(started.is_set)
+        release.set()
+        await _finished(pilot, screen, kind, 1)
+        table = screen.query_one("#" + SELECTORS[kind][1], DataTable)
+        await wait_until(lambda: app.focused is table)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.screen is screen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["watch", "trail"])
+async def test_fetch_keeps_a_focus_the_user_moved_during_the_fetch(kind: str) -> None:
+    app = _host(False)
+    started, release = _gated(app, kind, _events(kind, "Moved"))
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        screen = await _open(app, pilot, kind)
+        await _fetch(pilot, screen, kind)
+        await wait_until(started.is_set)
+        picker = screen.query_one("#" + REGIONS[kind], Select)
+        picker.focus()
+        await pilot.pause()
+        assert app.focused is picker
+        release.set()
+        await _finished(pilot, screen, kind, 1)
+        await pilot.pause()
+        assert app.focused is picker
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["watch", "trail"])
+async def test_fetch_without_events_returns_focus_to_fetch(kind: str) -> None:
+    app = _host(False)
+    started, release = _gated(app, kind, [])
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        screen = await _open(app, pilot, kind)
+        await _fetch(pilot, screen, kind)
+        await wait_until(started.is_set)
+        release.set()
+        await _finished(pilot, screen, kind, 1)
+        button = screen.query_one("#" + SELECTORS[kind][0], Button)
+        await wait_until(lambda: app.focused is button)
