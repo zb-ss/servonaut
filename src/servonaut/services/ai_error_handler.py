@@ -30,6 +30,7 @@ from enum import Enum
 from typing import Any, Dict, Optional, Union
 from urllib.parse import urlsplit
 
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.api_client import (
     APIError,
     ClientUpdateRequiredError,
@@ -62,7 +63,7 @@ logger = logging.getLogger(__name__)
 # CLI hard-codes them so the modal CTA buttons always have a target.
 # Both URLs are user-visible only — never used to authenticate, so
 # rotating them on the server side is a one-line constant change.
-_PRICING_URL = "https://servonaut.dev/pricing"
+_PRICING_URL = PRICING_URL
 _BILLING_TOPUP_PATHS = frozenset({"/account/billing", "/account/billing/topup"})
 
 

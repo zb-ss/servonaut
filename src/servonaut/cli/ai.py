@@ -51,6 +51,8 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Optional, Tuple
 
+from servonaut.services.plan_labels import PRICING_URL
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -70,10 +72,7 @@ _VALID_TASKS = ("chat", "analyze_logs", "security_audit",
 _VALID_STATUSES = ("active", "archived", "deleted")
 
 _LOGIN_HINT = "Log in first: run `servonaut login`"
-_UPGRADE_HINT = (
-    "Servonaut AI requires the Solo or Teams plan: "
-    "https://servonaut.dev/pricing"
-)
+_UPGRADE_HINT = f"Servonaut AI requires the Solo or Teams plan: {PRICING_URL}"
 
 
 def _safe_server_text(value: Any, fallback: str = "") -> str:

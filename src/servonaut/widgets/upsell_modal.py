@@ -15,6 +15,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -62,7 +63,7 @@ _DEFAULT_UPSELL = (
     "This feature requires an upgraded plan. Visit servonaut.dev/pricing to learn more.",
 )
 
-_BILLING_URL = "https://servonaut.dev/pricing"
+_BILLING_URL = PRICING_URL
 
 
 class UpsellModal(ModalScreen[None]):

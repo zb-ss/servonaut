@@ -21,6 +21,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Select, SelectionL
 from textual.widgets.selection_list import Selection
 
 from servonaut.utils.markup import cell, with_bold_values
+from servonaut.services.plan_labels import billing_url
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, connection_instance, real_fleet_rows, refuse_unresolved
@@ -1305,7 +1306,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if exc.status == 402:
             if self._can_manage_admins():
                 # Owner sees the direct billing CTA.
-                hint = "Manage your subscription at https://servonaut.dev/account/billing."
+                hint = f"Manage your subscription at {billing_url()}."
             else:
                 hint = "Ask the team owner to renew the Teams subscription."
             self.notify(f"{exc.message} {hint}", severity="warning", timeout=12, markup=False)
