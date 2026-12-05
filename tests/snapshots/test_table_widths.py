@@ -28,6 +28,71 @@ def test_the_ovh_inventory_does_not_scroll_sideways(size: str) -> None:
 
 
 @sizes
+@pytest.mark.parametrize("nav_id,screen_name,table_id,rows", [
+    ("nav_aws_manage", "AWSManagerScreen", "aws_mgr_table", _harness.AWS_ROWS),
+    ("nav_hetzner_manage", "HetznerManagerScreen", "hetzner_mgr_table", _harness.HETZNER_ROWS),
+], ids=["aws", "hetzner"])
+def test_a_cloud_inventory_does_not_scroll_sideways(
+    size: str, nav_id: str, screen_name: str, table_id: str, rows: list,
+) -> None:
+    long_row = dict(
+        rows[0], id="i-0123456789abcdef0", name="a-server-with-a-rather-long-name-1",
+        type="memory-optimised-extended-plan", state="running",
+        public_ip="149.112.112.112", region="ap-southeast-2",
+    )
+
+    async def scenario(pilot: Any) -> None:
+        await screens._navigate(pilot, nav_id, screen_name)
+        screen = pilot.app.screen
+        table = screen.query_one(f"#{table_id}", DataTable)
+        await _harness.wait_until(pilot, lambda: table.row_count > 0, "the server table")
+        screen._instances = [long_row, dict(long_row, id="i-0fedcba9876543210", public_ip="2001:db8:85a3:8d3:1319:8a2e:370:7344")]
+        screen._render_table()
+        await pilot.pause()
+
+    def check(pilot: Any) -> None:
+        table = pilot.app.screen.query_one(f"#{table_id}", DataTable)
+        assert table.max_scroll_x == 0, f"the inventory scrolls sideways ({table.size.width} wide, {table.virtual_size.width} needed)"
+        labels = [str(column.label) for column in table.ordered_columns]
+        state, address = labels.index("State"), labels.index("Public IP")
+        assert str(table.get_row_at(0)[state]) == "running"
+        assert str(table.get_row_at(0)[address]) == "149.112.112.112", "an address was cropped without a mark"
+        assert str(table.get_row_at(1)[address]).endswith("…"), "an IPv6 address is cut without an ellipsis"
+        assert str(table.get_row_at(0)[labels.index("Name")]).endswith("…"), "a shortened name is not marked"
+
+    _geometry.run(scenario, size, check, name=f"table-{table_id}")
+
+
+@sizes
+def test_the_cloudtrail_events_do_not_scroll_sideways(size: str) -> None:
+    long_arn = "arn:aws:iam::123456789012:role/example-role-with-a-rather-long-name"  # leak-guard:allow - AWS documentation account id
+    event = {
+        "event_time": "2026-01-02 03:04:05", "event_name": "AuthorizeSecurityGroupIngress",
+        "username": "example-deployment-role-session", "source_ip": "149.112.112.112",
+        "resource_type": "AWS::IAM::Role", "resource_name": long_arn,
+        "region": "ap-southeast-2", "error_code": "Client.UnauthorizedOperation",
+        "raw_event": "{}",
+    }
+
+    async def scenario(pilot: Any) -> None:
+        await screens._cloudtrail(pilot)
+        screen = pilot.app.screen
+        screen._events = [event]
+        screen._apply_filters()
+        screen._populate_table()
+        await pilot.pause()
+
+    def check(pilot: Any) -> None:
+        table = pilot.app.screen.query_one("#cloudtrail_table", DataTable)
+        assert table.max_scroll_x == 0, f"the events scroll sideways ({table.size.width} wide, {table.virtual_size.width} needed)"
+        labels = [str(column.label) for column in table.ordered_columns]
+        assert "Error" in labels
+        assert any(str(value).endswith("…") for value in table.get_row_at(0))
+
+    _geometry.run(scenario, size, check, name="table-cloudtrail")
+
+
+@sizes
 def test_the_findings_inbox_does_not_scroll_sideways(size: str) -> None:
     def check(pilot: Any) -> None:
         table = pilot.app.screen.query_one("#findings_table", DataTable)

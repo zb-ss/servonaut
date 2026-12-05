@@ -488,3 +488,72 @@ async def test_wide_terminal_keeps_the_wide_manager_layout(
         screen = await _ready(app, table_id)
         await wait_until(lambda: screen.query_one("#main-layout").content_region.width == 160)
         assert not screen.has_class("-content-narrow")
+
+
+def _long_rows(*, hetzner: bool) -> list[dict]:
+    """Rows with the long values real fleets have."""
+    ids = ("48151623", "48151624") if hetzner else ("i-0123456789abcdef0", "i-0fedcba9876543210")
+    return [
+        {"id": server_id, "name": name, "is_hetzner": hetzner, "type": "t3.medium",
+         "state": state, "public_ip": address, "region": "eu-central-1",
+         "created_at": "2026-01-02T03:04:05+00:00", "key_name": ""}
+        for server_id, name, state, address in zip(
+            ids, ("production-web-server-1", "db-1"), ("running", "stopped"),
+            ("203.111.222.111", "198.111.222.222"),
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(142, 35), (139, 35), (100, 30)])
+@pytest.mark.parametrize("screen_type,provider", [
+    (AWSManagerScreen, "aws"), (HetznerManagerScreen, "hetzner"),
+])
+async def test_manager_table_keeps_state_and_address_whole(
+    size: tuple[int, int], screen_type: type[WorkspaceScreen], provider: str,
+) -> None:
+    app = _CloudApp(screen_type, True)
+    rows = _long_rows(hetzner=provider == "hetzner")
+    service = getattr(app, f"{provider}_service")
+    service.fetch_instances_cached.return_value = rows
+    words = [rows[0]["state"], rows[1]["state"], rows[0]["public_ip"], rows[1]["public_ip"]]
+
+    async with app.run_test(size=size):
+        screen = await _ready(app, f"{provider}_mgr_table")
+        table = screen.query_one(f"#{provider}_mgr_table", DataTable)
+
+        def whole() -> bool:
+            if table.region.height <= 0 or table.max_scroll_x:
+                return False
+            painted = _painted(app, table)
+            return all(word in painted for word in words)
+
+        await wait_until(whole)
+        # A column the table has no room for is read in the selection panel.
+        labels = [str(column.label) for column in table.ordered_columns]
+        details = str(screen.query_one(f"#{provider}_mgr_identity", Static).content)
+        assert rows[0]["id"] in details
+        assert ("Region" in labels) is not ("Region: eu-central-1" in details)
+        if provider == "hetzner":
+            assert ("Created" in labels) is not ("Created: 2026-01-02T03:04:05" in details)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("screen_type,table_id", [
+    (AWSManagerScreen, "aws_mgr_table"),
+    (HetznerManagerScreen, "hetzner_mgr_table"),
+])
+async def test_manager_replanning_keeps_the_selected_server(
+    screen_type: type[WorkspaceScreen], table_id: str,
+) -> None:
+    app = _CloudApp(screen_type, True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _ready(app, table_id)
+        table = screen.query_one(f"#{table_id}", DataTable)
+        await wait_until(lambda: table.region.width > 0)
+        table.move_cursor(row=1)
+        wide = table.region.width
+        await pilot.resize_terminal(100, 30)
+        await wait_until(lambda: 0 < table.region.width != wide)
+        await pilot.pause()
+        assert table.cursor_row == 1

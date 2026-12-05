@@ -45,7 +45,9 @@ from textual.widgets import Button, DataTable, Footer, Static
 
 from servonaut.utils.markup import inert_text, with_bold_values
 from servonaut.utils.theme_text import follow_theme, themed_text
+from servonaut.screens._aws_columns import COLUMNS, plan_columns
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._cloud_columns import fill_inventory
 from servonaut.screens._provider_actions import (
     ActionSpec,
     ProviderActionsMixin,
@@ -67,12 +69,11 @@ from servonaut.screens._provider_accounts import (
     inventory,
     with_account,
 )
-from servonaut.screens._table_cursor import keep_selected_row
 from servonaut.screens.power_confirm import PowerActionText, confirm_and_run_power_action
 from servonaut.utils.instance_resolver import display_name
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
-from servonaut.widgets.redrawn_table import RedrawnTable
+from servonaut.widgets.planned_table import PlannedTable, plannable_width
 
 if TYPE_CHECKING:
     from servonaut.app import ServonautApp
@@ -161,6 +162,8 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         self._instances: List[dict] = []
         self._api_ids: dict = {}
         self._loading: bool = False
+        # The columns the table has room for; none until it is first drawn.
+        self._shown_columns: tuple[str, ...] = ()
 
     # ------------------------------------------------------------------
     # Compose
@@ -173,7 +176,7 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
                 Static("", id="aws_mgr_status"),
-                RedrawnTable(
+                PlannedTable(
                     id="aws_mgr_table",
                     zebra_stripes=True,
                     cursor_type="row",
@@ -245,9 +248,8 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     def on_mount(self) -> None:
         follow_theme(self, "#aws_mgr_table", self._render_table)
         table = self.query_one("#aws_mgr_table", DataTable)
-        table.add_columns(
-            "#", "Name", "ID", "Type", "State", "Public IP", "Region",
-        )
+        # The columns follow the room the table itself has.
+        table.set_plan_handler(self._render_table)
         self.sync_compact_actions()
         self._refresh()
 
@@ -328,20 +330,21 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
 
     def _render_table(self) -> None:
         table = self.query_one("#aws_mgr_table", DataTable)
-        # The next action must reach the server the user picked, not row 1.
-        with keep_selected_row(table):
-            table.clear()
-            for idx, inst in enumerate(self._instances, start=1):
-                table.add_row(
-                    str(idx),
-                    Text(inert_text(display_name(inst))),
-                    Text(inert_text(str(inst.get("id", "")))),
-                    Text(inert_text(str(inst.get("type", "")))),
-                    self._colorize_state(str(inst.get("state", ""))),
-                    Text(inert_text(str(inst.get("public_ip", "") or "—"))),
-                    Text(inert_text(str(inst.get("region", "")))),
-                    key=str(inst.get("id", idx)),
-                )
+        rows = [
+            (
+                str(idx),
+                display_name(inst),
+                str(inst.get("id", "")),
+                str(inst.get("type", "")),
+                str(inst.get("state", "")),
+                str(inst.get("public_ip", "") or "—"),
+                str(inst.get("region", "")),
+            )
+            for idx, inst in enumerate(self._instances, start=1)
+        ]
+        widths = plan_columns(rows, plannable_width(table))
+        self._shown_columns = tuple(widths)
+        fill_inventory(table, COLUMNS, widths, rows, self._instances, self._colorize_state)
         self._sync_action_buttons()
         self._update_resource_context()
 
@@ -381,10 +384,11 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             identity.update("Choose a row to see its full ID and address.")
             return
         selection.update(Text(self._row_label(instance), style="bold"))
+        fields = [("State", "state"), ("ID", "id"), ("Address", "public_ip")]
+        if self._shown_columns and "Region" not in self._shown_columns:
+            fields.append(("Region", "region"))
         details = Text()
-        for index, (label, key) in enumerate((
-            ("State", "state"), ("ID", "id"), ("Address", "public_ip"),
-        )):
+        for index, (label, key) in enumerate(fields):
             if index:
                 details.append("\n")
             details.append(f"{label}: ", style="dim")
