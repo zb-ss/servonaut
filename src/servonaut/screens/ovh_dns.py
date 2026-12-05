@@ -350,7 +350,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         form.display = True
         self.query_one(first_field, Input).focus(scroll_visible=False)
         # The hidden form has no usable geometry until the next layout pass.
-        self.call_after_refresh(form.scroll_visible, animate=False)
+        self.call_after_refresh(form.scroll_visible, animate=False, immediate=True)
 
     def _show_edit_form(self, record: dict) -> None:
         self._edit_record_id = record.get("id")
@@ -531,7 +531,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one("#records_table", DataTable)
         table.move_cursor(row=rows[-1])
         if self.focused is table:
-            self.call_after_refresh(table.scroll_visible, animate=False)
+            self.call_after_refresh(table.scroll_visible, animate=False, immediate=True)
 
     async def _load_rdns(self) -> None:
         """Load reverse DNS entries for all IP blocks on the account."""

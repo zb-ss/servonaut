@@ -639,6 +639,28 @@ async def test_fetch_host_key_is_brought_into_view_when_it_is_offered(size: tupl
 
 
 @pytest.mark.asyncio
+async def test_revealing_fetch_host_key_scrolls_at_once_and_leaves_later_scrolls_alone() -> None:
+    app = _Host()
+    async with app.run_test(size=(142, 35)) as pilot:
+        modal = await _open(app, pilot, "binding")
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        await wait_until(lambda: not fetch.has_class("-hidden") and fetch.region.height > 0)
+        body = modal.query_one(DialogBody)
+        body.scroll_home(animate=False, immediate=True)
+        await wait_until(lambda: body.scroll_y == 0)
+        # No refresh in between: a scroll left for later would land on top of
+        # whatever the user scrolls to next.
+        modal._reveal_fetch_host_key(fetch)
+        assert body.scroll_y > 0
+        keys = modal.query_one("#vault_bind_host_keys", Input)
+        keys.scroll_visible(animate=False, immediate=True)
+        shown = body.scroll_y
+        await pilot.pause()
+        await pilot.pause()
+        assert body.scroll_y == shown
+
+
+@pytest.mark.asyncio
 async def test_binding_without_host_keys_moves_focus_to_fetch_host_key() -> None:
     app = _Host()
     async with app.run_test(size=(142, 35)) as pilot:

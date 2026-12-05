@@ -1054,7 +1054,9 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         """Scroll the offered button into the dialog body, unless a search is being typed."""
         if self.focused is not None and self.focused.id in {box.lstrip("#") for box in self._SEARCH_BOX.values()}:
             return
-        fetch.scroll_visible(animate=False)
+        # Laid out by now: scroll at once, or a later scroll the user starts
+        # would be undone when a deferred one finally runs.
+        fetch.scroll_visible(animate=False, immediate=True)
 
     def _offer_fetch_host_key(self) -> None:
         """Put the focus on Fetch host key, when the dialog offers it for missing keys."""
