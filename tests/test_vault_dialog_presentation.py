@@ -566,6 +566,10 @@ async def test_empty_secret_and_unmatched_recovery_keep_original_results(kind: s
             notice = modal.query_one("#vault_recovery_mismatch")
             await wait_until(lambda: notice.display)
             assert results == [] and app.screen is modal
+            await pilot.pause()
+            # The notice, the cleared fields and Confirm are all in view at once.
+            for widget in (notice, *modal.query(Input), modal.query_one("#" + case.confirm, Button)):
+                _exposed(app, widget)
             assert await pilot.click(modal.query_one("#vault_recovery_cancel", Button))
         await wait_until(lambda: len(results) == 1)
         assert results == ([None] if kind == "secret" else [False])
