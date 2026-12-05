@@ -118,7 +118,7 @@ async def test_vault_screen_confirms_the_identity_and_creates_the_personal_vault
         screen = await wait_for_async(
             lambda: app.screen if isinstance(app.screen, VaultScreen) else None, desc="the Vault screen",
         )
-        await _wait_for_status(app, screen, "Confirm your vault identity")
+        await _wait_for_status(app, screen, "Check your e-mail.")
 
         # Press rather than click: a click aimed while the screen re-lays out
         # (the status line grows, a modal opens) can land on another widget.

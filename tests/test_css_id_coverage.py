@@ -203,6 +203,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_add_device",
         "vault_approve",
         "vault_auto_bind",
+        "vault_check_link",
         "vault_confirm_identity",
         "vault_create",
         "vault_delete_key",

@@ -414,6 +414,13 @@ class AuthService(AuthServiceInterface):
         return None
 
     @property
+    def account_email(self) -> str:
+        """The signed-in account's e-mail address, or "" when signed out or unknown."""
+        if not self.is_authenticated or not self._token:
+            return ""
+        return self._token.email or ""
+
+    @property
     def user_id(self) -> Optional[int]:
         """Return the authenticated user's numeric ID, or None if not logged in.
 

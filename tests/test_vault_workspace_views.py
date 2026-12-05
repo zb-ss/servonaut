@@ -415,11 +415,11 @@ async def test_the_suggested_identity_step_is_primary_and_leads_the_inspector() 
     app = _StyledVaultHost(_OnboardingService(trust="pending_confirmation"))
     async with app.run_test(size=(160, 50)):
         screen = app.screen
-        await wait_until(lambda: screen._identity_state == "ready" and not screen._busy_work)
-        confirm = screen.query_one("#vault_confirm_identity", ActionButton)
-        assert confirm.variant == "primary" and confirm.has_class("-next-action")
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        check = screen.query_one("#vault_check_link", ActionButton)
+        assert check.variant == "primary" and check.has_class("-next-action")
         groups = [child.id for child in screen.query_one("#vault_actions").children]
-        assert groups[0] == "vault_identity_group"
+        assert groups[0] == "vault_onboarding_group"
 
 
 @pytest.mark.asyncio
