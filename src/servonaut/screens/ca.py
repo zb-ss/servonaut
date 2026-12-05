@@ -5,6 +5,7 @@ import asyncio
 import base64
 import logging
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 from rich.markup import escape
@@ -16,6 +17,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Select, Static
 
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._ca_revoke_modal import CaRevokeModal
 from servonaut.screens._ca_text import audit_text, enroll_text, report_text, status_text
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.services.vault.ca_enrollment import BREAK_GLASS_AUTHORIZED_KEYS, MANAGED_PATHS_SUMMARY
@@ -163,57 +165,6 @@ class CaEnableConfirmModal(ModalScreen[bool]):
 
     def action_cancel(self) -> None:
         self.dismiss(False)
-
-
-class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
-    """Ask for a certificate serial number and optional reason to review before revoking."""
-
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
-    AUTO_FOCUS = "#ca_revoke_cancel"
-
-    def __init__(self) -> None:
-        super().__init__(classes="dialog-screen")
-
-    def compose(self) -> ComposeResult:
-        yield SafeHeader()
-        yield DialogNotificationSpace()
-        yield DialogFrame(
-            heading=Static("[bold]Revoke SSH certificate[/bold]", id="ca_revoke_title"),
-            body=DialogBody(
-                Static("Certificate serial number"),
-                Input(placeholder="Serial integer (e.g. 42)", id="ca_revoke_serial"),
-                Static("Reason (optional)"),
-                Input(placeholder="Compromised laptop, rotation, …", id="ca_revoke_note"),
-            ),
-            actions=DialogActions(
-                Button("Cancel", id="ca_revoke_cancel"),
-                Button("Review…", id="ca_revoke_confirm", variant="warning"),
-            ),
-            id="ca_revoke_modal",
-            size="standard",
-            severity="warning",
-        )
-
-    def _submit(self) -> None:
-        raw = self.query_one("#ca_revoke_serial", Input).value.strip()
-        try:
-            serial = int(raw)
-        except ValueError:
-            serial = -1
-        if serial <= 0:
-            self.app.notify("Enter a positive certificate serial integer.", severity="warning")
-            return
-        note = self.query_one("#ca_revoke_note", Input).value.strip() or None
-        self.dismiss((serial, note))
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "ca_revoke_confirm":
-            self._submit()
-        else:
-            self.dismiss(None)
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
 
 
 class CaRevokeConfirmModal(ModalScreen[bool]):
@@ -1253,7 +1204,9 @@ class CaScreen(WorkspaceScreen):
         if method is None:
             self.app.notify("Certificate revocation service is unavailable.", severity="warning", markup=False)
             return
-        choice = await self.app.push_screen_wait(CaRevokeModal())
+        listing = self._service_method("ca_certificates")
+        loader = None if listing is None else partial(self._call, listing, team=team)
+        choice = await self.app.push_screen_wait(CaRevokeModal(loader))
         if not choice or not self._screen_live():
             return
         serial, note = choice
