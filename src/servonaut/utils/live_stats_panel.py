@@ -16,7 +16,11 @@ def stats_bar(pct: float | None, width: int = 12) -> str:
     return f"[{color}]{'█' * filled}[/{color}][dim]{'░' * (width - filled)}[/dim]"
 
 
-def format_live_stats(stats: LiveStats, *, note: str = "press [b]L[/b] to stop") -> str:
+# The server page's toggle_live key; a test keeps the two in step.
+STOP_KEY = "w"
+
+
+def format_live_stats(stats: LiveStats, *, note: str = f"press [b]{STOP_KEY}[/b] to stop") -> str:
     """Render a Linux resource snapshot without implying historical coverage."""
     cpu = f"{stats.cpu_pct:.0f}%" if stats.cpu_pct is not None else "?"
     memory = "?"

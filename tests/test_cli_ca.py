@@ -119,6 +119,50 @@ def test_ca_revoke_dispatches_and_says_how_to_deliver_the_krl(capsys) -> None:
     assert "servonaut ca krl --team ops" in captured.err
 
 
+def test_ca_certificates_lists_each_serial_with_its_holder(capsys) -> None:
+    calls = []
+
+    class Service:
+        async def ca_certificates(self, *, team, include_all):
+            calls.append((team, include_all))
+            return {"team": team, "include_all": include_all, "certificates": [
+                {"serial": 31, "cert_type": "user", "user_id": 7, "member": "alice@example.com",
+                 "principals": ["deploy"], "valid_before": "2026-12-04T17:00:00Z", "state": "active"},
+            ]}
+
+    ca.set_ca_service_factory(Service)
+    try:
+        assert ca.handle_ca_command(_parser().parse_args(["ca", "certificates", "--team", "ops"])) == 0
+        captured = capsys.readouterr()
+        assert ca.handle_ca_command(_parser().parse_args(["ca", "certificates", "--team", "ops", "--all", "--json"])) == 0
+        as_json = json.loads(capsys.readouterr().out)
+    finally:
+        ca.set_ca_service_factory(None)
+
+    assert calls == [("ops", False), ("ops", True)]
+    assert captured.out == "#31  alice@example.com  logins: deploy  valid until 2026-12-04 17:00 UTC\n"
+    assert "servonaut ca revoke <serial> --team ops" in captured.err
+    assert as_json["certificates"][0]["serial"] == 31
+
+
+@pytest.mark.parametrize(("argv", "message"), [
+    (["--team", "ops"], "No certificate in this team can still be revoked"),
+    (["--team", "ops", "--all"], "This team has not issued any SSH certificates yet."),
+])
+def test_ca_certificates_says_when_there_is_nothing_to_list(argv, message, capsys) -> None:
+    class Service:
+        async def ca_certificates(self, *, team, include_all):
+            return {"team": team, "include_all": include_all, "certificates": []}
+
+    ca.set_ca_service_factory(Service)
+    try:
+        assert ca.handle_ca_command(_parser().parse_args(["ca", "certificates", *argv])) == 0
+    finally:
+        ca.set_ca_service_factory(None)
+
+    assert message in capsys.readouterr().out
+
+
 def test_ca_revoke_needs_confirmation_in_a_non_interactive_shell(capsys, monkeypatch) -> None:
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
 

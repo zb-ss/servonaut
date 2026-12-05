@@ -370,6 +370,49 @@ class TestFindingDetailScreen:
             assert len(screen._remediation_buttons) == 1
 
     @pytest.mark.asyncio
+    async def test_a_re_render_swaps_the_cards_without_drawing_an_empty_detail(self):
+        # After every run, undo or triage change the detail is rebuilt. The
+        # old cards go and the new ones arrive in one screen update; drawn
+        # in between, the detail flashed empty.
+        app = _WrapperApp(
+            screen=FindingDetailScreen(_finding()),
+            auth=_mock_auth(),
+            findings_service=_mock_findings_service(),
+        )
+        async with app.run_test(headless=True) as pilot:
+            screen = await _wait_for_screen(app, FindingDetailScreen)
+            await wait_until(lambda: "Detector" in _rendered_text(app))
+            body = screen.query_one("#finding_detail_body")
+            batched: list[tuple[str, bool]] = []
+            remove, mount_all = body.remove_children, body.mount_all
+
+            def recording_remove(*args, **kwargs):
+                batched.append(("remove", app._batch_count > 0))
+                return remove(*args, **kwargs)
+
+            def recording_mount_all(*args, **kwargs):
+                batched.append(("mount", app._batch_count > 0))
+                return mount_all(*args, **kwargs)
+
+            body.remove_children = recording_remove
+            body.mount_all = recording_mount_all
+            mount = body.mount
+
+            def recording_mount(*args, **kwargs):
+                batched.append(("mount", app._batch_count > 0))
+                return mount(*args, **kwargs)
+
+            body.mount = recording_mount
+            screen._finding["status"] = "acked"
+            screen._render_finding()
+            await wait_until(lambda: "acked" in _rendered_text(app))
+            await pilot.pause()
+
+            assert batched and batched[0] == ("remove", True)
+            assert all(inside for _, inside in batched), batched
+            assert "Detector" in _rendered_text(app)
+
+    @pytest.mark.asyncio
     async def test_no_run_buttons_for_resolved_finding(self):
         app = _WrapperApp(
             screen=FindingDetailScreen(_finding(status="resolved")),
@@ -1282,7 +1325,30 @@ class TestFindingRevertGating:
         assert FindingDetailScreen._can_undo(
             {"last_remediation": {"revert": {"executable": "true"}}}) is False
         assert FindingDetailScreen._can_undo(
-            {"last_remediation": {"revert": {"executable": True}}}) is True
+            {"status": "resolved", "last_remediation": {"revert": {"executable": True}}}) is True
+
+    def test_undo_needs_a_resolved_finding(self):
+        # The server accepts an Undo only on a resolved finding. A finding
+        # detected again keeps its old handle, and an Undo there is refused.
+        assert FindingDetailScreen._can_undo(_revertible_finding(status="detected")) is False
+        assert FindingDetailScreen._can_undo(_revertible_finding(status="acked")) is False
+        assert FindingDetailScreen._can_undo(_revertible_finding()) is True
+
+    def test_undo_goes_once_a_live_undo_succeeded_after_the_remediation(self):
+        def finding(last_revert, applied_at="2026-12-04T10:00:00Z"):
+            f = _revertible_finding(last_revert=last_revert)
+            f["last_remediation"]["dispatched_at"] = applied_at
+            return f
+
+        undone = {"status": "succeeded", "dry_run": False, "dispatched_at": "2026-12-04T10:05:00Z"}
+        assert FindingDetailScreen._can_undo(finding(undone)) is False
+        # Without both times the succeeded Undo is taken to be of this ban.
+        assert FindingDetailScreen._can_undo(finding({"status": "succeeded"}, applied_at=None)) is False
+        # A dry run, a failed Undo or an Undo of an earlier ban leaves it.
+        assert FindingDetailScreen._can_undo(finding({**undone, "dry_run": True})) is True
+        assert FindingDetailScreen._can_undo(finding({**undone, "status": "failed"})) is True
+        assert FindingDetailScreen._can_undo(
+            finding(undone, applied_at="2026-12-04T11:00:00Z")) is True
 
 
 class TestFindingRevertCardAfterUndo:
@@ -1317,7 +1383,9 @@ class TestFindingRevertCardAfterUndo:
 
     @pytest.mark.asyncio
     async def test_undo_card_dropped_after_succeeded_undo(self):
-        has_button, can_undo = await self._run_undo("succeeded", False)
+        # The server keeps the revert handle executable after an Undo; the
+        # card must still go, or a second Undo repeats the first.
+        has_button, can_undo = await self._run_undo("succeeded", True)
         assert has_button is False
         assert can_undo is False
 
@@ -1686,6 +1754,120 @@ class TestBlockIPProviderRouting:
             # The configured AWS plane must NOT win for a non-AWS box.
             svc.remediate_preview.assert_awaited_once_with(
                 "fnd_01abc", "block_ip", dry_run=False, method="ufw",
+            )
+
+
+# The fleet WAF detector's ban, as the service offers it: action ban_ip,
+# with the method it needs declared in params (the cloud-edge planes).
+_WAF_BAN_OFFER = {
+    "label": "Ban the IP",
+    "description": "Add ip:9.9.9.9 to the fronting WAF IP set / security group to drop its traffic.",
+    "action": "ban_ip", "risk_tier": "medium", "reversible": True, "automatable": True,
+    "params": [{"name": "method", "type": "string", "required": True,
+                "enum": ["waf", "security_group", "nacl"]}],
+}
+
+
+class TestDeclaredRemediationParams:
+    """Offers say which parameters the service needs; the screen supplies them or says why not."""
+
+    def test_the_method_comes_from_the_declared_params(self):
+        assert FindingDetailScreen._needs_method(_WAF_BAN_OFFER) is True
+        assert FindingDetailScreen._allowed_methods(_WAF_BAN_OFFER) == ["waf", "security_group", "nacl"]
+        assert FindingDetailScreen._unfillable_params(_WAF_BAN_OFFER) == []
+        # Offers without params keep the known actions.
+        assert FindingDetailScreen._needs_method({"action": "ban_ip"}) is True
+        assert FindingDetailScreen._needs_method({"action": "block_ip"}) is True
+        assert FindingDetailScreen._needs_method({"action": "harden_sshd_password_auth"}) is False
+        assert FindingDetailScreen._allowed_methods({"action": "block_ip"}) is None
+        # Junk params are ignored rather than trusted.
+        assert FindingDetailScreen._unfillable_params({"params": ["rate", {"required": True}, 3]}) == []
+
+    async def _preview_args(self, offer, configs, finding_overrides=None):
+        finding = _finding(remediations=[offer], **(finding_overrides or {}))
+        svc = _mock_findings_service()
+        svc.remediate_preview = AsyncMock(return_value={
+            "finding_id": "fnd_01abc", "action": offer["action"],
+            "exec_risk": "medium", "reversible": True, "dry_run": False,
+            "command": {"verb": "block_ip", "human": "ban 9.9.9.9 via waf"},
+            "confirm_token": "tok-signed", "expires_at": "2026-07-04T14:00:00Z",
+        })
+        ip_ban = MagicMock()
+        ip_ban.get_configs = MagicMock(return_value=[MagicMock(method=m, account=None) for m in configs])
+        app = _WrapperApp(
+            screen=FindingDetailScreen(finding), auth=_mock_auth(),
+            findings_service=svc, ip_ban_service=ip_ban,
+        )
+        async with app.run_test(headless=True):
+            screen = await _wait_for_screen(app, FindingDetailScreen)
+            (button_id, _rem), = screen._remediation_buttons.items()
+            screen.query_one(f"#{button_id}").press()
+            await _wait_for_confirm_modal(app)
+            await wait_until(lambda: svc.remediate_preview.await_count == 1 and _workers_idle(screen))
+        return svc.remediate_preview.await_args
+
+    @pytest.mark.asyncio
+    async def test_a_waf_ban_sends_its_method(self):
+        # A fleet-scoped finding: no instance, the configured cloud plane.
+        call = await self._preview_args(_WAF_BAN_OFFER, ["waf"], {"instance_id": None})
+        assert call.args == ("fnd_01abc", "ban_ip")
+        assert call.kwargs == {"dry_run": False, "method": "waf"}
+
+    @pytest.mark.asyncio
+    async def test_the_method_is_one_the_offer_accepts(self):
+        offer = {**_WAF_BAN_OFFER, "action": "block_ip", "params": [
+            {"name": "method", "type": "string", "required": True, "enum": ["waf", "security_group"]},
+        ]}
+        # "nacl" sorts first among the configured planes, but the offer does not take it.
+        call = await self._preview_args(offer, ["nacl", "waf"], {"instance_id": None})
+        assert call.kwargs["method"] == "waf"
+
+    @pytest.mark.asyncio
+    async def test_no_configured_plane_the_offer_accepts_is_explained(self):
+        finding = _finding(instance_id=None, remediations=[{**_WAF_BAN_OFFER, "params": [
+            {"name": "method", "type": "string", "required": True, "enum": ["waf"]},
+        ]}])
+        svc = _mock_findings_service()
+        svc.remediate_preview = AsyncMock()
+        ip_ban = MagicMock()
+        ip_ban.get_configs = MagicMock(return_value=[MagicMock(method="nacl", account=None)])
+        app = _WrapperApp(
+            screen=FindingDetailScreen(finding), auth=_mock_auth(),
+            findings_service=svc, ip_ban_service=ip_ban,
+        )
+        notices = []
+        async with app.run_test(headless=True):
+            screen = await _wait_for_screen(app, FindingDetailScreen)
+            app.notify = lambda message, **kwargs: notices.append(str(message))
+            (button_id, _rem), = screen._remediation_buttons.items()
+            screen.query_one(f"#{button_id}").press()
+            await wait_until(lambda: notices and _workers_idle(screen))
+        assert svc.remediate_preview.await_count == 0
+        assert notices == [
+            "This finding can only be blocked via waf, and no IP-ban configuration "
+            "uses one of those — add one under Settings ▸ IP ban."
+        ]
+
+    @pytest.mark.asyncio
+    async def test_an_offer_needing_a_rate_is_manual(self):
+        # The screen cannot choose a rate, so a Run button would only fail at preview.
+        finding = _finding(remediations=[{
+            "label": "Rate-limit the source",
+            "description": "Apply a scoped WAF rate-based rule instead of a hard ban.",
+            "action": "rate_limit", "risk_tier": "medium", "reversible": True, "automatable": True,
+            "params": [{"name": "rate", "type": "string", "required": True}],
+        }])
+        app = _WrapperApp(
+            screen=FindingDetailScreen(finding), auth=_mock_auth(),
+            findings_service=_mock_findings_service(),
+        )
+        async with app.run_test(headless=True):
+            screen = await _wait_for_screen(app, FindingDetailScreen)
+            await wait_until(lambda: "Manual action" in _rendered_text(app))
+            assert screen._remediation_buttons == {}
+            assert (
+                "Manual action — this option needs a rate value that Servonaut can't set yet."
+                in _rendered_text(app)
             )
 
 

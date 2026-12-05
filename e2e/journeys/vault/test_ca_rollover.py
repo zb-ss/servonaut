@@ -342,9 +342,20 @@ def test_a_user_ca_rollover_is_carried_through_by_ca_refresh(journey, fake_cloud
     member_gen2 = fake_cloud.vault.issue_member_certificate(member_public)
     assert _member_login(server_1, member_key, member_gen2["certificate"], host_ca) == HOST_NAME
 
-    # 6. Revoking that certificate and delivering the KRL makes the host refuse it.
+    # 6. ``ca certificates`` shows that certificate's serial. Revoking it and
+    # delivering the KRL makes the host refuse it.
+    serial_prefix = f"#{member_gen2['serial']}  "
+    listed = cli(owner, "ca", "certificates", "--team", TEAM_SLUG)
+    assert listed.returncode == 0, listed.describe()
+    member_line = next((line for line in listed.stdout.splitlines() if line.startswith(serial_prefix)), None)
+    assert member_line is not None and "logins: " in member_line and "valid until " in member_line, listed.stdout
+    assert f"servonaut ca revoke <serial> --team {TEAM_SLUG}" in listed.stderr, listed.describe()
     revoked = _json(cli(owner, "ca", "revoke", str(member_gen2["serial"]), "--team", TEAM_SLUG, "--yes", "--json"))
     assert revoked["serial"] == member_gen2["serial"]
+    after_revoke = cli(owner, "ca", "certificates", "--team", TEAM_SLUG)
+    assert after_revoke.returncode == 0 and serial_prefix not in after_revoke.stdout, after_revoke.describe()
+    every = _json(cli(owner, "ca", "certificates", "--team", TEAM_SLUG, "--all", "--json"))
+    assert {row["serial"]: row["state"] for row in every["certificates"]}[member_gen2["serial"]] == "revoked"
     assert _member_login(server_1, member_key, member_gen2["certificate"], host_ca) == HOST_NAME  # not delivered yet
     delivered = _json(cli(owner, "ca", "krl", "--team", TEAM_SLUG, "--json"))
     assert [row["status"] for row in delivered["results"]] == ["delivered"]

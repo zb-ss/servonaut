@@ -28,6 +28,7 @@ Pinned invariants:
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from rich.markup import escape
@@ -181,6 +182,31 @@ def _status_markup(status: str) -> Content:
 
 # Below this many cells the inbox drops its detector column and trims the rest.
 _NARROW_TABLE_WIDTH = 116
+
+
+def _undone_since(last_revert: Any, remediation: Dict[str, Any]) -> bool:
+    """Whether *last_revert* is a live Undo that succeeded after *remediation*."""
+    if not isinstance(last_revert, dict):
+        return False
+    if last_revert.get("status") != "succeeded" or last_revert.get("dry_run") is True:
+        return False
+    undone = _instant(last_revert.get("dispatched_at"))
+    applied = _instant(remediation.get("dispatched_at"))
+    if undone is None or applied is None:
+        # An Undo can only follow a remediation, so without both times the
+        # succeeded Undo is taken to be of the remediation on record.
+        return True
+    return undone >= applied
+
+
+def _instant(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 class FindingsScreen(WorkspaceScreen):
@@ -1010,9 +1036,8 @@ class FindingDetailScreen(WorkspaceScreen):
         f = self._finding
         title = self.query_one("#finding_detail_title", Static)
         pill = self.query_one("#finding_detail_pill", Static)
-        body = self.query_one("#finding_detail_body", VerticalScroll)
         self.query_one("#finding_remediation_bridge", ActionRow).add_class("hidden")
-        body.remove_children()
+        cards: list = []
         # Rebuilt below alongside the DOM buttons — clear here so a
         # re-render with no remediations can't leave a stale mapping.
         self._remediation_buttons = {}
@@ -1039,7 +1064,7 @@ class FindingDetailScreen(WorkspaceScreen):
             ("Last seen", literal(str(f.get("last_seen_at") or "—"))),
             ("Finding id", literal(str(f.get("id") or "—"), "dim")),
         ]
-        body.mount(self._card(
+        cards.append(self._card(
             "Details",
             Vertical(
                 *[
@@ -1056,14 +1081,14 @@ class FindingDetailScreen(WorkspaceScreen):
 
         description = str(f.get("description") or "")
         if description:
-            body.mount(self._card(
+            cards.append(self._card(
                 "Description",
                 Static(literal(redact_demo_text(self.app, description))),
             ))
 
         lines = evidence_lines(f.get("evidence"))
         if lines:
-            body.mount(self._card(
+            cards.append(self._card(
                 "Evidence",
                 *[
                     Static(
@@ -1122,6 +1147,21 @@ class FindingDetailScreen(WorkspaceScreen):
                         "available for this option yet.[/dim]",
                         classes="finding_remediation_manual",
                     ))
+                # A Run button for an option that needs a value this screen
+                # cannot supply (a rate limit's rate) would only fail at
+                # preview, so it is offered as manual guidance instead.
+                unfillable = self._unfillable_params(rem)
+                if (can_remediate and action and action != "investigate"
+                        and is_automatable and unfillable):
+                    children.append(Static(
+                        Content.assemble("  ", literal(
+                            f"Manual action — this option needs a "
+                            f"{' and '.join(unfillable)} value that Servonaut "
+                            "can't set yet.", "dim",
+                        )),
+                        classes="finding_remediation_manual",
+                    ))
+                    is_automatable = False
                 # Every other playbook action gets a Run button that
                 # starts the server-signed preview → confirm flow; the
                 # server enforces the risk-tier allowlist on its end.
@@ -1150,7 +1190,7 @@ class FindingDetailScreen(WorkspaceScreen):
                     "run them manually or via a supported Run action.[/dim]"
                 )
             children.append(Static(note, classes="findings_card_note"))
-            body.mount(self._card("Suggested remediations", *children))
+            cards.append(self._card("Suggested remediations", *children))
 
         # Undo (revert): offered when the server reports this finding's
         # applied remediation is revertible AND a real handle was captured.
@@ -1158,7 +1198,7 @@ class FindingDetailScreen(WorkspaceScreen):
         # so we render the button purely on that flag — the server re-checks
         # and 409s if the state has moved on since.
         if self._can_undo(f):
-            body.mount(self._card(
+            cards.append(self._card(
                 "Undo",
                 Static(
                     "This finding's remediation can be reverted.",
@@ -1177,23 +1217,45 @@ class FindingDetailScreen(WorkspaceScreen):
                     classes="findings_card_note",
                 ),
             ))
+        self._show_cards(cards)
+
+    def _show_cards(self, cards: list) -> None:
+        """Replace the detail's cards in one screen update.
+
+        Removing the old cards and mounting the new ones as separate steps
+        let the screen draw an empty detail in between: a visible blank
+        after every run, undo or triage change.
+        """
+        body = self.query_one("#finding_detail_body", VerticalScroll)
+
+        async def swap() -> None:
+            async with body.batch():
+                await body.remove_children()
+                await body.mount_all(cards)
+
+        self.call_next(swap)
 
     @staticmethod
     def _can_undo(finding: Dict[str, Any]) -> bool:
         """Whether to render the Undo button for *finding*.
 
-        Gated on ``last_remediation.revert.executable is True`` — the single
-        server-side, handle-gated flag (true only after a successful,
-        revertible remediation). Defensive against missing/oddly-typed
-        nesting so a malformed payload never raises from the render path.
+        The server accepts an Undo only while the finding is resolved and
+        its remediation left a revert handle (``last_remediation.revert.
+        executable``). It keeps that handle after an Undo succeeds, so the
+        button also goes once a live Undo has run since that remediation:
+        a second one would only repeat it. Defensive against missing or
+        oddly typed nesting, so a malformed payload never raises from the
+        render path.
         """
+        if str(finding.get("status") or "") != "resolved":
+            return False
         last = finding.get("last_remediation")
         if not isinstance(last, dict):
             return False
         revert = last.get("revert")
-        if not isinstance(revert, dict):
+        if not isinstance(revert, dict) or revert.get("executable") is not True:
             return False
-        return revert.get("executable") is True
+        return not _undone_since(finding.get("last_revert"), last)
 
     # ------------------------------------------------------------------
     # Triage
@@ -1288,9 +1350,15 @@ class FindingDetailScreen(WorkspaceScreen):
 
     #: Remediation actions the CALLER parameterises — the server needs
     #: the extra field to build the command + confirm-token hash. block_ip
-    #: needs ``method`` (which IP-ban plane); the ip is derived
-    #: server-side from the finding, never sent by us.
-    _ACTIONS_REQUIRING_METHOD = frozenset({"block_ip"})
+    #: and ban_ip (the fleet WAF detector's name for the same ban) need
+    #: ``method`` (which IP-ban plane); the ip is derived server-side from
+    #: the finding, never sent by us. An offer that declares its ``params``
+    #: is read from those instead; this set covers offers that do not.
+    _ACTIONS_REQUIRING_METHOD = frozenset({"block_ip", "ban_ip"})
+
+    #: Declared parameters this screen fills in itself. Any other required
+    #: one (a rate limit's ``rate``) needs a value a person has to choose.
+    _FILLABLE_PARAMS = frozenset({"method"})
 
     #: Flags a provider service stamps on its instance dicts. AWS stamps
     #: none of them, so any one of these means "not an EC2 instance".
@@ -1355,7 +1423,46 @@ class FindingDetailScreen(WorkspaceScreen):
         provider = str(instance.get("provider") or "").strip().lower()
         return provider in cls._AWS_PROVIDER_NAMES
 
-    async def _resolve_block_ip_method(self) -> tuple:
+    @staticmethod
+    def _declared_params(remediation: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The offer's ``params`` entries that name a parameter."""
+        params = remediation.get("params")
+        if not isinstance(params, list):
+            return []
+        return [
+            param for param in params
+            if isinstance(param, dict) and isinstance(param.get("name"), str)
+        ]
+
+    @classmethod
+    def _unfillable_params(cls, remediation: Dict[str, Any]) -> List[str]:
+        """Required parameters of *remediation* this screen cannot supply."""
+        return sorted({
+            param["name"] for param in cls._declared_params(remediation)
+            if param.get("required") and param["name"] not in cls._FILLABLE_PARAMS
+        })
+
+    @classmethod
+    def _needs_method(cls, remediation: Dict[str, Any]) -> bool:
+        """Whether the server builds *remediation*'s command from a ``method``."""
+        if any(
+            param["name"] == "method" and param.get("required")
+            for param in cls._declared_params(remediation)
+        ):
+            return True
+        return str(remediation.get("action") or "") in cls._ACTIONS_REQUIRING_METHOD
+
+    @classmethod
+    def _allowed_methods(cls, remediation: Dict[str, Any]) -> Optional[List[str]]:
+        """The methods the offer accepts, or ``None`` when it does not say."""
+        for param in cls._declared_params(remediation):
+            if param["name"] == "method" and isinstance(param.get("enum"), list):
+                return [str(value) for value in param["enum"]]
+        return None
+
+    async def _resolve_block_ip_method(
+        self, allowed: Optional[List[str]] = None,
+    ) -> tuple:
         """Return ``(method, error)`` for a block_ip remediation.
 
         AWS instances ban at the control plane — the method comes from a
@@ -1366,7 +1473,8 @@ class FindingDetailScreen(WorkspaceScreen):
         the server's ``ban <ip> via <method>`` string and gates on a
         typed confirmation, so the chosen plane is always visible and
         cancellable. A resolution failure returns a slug-style error the
-        caller surfaces instead of calling preview.
+        caller surfaces instead of calling preview. *allowed* is the
+        offer's list of accepted methods, when it declares one.
 
         An instance missing from the fleet list keeps the control-plane
         path: it is the only branch that needs nothing but the user's
@@ -1399,7 +1507,14 @@ class FindingDetailScreen(WorkspaceScreen):
                     "No IP-ban configuration found — add one under "
                     "Settings ▸ IP ban before blocking an address."
                 )
-            return methods[0], None
+            usable = [m for m in methods if allowed is None or m in allowed]
+            if not usable:
+                return None, (
+                    f"This finding can only be blocked via "
+                    f"{', '.join(allowed or ())}, and no IP-ban configuration "
+                    "uses one of those — add one under Settings ▸ IP ban."
+                )
+            return usable[0], None
 
         # On-box: detect the active firewall on the target.
         tools = getattr(self.app, "servonaut_tools", None)
@@ -1413,6 +1528,12 @@ class FindingDetailScreen(WorkspaceScreen):
         instance_id = str(instance.get("id") or self._finding.get("instance_id") or "")
         detected = await tools.detect_onbox_firewall(instance_id)
         if detected in ("nftables", "ufw", "firewalld"):
+            if allowed is not None and detected not in allowed:
+                return None, (
+                    f"This finding can only be blocked via "
+                    f"{', '.join(allowed)}, and this box's firewall is "
+                    f"{detected}."
+                )
             return detected, None
         if detected == "none":
             return None, (
@@ -1475,8 +1596,10 @@ class FindingDetailScreen(WorkspaceScreen):
         # into the command hash. Resolve it BEFORE preview so a config gap
         # is a clear message, not a server 422.
         method: Optional[str] = None
-        if action in self._ACTIONS_REQUIRING_METHOD:
-            method, method_error = await self._resolve_block_ip_method()
+        if self._needs_method(remediation):
+            method, method_error = await self._resolve_block_ip_method(
+                self._allowed_methods(remediation),
+            )
             if method_error:
                 self._show_remediation_bridge()
                 self.app.notify(
@@ -1863,17 +1986,18 @@ class FindingDetailScreen(WorkspaceScreen):
         # dry_run_failed | revert_dispatch_error. slug carries the detail.
         outcome = str(last.get("status") or "")
         slug = str(last.get("slug") or "")
-        # A revert leaves last_remediation untouched except after a
-        # successful undo, where the server reports revert.executable=false
-        # and the Undo card must go. Every other outcome only moves the
-        # additive last_revert block.
+        # Only the additive last_revert block moves: the server keeps
+        # last_remediation (and its revert handle) as it was, and _can_undo
+        # drops the Undo card once a live undo has succeeded.
         self._finding["last_revert"] = last or None
 
         if outcome == "succeeded":
             fresh = finding.get("last_remediation")
             if isinstance(fresh, dict):
                 self._finding["last_remediation"] = fresh
-            message = "Undo succeeded — the IP is no longer blocked."
+            message = ("Undo succeeded — the IP is no longer blocked. The finding "
+                       "stays resolved; if the issue comes back, a new detection "
+                       "reopens it.")
             severity = "information"
             self._changed = True  # inbox should re-fetch the updated finding
         elif outcome == "dry_run_passed":

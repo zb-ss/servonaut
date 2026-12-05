@@ -253,6 +253,10 @@ _LOCAL_TOOL_HANDLERS: Dict[str, str] = {
     "aws_list_key_pairs":         "aws_list_key_pairs",
     "aws_list_subnets":           "aws_list_subnets",
     "aws_list_security_groups":   "aws_list_security_groups",
+    # Reads, or writes with mutate=true: the call's own guard checks decide
+    # (aws_call_mutate for writes, destructive verbs always refused), and
+    # _apply_argument_floor raises a writing call to dangerous.
+    "aws_call":                   "aws_call",
 
     # --- AWS lifecycle (standard tier) ---
     "aws_start_instance":         "aws_start_instance",
@@ -286,6 +290,7 @@ _LOCAL_TOOL_HANDLERS: Dict[str, str] = {
     "cloudwatch_list_log_groups": "cloudwatch_list_log_groups",
     "cloudwatch_get_log_events":  "cloudwatch_get_log_events",
     "cloudwatch_top_ips":         "cloudwatch_top_ips",
+    "cloudwatch_insights":        "cloudwatch_insights",
     "cloudtrail_lookup_events":   "cloudtrail_lookup_events",
     "ip_ban_list_configs":        "ip_ban_list_configs",
     "ip_ban_list_banned":         "ip_ban_list_banned",
@@ -1179,6 +1184,8 @@ class AIToolBridge(_FloorDangerousMixin):
           (:func:`_escalate_guard`). A buggy or malicious server cannot
           downgrade ``deploy`` to ``standard`` to bypass the typed-RUN
           modal and the dangerous-entitlement gate.
+        - Argument floor (:meth:`_apply_argument_floor`): a writing
+          ``aws_call`` is ``dangerous`` whatever the server sent.
         - Dangerous name-pattern floor (:meth:`_floor_dangerous`).
 
         Every change writes an audit row carrying ``server_tier`` (the
@@ -1193,6 +1200,7 @@ class AIToolBridge(_FloorDangerousMixin):
         )
         self._normalise_guard_label(call, server_tier)
         self._apply_client_floor(call, server_tier)
+        self._apply_argument_floor(call, server_tier)
         self._apply_dangerous_floor(call, server_tier)
 
     def _normalise_guard_label(self, call: ToolCall, server_tier: str) -> None:
@@ -1225,6 +1233,22 @@ class AIToolBridge(_FloorDangerousMixin):
             client_tier=client_guard,
         )
         call.guard_level = effective_guard
+
+    def _apply_argument_floor(self, call: ToolCall, server_tier: str) -> None:
+        """Raise the level for arguments that turn a reading tool into a writing one.
+
+        The rule the own-key chat applies (``chat_tools.argument_tier``): an
+        ``aws_call`` with ``mutate`` or an operation that is not a read is
+        ``dangerous``, as the MCP guard puts its write path.
+        """
+        from servonaut.services.chat_tools import argument_tier
+
+        args = call.args if isinstance(call.args, dict) else {}
+        raised = argument_tier(call.tool, args, call.guard_level)
+        if raised == call.guard_level:
+            return
+        self._audit_guard_change(call, "argument_guard_escalation", server_tier, raised)
+        call.guard_level = raised  # type: ignore[assignment]
 
     def _apply_dangerous_floor(self, call: ToolCall, server_tier: str) -> None:
         """Raise a known-destructive tool to ``dangerous`` by name pattern."""
