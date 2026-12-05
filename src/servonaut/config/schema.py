@@ -1912,6 +1912,8 @@ class VaultConfig:
     binding_read_cache_seconds: float = 60.0
     # The pause after the service refuses a binding read (429 without a Retry-After, or 401).
     binding_read_backoff_seconds: float = 60.0
+    # How often the Vault screen looks for an opened identity-confirmation link.
+    identity_confirmation_check_seconds: float = 30.0
 
     def __post_init__(self) -> None:
         for name in ("strict_verification", "auto_grant", "allow_file_key_store"):
@@ -1924,6 +1926,7 @@ class VaultConfig:
         for name in (
             "approval_poll_initial_seconds", "approval_poll_max_seconds",
             "request_timeout_seconds", "binding_read_backoff_seconds",
+            "identity_confirmation_check_seconds",
         ):
             value = getattr(self, name)
             if type(value) not in (int, float) or not 0 < value < float("inf"):

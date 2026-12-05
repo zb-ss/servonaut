@@ -332,6 +332,15 @@ def accept_invite(email: str, *, as_person: str) -> int:
     return 0
 
 
+def confirm_identity(*, as_person: str) -> int:
+    """Open the e-mailed link that confirms *as_person*'s vault identity (``up --identity-confirmation email``)."""
+    current = live_state()
+    _person(current, as_person)
+    _team_request(current, {"action": "confirm-identity", "persona": as_person})
+    print(f"{as_person} opened the e-mailed link: their vault identity is confirmed.")
+    return 0
+
+
 def _team_request(current: dict, request: dict) -> dict:
     """Have the owner act for a person (see ``Owner._team_action``); its answer."""
     root = Path(current["root"])

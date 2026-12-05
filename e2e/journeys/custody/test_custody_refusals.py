@@ -49,7 +49,7 @@ CUSTODY_VAULT = (
 )
 VAULT_NOT_READY = (
     "Your vault is not ready for this. Unlock your vault on this device and confirm "
-    "your vault identity (open the link we e-mailed you, or choose Confirm identity "
+    "your vault identity (open the link we e-mailed you, or choose Send a new link "
     "on the Vault screen), then try again."
 )
 FINGERPRINT_MISMATCH = (

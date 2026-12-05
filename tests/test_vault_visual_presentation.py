@@ -28,7 +28,6 @@ _STEP_ACTIONS = "#vault_actions Button, #vault_identity_heading Button"
 @pytest.mark.parametrize(
     ("trust", "label", "action"),
     [
-        ("pending_confirmation", "Confirmation needed", "vault_confirm_identity"),
         ("compromised", "Recovery needed", "vault_reset"),
         ("confirmed", "Identity available", "vault_create"),
     ],
@@ -55,6 +54,7 @@ async def test_summary_presents_existing_next_step_without_changing_permissions(
         # There is one native widget per operation, including the emphasized step.
         expected = set(VaultScreen._READY_ACTIONS) | {
             "vault_refresh", "vault_setup", "vault_add_device", "vault_recover",
+            "vault_check_link", "vault_confirm_identity",
         }
         assert {button.id for button in screen.query(_ALL_ACTIONS)} == expected
         table = screen.query_one("#vault_table", DataTable)

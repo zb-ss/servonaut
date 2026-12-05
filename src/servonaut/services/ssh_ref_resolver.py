@@ -88,7 +88,13 @@ class ResolvedSshRef:
 
 
 class VaultResolutionError(RuntimeError):
-    """A configured native Vault credential could not be resolved safely."""
+    """A configured native Vault credential could not be resolved safely.
+
+    The message is written by the resolver and never holds server text, so it
+    is safe to show when no more specific cause is available.
+    """
+
+    user_message_safe = True
 
 
 class SshRefResolver:
@@ -471,8 +477,35 @@ async def resolve_target(
     return team, resolved
 
 
+def _team_with_key(
+    instance: Mapping[str, Any], team_rows: Iterable[Mapping[str, Any]],
+) -> Optional[dict]:
+    """The team row whose key applies to *instance*: its own row, or the one an own server falls back to."""
+    if is_shared_row(instance):
+        return dict(instance) if has_team_access(instance) else None
+    return team_key_fallback(instance, team_rows, None)
+
+
+def _identity_needed_message(team: Optional[Mapping[str, Any]], surface: str) -> str:
+    """What to do when a team's key needs this computer's Vault identity.
+
+    *surface* is ``"tui"`` (names the Vault screen), ``"cli"`` (names the
+    command) or ``"any"`` (both, for code that serves every surface).
+    """
+    label = str((team or {}).get("team_name") or (team or {}).get("team_slug") or "").strip()
+    who = f"Team {label}" if label else "A team"
+    lead = f"{who} shares this server with its own key, which needs this computer's Servonaut Vault identity"
+    if surface == "cli":
+        return f"{lead}: set it up with `servonaut vault setup` (or unlock it), then connect again."
+    if surface == "any":
+        return (f"{lead}: set it up (or unlock it) on Servonaut's Vault screen or with "
+                "`servonaut vault setup`, then try again.")
+    return f"{lead}. Open Vault and choose Setup (or unlock it there), then connect again."
+
+
 def team_key_hint(
     instance: Mapping[str, Any], team_rows: Iterable[Mapping[str, Any]], vault_runtime: Any,
+    surface: str = "cli",
 ) -> Optional[str]:
     """What to do when no key resolved for *instance* but a team's key could have.
 
@@ -481,17 +514,42 @@ def team_key_hint(
     on this computer. Without an unlocked one, the advice to place a key in
     ``~/.ssh`` is the wrong one. None when no team key applies or the vault
     identity is ready (then the team gives this user no access here).
+    *surface* is ``"cli"`` (names the command) or ``"tui"`` (names the screen).
     """
-    if is_shared_row(instance):
-        team = dict(instance) if has_team_access(instance) else None
-    else:
-        team = team_key_fallback(instance, team_rows, None)
+    team = _team_with_key(instance, team_rows)
     if team is None or getattr(vault_runtime, "is_unlocked", False) is True:
         return None
-    label = str(team.get("team_name") or team.get("team_slug") or "").strip()
-    who = f"Team {label}" if label else "A team"
-    return (
-        f"{who} shares this server with its own key, which needs this computer's "
-        "Servonaut Vault identity: set it up with `servonaut vault setup` (or unlock it), "
-        "then connect again."
-    )
+    return _identity_needed_message(team, surface)
+
+
+def _lacks_vault_identity(exc: BaseException) -> bool:
+    """Whether *exc*, or a cause it was raised from, says no Vault identity is unlocked here."""
+    from servonaut.services.vault.team_vault_client import VaultIdentityMissingError
+
+    seen: set[int] = set()
+    current: Optional[BaseException] = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, VaultIdentityMissingError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
+
+
+def native_failure_message(
+    exc: BaseException, instance: Mapping[str, Any], team_rows: Iterable[Mapping[str, Any]] = (),
+    *, surface: str = "tui", lead: str = "The configured Vault SSH credential could not be used",
+    vault_advice: bool = True,
+) -> str:
+    """The sentence shown when resolving a native Vault credential for *instance* failed with *exc*.
+
+    A missing or locked Vault identity names the next step for *surface*
+    (``"tui"``, ``"cli"`` or ``"any"``); anything else reads ``"<lead> (<reason>)."``,
+    with a reason that is never a Python class name.
+    """
+    from servonaut.services.vault.errors import vault_failure_reason
+
+    if _lacks_vault_identity(exc):
+        return _identity_needed_message(_team_with_key(instance, team_rows), surface)
+    suffix = " Open Vault to unlock or approve this device." if surface == "tui" and vault_advice else ""
+    return f"{lead} ({vault_failure_reason(exc)}).{suffix}"

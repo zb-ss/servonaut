@@ -386,8 +386,12 @@ class Owner:
                  hostname: Optional[str] = None, ai_script: Optional[dict] = None,
                  team_server_as: Optional[str] = None, bitwarden: bool = False,
                  vault_capabilities: Optional[list[str]] = None,
-                 vault_custody_off: bool = False, passphrase_custody_off: bool = False) -> None:
+                 vault_custody_off: bool = False, passphrase_custody_off: bool = False,
+                 identity_confirmation: str = "auto") -> None:
         self.vault_custody_off = vault_custody_off
+        # --identity-confirmation: "email" keeps a new vault identity waiting
+        # until `confirm-identity` (the user opening the e-mailed link).
+        self.identity_confirmation = identity_confirmation
         self.passphrase_custody_off = passphrase_custody_off
         self.root = root
         self.scenario = scenario
@@ -515,6 +519,7 @@ class Owner:
             self.fake_cloud.memory.set_passphrase_custody(False)
         if self.vault_capabilities is not None:
             self.fake_cloud.vault.set_capabilities(self.vault_capabilities)
+        self.fake_cloud.vault.identity_confirmation = self.identity_confirmation
         if self.account_email or self.verification_uri:
             self.fake_cloud.configure(email=self.account_email, verification_uri=self.verification_uri)
         if self.user_code:
@@ -628,6 +633,7 @@ class Owner:
             "ssh_ca_refuse": self.ssh_ca_refuse,
             "api_delay": self.api_delay,
             "vault_capabilities": self.vault_capabilities,
+            "identity_confirmation": self.identity_confirmation,
             "keep": self.keep,
             "started_at": self.claim_record["started_at"],
             "owner_pid": self.claim_record["owner_pid"],
@@ -917,6 +923,8 @@ class Owner:
         from e2e.harness.fake_cloud.routes_vault import MEMBER_USER_ID
 
         persona, action = request.get("persona"), request.get("action")
+        if action == "confirm-identity":
+            return self._confirm_identity(persona)
         if self.member is None or persona != MEMBER:
             raise ValueError(f"this sandbox has no person called {persona!r} (start it with --teams)")
         if action == "accept-invite":
@@ -930,6 +938,22 @@ class Owner:
             self.fake_cloud.cancel_sign_in(MEMBER_USER_ID)
             return {"persona": persona}
         raise ValueError(f"unknown request {action!r}")
+
+    def _confirm_identity(self, persona: Any) -> dict:
+        """The person opened the e-mailed link that confirms their vault identity."""
+        from e2e.harness.fake_cloud.routes_vault import MEMBER_USER_ID
+
+        if persona == "owner":
+            user_id = self.fake_cloud.entitlements()["user_id"]
+        elif persona == MEMBER and self.member is not None:
+            user_id = MEMBER_USER_ID
+        else:
+            raise ValueError(f"this sandbox has no person called {persona!r}")
+        try:
+            self.fake_cloud.vault.confirm_identity(user_id)
+        except KeyError:
+            raise ValueError(f"{persona} has no vault identity yet (run `vault setup` first)") from None
+        return {"persona": persona}
 
     def _flush_logs(self) -> None:
         from e2e.harness import aws_logs_filter
@@ -1203,6 +1227,7 @@ def up(
     team_server_as: Optional[str] = None, bitwarden: bool = False,
     vault_capabilities: Optional[list[str]] = None,
     vault_custody_off: bool = False, passphrase_custody_off: bool = False,
+    identity_confirmation: str = "auto",
 ) -> int:
     stop_request = StopRequest()
     missing = bootstrap.missing_modules(_EXTRA_MODULES)
@@ -1249,7 +1274,8 @@ def up(
                           hostname=hostname, ai_script=script, team_server_as=team_server_as,
                           bitwarden=bitwarden, vault_capabilities=vault_capabilities,
                           vault_custody_off=vault_custody_off,
-                          passphrase_custody_off=passphrase_custody_off)
+                          passphrase_custody_off=passphrase_custody_off,
+                          identity_confirmation=identity_confirmation)
         stop_request.raise_if_requested()
         _say(f"starting the {scenario} sandbox in {root}")
         started = time.monotonic()

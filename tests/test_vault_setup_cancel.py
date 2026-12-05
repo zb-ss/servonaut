@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from textual.pilot import Pilot
 from textual.widget import Widget
-from textual.widgets import Button, Input
+from textual.widgets import Button, Input, Static
 from textual.widgets._toast import Toast
 
 from servonaut.screens.vault import VaultRecoveryConfirmModal
@@ -214,7 +214,7 @@ async def _enter_fixture_proof(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
-async def test_wrong_recovery_proof_still_reports_failure_and_wipes(
+async def test_wrong_recovery_proof_keeps_the_dialog_open_and_cancel_still_wipes(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     size: tuple[int, int],
 ) -> None:
@@ -233,25 +233,65 @@ async def test_wrong_recovery_proof_still_reports_failure_and_wipes(
         await _enter_fixture_proof(pilot, modal, valid=False)
         confirm = modal.query_one("#vault_recovery_confirm", Button)
         assert await pilot.click(confirm)
+        notice = modal.query_one("#vault_recovery_mismatch", Static)
+        await wait_until(lambda: notice.display)
+        # The dialog stays open on the same key, names the groups to check and
+        # empties them; nothing is wiped or reported as a failure yet.
+        assert app.screen is modal and modal.is_mounted
+        assert modal.query_one("#vault_recovery_key", Static).display
+        numbers = [index + 1 for index in modal._checks]
+        assert str(notice.render()).startswith(f"Groups {numbers[0]} and {numbers[1]} do not match.")
+        assert all(field.value == "" for field in modal.query(Input))
+        assert app.focused is modal.query_one(f"#vault_recovery_group_{modal._checks[0]}", Input)
+        assert facade.store.events == ["create"]
+        assert not any(t._notification.severity == "error" for t in screen.query(Toast))
+        # Cancel still leaves quietly and wipes the unused key.
+        cancel = modal.query_one("#vault_recovery_cancel", Button)
+        assert await pilot.click(cancel)
         await wait_until(lambda: app.screen is screen and not screen._setup_running)
-        await wait_until(lambda: bool(_setup_logs(caplog)))
-        await wait_until(lambda: any(t._notification.severity == "error" for t in screen.query(Toast)))
-        toast = next(t for t in screen.query(Toast) if t._notification.severity == "error")
-        await wait_until(lambda: toast.is_mounted and bool(toast.content_region))
+        assert modal.was_cancelled
+        assert facade.store.events == ["create", "wipe"]
+        assert not _setup_logs(caplog)
+        assert app._exception is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_one_wrong_group_names_it_and_a_corrected_retry_confirms(
+    monkeypatch: pytest.MonkeyPatch, size: tuple[int, int],
+) -> None:
+    facade = _facade(monkeypatch)
+    app = _StyledVaultHost(_Service(facade))
+    async with app.run_test(size=size, notifications=True) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "first_user")
+        setup = screen.query_one("#vault_setup", Button)
+        await wait_until(lambda: not setup.disabled and bool(setup.region))
         await pilot.pause()
-        expected = "Vault setup failed (recovery key was not confirmed)."
-        assert toast.render().plain == expected
-        box = toast.content_region.intersection(screen.region)
-        strips = screen._compositor.render_strips()
-        painted = "\n".join(
-            strips[y].crop(box.x, box.right).text
-            for y in range(box.y, box.bottom)
+        assert await pilot.click(setup)
+        await wait_until(lambda: isinstance(app.screen, VaultRecoveryConfirmModal))
+        modal = app.screen
+        await wait_until(lambda: modal.is_mounted)
+        words = ("fixture", "recovery", "placeholder")
+        first, second = modal._checks
+        fields = {i: modal.query_one(f"#vault_recovery_group_{i}", Input) for i in (first, second)}
+        await _tab_to(pilot, fields[first])
+        await pilot.press(*"WRONG")
+        await _tab_to(pilot, fields[second])
+        await pilot.press(*words[second])
+        assert await pilot.click(modal.query_one("#vault_recovery_confirm", Button))
+        notice = modal.query_one("#vault_recovery_mismatch", Static)
+        await wait_until(lambda: notice.display)
+        assert app.screen is modal
+        assert str(notice.render()) == (
+            f"Group {first + 1} does not match. Check what you wrote down and try again."
         )
-        assert "".join(expected.split()) in "".join(painted.split())
-        assert screen._identity_state == "first_user" and not setup.disabled
-        assert not screen._busy_work and facade.store.events == ["create", "wipe"]
-        assert facade.store.identity is None
-        facade.identity.enroll.assert_not_awaited()
+        assert fields[first].value == "" and fields[second].value == words[second]
+        assert app.focused is fields[first]
+        await pilot.press(*words[first])
+        assert await pilot.click(modal.query_one("#vault_recovery_confirm", Button))
+        await wait_until(lambda: app.screen is screen)
+        assert not modal.was_cancelled
         assert app._exception is None
 
 

@@ -72,7 +72,7 @@ def test_shows_the_rules_that_apply_now(service_factory, capsys):
     out = capsys.readouterr().out
     assert out.startswith("What agents may do here (team ops-team)\n")
     assert "Owner: standard · Admin: standard · Member: readonly · Viewer: readonly" in out
-    assert "Your role: member (readonly)" in out
+    assert "Your role: Member (readonly)" in out
     assert "  web-1: Admin dangerous" in out
     assert "Version 1 · last refreshed " in out
 

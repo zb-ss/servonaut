@@ -36,7 +36,7 @@ def test_team_rules_from_the_command_line(fake_cloud, cli, account_home):
     lines = shown.stdout.splitlines()
     assert lines[0] == f"What agents may do here (team {SLUG})"
     assert "Owner: standard · Admin: standard · Member: standard · Viewer: readonly" in lines
-    assert "Your role: member (standard)" in lines
+    assert "Your role: Member (standard)" in lines
     assert "  server-1: Member readonly" in lines
     assert "Allowed commands at the standard level: Servonaut's built-in list" in lines
     assert f"Blocked patterns the team adds to Servonaut's own: {ENV_FILES}" in lines

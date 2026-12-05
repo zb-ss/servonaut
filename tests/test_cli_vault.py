@@ -443,6 +443,34 @@ def test_recovery_proof_never_selects_the_public_format_prefix(monkeypatch) -> N
     assert prompts == ["Re-enter recovery group 2: ", "Re-enter recovery group 3: "]
 
 
+def _ask_recovery_groups(monkeypatch, capsys, answers: list[str]) -> tuple[bool, list[str], str]:
+    remaining = iter(answers)
+    prompts: list[str] = []
+    monkeypatch.setattr(vault.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(vault.secrets.SystemRandom, "sample", lambda _self, _population, _count: [1, 2])
+    monkeypatch.setattr(
+        vault.getpass, "getpass", lambda prompt, **_kwargs: prompts.append(prompt) or next(remaining),
+    )
+    confirmed = vault._confirm_recovery_key("SVRK1-ABCDE-FGHIJ")
+    return confirmed, prompts, capsys.readouterr().err
+
+
+def test_recovery_proof_asks_again_for_a_group_that_does_not_match(monkeypatch, capsys) -> None:
+    confirmed, prompts, err = _ask_recovery_groups(monkeypatch, capsys, ["WRONG", "abcde", "fghij"])
+
+    assert confirmed
+    assert prompts == ["Re-enter recovery group 2: "] * 2 + ["Re-enter recovery group 3: "]
+    assert "Group 2 does not match. Check what you wrote down and try again." in err
+
+
+def test_recovery_proof_gives_up_on_a_group_after_three_tries(monkeypatch, capsys) -> None:
+    confirmed, prompts, err = _ask_recovery_groups(monkeypatch, capsys, ["x", "y", "z"])
+
+    assert confirmed is False
+    assert prompts == ["Re-enter recovery group 2: "] * 3
+    assert err.count("does not match") == 2
+
+
 def test_recovery_proof_requires_two_secret_groups(monkeypatch) -> None:
     monkeypatch.setattr(vault.sys.stdin, "isatty", lambda: True)
 

@@ -700,6 +700,61 @@ async def test_fetch_host_key_for_a_team_key_on_your_own_server_connects_as_you(
 
 
 @pytest.mark.asyncio
+async def test_a_team_only_server_lists_the_host_keys_this_machine_trusts_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host_key = _host_key()
+    seen: list[Any] = []
+
+    def trusted(instance: dict, _host: str, _port: Any = None) -> list[str]:
+        seen.append(instance.get("id"))
+        return [host_key]
+
+    monkeypatch.setattr(server_actions, "trusted_host_keys", trusted)
+    app = _Host([_shared()])
+    async with app.run_test() as pilot:
+        await _start(pilot)
+        trusted_text = app.screen.query_one("#vault_bind_trusted", Static)
+        await _settle(pilot, lambda: crypto.ssh_public_fingerprint(host_key) in str(trusted_text.render()))
+        assert "pinned for the team unless you paste others" in str(trusted_text.render())
+        assert not app.screen.query("#vault_bind_use_trusted")
+        app.screen.query_one("#vault_bind_confirm", Button).press()
+        await _settle(pilot, lambda: bool(app.notices))
+
+    assert seen == ["shared-team-a"]
+    assert app.vault_command_service.bind.await_args.kwargs["host_keys"] == (host_key,)
+
+
+@pytest.mark.asyncio
+async def test_fetch_host_key_on_a_team_only_server_connects_to_the_team_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded: list[str] = []
+    monkeypatch.setattr(server_actions, "trusted_host_keys", lambda *_args: list(recorded))
+    app = _Host([_shared()])
+    service = app.vault_command_service
+    service.records_new = True
+    visits: list[tuple[Any, Any]] = []
+
+    async def visit(instance: dict, *, login: Any = None) -> None:
+        visits.append((instance.get("id"), login))
+        recorded.append(_host_key())
+
+    service.visit_for_host_key = visit
+    async with app.run_test() as pilot:
+        await _start(pilot)
+        fetch = app.screen.query_one("#vault_bind_fetch_host_key", Button)
+        await _settle(pilot, lambda: not fetch.has_class("-hidden"))
+        assert "Fetch host key" in str(app.screen.query_one("#vault_bind_trusted", Static).render())
+        fetch.press()
+        trusted_text = app.screen.query_one("#vault_bind_trusted", Static)
+        await _settle(pilot, lambda: bool(recorded) and crypto.ssh_public_fingerprint(recorded[0]) in str(trusted_text.render()))
+
+    # The team's row, with the login the dialog shows for it.
+    assert visits == [("shared-team-a", "deploy")]
+
+
+@pytest.mark.asyncio
 async def test_a_team_key_that_replaces_another_keeps_its_pins_and_shows_no_host_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
