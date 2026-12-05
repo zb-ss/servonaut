@@ -15,6 +15,8 @@ import logging
 import sys
 from typing import Any
 
+from servonaut.services import device_flow
+
 logger = logging.getLogger(__name__)
 
 _EXIT_SUCCESS = 0
@@ -32,12 +34,6 @@ _LOCAL_SIGN_OUT_HINT = (
     "To sign out on this device without contacting the server, run "
     "`servonaut logout --local`."
 )
-
-# Upper bound on how long we wait for the user to approve in a browser.
-# The server's device-code lifetime (``expires_in``) is the real budget;
-# this only caps a pathologically large value.
-_MAX_POLL_WAIT_SECONDS = 900
-
 
 def add_login_parser(subparsers: Any) -> None:
     """Register the ``login`` subcommand on the top-level parser."""
@@ -159,9 +155,7 @@ async def _do_login(auth: Any, *, no_browser: bool) -> int:
     device_code = flow.get("device_code", "")
     user_code = flow.get("user_code", "")
     verification_uri = flow.get("verification_uri", "")
-    verification_uri_complete = flow.get("verification_uri_complete", "")
-    interval = int(flow.get("interval") or 5)
-    expires_in = int(flow.get("expires_in") or 300)
+    interval = device_flow.poll_interval(flow)
 
     if not device_code or not user_code or not verification_uri:
         print(
@@ -183,8 +177,8 @@ async def _do_login(auth: Any, *, no_browser: bool) -> int:
     # Best-effort convenience on desktop; the printed URL is the real path
     # on headless boxes. Only ever auto-open URLs our own API returned over
     # https — never an http or scheme-less value.
-    open_target = verification_uri_complete or verification_uri
-    if not no_browser and open_target.startswith("https://"):
+    open_target = device_flow.browser_url(flow)
+    if not no_browser and open_target:
         try:
             import webbrowser
             if webbrowser.open(open_target):
@@ -193,7 +187,7 @@ async def _do_login(auth: Any, *, no_browser: bool) -> int:
         except Exception:  # noqa: BLE001 — no browser is the expected case
             pass
 
-    wait_seconds = max(interval, min(expires_in, _MAX_POLL_WAIT_SECONDS))
+    wait_seconds = device_flow.wait_seconds(flow)
     print(
         f"Waiting for approval (up to {wait_seconds // 60} min, "
         "Ctrl+C to abort)...",

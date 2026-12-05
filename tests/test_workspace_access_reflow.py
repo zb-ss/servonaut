@@ -197,7 +197,7 @@ TARGETS = {
     "unavailable": ("#no_httpx_notice", "#btn_back"),
     "out": ("#btn_login", "#btn_back"),
     "in": ("#account_info", "#plan_info", "#btn_logout", "#btn_logout_local", "#btn_back"),
-    "flow": ("#device_url", "#device_code", "#device_status", "#btn_cancel_login"),
+    "flow": ("#device_lead", "#device_code", "#btn_copy_code", "#btn_cancel_login"),
     "ca": ("#ca_team", "#ca_server", "#ca_break_glass", "#ca_refresh", "#ca_audit",
            "#ca_enroll", "#ca_krl", "#ca_break_glass_scan"),
 }

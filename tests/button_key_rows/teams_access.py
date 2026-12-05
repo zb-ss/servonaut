@@ -55,6 +55,8 @@ ROWS = [
     KeyRow(_CA_ENABLE, "ca_enable_confirm", "y"),
     KeyRow(_LOGIN, "btn_login", "l"),
     KeyRow(_LOGIN, "btn_cancel_login", "c"),
+    KeyRow(_LOGIN, "btn_open_browser", "b"),
+    KeyRow(_LOGIN, "btn_copy_code", "y"),
     KeyRow(_LOGIN, "btn_logout_local", "x"),
     KeyRow(_LOGIN, "btn_login_sync_config", "s"),
     KeyRow(_SETUP, "setup_install_bws", "ctrl+n"),

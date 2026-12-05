@@ -366,8 +366,14 @@ async def test_login_native_device_flow_cancel_success_and_failure_across_chat(o
             await _target(app, pilot, "#btn_cancel_login")
             await _click(pilot, "#btn_cancel_login")
             assert not screen._polling and screen._device_code is None
-        poll_gate.set()
-        await wait_until(lambda: "poll_for_token" in auth.finished)
+            # Cancel stops the wait: an approval after it signs no one in.
+            poll_gate.set()
+            await pilot.pause()
+            await pilot.pause()
+            assert "poll_for_token" not in auth.finished
+        else:
+            poll_gate.set()
+            await wait_until(lambda: "poll_for_token" in auth.finished)
         await wait_until(lambda: not screen._polling)
         await pilot.pause()
         assert app.screen is screen

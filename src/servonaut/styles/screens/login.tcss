@@ -102,37 +102,24 @@ LoginScreen #device_flow_container {
     margin-bottom: 1;
 }
 
-LoginScreen #device_flow_steps {
-    height: auto;
-    width: 100%;
-    margin-bottom: 1;
-}
-
-LoginScreen #device_credentials,
-LoginScreen #device_progress {
-    width: 1fr;
-    height: auto;
-}
-
-LoginScreen #device_progress {
-    padding: 0 1;
-    margin-left: 1;
-    border-left: solid $border-blurred;
-}
-
-LoginScreen #device_code_info,
-LoginScreen #device_url,
+LoginScreen #device_lead,
 LoginScreen #device_code,
-LoginScreen #device_status,
-LoginScreen #device_flow_hint,
 LoginScreen #account_authorization_busy {
     width: 100%;
     height: auto;
     margin-bottom: 1;
 }
 
-LoginScreen #device_flow_hint {
+LoginScreen #device_url {
+    width: 100%;
+    height: auto;
+    margin-top: 1;
     color: $text-muted;
+}
+
+LoginScreen #device_actions {
+    width: 100%;
+    height: auto;
 }
 
 LoginScreen #device_code {
@@ -160,7 +147,7 @@ LoginScreen #login_actions {
 
 LoginScreen #login_actions Button,
 LoginScreen #btn_login,
-LoginScreen #btn_cancel_login {
+LoginScreen #device_actions Button {
     width: 100%;
     min-width: 0;
     height: 3;
@@ -171,9 +158,16 @@ LoginScreen #btn_login {
     margin-top: 1;
 }
 
-LoginScreen #btn_cancel_login {
-    width: 20;
+LoginScreen #device_actions Button {
+    width: auto;
     max-width: 100%;
+    margin-right: 1;
+}
+
+LoginScreen #btn_open_browser,
+LoginScreen #btn_copy_code,
+LoginScreen #btn_cancel_login {
+    min-width: 16;
 }
 
 LoginScreen.-content-narrow #login_container {
@@ -183,29 +177,19 @@ LoginScreen.-content-narrow #login_container {
 LoginScreen.-content-narrow #account_heading,
 LoginScreen.-content-narrow #logged_out_container,
 LoginScreen.-content-narrow #logged_in_container,
-LoginScreen.-content-narrow #device_flow_steps,
 LoginScreen.-content-narrow #login_actions {
     layout: vertical;
 }
 
 LoginScreen.-content-narrow #login_title,
 LoginScreen.-content-narrow #account_state_summary,
-LoginScreen.-content-narrow .account_panel,
-LoginScreen.-content-narrow #device_credentials,
-LoginScreen.-content-narrow #device_progress {
+LoginScreen.-content-narrow .account_panel {
     width: 100%;
     margin-right: 0;
 }
 
 LoginScreen.-content-narrow #login_title {
     margin-bottom: 1;
-}
-
-LoginScreen.-content-narrow #device_progress {
-    border-left: none;
-    border-top: solid $border-blurred;
-    padding: 1 0 0 0;
-    margin-left: 0;
 }
 
 LoginScreen.-content-narrow #login_actions Button {

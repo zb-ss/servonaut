@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Optional
+import time
+from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 from rich.markup import escape
 
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer
+from textual.content import Content
 from textual.screen import ModalScreen
+from textual.timer import Timer
 from textual.widgets import Button, Footer, Input, Static
+from textual.worker import Worker
 
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.screens._browser import open_browser_url
+from servonaut.screens._browser import browser_window_available, launch_browser, open_browser_url
+from servonaut.services import device_flow
 from servonaut.services.plan_coverage import (
     OPEN_BILLING_LABEL,
     REDUNDANT_OFFER_TEXT,
@@ -23,8 +30,9 @@ from servonaut.services.plan_coverage import (
 from servonaut.services.plan_labels import FEATURE_LABELS, billing_url
 from servonaut.utils.markup import web_link
 from servonaut.utils.endpoints import API_URL_ENV, EndpointOverrideError, endpoint_override_errors
+from servonaut.utils.platform_utils import CopyOutcome, copy_text
 from servonaut.widgets.busy_indicator import BusyIndicator
-from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
+from servonaut.widgets.action_button import ActionButton, action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 from servonaut.widgets.secret_input import SecretInput
@@ -166,6 +174,8 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         Binding("escape", "back", "Back", show=True),
         Binding("l", "press_button('btn_login')", "Log in", show=True),
         Binding("c", "press_button('btn_cancel_login')", "Cancel login", show=True),
+        Binding("b", "press_button('btn_open_browser')", "Open browser", show=True),
+        Binding("y", "press_button('btn_copy_code')", "Copy code", show=True),
         Binding("o", "press_button('btn_logout')", "Log out", show=True),
         Binding("x", "press_button('btn_logout_local')", "Sign out here", show=True),
         Binding("s", "press_button('btn_login_sync_config')", "Config snapshots", show=False),
@@ -190,6 +200,14 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         self._polling: bool = False
         self._device_code: Optional[str] = None
         self._return_to: Optional[str] = return_to
+        self._user_code: str = ""
+        # The page the browser is sent to; "" when none may be opened.
+        self._sign_in_url: str = ""
+        self._approval_deadline: float = 0.0
+        self._countdown: Optional[Timer] = None
+        self._device_worker: Optional[Worker] = None
+        # Seconds since an arbitrary point; replaceable so tests need not wait.
+        self._clock: Callable[[], float] = time.monotonic
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -229,8 +247,9 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                         Container(
                             Static("[bold]Browser sign-in[/bold]", classes="account_section_heading"),
                             Static(
-                                "Start sign-in to get a browser URL and a one-time code. "
-                                "You can cancel while waiting for authorization.",
+                                "Opens your browser to sign in or create your account, "
+                                "with a one-time code filled in. Without a browser here, "
+                                "you get an address and the code to use on any device.",
                                 id="browser_sign_in_hint",
                             ),
                             Button(action_label("Login with servonaut.dev", "l"), variant="primary", id="btn_login"),
@@ -240,29 +259,24 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                         classes="auth_state_container"
                     ),
 
-                    # Browser authorization keeps the URL and code in one document.
+                    # Browser sign-in: the browser opens on the code, and the
+                    # address stays on screen for another device.
                     Container(
                         Static("[bold]Continue in your browser[/bold]", classes="account_section_heading"),
+                        Static("", id="device_lead"),
+                        Static("", id="device_code"),
+                        BusyIndicator(id="account_authorization_busy", show_elapsed=False),
                         Horizontal(
-                            Container(
-                                Static("Open this URL and enter the code:", id="device_code_info"),
-                                Static("", id="device_url"),
-                                Static("", id="device_code"),
-                                id="device_credentials",
+                            Button(
+                                action_label("Open browser again", "b"),
+                                variant="primary",
+                                id="btn_open_browser",
                             ),
-                            Container(
-                                BusyIndicator(id="account_authorization_busy"),
-                                Static("[dim]Waiting for authorization...[/dim]", id="device_status"),
-                                Static(
-                                    "Keep this terminal open until authorization completes. "
-                                    "Cancel stops waiting for browser approval.",
-                                    id="device_flow_hint",
-                                ),
-                                id="device_progress",
-                            ),
-                            id="device_flow_steps",
+                            Button(action_label("Copy code", "y"), id="btn_copy_code"),
+                            Button(action_label("Cancel", "c"), id="btn_cancel_login"),
+                            id="device_actions",
                         ),
-                        Button(action_label("Cancel", "c"), id="btn_cancel_login"),
+                        Static("", id="device_url"),
                         id="device_flow_container",
                         classes="auth_state_container"
                     ),
@@ -372,6 +386,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
 
         Each show_* method re-shows what its state needs.
         """
+        self._stop_countdown()
         self.query_one("#account_authorization_busy", BusyIndicator).stop()
         for widget_id in (
             "no_httpx_notice",
@@ -398,11 +413,73 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#btn_back").display = True
 
     def _show_device_flow_state(self) -> None:
-        self.query_one("#account_state_summary", Static).update("[bold]Authorization in progress[/bold]  [dim]Complete the browser step below.[/dim]")
+        self.query_one("#account_state_summary", Static).update(
+            "[bold]Signing in[/bold]  [dim]Approve the sign-in in your browser to finish.[/dim]"
+        )
         self.query_one("#device_flow_container").display = True
-        self.query_one("#account_authorization_busy", BusyIndicator).start("Browser authorization")
+        # Until the server has given a code, there is nothing to show or copy.
+        for widget_id in ("device_lead", "device_code", "device_url", "btn_open_browser", "btn_copy_code"):
+            self.query_one(f"#{widget_id}").display = False
+        self.query_one("#account_authorization_busy", BusyIndicator).start("Requesting a sign-in code")
         # Device flow has its own Cancel button — don't show login_actions
         # so the user doesn't see a parallel Back/Logout pair.
+
+    def _show_sign_in_code(self, verification_uri: str, *, opened: Optional[bool]) -> None:
+        """The code and where to use it; *opened* is None while the browser starts."""
+        self.query_one("#device_code", Static).update(Content.from_markup(
+            "[bold]Code: $code[/bold]", code=self._user_code,
+        ))
+        address = web_link(verification_uri, "$text-accent")
+        host = urlsplit(verification_uri).netloc or verification_uri
+        filled_in = bool(self._sign_in_url) and self._sign_in_url != verification_uri
+        if opened is None:
+            lead = Content.from_markup("Opening $host in your browser…", host=host)
+        elif opened and filled_in:
+            lead = Content.from_markup(
+                "Your browser opened $host with this code already filled in. "
+                "Sign in or create your account there, then approve this sign-in.",
+                host=host,
+            )
+        elif opened:
+            lead = Content.from_markup(
+                "Your browser opened $host. Sign in or create your account there, "
+                "enter this code, then approve this sign-in.",
+                host=host,
+            )
+        else:
+            lead = (
+                Content.from_markup("[$text-warning]Could not open a browser on this computer.[/] Open ")
+                + address
+                + Content(" on any device and type the code.")
+            )
+        self.query_one("#device_lead", Static).update(lead)
+        self.query_one("#device_url", Static).update(
+            Content("On another device? Open ") + address + Content(" there and type the code.")
+        )
+        for widget_id in ("device_lead", "device_code", "btn_copy_code"):
+            self.query_one(f"#{widget_id}").display = True
+        # Retrying is only worth offering where a browser opened once.
+        self.query_one("#btn_open_browser").display = bool(opened)
+        self.query_one("#device_url").display = bool(opened)
+        self.call_after_refresh(self.refresh_bindings)
+
+    def _start_countdown(self, seconds: int) -> None:
+        self._stop_countdown()
+        self._approval_deadline = self._clock() + seconds
+        self._show_time_left()
+        self._countdown = self.set_interval(1, self._show_time_left)
+
+    def _stop_countdown(self) -> None:
+        if self._countdown is not None:
+            self._countdown.stop()
+            self._countdown = None
+
+    def _show_time_left(self) -> None:
+        left = max(0, int(self._approval_deadline - self._clock()))
+        minutes, seconds = divmod(left, 60)
+        self.query_one("#account_authorization_busy", BusyIndicator).start(
+            f"Waiting for approval. The code is valid for {minutes}:{seconds:02d} more."
+        )
 
     def _show_no_httpx_state(self) -> None:
         self.query_one("#account_state_summary", Static).update("[bold]Authentication unavailable[/bold]")
@@ -526,6 +603,12 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             self._start_login()
         elif button_id == "btn_cancel_login":
             self._cancel_login()
+        elif button_id == "btn_open_browser":
+            open_browser_url(
+                self.notify, self._sign_in_url, opened_text="Opened the sign-in page in your browser.",
+            )
+        elif button_id == "btn_copy_code":
+            self._copy_code()
         elif button_id == "btn_logout":
             self._confirm_logout()
         elif button_id == "btn_logout_local":
@@ -544,24 +627,39 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify("Authentication service not available.", severity="error")
             return
         self._hide_all_sections()
-        self.query_one("#device_status", Static).update("[dim]Initiating device flow...[/dim]")
         self._show_device_flow_state()
         self._polling = True
-        self.run_worker(self._do_device_flow(), exclusive=True, name="device_flow")
+        self._device_worker = self.run_worker(self._do_device_flow(), exclusive=True, name="device_flow")
 
     def _cancel_login(self) -> None:
         self._polling = False
         self._device_code = None
+        # Stop polling now: an approval after Cancel must not sign anyone in.
+        if self._device_worker is not None:
+            self._device_worker.cancel()
+            self._device_worker = None
         self._hide_all_sections()
         self._show_logged_out_state()
-        self.query_one("#device_status", Static).update("[dim]Waiting for authorization...[/dim]")
+
+    def _copy_code(self) -> None:
+        outcome = copy_text(self.app, self._user_code)
+        if outcome is CopyOutcome.COPIED:
+            self.notify("Code copied.", markup=False)
+        elif outcome is CopyOutcome.SENT_TO_TERMINAL:
+            self.notify("Code sent to your terminal's clipboard.", markup=False)
+        else:
+            self.notify(
+                f"Could not copy the code. Type it from the screen: {self._user_code}",
+                severity="warning",
+                markup=False,
+            )
 
     # ------------------------------------------------------------------
     # Async workers
     # ------------------------------------------------------------------
 
     async def _do_device_flow(self) -> None:
-        """Start device flow then poll for token."""
+        """Start the device flow, open the browser on it, then poll for the token."""
         auth = getattr(self.app, "auth_service", None)
         if auth is None:
             return
@@ -577,25 +675,41 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             self._show_logged_out_state()
             return
 
-        device_code = flow.get("device_code", "")
-        user_code = flow.get("user_code", "")
-        verification_uri = flow.get("verification_uri", "https://servonaut.dev/activate")
-        interval = flow.get("interval", 5)
+        device_code = str(flow.get("device_code") or "")
+        verification_uri = str(flow.get("verification_uri") or "")
+        self._user_code = str(flow.get("user_code") or "")
+        if not device_code or not self._user_code or not verification_uri:
+            self.notify(
+                "Login failed: the server did not send a sign-in code.", severity="error", markup=False,
+            )
+            self._polling = False
+            self._hide_all_sections()
+            self._show_logged_out_state()
+            return
 
         self._device_code = device_code
-        # A link style on the content (not a markup tag) keeps the URL one
-        # clickable region in OSC 8-aware terminals even if it visually wraps.
-        self.query_one("#device_url", Static).update(web_link(verification_uri, "$text-accent"))
-        self.query_one("#device_code", Static).update(f"[bold]Code: {user_code}[/bold]")
-        self.query_one("#device_status", Static).update(
-            "[dim]Waiting for authorization... (polls every few seconds)[/dim]"
-        )
+        self._sign_in_url = device_flow.browser_url(flow)
+        wait_seconds = device_flow.wait_seconds(flow)
+        # A page the person did not click is opened only where it shows in a
+        # browser window: a text browser would take over this terminal.
+        will_open = bool(self._sign_in_url) and browser_window_available()
+        self._show_sign_in_code(verification_uri, opened=None if will_open else False)
+        self._start_countdown(wait_seconds)
+        if will_open:
+            # webbrowser can wait on helper programs; keep the screen responsive.
+            opened = await asyncio.to_thread(launch_browser, self._sign_in_url)
+            if not self._polling:
+                return
+            self._show_sign_in_code(verification_uri, opened=opened)
 
         if not self._polling:
             return
 
         success = await auth.poll_for_token(
-            device_code, interval=interval, client_kind=client_kind
+            device_code,
+            interval=device_flow.poll_interval(flow),
+            max_wait_seconds=wait_seconds,
+            client_kind=client_kind,
         )
 
         if not self._polling:
@@ -620,7 +734,11 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             self._maybe_redirect_after_login()
         else:
             self._show_logged_out_state()
-            self.notify("Authorization failed or timed out.", severity="warning")
+            self.notify(
+                "Sign-in was not completed: it was denied, or the code expired. "
+                "Log in again for a new code.",
+                severity="warning",
+            )
 
     async def _do_logout(self) -> None:
         auth = getattr(self.app, "auth_service", None)
