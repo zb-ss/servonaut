@@ -842,6 +842,28 @@ async def test_an_identity_waiting_for_its_link_says_check_your_e_mail_and_hides
 
 
 @pytest.mark.asyncio
+async def test_the_footer_offers_no_vault_record_keys_until_the_identity_is_confirmed() -> None:
+    service = _CountingService(trust="pending_confirmation")
+    app = _WaitingHost(service)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        for action in ("vaults", "items", "reveal", "exposures", "devices", "roster", "grants"):
+            assert screen.check_action(action, ()) is False, action
+        footer_keys = {key for key, active in app.active_bindings.items() if active.binding.show and active.enabled}
+        assert not footer_keys & {"v", "e", "d", "g"}
+        await pilot.press("g")
+        await pilot.pause()
+        assert not app.toasts  # nothing refuses: the key is simply not offered
+
+        service.trust = "confirmed"
+        screen.query_one("#vault_check_link", Button).press()
+        await wait_until(lambda: screen._identity_state == "ready" and not screen._busy_work)
+        assert screen.check_action("grants", ()) is True
+
+
+@pytest.mark.asyncio
 async def test_the_waiting_screen_notices_the_opened_link_by_itself() -> None:
     service = _CountingService(trust="pending_confirmation")
     app = _WaitingHost(service, check_seconds=0.1)

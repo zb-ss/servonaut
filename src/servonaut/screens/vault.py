@@ -1285,6 +1285,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         "vault_rename_key", "vault_delete_key", "vault_delete_keys",
     )
 
+    # Footer keys that open vault records: offered only once the identity is ready.
+    _READY_KEYS = frozenset({"vaults", "items", "reveal", "exposures", "devices", "roster", "grants"})
+
     def __init__(self) -> None:
         super().__init__()
         self._setup_running = False
@@ -1984,6 +1987,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._sync_presentation_state()
         # Keys follow the buttons: one whose button is disabled leaves the footer.
         self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        """Leave a record key out of the footer, and inert, until the identity is ready.
+
+        Needing an update is the exception: those keys stay and say so.
+        """
+        if action in self._READY_KEYS and self._identity_state not in ("ready", "update_required"):
+            return False
+        return super().check_action(action, parameters)
 
     def _sync_presentation_state(self) -> None:
         """Show the existing allowed controls without changing their guards."""
