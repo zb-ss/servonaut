@@ -128,6 +128,19 @@ async def test_an_accepted_invitation_is_named():
 
 
 @pytest.mark.asyncio
+async def test_demo_mode_hides_the_team_name():
+    """As the Teams screen and the plan line do, the toast names a stand-in."""
+    auth = _Auth()
+    auth.then = ("free", {"team_workspaces"}, ("Ops",))
+    stand_in = SimpleNamespace(redact_name=lambda name: f"demo-{len(name)}")
+    app = _app(auth, demo_mode=True, redaction_service=stand_in)
+
+    assert await refresh_account(app, manual=False) is True
+
+    assert app.notes == [("You joined demo-3. Team is now in the menu.", "information")]
+
+
+@pytest.mark.asyncio
 async def test_opening_a_screen_reads_nothing_within_a_minute_of_the_last_check():
     auth = _Auth(checked_ago=30)
     auth.then = ("solo", set(), ())

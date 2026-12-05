@@ -7,6 +7,7 @@ restart, so the screens that show them read them again when they open.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 import time
 from dataclasses import dataclass
@@ -45,8 +46,9 @@ class AccountView:
 def account_view(app: Any) -> AccountView:
     auth = app.auth_service
     coverage = auth.plan_coverage
+    shown = _team_name_shown(app)
     teams = sorted(
-        (str(team.get("slug") or team.get("name")), str(team.get("name") or team.get("slug")))
+        (str(team.get("slug") or team.get("name")), shown(str(team.get("name") or team.get("slug"))))
         for team in auth.cached_teams
         if isinstance(team, dict) and (team.get("slug") or team.get("name"))
     )
@@ -55,6 +57,14 @@ def account_view(app: Any) -> AccountView:
         if any(is_nav_route_visible(app, route) for route in routes)
     )
     return AccountView(plan_label(coverage.own_plan or auth.plan), tuple(teams), menu)
+
+
+def _team_name_shown(app: Any) -> Callable[[str], str]:
+    """A team's name as the screens show it: a stand-in in demo mode."""
+    redactor = getattr(app, "redaction_service", None)
+    if getattr(app, "demo_mode", False) and redactor is not None:
+        return redactor.redact_name
+    return str
 
 
 def describe_changes(before: AccountView, after: AccountView) -> str:
