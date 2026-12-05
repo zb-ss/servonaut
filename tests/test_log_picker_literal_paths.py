@@ -159,3 +159,31 @@ async def test_log_picker_paints_literal_path_and_returns_raw_option(
             'kind': kind, 'raw_option_id': option_id, 'raw_result': path,
             'source': provenance, 'observations': observations, 'paint_snapshots': snapshots,
         }, sort_keys=True))
+
+
+
+@pytest.mark.asyncio
+async def test_ctrl_n_adds_a_path_while_the_search_box_has_focus_and_n_types() -> None:
+    app = BasicDialogHost()
+    results: list = []
+    picker, _service_mock, _classify, _option_id, _label = _path_picker('available')
+    async with app.run_test(size=(160, 50)) as pilot:
+        search, _options = await _ready_picker(app, pilot, picker, results)
+        add = picker.query_one('#log_picker_add')
+        assert 'ctrl+n' in add.label.plain
+        await pilot.press('n')
+        await wait_until(lambda: search.value == 'n')
+        assert results == []
+        await pilot.press('ctrl+n')
+        await wait_until(lambda: results == [log_module.ADD_PATH_SENTINEL])
+
+
+@pytest.mark.asyncio
+async def test_manage_paths_keys_press_their_buttons() -> None:
+    app = BasicDialogHost()
+    results: list = []
+    manager = log_module.ManagePathsModal(['/srv/app/app-1.log'], dict(INSTANCE))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _open(app, pilot, manager, results)
+        await pilot.press('n')
+        await wait_until(lambda: results == [log_module.ADD_PATH_SENTINEL])

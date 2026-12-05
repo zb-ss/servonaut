@@ -79,3 +79,26 @@ async def test_native_catalog_focus_excludes_pinned_confirmation(
         assert await pilot.click(back)
         await wait_until(lambda: app.screen is not screen)
         assert app._exception is None
+
+
+@pytest.mark.asyncio
+async def test_ctrl_s_from_the_name_field_opens_the_create_confirm_like_the_click() -> None:
+    from textual.widgets import Input
+
+    from servonaut.screens.confirm_action import ConfirmActionScreen
+
+    app = _CloudApp(HetznerCreateScreen, True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _ready(app, "hetzner_types_table")
+        for table_id in ("hetzner_types_table", "hetzner_images_table",
+                         "hetzner_locations_table", "hetzner_keys_table"):
+            await wait_until(lambda t=table_id: screen.query_one(f"#{t}", DataTable).row_count)
+        name = screen.query_one("#hetzner_input_name", Input)
+        name.focus()
+        await pilot.pause()
+        await pilot.press(*"web-1")
+        assert name.value == "web-1"  # printable keys still type
+        await pilot.press("ctrl+s")
+        await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
+        assert app.screen._confirm_text == "create"
+        app.hetzner_service.create_server.assert_not_awaited()

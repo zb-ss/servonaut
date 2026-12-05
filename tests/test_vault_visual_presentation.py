@@ -240,7 +240,7 @@ async def test_ready_empty_native_sidebar_entry_shows_create_and_cancel_without_
             assert content.can_view_entire(screen.query_one(selector)), selector
         assert content.can_view_entire(create), (create.region, content.region)
         assert app.get_widget_at(*create.content_region.center)[0] is create
-        assert " ".join(_painted(app, create).split()) == "Create vault"
+        assert " ".join(_painted(app, create).split()) == "Create vault \u2590c\u258c"
         guidance = screen.query_one("#vault_records_empty", Static)
         assert " ".join(_painted(app, guidance).split()) == (
             "No vaults available. Use Create vault to review the vaults your account can create."

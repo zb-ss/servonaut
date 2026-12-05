@@ -43,8 +43,11 @@ async def test_auto_bind_review_and_actions_stay_painted_without_losing_rows(
             "auto_bind_apply", "auto_bind_fetch_keys", "auto_bind_all",
             "auto_bind_none", "auto_bind_back",
         ]
+        # The row settles its labels and widths over a few layout passes.
+        await wait_until(lambda: all(
+            shown_label(button) in _painted(app, button) for button in actions.query(Button)
+        ))
         for button in actions.query(Button):
-            assert shown_label(button) in _painted(app, button)
             assert app.get_widget_at(*button.content_region.center)[0] is button
         trust = screen.query_one("#auto_bind_trust", Checkbox)
         assert trust.label.plain in _painted(app, trust)

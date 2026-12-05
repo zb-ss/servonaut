@@ -132,7 +132,7 @@ class BulkShareScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if action == "stop_batch":
             return self._sending
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(self, targets: Sequence[bulk.ShareTarget]) -> None:
         super().__init__()

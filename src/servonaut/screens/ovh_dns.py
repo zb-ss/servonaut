@@ -21,6 +21,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, literal, with_bold_values
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import keep_cursor
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -31,6 +32,7 @@ from servonaut.screens._provider_accounts import (
 )
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.widgets.account_picker import AccountPicker
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -42,7 +44,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class OVHDNSScreen(WorkspaceScreen):
+class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     """OVH DNS Management — browse zones and manage DNS records."""
 
     DEFAULT_CSS = """
@@ -61,6 +63,13 @@ class OVHDNSScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("n", "press_button('btn_add')", "Add record", show=True),
+        Binding("e", "press_button('btn_edit')", "Edit", show=True),
+        Binding("d", "press_button('btn_delete')", "Delete", show=True),
+        Binding("r", "press_button('btn_refresh_zone')", "Refresh", show=True),
+        Binding("p", "press_button('btn_rdns_edit')", "Edit rDNS", show=True),
+        Binding("x", "press_button('btn_rdns_delete')", "Delete rDNS", show=True),
+        Binding("l", "press_button('btn_rdns_reload')", "Reload rDNS", show=True),
     ]
 
     @property
@@ -70,7 +79,7 @@ class OVHDNSScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # Internal state
@@ -139,10 +148,10 @@ class OVHDNSScreen(WorkspaceScreen):
                         Static("", id="selected_zone"),
                         RedrawnTable(id="records_table"),
                         Horizontal(
-                            Button("Add record", variant="primary", id="btn_add"),
-                            Button("Edit record", variant="default", id="btn_edit"),
-                            Button("Delete record", variant="error", id="btn_delete"),
-                            Button("Refresh zone", variant="default", id="btn_refresh_zone"),
+                            Button(action_label("Add record", "n"), variant="primary", id="btn_add"),
+                            Button(action_label("Edit record", "e"), variant="default", id="btn_edit"),
+                            Button(action_label("Delete record", "d"), variant="error", id="btn_delete"),
+                            Button(action_label("Refresh zone", "r"), variant="default", id="btn_refresh_zone"),
                             Button("Back", variant="default", id="btn_back"),
                             id="dns_actions",
                         ),
@@ -154,7 +163,7 @@ class OVHDNSScreen(WorkspaceScreen):
                             Input(placeholder="3600", id="input_ttl"),
                             Horizontal(
                                 Button("Save record", variant="primary", id="btn_save"),
-                                Button("Cancel", variant="default", id="btn_cancel_form"),
+                                Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_form"),
                                 classes="add_row",
                             ),
                             id="record_form",
@@ -168,9 +177,9 @@ class OVHDNSScreen(WorkspaceScreen):
                     Static("[dim]PTR records for all IPs on this account[/dim]"),
                     RedrawnTable(id="rdns_table"),
                     Horizontal(
-                        Button("Edit rDNS", variant="default", id="btn_rdns_edit"),
-                        Button("Delete rDNS", variant="error", id="btn_rdns_delete"),
-                        Button("Reload rDNS", variant="default", id="btn_rdns_reload"),
+                        Button(action_label("Edit rDNS", "p"), variant="default", id="btn_rdns_edit"),
+                        Button(action_label("Delete rDNS", "x"), variant="error", id="btn_rdns_delete"),
+                        Button(action_label("Reload rDNS", "l"), variant="default", id="btn_rdns_reload"),
                         id="rdns_actions",
                     ),
                     Container(
@@ -179,7 +188,7 @@ class OVHDNSScreen(WorkspaceScreen):
                         Input(placeholder="server.example.com", id="input_rdns_hostname"),
                         Horizontal(
                             Button("Save rDNS", variant="primary", id="btn_rdns_save"),
-                            Button("Cancel", variant="default", id="btn_rdns_cancel"),
+                            Button(action_label("Cancel", "esc"), variant="default", id="btn_rdns_cancel"),
                             classes="add_row",
                         ),
                         id="rdns_form",
@@ -594,7 +603,21 @@ class OVHDNSScreen(WorkspaceScreen):
             self._hide_rdns_form()
 
     def action_back(self) -> None:
+        if self._close_open_form():
+            return
         self.app.pop_screen()
+
+    def _close_open_form(self) -> bool:
+        """Close an open record or rDNS form like its Cancel; False when none is open."""
+        for form_id, hide, table_id in (
+            ("record_form", self._hide_form, "records_table"),
+            ("rdns_form", self._hide_rdns_form, "rdns_table"),
+        ):
+            if all(n.display for n in self.query_one(f"#{form_id}").ancestors_with_self):
+                hide()
+                self.query_one(f"#{table_id}").focus()
+                return True
+        return False
 
     # ------------------------------------------------------------------
     # Add record

@@ -14,8 +14,9 @@ from __future__ import annotations
 import pytest
 
 from e2e.harness.fake_cloud.routes_memory import KEYS_PATH
-from e2e.harness.memory_sync import open_memory_sync, plain, status
+from e2e.harness.memory_sync import open_memory_sync, status
 from e2e.harness.vault_custody import setup_vault
+from servonaut.widgets.action_button import label_words
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio, pytest.mark.xdist_group("custody-second-device")]
 
@@ -51,7 +52,7 @@ async def test_a_device_without_the_vault_is_pointed_to_the_vault_not_to_a_passp
         await t.wait_until(lambda: _guidance_shown(t), desc="the vault guidance")
         assert status(t) in ("⚪ Not set up yet", "⚪ Locked")
         button = t.on_screen("#msync_btn_open_vault")
-        assert plain(button.label) == "Open vault"
+        assert label_words(button) == "Open vault"
         # No way to set up or unlock with a passphrase is offered.
         assert not t.find("#msync_btn_setup")
         assert not t.find("#msync_btn_remember")

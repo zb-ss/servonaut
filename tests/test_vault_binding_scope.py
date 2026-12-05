@@ -761,3 +761,48 @@ async def test_a_failed_bind_is_logged_once_with_the_shown_name_and_reason(
     assert line.endswith(": this server already has a vault key")
     assert ("web-1" in line) is not demo
     assert host_key.split()[1] not in line and "9.9.9.9" not in line
+
+
+@pytest.mark.asyncio
+async def test_ctrl_s_binds_from_a_text_field_and_does_nothing_while_bind_is_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(server_actions, "trusted_host_keys", lambda *_args: [])
+    app = _Host([_own()])
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _start(pilot)
+        assert isinstance(app.screen, VaultBindingModal)
+        await wait_for_screen_ready(app, VaultBindingModal, required=("#vault_bind_item",))
+        await _settle(pilot, lambda: app.screen.query_one("#vault_bind_item", Select).value == KEY_ITEM)
+        service = app.vault_command_service
+        modal = app.screen
+        host_keys = modal.query_one("#vault_bind_host_keys", Input)
+        host_keys.value = _host_key()
+        host_keys.focus()
+        confirm = modal.query_one("#vault_bind_confirm", Button)
+
+        confirm.disabled = True
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert app.screen is modal
+        service.bind_personal.assert_not_awaited()
+
+        confirm.disabled = False
+        # A text field has focus: ctrl+s still runs the Bind path.
+        await pilot.press("ctrl+s")
+        await _settle(pilot, lambda: bool(app.notices))
+        assert app.screen is app.actions
+        assert service.bind_personal.await_args.kwargs["instance_id"] == "i-1"
+
+
+@pytest.mark.asyncio
+async def test_escape_in_a_text_field_cancels_the_binding_dialog() -> None:
+    app = _Host([_own()])
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _start(pilot)
+        modal = app.screen
+        assert isinstance(modal, VaultBindingModal)
+        modal.query_one("#vault_bind_login", Input).focus()
+        await pilot.press("escape")
+        await _settle(pilot, lambda: app.screen is app.actions)
+        app.vault_command_service.bind_personal.assert_not_awaited()

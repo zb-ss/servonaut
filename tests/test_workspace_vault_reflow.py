@@ -23,6 +23,7 @@ from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_until
+from servonaut.widgets.action_button import label_words
 from tests._workspace_reflow_conformance import (
     BoundarySample, ReflowCase, assert_essential_targets, assert_layout,
     assert_qualified_boundaries, assert_visibility_combinations,
@@ -575,7 +576,7 @@ async def test_auto_bind_count_digit_growth_repaints_without_resize(
         assert content(screen).region.width == 110
         assert not screen.has_class("-content-narrow")
         apply = screen.query_one("#auto_bind_apply", Button)
-        assert apply.label.plain == "Bind selected (9)" and not apply.disabled
+        assert label_words(apply) == "Bind selected (9)" and not apply.disabled
         _assert_auto_bind_action_labels(app, screen)
         geometry = app.size, content(screen).region, screen.query_one("#auto_bind_actions").region
         reads = list(app.vault_command_service.reads)
@@ -584,7 +585,7 @@ async def test_auto_bind_count_digit_growth_repaints_without_resize(
             await wait_until(lambda: len(screen._selected) == count)
             await pilot.pause()
             await pilot.pause()
-            assert apply.label.plain == f"Bind selected ({count})" and not apply.disabled
+            assert label_words(apply) == f"Bind selected ({count})" and not apply.disabled
             _assert_auto_bind_action_labels(app, screen)
             assert (app.size, content(screen).region, screen.query_one("#auto_bind_actions").region) == geometry
             assert app.focused is table and table.cursor_row == 0

@@ -209,6 +209,7 @@ async def test_logout_revokes_the_session_and_stops_the_relay(tui, seed, fake_cl
         await t.nav("nav_login")
         await t.wait_for_screen("LoginScreen")
         await t.click("#btn_logout")
+        await t.click("#btn_confirm_yes")
         await t.wait_for_toast("Logged out.")
 
         assert read_session(seed.home) is None

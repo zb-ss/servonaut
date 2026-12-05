@@ -17,6 +17,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Select, Static
 
 from servonaut.screens._busy_work import BusyWork
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._ca_revoke_modal import CaRevokeModal
 from servonaut.screens._ca_text import audit_text, enroll_text, report_text, status_text
 from servonaut.screens._compact_actions import sync_compact_buttons
@@ -29,7 +30,7 @@ from servonaut.services.vault.errors import (
     loggable_failure,
     vault_failure_reason,
 )
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 from servonaut.widgets.safe_header import SafeHeader
@@ -134,10 +135,13 @@ class CaEnrollmentConfirmModal(ModalScreen[str]):
         self.dismiss("")
 
 
-class CaEnableConfirmModal(ModalScreen[bool]):
+class CaEnableConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Ask before switching on SSH certificates for a team."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("y", "press_button('ca_enable_confirm')", "Switch on", show=False),
+    ]
 
     def __init__(self, team_label: str) -> None:
         super().__init__(classes="dialog-screen")
@@ -154,7 +158,7 @@ class CaEnableConfirmModal(ModalScreen[bool]):
             )),
             actions=DialogActions(
                 Button("Cancel", id="ca_enable_cancel"),
-                Button("Switch on", id="ca_enable_confirm", variant="warning"),
+                Button(action_label("Switch on", "y"), id="ca_enable_confirm", variant="warning"),
             ),
             id="ca_enable_modal",
             size="standard",
@@ -255,7 +259,7 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
         self.dismiss(False)
 
 
-class CaScreen(WorkspaceScreen):
+class CaScreen(ButtonKeysMixin, WorkspaceScreen):
     """A team's SSH certificate state, with the actions that change it.
 
     Switching certificates on asks first; enrollment needs the host name
@@ -280,11 +284,17 @@ class CaScreen(WorkspaceScreen):
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
         Binding("r", "refresh", "Refresh", show=True),
-        Binding("s", "press('ca_enable')", "Switch on", show=False),
-        Binding("a", "press('ca_audit')", "Audit", show=False),
-        Binding("e", "press('ca_enroll')", "Enroll", show=False),
-        Binding("k", "press('ca_krl')", "Deliver KRL", show=False),
-        Binding("b", "press('ca_break_glass_scan')", "Scan break-glass use", show=False),
+        Binding("s", "press_button('ca_enable')", "Switch on", show=False),
+        Binding("a", "press_button('ca_audit')", "Audit", show=False),
+        Binding("e", "press_button('ca_enroll')", "Enroll", show=False),
+        Binding("k", "press_button('ca_krl')", "Deliver KRL", show=False),
+        Binding("b", "press_button('ca_break_glass_scan')", "Scan break-glass use", show=False),
+        Binding("t", "press_button('ca_open_teams')", "Open teams", show=False),
+        Binding("h", "press_button('ca_share_servers')", "Share servers", show=False),
+        Binding("v", "press_button('ca_open_vault')", "Open vault", show=False),
+        Binding("c", "press_button('ca_revoke')", "Revoke certificate", show=False),
+        Binding("f", "press_button('ca_refresh_host')", "Refresh host", show=False),
+        Binding("u", "press_button('ca_unenroll')", "Unenroll", show=False),
     ]
 
     # The team picker focuses itself once its teams load. Auto focus would land on
@@ -366,9 +376,9 @@ class CaScreen(WorkspaceScreen):
                             yield Select[str]([], prompt="Choose a team first", id="ca_break_glass", disabled=True)
                             yield Static("", id="ca_hint")
                             yield ActionRow(
-                                ActionButton("Open teams", id="ca_open_teams"),
-                                ActionButton("Share servers…", id="ca_share_servers"),
-                                ActionButton("Open vault", id="ca_open_vault"),
+                                ActionButton("Open teams", "t", id="ca_open_teams"),
+                                ActionButton("Share servers…", "h", id="ca_share_servers"),
+                                ActionButton("Open vault", "v", id="ca_open_vault"),
                                 id="ca_setup_bridges",
                             )
                         with Vertical(id="ca_report", classes="access_section"):
@@ -381,12 +391,12 @@ class CaScreen(WorkspaceScreen):
                                     yield ActionButton("Switch on SSH certificates", "s", role="primary", id="ca_enable")
                                     yield ActionButton("Refresh status", "r", id="ca_refresh")
                                     yield ActionButton("Audit issuance chain", "a", id="ca_audit")
-                                    yield ActionButton("Revoke certificate…", id="ca_revoke")
+                                    yield ActionButton("Revoke certificate…", "c", id="ca_revoke")
                                 yield Static("Server operations", classes="credential_action_heading")
                                 with ActionRow(id="ca_server_actions", keep_hints=True):
                                     yield ActionButton("Enroll server", "e", id="ca_enroll")
-                                    yield ActionButton("Refresh host", id="ca_refresh_host")
-                                    yield ActionButton("Unenroll server", role="warning", id="ca_unenroll")
+                                    yield ActionButton("Refresh host", "f", id="ca_refresh_host")
+                                    yield ActionButton("Unenroll server", "u", role="warning", id="ca_unenroll")
                                     yield ActionButton("Deliver KRL", "k", id="ca_krl")
                                     yield ActionButton("Scan break-glass use", "b", id="ca_break_glass_scan")
                     yield BusyIndicator(id="ca_busy")
@@ -547,6 +557,7 @@ class CaScreen(WorkspaceScreen):
             self.query_one("#ca_open_teams", Button).display = show_teams
             self.query_one("#ca_share_servers", Button).display = show_share
             self.query_one("#ca_open_vault", Button).display = show_vault
+            self.refresh_bindings()
             any_visible = show_teams or show_share or show_vault
             row.display = any_visible
             if any_visible:
@@ -823,12 +834,6 @@ class CaScreen(WorkspaceScreen):
             self.app.notify(SSH_CA_SWITCHED_OFF, severity="information", markup=False)
             return
         self.app.notify(f"{action} failed ({vault_failure_reason(exc)}).", severity="error", markup=False)
-
-    def action_press(self, button_id: str) -> None:
-        """Run an action from its key, as long as its button could be clicked."""
-        button = self.query_one(f"#{button_id}", Button)
-        if button.display and not button.disabled:
-            self._run_button(button_id)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self._run_button(event.button.id)

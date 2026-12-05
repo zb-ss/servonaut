@@ -12,7 +12,7 @@ from textual.widgets import Button, Input, Label, Tabs
 
 from servonaut.app import ServonautApp
 from servonaut.config.schema import AppConfig
-from servonaut.screens.console import RUN_TAB_ID, ConsoleScreen
+from servonaut.screens.console import FULL_SCREEN_MESSAGE, RUN_TAB_ID, ConsoleScreen
 from servonaut.screens.log_picker import LogPickerModal
 from servonaut.services.connection_service import ConnectionService
 from servonaut.services.ssh_service import SSHService
@@ -312,7 +312,7 @@ async def test_full_screen_program_is_not_run_and_ssh_is_offered(monkeypatch) ->
         await submit(pilot, screen, "vim /etc/hosts")
         await wait_until(lambda: any("needs a real terminal" in line for line in run_lines(screen)))
         assert factory.created == []
-        assert "vim needs a real terminal and is not run here. Press s to open an SSH session." in run_lines(screen)
+        assert "vim needs a real terminal and is not run here. Use SSH connect to open an SSH session." in run_lines(screen)
         assert screen.query_one("#console_ssh_connect", Button).display
         assert app.focused is screen._panes[RUN_TAB_ID].output
         await pilot.press("s")
@@ -662,7 +662,26 @@ async def test_narrow_class_shortens_the_labels() -> None:
         assert str(screen.query_one("#console_pause", Button).label) == "Pause"
         screen.set_class(False, "-content-narrow")
         screen._apply_narrow_labels()
-        assert str(screen.query_one("#console_send_ai", Button).label) == "Send to AI · a"
+        # The command line has focus, so no letter is advertised yet.
+        assert str(screen.query_one("#console_send_ai", Button).label) == "Send to AI"
+        screen._panes[RUN_TAB_ID].output.focus()
+        await wait_until(lambda: str(screen.query_one("#console_send_ai", Button).label) == "Send to AI · a")
+
+
+@pytest.mark.asyncio
+async def test_tool_buttons_advertise_letters_only_while_no_text_field_has_focus() -> None:
+    app = Host(Factory())
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await open_console(app, pilot)
+        tools = screen.query("#console_tools Button.console-tool")
+        await wait_until(lambda: app.focused is screen.query_one("#console_input"))
+        await wait_until(lambda: not any(" · " in str(b.label) for b in tools))
+        screen._panes[RUN_TAB_ID].output.focus()
+        await wait_until(lambda: any(" · " in str(b.label) for b in tools))
+        screen.query_one("#console_input").focus()
+        await wait_until(lambda: not any(" · " in str(b.label) for b in tools))
+        assert "Press s" not in FULL_SCREEN_MESSAGE
+        assert " · s" not in str(screen.query_one("#console_ssh_connect", Button).tooltip)
 
 
 @pytest.mark.asyncio

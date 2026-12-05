@@ -17,6 +17,8 @@ from servonaut.utils.markup import literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -27,7 +29,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
+class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
     """Firewall management for an OVH VPS or dedicated server IP."""
 
     CHAT_REFLOW = True
@@ -36,6 +38,10 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("t", "press_button('btn_toggle')", "Toggle firewall", show=True),
+        Binding("n", "press_button('btn_add_rule')", "Add rule", show=True),
+        Binding("d", "press_button('btn_delete_rule')", "Delete rule", show=True),
+        Binding("ctrl+s", "press_button('btn_save_rule')", "Save rule", show=True),
     ]
 
     @property
@@ -45,7 +51,7 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # State
@@ -103,7 +109,7 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                         classes="provider-firewall-status",
                     ),
                     Button(
-                        "Toggle firewall", variant="default", id="btn_toggle"
+                        action_label("Toggle firewall", "t"), variant="default", id="btn_toggle"
                     ),
                     classes="resource-panel provider-firewall-state",
                 ),
@@ -121,10 +127,10 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                         ),
                         Horizontal(
                             Button(
-                                "Add rule", variant="primary", id="btn_add_rule"
+                                action_label("Add rule", "n"), variant="primary", id="btn_add_rule"
                             ),
                             Button(
-                                "Delete rule", variant="error", id="btn_delete_rule"
+                                action_label("Delete rule", "d"), variant="error", id="btn_delete_rule"
                             ),
                             Button("Back", variant="default", id="btn_back"),
                             id="firewall_actions",
@@ -150,7 +156,7 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                             classes="hidden",
                         ),
                         Input(
-                            placeholder="source IP (e.g. 1.2.3.4/32 or empty for any)",
+                            placeholder="source IP (e.g. 192.0.2.10/32 or empty for any)",
                             id="input_source",
                             classes="hidden",
                         ),
@@ -160,7 +166,7 @@ class OVHFirewallScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                             classes="hidden",
                         ),
                         Button(
-                            "Save rule",
+                            action_label("Save rule", "ctrl+s"),
                             variant="primary",
                             id="btn_save_rule",
                             classes="hidden",

@@ -141,6 +141,19 @@ class ConfirmActionScreen(ModalScreen[bool]):
             btn = self.query_one("#btn_confirm", Button)
             btn.disabled = event.value != self._confirm_text
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Enter on the exact text moves focus to the confirm button.
+
+        It never confirms by itself: a second Enter on the focused button
+        does, so a habitual Enter after typing cannot run the action.
+        """
+        if event.input.id != "confirm_input":
+            return
+        event.stop()
+        confirm = self.query_one("#btn_confirm", Button)
+        if not confirm.disabled:
+            confirm.focus()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle button presses."""
         if event.button.id == "btn_confirm":

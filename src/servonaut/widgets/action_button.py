@@ -94,6 +94,25 @@ def action_label(
     return Content.assemble(text, gap, *keycap_parts(key, ansi=ansi, disabled=disabled, filled=filled))
 
 
+def label_words(button: Button) -> str:
+    """The words on a button's label, without a trailing key cap.
+
+    Works for an :class:`ActionButton` and for a plain button labelled with
+    :func:`action_label`, so code and tests that read a label's words keep
+    working once the button shows its key.
+    """
+    if isinstance(button, ActionButton):
+        return button.words
+    label = button.label
+    plain = label.plain if isinstance(label, Content) else str(label)
+    cut = plain.find("\u2590")
+    if cut < 0 and isinstance(label, Content):
+        # The terminal-colour cap is reversed spaces round the key, with no edge characters.
+        starts = [span.start for span in label.spans if "reverse" in str(span.style)]
+        cut = min(starts) if starts else -1
+    return (plain if cut < 0 else plain[:cut]).rstrip()
+
+
 class ActionButton(Button):
     """A themed button with a key hint, a role and a compact (one-row) form."""
 

@@ -15,7 +15,7 @@ from textual.binding import Binding
 from textual.containers import Container, Grid, Horizontal, ScrollableContainer, Vertical
 from textual.screen import ModalScreen
 
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -30,6 +30,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Label, Select, Sta
 
 from servonaut.config.schema import CustomServer
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import (
     display_text,
     real_fleet_rows,
@@ -45,12 +46,16 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 logger = logging.getLogger(__name__)
 
 
-class _CustomRenameConfirmModal(ModalScreen[bool]):
+class _CustomRenameConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Confirm renaming a custom server when linked state cannot move automatically."""
 
     DEFAULT_CLASSES = "dialog-screen"
     AUTO_FOCUS = "#custom_rename_cancel"
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        # Focus stays on Cancel; the key is the deliberate way to go ahead.
+        Binding("y", "press_button('custom_rename_confirm')", "Rename anyway", show=False),
+    ]
     DEFAULT_CSS = """
     _CustomRenameConfirmModal #custom_rename_modal {
         width: 72;
@@ -119,7 +124,7 @@ class _CustomRenameConfirmModal(ModalScreen[bool]):
             ),
             actions=DialogActions(
                 Button("Cancel", id="custom_rename_cancel"),
-                Button("Rename anyway", variant="primary", id="custom_rename_confirm"),
+                Button(action_label("Rename anyway", "y"), variant="primary", id="custom_rename_confirm"),
             ),
             severity="warning",
             size="compact",
@@ -136,7 +141,7 @@ class _CustomRenameConfirmModal(ModalScreen[bool]):
         self.dismiss(False)
 
 
-class CustomServersScreen(WorkspaceScreen):
+class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
     """CRUD screen for managing non-AWS custom servers."""
 
     CHAT_REFLOW = True
@@ -151,6 +156,12 @@ class CustomServersScreen(WorkspaceScreen):
         Binding("n", "add_server", "Add", show=True),
         Binding("e", "edit_server", "Edit", show=True),
         Binding("d", "remove_server", "Remove", show=True),
+        # The form keeps the keyboard, so Save is a ctrl+ key; the post-save
+        # keys only act while their buttons are shown.
+        Binding("ctrl+s", "press_button('btn_save_server')", "Save", show=True),
+        Binding("o", "press_button('btn_custom_open_server')", "Open server", show=True),
+        Binding("u", "press_button('btn_custom_bind_vault')", "Bind vault key", show=True),
+        Binding("S", "press_button('btn_custom_share_team')", "Share with team", show=True),
     ]
 
     DEFAULT_CSS = """
@@ -201,9 +212,11 @@ class CustomServersScreen(WorkspaceScreen):
         self._save_busy = BusyWork(self, "#custom_save_busy")
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def compose(self) -> ComposeResult:
         """Keep the saved inventory and connection editor visually distinct."""
@@ -237,9 +250,12 @@ class CustomServersScreen(WorkspaceScreen):
                     with Vertical(id="custom_post_save_row"):
                         yield Static("", id="custom_post_save_text", markup=False)
                         with Horizontal(classes="custom_post_save_actions"):
-                            yield Button("Open server", variant="primary", compact=True, id="btn_custom_open_server")
-                            yield Button("Bind vault key", compact=True, id="btn_custom_bind_vault")
-                            yield Button("Share with team", compact=True, id="btn_custom_share_team")
+                            yield Button(
+                                action_label("Open server", "o"), variant="primary", compact=True,
+                                id="btn_custom_open_server",
+                            )
+                            yield Button(action_label("Bind vault key", "u"), compact=True, id="btn_custom_bind_vault")
+                            yield Button(action_label("Share with team", "S"), compact=True, id="btn_custom_share_team")
                     with Container(id="add_form"):
                         yield Static("Server details", classes="custom-section-title")
                         yield Static("Connection", classes="custom-form-group-title")
@@ -282,8 +298,8 @@ class CustomServersScreen(WorkspaceScreen):
                         )
                 yield BusyIndicator(id="custom_save_busy")
                 with ActionRow(id="add_form_actions"):
-                    yield ActionButton("Save", role="primary", id="btn_save_server")
-                    yield ActionButton("Cancel", id="btn_cancel_form")
+                    yield ActionButton("Save", "ctrl+s", role="primary", id="btn_save_server")
+                    yield ActionButton("Cancel", "esc", id="btn_cancel_form")
         yield Footer()
 
     def _cannot_populate_table(self) -> bool:
@@ -427,6 +443,15 @@ class CustomServersScreen(WorkspaceScreen):
         self.query_one("#add_form_actions").display = False
         self.query_one("#btn_save_server").disabled = True
         self.query_one("#btn_cancel_form").disabled = True
+        self.refresh_bindings()
+
+    def _close_open_form(self) -> bool:
+        """Close the add/edit form like its Cancel; False when none is open."""
+        if not self.query_one("#add_form").display:
+            return False
+        self._hide_form()
+        self.query_one("#custom_servers_table", DataTable).focus()
+        return True
 
     def _show_form(self, server: CustomServer = None) -> None:
         """Show the add/edit form, optionally pre-filled.
@@ -452,6 +477,7 @@ class CustomServersScreen(WorkspaceScreen):
         self.query_one("#add_form_actions").display = True
         self.query_one("#btn_save_server").disabled = False
         self.query_one("#btn_cancel_form").disabled = False
+        self.refresh_bindings()
 
         extras_area = self.query_one("#input_extra_ssh_options", TextArea)
         key_select = self.query_one("#select_custom_ssh_key", Select)
@@ -559,12 +585,30 @@ class CustomServersScreen(WorkspaceScreen):
         if self.app.demo_mode and self.app.redaction_service:
             # The toast is on screen too: show the same fake name as the row.
             shown = self.app.redaction_service.redact_name(name)
-        if self.app.custom_server_service.remove_server(name):
-            self._populate_table()
-            self._refresh_app_instances()
-            self.app.notify(f"Removed server: {shown}", severity="information", markup=False)
-        else:
-            self.app.notify(f"Server '{shown}' not found", severity="error", markup=False)
+        from textual.content import Content
+
+        from servonaut.utils.markup import literal
+
+        from servonaut.screens.snapshot_manager import ConfirmModal
+
+        def _confirmed(result: Optional[bool]) -> None:
+            if result is not True:
+                return
+            if self.app.custom_server_service.remove_server(name):
+                self._populate_table()
+                self._refresh_app_instances()
+                self.app.notify(f"Removed server: {shown}", severity="information", markup=False)
+            else:
+                self.app.notify(f"Server '{shown}' not found", severity="error", markup=False)
+
+        self.app.push_screen(
+            ConfirmModal(
+                "Remove custom server",
+                Content.assemble("Remove ", literal(shown, "bold"), " from your custom servers?"),
+                danger=True,
+            ),
+            _confirmed,
+        )
 
     def _save_server(self) -> None:
         """Validate form and save the server."""
@@ -899,6 +943,7 @@ class CustomServersScreen(WorkspaceScreen):
         open_btn = self.query_one("#btn_custom_open_server", Button)
         row = self.query_one("#custom_post_save_row")
         row.display = True
+        self.refresh_bindings()
         if self.is_attached:
             self.set_focus(open_btn)
             self.call_after_refresh(self._reveal_post_save_row)
@@ -934,6 +979,7 @@ class CustomServersScreen(WorkspaceScreen):
             return
         try:
             self.query_one("#btn_custom_share_team", Button).display = bool(manageable)
+            self.refresh_bindings()
         except Exception:
             pass
 
@@ -1041,4 +1087,6 @@ class CustomServersScreen(WorkspaceScreen):
 
     def action_back(self) -> None:
         """Navigate back to main menu, returning any last-saved server name."""
+        if self._close_open_form():
+            return
         self.dismiss(self._last_saved_name)

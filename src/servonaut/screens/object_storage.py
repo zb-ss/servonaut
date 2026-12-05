@@ -49,7 +49,7 @@ from textual.widgets import (
     Button, DataTable, Footer, Input, Label, Select, Static,
 )
 
-from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_service,
@@ -61,7 +61,7 @@ from servonaut.screens._provider_accounts import (
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.interfaces import BucketListing
 from servonaut.widgets.account_picker import AccountPicker
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -90,7 +90,7 @@ _VIEW_OBJECTS = "objects"
 _PRESIGNED_EXPIRES_IN = 3600
 
 
-class ObjectStorageScreen(WorkspaceScreen):
+class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     """S3-compatible object storage file-manager (provider-parameterised).
 
     Args:
@@ -112,6 +112,12 @@ class ObjectStorageScreen(WorkspaceScreen):
         Binding("u",      "up",     "Up",    show=True),
         Binding("o",      "open",   "Open",  show=True),
         Binding("d",      "delete", "Delete", show=True),
+        Binding("n", "press_button('btn_s3_new_bucket')", "New bucket", show=True),
+        Binding("U", "press_button('btn_s3_upload')", "Upload", show=True),
+        Binding("w", "press_button('btn_s3_download')", "Download", show=True),
+        Binding("c", "press_button('btn_s3_copy')", "Copy", show=True),
+        Binding("m", "press_button('btn_s3_move')", "Move", show=True),
+        Binding("s", "press_button('btn_s3_share')", "Share URL", show=True),
     ]
 
     # Label of the provider account whose storage is shown ("" = default).
@@ -122,9 +128,7 @@ class ObjectStorageScreen(WorkspaceScreen):
         return super().app  # type: ignore[return-value]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
-        if self.navigation_focused:
-            return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return super().check_action(action, parameters)
 
     # ------------------------------------------------------------------
     # Construction / state
@@ -168,7 +172,7 @@ class ObjectStorageScreen(WorkspaceScreen):
                     Static("Browse", classes="resource-action-label"),
                     ActionRow(
                         ActionButton("Refresh", "r", id="btn_s3_refresh"),
-                        ActionButton("New bucket", role="primary", id="btn_s3_new_bucket"),
+                        ActionButton("New bucket", "n", role="primary", id="btn_s3_new_bucket"),
                         ActionButton("Up", "u", id="btn_s3_up"),
                         ActionButton("Open", "o", id="btn_s3_open"),
                         keep_hints=True,
@@ -179,8 +183,8 @@ class ObjectStorageScreen(WorkspaceScreen):
                 Horizontal(
                     Static("Transfer", classes="resource-action-label"),
                     ActionRow(
-                        ActionButton("Upload", id="btn_s3_upload"),
-                        ActionButton("Download", id="btn_s3_download"),
+                        ActionButton("Upload", "U", id="btn_s3_upload"),
+                        ActionButton("Download", "w", id="btn_s3_download"),
                         keep_hints=True,
                         classes="resource-action-buttons",
                     ),
@@ -190,9 +194,9 @@ class ObjectStorageScreen(WorkspaceScreen):
                     Static("Selected", classes="resource-action-label"),
                     ActionRow(
                         ActionButton("Delete", "d", role="error", id="btn_s3_delete"),
-                        ActionButton("Copy", id="btn_s3_copy"),
-                        ActionButton("Move", id="btn_s3_move"),
-                        ActionButton("Share URL", id="btn_s3_share"),
+                        ActionButton("Copy", "c", id="btn_s3_copy"),
+                        ActionButton("Move", "m", id="btn_s3_move"),
+                        ActionButton("Share URL", "s", id="btn_s3_share"),
                         ActionButton("Back", "esc", id="btn_s3_back"),
                         keep_hints=True,
                         classes="resource-action-buttons",
@@ -227,7 +231,7 @@ class ObjectStorageScreen(WorkspaceScreen):
                     ),
                     Horizontal(
                         Button("Create", id="btn_s3_save_bucket",   variant="primary"),
-                        Button("Cancel", id="btn_s3_cancel_bucket", variant="default"),
+                        Button(action_label("Cancel", "esc"), id="btn_s3_cancel_bucket", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_new_bucket_form",
@@ -240,7 +244,7 @@ class ObjectStorageScreen(WorkspaceScreen):
                     Input(placeholder="folder/file.txt", id="s3_input_upload_key"),
                     Horizontal(
                         Button("Upload", id="btn_s3_do_upload",     variant="primary"),
-                        Button("Cancel", id="btn_s3_cancel_upload", variant="default"),
+                        Button(action_label("Cancel", "esc"), id="btn_s3_cancel_upload", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_upload_form",
@@ -251,7 +255,7 @@ class ObjectStorageScreen(WorkspaceScreen):
                     Input(placeholder="~/Downloads/file.txt", id="s3_input_download_path"),
                     Horizontal(
                         Button("Download", id="btn_s3_do_download",     variant="primary"),
-                        Button("Cancel",   id="btn_s3_cancel_download", variant="default"),
+                        Button(action_label("Cancel", "esc"),   id="btn_s3_cancel_download", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_download_form",
@@ -264,7 +268,7 @@ class ObjectStorageScreen(WorkspaceScreen):
                     Input(placeholder="folder/copy.txt", id="s3_input_copy_dst_key"),
                     Horizontal(
                         Button("Copy",   id="btn_s3_do_copy",     variant="primary"),
-                        Button("Cancel", id="btn_s3_cancel_copy", variant="default"),
+                        Button(action_label("Cancel", "esc"), id="btn_s3_cancel_copy", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_copy_form",
@@ -277,7 +281,7 @@ class ObjectStorageScreen(WorkspaceScreen):
                     Input(placeholder="folder/moved.txt", id="s3_input_move_dst_key"),
                     Horizontal(
                         Button("Move",   id="btn_s3_do_move",     variant="primary"),
-                        Button("Cancel", id="btn_s3_cancel_move", variant="default"),
+                        Button(action_label("Cancel", "esc"), id="btn_s3_cancel_move", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_move_form",
@@ -286,7 +290,7 @@ class ObjectStorageScreen(WorkspaceScreen):
                     Static("[bold]Presigned URL[/bold]", classes="section_header"),
                     Static("", id="s3_presigned_url_display"),
                     Horizontal(
-                        Button("Close", id="btn_s3_close_url", variant="default"),
+                        Button(action_label("Close", "esc"), id="btn_s3_close_url", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_url_display",
@@ -345,15 +349,20 @@ class ObjectStorageScreen(WorkspaceScreen):
         table.clear(columns=True)
         table.add_columns("Type", "Name / key", "Size", "Last modified")
 
+    _FORM_IDS = (
+        "s3_new_bucket_form",
+        "s3_upload_form",
+        "s3_download_form",
+        "s3_copy_form",
+        "s3_move_form",
+        "s3_url_display",
+    )
+
+    def _form_open(self) -> bool:
+        return any(self.query_one(f"#{form_id}").display for form_id in self._FORM_IDS)
+
     def _hide_all_forms(self) -> None:
-        for form_id in (
-            "s3_new_bucket_form",
-            "s3_upload_form",
-            "s3_download_form",
-            "s3_copy_form",
-            "s3_move_form",
-            "s3_url_display",
-        ):
+        for form_id in self._FORM_IDS:
             self.query_one(f"#{form_id}").display = False
 
     # ------------------------------------------------------------------
@@ -772,7 +781,11 @@ class ObjectStorageScreen(WorkspaceScreen):
     # ------------------------------------------------------------------
 
     def action_back(self) -> None:
-        """Navigate: objects → buckets, or buckets → previous screen."""
+        """Close an open inline form first, then objects → buckets → leave."""
+        if self._form_open():
+            self._hide_all_forms()
+            self.query_one("#s3_table", DataTable).focus()
+            return
         if self._view == _VIEW_OBJECTS:
             self._navigate_to_buckets()
         else:

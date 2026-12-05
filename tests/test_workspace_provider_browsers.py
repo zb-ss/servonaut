@@ -597,6 +597,22 @@ async def test_check_action_composes_rail_guard_before_passthrough(
             assert screen.check_action("refresh", ()) is None, kind
 
 
+def test_rail_guard_compares_press_button_parameters() -> None:
+    """A printable press_button key is muted from the rail; a ctrl+ one is not."""
+    from textual.binding import Binding
+
+    class _RailScreen(WorkspaceScreen):
+        BINDINGS = [
+            Binding("n", "press_button('a')", "A"),
+            Binding("ctrl+s", "press_button('b')", "B"),
+        ]
+        navigation_focused = True
+
+    screen = _RailScreen()
+    assert screen.check_action("press_button", ("a",)) is None
+    assert screen.check_action("press_button", ("b",)) is True
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("navigation_visible", [False, True])
 async def test_object_storage_back_is_two_level(navigation_visible: bool) -> None:

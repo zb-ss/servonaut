@@ -38,9 +38,9 @@ from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import with_bold_values
-from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import reconcile_team_memory, replace_instances
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -53,6 +53,7 @@ from servonaut.screens._provider_accounts import (
 )
 from servonaut.utils.formatting import escape_cell
 from servonaut.widgets.account_picker import AccountPicker
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -77,7 +78,7 @@ _DEPENDENT_GROUPS = (
 )
 
 
-class AWSCreateScreen(WorkspaceScreen):
+class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     """Wizard for launching a new AWS EC2 instance."""
 
     DEFAULT_CSS = """
@@ -93,6 +94,8 @@ class AWSCreateScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("ctrl+s", "press_button('btn_aws_create_submit')", "Launch", show=True),
+        Binding("r", "press_button('btn_aws_refresh_keys')", "Refresh keys", show=True),
     ]
 
     # Label of the AWS account to launch in ("" = the default account).
@@ -103,9 +106,7 @@ class AWSCreateScreen(WorkspaceScreen):
         return super().app  # type: ignore[return-value]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
-        if self.navigation_focused:
-            return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return super().check_action(action, parameters)
 
     # ------------------------------------------------------------------
     # State
@@ -208,7 +209,7 @@ class AWSCreateScreen(WorkspaceScreen):
                             Static("", id="aws_keys_hint", classes="note hidden"),
                             RedrawnTable(id="aws_keys_table"),
                             Button(
-                                "Refresh key pairs",
+                                action_label("Refresh key pairs", "r"),
                                 id="btn_aws_refresh_keys",
                                 classes="hidden",
                             ),
@@ -244,7 +245,7 @@ class AWSCreateScreen(WorkspaceScreen):
                         classes="compute-review-note",
                     ),
                     Horizontal(
-                        Button("Launch instance", variant="primary",
+                        Button(action_label("Launch", "ctrl+s"), variant="primary",
                                id="btn_aws_create_submit"),
                         Button("Back", variant="default",
                                id="btn_aws_create_back"),

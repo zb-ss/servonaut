@@ -22,8 +22,10 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, LoadingIndicator, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.formatting import format_utc_timestamp
 from servonaut.utils.markup import literal
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
@@ -201,6 +203,9 @@ class _MemorySyncContentMixin:
             self._mount_state(body, auth, sync, state)
         finally:
             self._refresh_parent_tab_gates()
+            # The cards mount after this returns; the footer then lists the keys that work.
+            if getattr(self, "is_attached", False):
+                self.call_after_refresh(self.screen.refresh_bindings)
 
     def _mount_state(self, body: VerticalScroll, auth: Any, sync: Any, state: str) -> None:
         if state in (
@@ -372,7 +377,7 @@ class _MemorySyncContentMixin:
                 classes="msync_card_body",
             ),
             Horizontal(
-                Button("Open login →", variant="primary", id="msync_btn_login"),
+                Button(action_label("Open login →", "l"), variant="primary", id="msync_btn_login"),
                 classes="msync_card_actions",
             ),
             classes="msync_card msync_card_primary",
@@ -412,8 +417,8 @@ class _MemorySyncContentMixin:
                     classes="msync_card_body",
                 ),
                 Horizontal(
-                    Button("Open billing →", variant="primary", id="msync_btn_billing"),
-                    Button("Compare plans", id="msync_btn_compare"),
+                    Button(action_label("Open billing →", "b"), variant="primary", id="msync_btn_billing"),
+                    Button(action_label("Compare plans", "c"), id="msync_btn_compare"),
                     classes="msync_card_actions",
                 ),
                 classes="msync_card msync_card_primary",
@@ -447,14 +452,14 @@ class _MemorySyncContentMixin:
                 *self._vault_hint_widgets(vault_hint),
                 Horizontal(
                     Button(
-                        "Unlock Memory Sync",
+                        action_label("Unlock Memory Sync", "u"),
                         variant="primary",
                         id="msync_btn_setup",
                     ),
-                    Button("Learn more", id="msync_btn_learn"),
+                    Button(action_label("Learn more", "h"), id="msync_btn_learn"),
                     *self._open_vault_buttons(vault_hint),
                     *(
-                        [Button("Move key to vault", id="msync_btn_move_to_vault")]
+                        [Button(action_label("Move key to vault", "m"), id="msync_btn_move_to_vault")]
                         if movable else []
                     ),
                     classes="msync_card_actions",
@@ -487,7 +492,7 @@ class _MemorySyncContentMixin:
 
     @staticmethod
     def _open_vault_buttons(show: bool) -> list:
-        return [Button("Open vault", id="msync_btn_open_vault")] if show else []
+        return [Button(action_label("Open vault", "v"), id="msync_btn_open_vault")] if show else []
 
     def _build_loading_card(self) -> Container:
         return Container(
@@ -532,8 +537,8 @@ class _MemorySyncContentMixin:
                 "Set up Memory Sync",
                 "Your key will be kept in your vault. No passphrase needed.",
                 [
-                    Button("Set up Memory Sync", variant="primary", id="msync_btn_setup"),
-                    Button("Learn more", id="msync_btn_learn"),
+                    Button(action_label("Set up Memory Sync", "u"), variant="primary", id="msync_btn_setup"),
+                    Button(action_label("Learn more", "h"), id="msync_btn_learn"),
                 ],
                 benefits,
             ),
@@ -554,7 +559,7 @@ class _MemorySyncContentMixin:
             "Add this device to your vault first",
             "Your account has a vault, and Memory Sync keeps its key there. "
             "Add this device to your vault, then come back to set up Memory Sync.",
-            [Button("Open vault", variant="primary", id="msync_btn_open_vault")],
+            [Button(action_label("Open vault", "v"), variant="primary", id="msync_btn_open_vault")],
         )
 
     def _build_locked_vault_card(self) -> Container:
@@ -562,7 +567,7 @@ class _MemorySyncContentMixin:
             "Locked",
             "Your Memory Sync key is kept in your vault. Unlock or add this "
             "device to your vault to use Memory Sync here.",
-            [Button("Open vault", variant="primary", id="msync_btn_open_vault")],
+            [Button(action_label("Open vault", "v"), variant="primary", id="msync_btn_open_vault")],
         )
 
     def _build_vault_retry_card(self) -> Container:
@@ -570,7 +575,7 @@ class _MemorySyncContentMixin:
             "Locked",
             "Your Memory Sync key is kept in your vault, which is unlocked, but "
             "Memory Sync did not unlock. Try again.",
-            [Button("Try again", variant="primary", id="msync_btn_unlock_vault")],
+            [Button(action_label("Try again", "u"), variant="primary", id="msync_btn_unlock_vault")],
         )
 
     def _build_disabled_card(self) -> Container:
@@ -578,7 +583,7 @@ class _MemorySyncContentMixin:
             "Disabled on this device",
             "Memory Sync is off on this device. Your encrypted memory on the "
             "service is untouched. Enable it to unlock again.",
-            [Button("Enable Memory Sync", variant="primary", id="msync_btn_enable")],
+            [Button(action_label("Enable Memory Sync", "e"), variant="primary", id="msync_btn_enable")],
         )
     def _build_benefits_list(self, items: list) -> Container:
         rows = []
@@ -719,9 +724,28 @@ class _MemorySyncContentMixin:
         elif bid == "msync_btn_retry":
             self._render_state()
         elif bid == "msync_btn_disable":
-            self._do_disable()
+            self._confirm_then(
+                "Disable sync",
+                "Stop Memory Sync and forget the saved key passphrase on this device? "
+                "You can set it up again later.",
+                self._do_disable,
+            )
         elif bid == "msync_btn_forget":
-            self._do_forget()
+            self._confirm_then(
+                "Forget on this device",
+                "Forget the stored passphrase? You will be asked for it on the next launch.",
+                self._do_forget,
+            )
+
+    def _confirm_then(self, title: str, message: str, run) -> None:
+        """Ask first; Cancel is focused and nothing changes until Confirm."""
+        from servonaut.screens.snapshot_manager import ConfirmModal
+
+        def done(confirmed: Optional[bool]) -> None:
+            if confirmed:
+                run()
+
+        self.app.push_screen(ConfirmModal(title=title, message=message, danger=True), done)
 
     def _open_vault(self) -> None:
         from servonaut.screens.vault import VaultScreen
@@ -1391,7 +1415,7 @@ class _MemorySyncContentMixin:
             pass
 
 
-class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
+class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceScreen):
     """Setup + status hub for the Memory Sync feature."""
 
     CHAT_REFLOW = True
@@ -1401,12 +1425,29 @@ class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
         Binding("r", "refresh", "Refresh", show=True),
+        # One key per button id; the same id is built by several cards but only one shows.
+        Binding("l", "press_button('msync_btn_login')", "Sign in", show=True),
+        Binding("b", "press_button('msync_btn_billing')", "Billing", show=True),
+        Binding("c", "press_button('msync_btn_compare')", "Compare plans", show=True),
+        Binding("u", "press_button('msync_btn_setup')", "Set up", show=True),
+        Binding("u", "press_button('msync_btn_unlock_vault')", "Unlock", show=True),
+        Binding("h", "press_button('msync_btn_learn')", "Learn more", show=True),
+        Binding("v", "press_button('msync_btn_open_vault')", "Open vault", show=True),
+        Binding("m", "press_button('msync_btn_move_to_vault')", "Move to vault", show=True),
+        Binding("e", "press_button('msync_btn_enable')", "Enable", show=True),
+        Binding("s", "press_button('msync_btn_sync_now')", "Sync now", show=True),
+        Binding("R", "press_button('msync_btn_rotate')", "Rotate keypair", show=True),
+        Binding("a", "press_button('msync_btn_remember')", "Auto-unlock", show=True),
+        Binding("D", "press_button('msync_btn_disable')", "Disable sync", show=False),
+        Binding("F", "press_button('msync_btn_forget')", "Forget on device", show=False),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -1566,20 +1607,20 @@ class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
 
         in_vault = state == STATE_ACTIVE_VAULT
         actions_children: list = [
-            Button("Sync all local memory", variant="primary", id="msync_btn_sync_now"),
-            Button("Rotate keypair", id="msync_btn_rotate"),
-            Button("Disable sync", variant="warning", id="msync_btn_disable"),
+            Button(action_label("Sync all local memory", "s"), variant="primary", id="msync_btn_sync_now"),
+            Button(action_label("Rotate keypair", "R"), id="msync_btn_rotate"),
+            Button(action_label("Disable sync", "D"), variant="warning", id="msync_btn_disable"),
         ]
         extra_notes: list = []
         if state == STATE_ACTIVE_MOVABLE:
-            actions_children.append(Button("Move key to vault", id="msync_btn_move_to_vault"))
+            actions_children.append(Button(action_label("Move key to vault", "m"), id="msync_btn_move_to_vault"))
             extra_notes.append(Static(
                 "Your vault can keep this key, so you would not need a passphrase "
                 "any more. Moving it cannot be undone.",
                 classes="msync_card_body", id="msync_move_hint",
             ))
         elif state == STATE_ACTIVE_NO_VAULT:
-            actions_children.append(Button("Open vault", id="msync_btn_open_vault"))
+            actions_children.append(Button(action_label("Open vault", "v"), id="msync_btn_open_vault"))
             extra_notes.append(Static(
                 self._NO_VAULT_HINT, classes="msync_card_body", id="msync_vault_hint",
             ))
@@ -1587,11 +1628,11 @@ class MemorySyncSetupScreen(_MemorySyncContentMixin, WorkspaceScreen):
             pass  # no passphrase, so no forget or auto-unlock control
         elif is_remembered:
             actions_children.append(
-                Button("Forget on this device", id="msync_btn_forget")
+                Button(action_label("Forget on this device", "F"), id="msync_btn_forget")
             )
         elif remember_available:
             actions_children.append(
-                Button("Enable auto-unlock", id="msync_btn_remember")
+                Button(action_label("Enable auto-unlock", "a"), id="msync_btn_remember")
             )
         if getattr(self.app, "_memory_manual_sync_in_progress", False):
             for action in actions_children:

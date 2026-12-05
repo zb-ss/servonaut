@@ -1136,6 +1136,7 @@ class TestObjectStorageNavigation:
         screen._current_bucket = "my-bucket"
 
         with patch.object(type(screen), "app", new_callable=PropertyMock, return_value=app), \
+             patch.object(screen, "_form_open", return_value=False), \
              patch.object(screen, "run_worker") as mock_rw:
             screen.action_back()
 
@@ -1152,6 +1153,7 @@ class TestObjectStorageNavigation:
         screen._view = _VIEW_BUCKETS
 
         with patch.object(type(screen), "app", new_callable=PropertyMock, return_value=app), \
+             patch.object(screen, "_form_open", return_value=False), \
              patch.object(screen, "run_worker") as mock_rw:
             screen.action_back()
 

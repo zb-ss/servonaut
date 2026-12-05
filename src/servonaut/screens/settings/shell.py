@@ -30,6 +30,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Input, Static
 
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._footer_fit import fit_footer
 from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.settings.registry import PANELS, PanelSpec
@@ -39,6 +40,7 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.sidebar_section import SidebarSection
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -46,13 +48,16 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 logger = logging.getLogger(__name__)
 
 
-class DiscardChangesModal(ModalScreen[bool]):
+class DiscardChangesModal(ButtonKeysMixin, ModalScreen[bool]):
     """Tiny confirm modal: discard unsaved changes in a panel and proceed.
 
     Returns ``True`` (discard + proceed) or ``False`` (stay) via ``dismiss``.
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("d", "press_button('discard-confirm')", "Discard", show=False),
+    ]
     AUTO_FOCUS = "#discard-cancel"
 
     def __init__(self, panel_title: str) -> None:
@@ -72,7 +77,7 @@ class DiscardChangesModal(ModalScreen[bool]):
             ),
             actions=DialogActions(
                 Button("Keep editing", variant="default", id="discard-cancel"),
-                Button("Discard", variant="warning", id="discard-confirm"),
+                Button(action_label("Discard", "d"), variant="warning", id="discard-confirm"),
                 id="discard-buttons",
             ),
             id="discard-box",
@@ -98,7 +103,7 @@ class _SettingsSection(SidebarSection):
         header.tooltip = self._title
 
 
-class SettingsScreen(WorkspaceScreen):
+class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
     """Master/detail settings editor with per-panel save + unsaved guard."""
 
     AUTO_FOCUS = "#settings-search"
@@ -117,10 +122,11 @@ class SettingsScreen(WorkspaceScreen):
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
         Binding("ctrl+f", "focus_search", "Search", show=True),
+        Binding("ctrl+s", "save_panel", "Save", show=True),
     ]
 
     # Footer shortcuts, most useful first; the rest go when the row is full.
-    FOOTER_PRIORITY = ("back", "choose", "new_theme", "focus_search")
+    FOOTER_PRIORITY = ("back", "save_panel", "choose", "new_theme", "focus_search")
 
     @property
     def active_bindings(self):
@@ -496,6 +502,17 @@ class SettingsScreen(WorkspaceScreen):
     # Actions
     # ------------------------------------------------------------------
 
+    def action_save_panel(self) -> None:
+        """ctrl+s: save the open account form, else the panel (as its Save button does)."""
+        # The account form's own Save wins: pressing the panel's Save instead
+        # would leave the half-typed account behind.
+        if self.pressable_button("btn_aws_account_save") is not None:
+            self.action_press_button("btn_aws_account_save")
+            return
+        current = self._current_panel()
+        if current is not None:  # the Appearance panel has no Save button
+            self.action_press_button(f"save_{current.PANEL_ID}")
+
     def action_focus_search(self) -> None:
         """Focus the search box."""
         try:
@@ -506,6 +523,8 @@ class SettingsScreen(WorkspaceScreen):
     def action_back(self) -> None:
         """Leave settings, guarding unsaved changes in the current panel."""
         current = self._current_panel()
+        if current is not None and current.close_open_form():
+            return
         if current is not None and current.has_unsaved_changes():
             self.app.push_screen(
                 DiscardChangesModal(current.TITLE),

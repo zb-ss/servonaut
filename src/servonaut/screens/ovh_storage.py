@@ -21,6 +21,7 @@ from servonaut.screens._demo_resolve import fleet_server_name
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.utils.markup import cell, inert_text, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_settings,
@@ -31,6 +32,7 @@ from servonaut.screens._provider_accounts import (
 )
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.widgets.account_picker import AccountPicker
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -39,7 +41,7 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 logger = logging.getLogger(__name__)
 
 
-class OVHStorageScreen(WorkspaceScreen):
+class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     """Manage OVH Public Cloud block storage volumes."""
 
     DEFAULT_CSS = """
@@ -59,6 +61,12 @@ class OVHStorageScreen(WorkspaceScreen):
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
         Binding("r", "refresh", "Refresh", show=True),
+        Binding("n", "press_button('btn_create')", "New volume", show=True),
+        Binding("a", "press_button('btn_attach')", "Attach", show=True),
+        Binding("u", "press_button('btn_detach')", "Detach", show=True),
+        Binding("d", "press_button('btn_delete')", "Delete", show=True),
+        Binding("s", "press_button('btn_snapshot')", "Snapshot", show=True),
+        Binding("ctrl+s", "press_button('btn_confirm_attach')", "Confirm attach", show=True),
     ]
 
     # Label of the chosen account; "" is the default account.
@@ -69,7 +77,7 @@ class OVHStorageScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # Compose
@@ -96,10 +104,10 @@ class OVHStorageScreen(WorkspaceScreen):
                 Horizontal(
                     Static("Volumes", classes="resource-action-label"),
                     Horizontal(
-                        Button("Create volume", id="btn_create", variant="primary"),
-                        Button("Attach", id="btn_attach", variant="default"),
-                        Button("Detach", id="btn_detach", variant="default"),
-                        Button("Delete", id="btn_delete", variant="error"),
+                        Button(action_label("Create volume", "n"), id="btn_create", variant="primary"),
+                        Button(action_label("Attach", "a"), id="btn_attach", variant="default"),
+                        Button(action_label("Detach", "u"), id="btn_detach", variant="default"),
+                        Button(action_label("Delete", "d"), id="btn_delete", variant="error"),
                         classes="resource-action-buttons",
                     ),
                     classes="resource-action-group",
@@ -107,9 +115,9 @@ class OVHStorageScreen(WorkspaceScreen):
                 Horizontal(
                     Static("Tools", classes="resource-action-label"),
                     Horizontal(
-                        Button("Snapshot", id="btn_snapshot", variant="default"),
-                        Button("Refresh", id="btn_refresh", variant="default"),
-                        Button("Back", id="btn_back", variant="default"),
+                        Button(action_label("Snapshot", "s"), id="btn_snapshot", variant="default"),
+                        Button(action_label("Refresh", "r"), id="btn_refresh", variant="default"),
+                        Button(action_label("Back", "esc"), id="btn_back", variant="default"),
                         classes="resource-action-buttons",
                     ),
                     classes="resource-action-group",
@@ -136,7 +144,7 @@ class OVHStorageScreen(WorkspaceScreen):
                     Input(placeholder="classic", id="input_vol_type"),
                     Horizontal(
                         Button("Save volume", id="btn_save_vol", variant="primary"),
-                        Button("Cancel", id="btn_cancel_form", variant="default"),
+                        Button(action_label("Cancel", "esc"), id="btn_cancel_form", variant="default"),
                         classes="add_row",
                     ),
                     id="create_vol_form",
@@ -146,8 +154,8 @@ class OVHStorageScreen(WorkspaceScreen):
                     Label("Instance ID:"),
                     Input(placeholder="instance-uuid", id="input_attach_instance_id"),
                     Horizontal(
-                        Button("Attach", id="btn_confirm_attach", variant="primary"),
-                        Button("Cancel", id="btn_cancel_attach", variant="default"),
+                        Button(action_label("Attach", "ctrl+s"), id="btn_confirm_attach", variant="primary"),
+                        Button(action_label("Cancel", "esc"), id="btn_cancel_attach", variant="default"),
                         classes="add_row",
                     ),
                     id="attach_vol_form",
@@ -158,7 +166,7 @@ class OVHStorageScreen(WorkspaceScreen):
                     Input(placeholder="snapshot-name", id="input_snapshot_name"),
                     Horizontal(
                         Button("Create snapshot", id="btn_confirm_snapshot", variant="primary"),
-                        Button("Cancel", id="btn_cancel_snapshot", variant="default"),
+                        Button(action_label("Cancel", "esc"), id="btn_cancel_snapshot", variant="default"),
                         classes="add_row",
                     ),
                     id="snapshot_form",
@@ -432,7 +440,18 @@ class OVHStorageScreen(WorkspaceScreen):
             self._hide_all_forms()
 
     def action_back(self) -> None:
+        if self._close_open_form():
+            return
         self.app.pop_screen()
+
+    def _close_open_form(self) -> bool:
+        """Close an open volume form like its Cancel; False when none is open."""
+        forms = ("create_vol_form", "attach_vol_form", "snapshot_form")
+        if not any(self.query_one(f"#{form_id}").display for form_id in forms):
+            return False
+        self._hide_all_forms()
+        self.query_one("#volumes_table").focus()
+        return True
 
     def action_refresh(self) -> None:
         self._hide_all_forms()

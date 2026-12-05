@@ -184,3 +184,34 @@ async def test_memory_dialog_scroll_keeps_actions_painted_and_stationary_during_
         if editor is not None:
             assert editor.region == editor_region
             assert "Retain the pending value" in _painted(app, editor)
+
+
+@pytest.mark.asyncio
+async def test_y_confirms_the_simple_dialog_and_enter_on_arrival_does_not() -> None:
+    app = BasicDialogHost()
+    results = []
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.push_screen(SimpleConfirmModal("Clear this?"), results.append)
+        await pilot.pause()
+        await pilot.press("enter")  # focus starts on No
+        await wait_until(lambda: results == [False])
+        app.push_screen(SimpleConfirmModal("Clear this?"), results.append)
+        await pilot.pause()
+        await pilot.press("y")
+        await wait_until(lambda: results == [False, True])
+
+
+@pytest.mark.asyncio
+async def test_ctrl_s_pins_while_the_value_field_has_focus() -> None:
+    app = BasicDialogHost()
+    results = []
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = PinKeyModal("services", "version", "example")
+        app.push_screen(screen, results.append)
+        await pilot.pause()
+        field = screen.query_one("#pin_value_input", Input)
+        assert app.focused is field
+        await pilot.press(*"y1")  # printable keys are typed
+        assert field.value == "y1"
+        await pilot.press("ctrl+s")
+        await wait_until(lambda: results == ["y1"])

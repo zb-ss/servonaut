@@ -60,6 +60,8 @@ class AIFallbackPromptModal(ModalScreen[Optional[str]]):
     """
 
     BINDINGS = [
+        # Only Escape: this opens on its own (after upstream errors) while the
+        # user may still be typing, so a digit must not pick a provider.
         Binding("escape", "dismiss_none", "Cancel", show=True),
     ]
 

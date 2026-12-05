@@ -139,6 +139,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         Binding("s", "power_on", "Start", show=True),
         Binding("t", "shutdown", "Shutdown", show=True),
         Binding("b", "reboot", "Reboot", show=True),
+        Binding("p", "power_off", "Power off", show=True),
         Binding("d", "delete", "Delete", show=True),
     ]
 
@@ -149,7 +150,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(self) -> None:
         super().__init__()
@@ -205,7 +206,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
                     ActionSpec("btn_hetzner_mgr_shutdown", "Shutdown", "t"),
                     ActionSpec("btn_hetzner_mgr_reboot", "Reboot", "b"),
                     ActionSpec(
-                        "btn_hetzner_mgr_power_off", "Power off", role="warning",
+                        "btn_hetzner_mgr_power_off", "Power off", "p", role="warning",
                         tooltip="Hard power cut (like pulling the plug).",
                     ),
                 ),

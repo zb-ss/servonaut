@@ -568,3 +568,42 @@ async def test_demo_mode_notice_names_the_server_as_its_row_shows_it(
 
     assert shown and shown != "web-2"
     assert [n.message for n in notices] == [f"{prefix}{shown}."]
+
+
+class _ModalHost(App):
+    def __init__(self) -> None:
+        super().__init__()
+        self.results: list = []
+
+    def on_mount(self) -> None:
+        self.push_screen(
+            PowerActionConfirmModal(
+                action="Reboot", server_name="web-1", provider="AWS EC2", consequence="It restarts.",
+            ),
+            self.results.append,
+        )
+
+
+@pytest.mark.asyncio
+async def test_y_confirms_and_the_label_shows_the_key() -> None:
+    from servonaut.widgets.action_button import label_words
+
+    app = _ModalHost()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        yes = app.screen.query_one("#btn_power_confirm_yes", Button)
+        assert label_words(yes) == "Reboot" and "y" in yes.label.plain
+        assert app.focused.id == "btn_power_confirm_no"
+        await pilot.press("y")
+        await pilot.pause()
+    assert app.results == [True]
+
+
+@pytest.mark.asyncio
+async def test_enter_on_the_default_focus_cancels() -> None:
+    app = _ModalHost()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.results == [False]

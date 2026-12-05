@@ -13,7 +13,7 @@ from textual.containers import Container, Horizontal, ScrollableContainer
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
-from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._browser import open_browser_url
 from servonaut.services.plan_coverage import (
     OPEN_BILLING_LABEL,
@@ -24,7 +24,7 @@ from servonaut.services.plan_labels import FEATURE_LABELS, billing_url
 from servonaut.utils.markup import web_link
 from servonaut.utils.endpoints import API_URL_ENV, EndpointOverrideError, endpoint_override_errors
 from servonaut.widgets.busy_indicator import BusyIndicator
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 from servonaut.widgets.secret_input import SecretInput
@@ -148,7 +148,7 @@ class PassphraseModal(ModalScreen[Optional[str]]):
         self.dismiss(None)
 
 
-class LoginScreen(WorkspaceScreen):
+class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
     """OAuth2 device flow login screen for servonaut.dev."""
 
     DEFAULT_CSS = """
@@ -164,17 +164,17 @@ class LoginScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("l", "press_button('btn_login')", "Log in", show=True),
+        Binding("c", "press_button('btn_cancel_login')", "Cancel login", show=True),
+        Binding("o", "press_button('btn_logout')", "Log out", show=True),
+        Binding("x", "press_button('btn_logout_local')", "Sign out here", show=True),
+        Binding("s", "press_button('btn_login_sync_config')", "Config snapshots", show=False),
     ]
 
     CHAT_REFLOW = True
     # Source estimates; native field/action fit must qualify these boundaries.
     CHAT_MIN_CONTENT_WIDTH = 76
     CONTENT_NARROW_WIDTH = 100
-
-    def check_action(self, action: str, parameters: tuple) -> bool | None:
-        if self.navigation_focused:
-            return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
 
     def __init__(self, return_to: Optional[str] = None) -> None:
         """Open the login screen.
@@ -233,7 +233,7 @@ class LoginScreen(WorkspaceScreen):
                                 "You can cancel while waiting for authorization.",
                                 id="browser_sign_in_hint",
                             ),
-                            Button("Login with servonaut.dev", variant="primary", id="btn_login"),
+                            Button(action_label("Login with servonaut.dev", "l"), variant="primary", id="btn_login"),
                             id="browser_sign_in_panel", classes="account_panel",
                         ),
                         id="logged_out_container",
@@ -262,7 +262,7 @@ class LoginScreen(WorkspaceScreen):
                             ),
                             id="device_flow_steps",
                         ),
-                        Button("Cancel", id="btn_cancel_login"),
+                        Button(action_label("Cancel", "c"), id="btn_cancel_login"),
                         id="device_flow_container",
                         classes="auth_state_container"
                     ),
@@ -283,6 +283,7 @@ class LoginScreen(WorkspaceScreen):
                             Horizontal(
                                 ActionButton(
                                     "Manage config snapshots",
+                                    "s",
                                     id="btn_login_sync_config",
                                     tooltip="Push or pull encrypted config snapshots across devices",
                                     compact=True,
@@ -304,9 +305,9 @@ class LoginScreen(WorkspaceScreen):
                     # toggle visibility based on state but their position is
                     # stable, which keeps the modal's visual rhythm.
                     Horizontal(
-                        Button("Logout", variant="error", id="btn_logout"),
+                        Button(action_label("Logout", "o"), variant="error", id="btn_logout"),
                         Button(
-                            "Sign out on this device only",
+                            action_label("Sign out on this device only", "x"),
                             variant="warning",
                             id="btn_logout_local",
                         ),
@@ -385,6 +386,8 @@ class LoginScreen(WorkspaceScreen):
             "btn_logout_local",
         ):
             self.query_one(f"#{widget_id}").display = False
+        # The show_* method that follows re-shows buttons; refresh the keys after it.
+        self.call_after_refresh(self.refresh_bindings)
 
     def _show_logged_out_state(self) -> None:
         self.query_one("#account_state_summary", Static).update("[bold]Signed out[/bold]  [dim]Start browser sign-in to connect your account.[/dim]")
@@ -524,7 +527,7 @@ class LoginScreen(WorkspaceScreen):
         elif button_id == "btn_cancel_login":
             self._cancel_login()
         elif button_id == "btn_logout":
-            self.run_worker(self._do_logout(), exclusive=True, name="logout")
+            self._confirm_logout()
         elif button_id == "btn_logout_local":
             self._confirm_local_sign_out()
         elif button_id == "btn_open_billing":
@@ -640,6 +643,23 @@ class LoginScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Logout error: %s", exc)
             self.notify(f"Logout error: {exc}", severity="error", markup=False)
+
+    def _confirm_logout(self) -> None:
+        """Ask before ending the session on the server; Cancel is focused."""
+        from servonaut.screens.snapshot_manager import ConfirmModal
+
+        def done(confirmed: Optional[bool]) -> None:
+            if confirmed:
+                self.run_worker(self._do_logout(), exclusive=True, name="logout")
+
+        self.app.push_screen(
+            ConfirmModal(
+                title="Log out",
+                message="End your Servonaut session? You will need to sign in again.",
+                danger=True,
+            ),
+            done,
+        )
 
     def _confirm_local_sign_out(self) -> None:
         """Ask before forgetting the session without revoking it."""

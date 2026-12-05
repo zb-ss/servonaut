@@ -151,7 +151,8 @@ class AIProviderFirstRunModal(ModalScreen[Optional[str]]):
                     variant="primary",
                 ),
                 Button(
-                    f"Keep {escape(self._existing_short)}",
+                    # Literal text: the name comes from configuration.
+                    f"Keep {self._existing_short}",
                     id="btn_pick_existing",
                     variant="default",
                 ),

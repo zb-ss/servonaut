@@ -30,6 +30,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Label, Select, SelectionList, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.services.memory.interfaces import MemoryBackendError
@@ -37,6 +38,7 @@ from servonaut.services.memory.shared_view import missing_authored
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds, wait_text
 from servonaut.styles import CSS_FILES
 from servonaut.utils.markup import literal, scrub
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
@@ -139,7 +141,7 @@ def _module_options() -> List[tuple[str, str, bool]]:
 
 
 
-class PurgeCopiesModal(ModalScreen[bool]):
+class PurgeCopiesModal(ButtonKeysMixin, ModalScreen[bool]):
     """Asks before the members' copies of a shared server are deleted."""
 
     DEFAULT_CSS = """
@@ -155,7 +157,11 @@ class PurgeCopiesModal(ModalScreen[bool]):
     PurgeCopiesModal #purge-btn-row Button { margin: 0 1; }
     """
 
-    BINDINGS = [Binding("escape", "dismiss(False)", "Cancel", show=True)]
+    BINDINGS = [
+        Binding("escape", "dismiss(False)", "Cancel", show=True),
+        # Cancel stays focused: Enter on arrival never deletes.
+        Binding("y", "press_button('purge-btn-confirm')", "Delete copies", show=False),
+    ]
 
     def compose(self) -> ComposeResult:
         self.add_class("dialog-screen")
@@ -170,7 +176,7 @@ class PurgeCopiesModal(ModalScreen[bool]):
             )),
             actions=DialogActions(
                 Button("Cancel", id="purge-btn-cancel"),
-                Button("Delete copies", variant="error", id="purge-btn-confirm"),
+                Button(action_label("Delete copies", "y"), variant="error", id="purge-btn-confirm"),
                 id="purge-btn-row",
             ),
             id="purge-box", size="compact", severity="danger",
@@ -183,7 +189,7 @@ class PurgeCopiesModal(ModalScreen[bool]):
         self.dismiss(event.button.id == "purge-btn-confirm")
 
 
-class ShareInstanceScreen(WorkspaceScreen):
+class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
     """Screen for sharing a server memory instance with a team.
 
     Args:
@@ -202,12 +208,17 @@ class ShareInstanceScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
+        # Both buttons sit in the "current share" panel, which shows only for a shared server.
+        Binding("k", "press_button('share-btn-keys')", "Review keys", show=True),
+        Binding("V", "press_button('share-btn-purge')", "Revoke and delete copies", show=True),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(self, instance: Dict[str, Any]) -> None:
         super().__init__()
@@ -296,11 +307,11 @@ class ShareInstanceScreen(WorkspaceScreen):
                                     "Also share notes and findings",
                                     id="share-btn-add-authored",
                                 ),
-                                Button("Review changed keys", id="share-btn-keys"),
+                                Button(action_label("Review changed keys", "k"), id="share-btn-keys"),
                                 Button("Share again", id="share-btn-reshare"),
                                 Button("Revoke", id="share-btn-revoke"),
                                 Button(
-                                    "Revoke and delete members' copies",
+                                    action_label("Revoke and delete members' copies", "V"),
                                     variant="error",
                                     id="share-btn-purge",
                                 ),
@@ -573,6 +584,7 @@ class ShareInstanceScreen(WorkspaceScreen):
         self.query_one("#share-btn-add", Button).display = addable
         missing = missing_authored(grant.modules) if grant is not None else []
         self.query_one("#share-btn-add-authored", Button).display = bool(missing)
+        self.refresh_bindings()
         if grant is None:
             return
         modules = ", ".join(grant.modules) if grant.modules else "all modules"

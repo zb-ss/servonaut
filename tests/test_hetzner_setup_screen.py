@@ -148,3 +148,62 @@ class TestRefreshSelect:
             await pilot.pause()
             sel = screen.query_one("#hetzner_select_server_type", Select)
             assert sel.value is Select.NULL
+
+
+async def _pushed_harness(screen: HetznerSetupScreen):
+    """Like ``_harness`` but with the screen pushed, so it is the active screen."""
+    harness = await _harness(screen)
+
+    class _Pushed(type(harness)):
+        def compose(self):
+            return iter(())
+
+        def on_mount(self) -> None:
+            self.push_screen(screen)
+
+    pushed = _Pushed()
+    pushed.config_manager = harness.config_manager
+    return pushed
+
+
+class TestButtonKeys:
+    async def test_ctrl_s_saves_from_a_focused_field_like_the_click(self) -> None:
+        from unittest.mock import patch
+
+        from textual.widgets import Button, Input
+
+        from servonaut.widgets.action_button import label_words
+
+        screen = HetznerSetupScreen()
+        app = await _pushed_harness(screen)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await pilot.pause()
+            save = screen.query_one("#btn_hetzner_save", Button)
+            assert label_words(save) == "Save & enable"
+            assert "ctrl+s" in save.label.plain
+            field = screen.query_one("#hetzner_input_token", Input)
+            field.focus()
+            await pilot.pause()
+            with patch.object(HetznerSetupScreen, "_save_config") as saved:
+                await pilot.press("ctrl+s")
+                await pilot.pause()
+                saved.assert_called_once_with(enable=True)
+                # The key is not typed into the field.
+                assert "s" not in field.value
+                # Relabelling after a save keeps the key cap.
+                keep_off = screen.query_one("#btn_hetzner_disable", Button)
+                HetznerSetupScreen._label_save_buttons(save, keep_off, True)
+                assert "ctrl+s" in save.label.plain
+                assert "ctrl" not in keep_off.label.plain
+
+    async def test_ctrl_b_stays_free_for_the_terminal_multiplexer(self) -> None:
+        from unittest.mock import patch
+
+        screen = HetznerSetupScreen(add_extra=True)
+        app = await _pushed_harness(screen)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await pilot.pause()
+            with patch.object(HetznerSetupScreen, "_save_config") as saved:
+                await pilot.press("ctrl+b")
+                await pilot.pause()
+                saved.assert_not_called()

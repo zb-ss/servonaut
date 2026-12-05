@@ -18,6 +18,8 @@ from servonaut.utils.markup import cell, literal, with_bold_values
 from servonaut.screens._demo_resolve import connection_instance, real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -25,7 +27,7 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 logger = logging.getLogger(__name__)
 
 
-class OVHSnapshotsScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
+class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
     """Screen for managing snapshots of a specific OVH instance.
 
     Supports VPS snapshots, VPS automated backups, and Public Cloud snapshots
@@ -38,6 +40,8 @@ class OVHSnapshotsScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("r", "press_button('btn_restore')", "Restore", show=True),
+        Binding("d", "press_button('btn_delete')", "Delete", show=True),
     ]
 
     def __init__(self, instance: dict) -> None:
@@ -104,12 +108,12 @@ class OVHSnapshotsScreen(ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
                                 id="btn_create",
                             ),
                             Button(
-                                "Restore selected",
+                                action_label("Restore selected", "r"),
                                 variant="error",
                                 id="btn_restore",
                             ),
                             Button(
-                                "Delete selected",
+                                action_label("Delete selected", "d"),
                                 variant="error",
                                 id="btn_delete",
                             ),

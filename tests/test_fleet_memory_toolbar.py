@@ -443,3 +443,97 @@ async def test_long_ids_that_share_their_start_stay_tell_apart_and_a_cut_shows(t
             return count
 
         assert in_view(widths) >= in_view(old_widths), (widths, table.size.width)
+
+
+async def test_enter_opens_the_drift_diff_from_a_focus_that_is_not_the_table(tmp_path, monkeypatch):
+    from servonaut.widgets.memory_panes import MemoryDriftPane
+
+    opened: list[bool] = []
+    monkeypatch.setattr(MemoryDriftPane, "action_view_diff", lambda self: opened.append(True))
+    app = _host(tmp_path)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _ready(pilot)
+        # Fleet tab: Enter keeps opening the row; the diff key is not offered.
+        assert screen.check_action("drift_view_diff", ()) is False
+        assert screen.check_action("open_selected", ()) is not False
+        screen._active_tab_key = "drift"
+        assert screen.check_action("drift_view_diff", ()) is not False
+        assert screen.check_action("open_selected", ()) is False
+        screen.set_focus(None)
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert opened == [True]
+
+
+async def _open_export_tab(pilot) -> FleetMemoryScreen:
+    from textual.widgets import TabbedContent
+
+    screen = await _ready(pilot)
+    screen.query_one("#memory_tabs", TabbedContent).active = "mem_tab_export"
+    await pilot.pause()
+    await pilot.pause()
+    return screen
+
+
+async def test_export_preset_key_fills_the_from_date_like_a_click(tmp_path):
+    from datetime import timedelta
+
+    from textual.widgets import Input
+
+    app = _host(tmp_path)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open_export_tab(pilot)
+        field = screen.query_one("#export-from-input", Input)
+        assert field.value == ""
+        await pilot.press("2")
+        await pilot.pause()
+        today = datetime.now(timezone.utc).date()
+        assert field.value == (today - timedelta(days=30)).isoformat()
+
+
+async def test_a_digit_is_typed_in_the_export_date_field_not_run_as_a_preset(tmp_path):
+    from textual.widgets import Input
+
+    app = _host(tmp_path)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open_export_tab(pilot)
+        field = screen.query_one("#export-from-input", Input)
+        field.focus()
+        await pilot.press("2")
+        await pilot.pause()
+        assert field.value == "2"
+
+
+async def test_the_export_preset_keys_do_nothing_on_the_other_tabs(tmp_path):
+    from textual.widgets import Input
+
+    app = _host(tmp_path)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _ready(pilot)
+        await pilot.press("2")
+        await pilot.pause()
+        assert screen.query_one("#export-from-input", Input).value == ""
+
+
+async def test_y_opens_memory_sync_on_the_tab_that_shows_the_button(tmp_path, monkeypatch):
+    from servonaut.widgets.memory_panes import MemoryExportPane
+
+    opened: list[str] = []
+    monkeypatch.setattr(
+        MemoryExportPane, "action_open_memory_sync", lambda self: opened.append("export"),
+    )
+    app = _host(tmp_path)
+    app.memory_sync_service = MagicMock(is_configured=False)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open_export_tab(pilot)
+        screen.query_one(MemoryExportPane)._sync_open_sync_button()
+        await pilot.pause()
+        screen.query_one("#btn-export-open-sync").press()
+        await pilot.pause()
+        by_click = list(opened)
+        assert by_click
+        opened.clear()
+        await pilot.press("y")
+        await pilot.pause()
+        assert opened == by_click  # the key runs what a click on the button runs

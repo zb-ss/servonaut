@@ -23,6 +23,7 @@ from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import replace_instances
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -36,6 +37,7 @@ from servonaut.screens._provider_accounts import (
     with_account,
 )
 from servonaut.widgets.account_picker import AccountPicker
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -60,7 +62,7 @@ def _price_label(price: str, currency: str) -> str:
     return f"{price} {currency}"
 
 
-class OVHCloudCreateScreen(WorkspaceScreen):
+class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     """Wizard for creating a new OVH Public Cloud instance.
 
     Lets the user choose a flavor, OS image, and optional SSH key, then
@@ -76,6 +78,8 @@ class OVHCloudCreateScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("ctrl+s", "press_button('btn_create')", "Create", show=True),
+        Binding("ctrl+r", "press_button('btn_ovh_register_key')", "Register key", show=True),
     ]
 
     # Label of the chosen account; "" is the default account.
@@ -88,7 +92,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # State
@@ -172,7 +176,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                             Static("", id="keys_hint", classes="note hidden"),
                             RedrawnTable(id="keys_table"),
                             Button(
-                                "Register SSH key",
+                                action_label("Register SSH key", "ctrl+r"),
                                 id="btn_ovh_register_key",
                             ),
                             classes="compute-form-section",
@@ -188,7 +192,7 @@ class OVHCloudCreateScreen(WorkspaceScreen):
                         classes="compute-review-note",
                     ),
                     Horizontal(
-                        Button("Create instance", variant="primary", id="btn_create"),
+                        Button(action_label("Create instance", "ctrl+s"), variant="primary", id="btn_create"),
                         Button("Back", variant="default", id="btn_back"),
                         id="cloud_create_actions",
                     ),

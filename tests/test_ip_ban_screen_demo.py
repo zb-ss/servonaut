@@ -164,6 +164,8 @@ def _run_with(app, screen, widgets, *steps):
         patch.object(type(screen), "app", new_callable=PropertyMock, return_value=app),
         patch.object(screen, "query_one", side_effect=_query(widgets)),
         patch.object(screen, "notify"),
+        # The confirm is covered by its own tests; here the answer is yes.
+        patch.object(screen, "_confirm_change", side_effect=lambda *args: args[-1]()),
         patch.object(screen, "run_worker", side_effect=lambda coro, **kw: asyncio.run(coro)),
     ):
         asyncio.run(screen._load_banned_ips("customer-shop-waf"))

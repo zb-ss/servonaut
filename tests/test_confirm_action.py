@@ -212,3 +212,43 @@ async def test_description_and_consequences_keep_trusted_markup() -> None:
             str(span.style) == "italic" and consequence.plain[span.start:span.end] == "stored files"
             for span in consequence.spans
         )
+
+
+class _ResultApp(App[bool]):
+    def __init__(self, screen: ConfirmActionScreen) -> None:
+        super().__init__()
+        self._screen = screen
+        self.results: list = []
+
+    def on_mount(self) -> None:
+        self.push_screen(self._screen, self.results.append)
+
+
+class TestEnterInTypedField:
+    @pytest.mark.asyncio
+    async def test_enter_with_exact_text_focuses_confirm_without_confirming(self):
+        screen = _make_screen()
+        app = _ResultApp(screen)
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.press(*"my-vps")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.results == []
+            assert screen.focused is screen.query_one("#btn_confirm", Button)
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.results == [True]
+
+    @pytest.mark.asyncio
+    async def test_enter_with_other_text_does_nothing(self):
+        screen = _make_screen()
+        app = _ResultApp(screen)
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.press(*"my-vp")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.results == []
+            assert app.screen is screen
+            assert screen.focused is screen.query_one("#confirm_input", Input)

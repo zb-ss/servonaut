@@ -18,6 +18,7 @@ import pytest
 from textual.widgets import Button, Checkbox, Select, SelectionList
 
 import servonaut.services.memory.crypto as crypto_module
+from servonaut.widgets.action_button import label_words
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.services.api_client import APIError, InsufficientWrapsError
 from servonaut.services.memory.team_service import TeamMemoryService
@@ -168,7 +169,7 @@ async def test_a_changed_key_opens_the_confirmation_and_sends_nothing_yet():
         key_screen = await _wait_for_key_screen(app, pilot, screen)
         assert "Lee Member" in _key_text(key_screen)
         assert "Kim Member" not in _key_text(key_screen)
-        assert str(key_screen.query_one("#keychange-btn-confirm", Button).label) == "Trust and share"
+        assert label_words(key_screen.query_one("#keychange-btn-confirm", Button)) == "Trust and share"
     assert backend.posted == []
 
 
@@ -209,7 +210,7 @@ async def test_share_again_confirms_then_revokes_and_shares():
         screen = await _live_panel(app, pilot)
         screen.query_one("#share-btn-reshare", Button).press()
         key_screen = await _wait_for_key_screen(app, pilot, screen)
-        assert str(key_screen.query_one("#keychange-btn-confirm", Button).label) == "Trust and share again"
+        assert label_words(key_screen.query_one("#keychange-btn-confirm", Button)) == "Trust and share again"
         assert not [c for c in backend.calls if not c.startswith("GET")]  # nothing revoked yet
         await _confirm_keys(pilot, screen, key_screen)
         await _settle(pilot, screen, lambda: backend.posted, "grant")
@@ -301,7 +302,7 @@ async def test_reviewing_confirms_tops_up_and_clears_the_line():
         await _settle(pilot, screen, lambda: screen.query_one("#share-btn-keys", Button).display, "review button")
         screen.query_one("#share-btn-keys", Button).press()
         key_screen = await _wait_for_key_screen(app, pilot, screen)
-        assert str(key_screen.query_one("#keychange-btn-confirm", Button).label) == "Trust checked keys"
+        assert label_words(key_screen.query_one("#keychange-btn-confirm", Button)) == "Trust checked keys"
         assert "Previous key" in _key_text(key_screen)
         await _confirm_keys(pilot, screen, key_screen)
         await _settle(pilot, screen, lambda: backend.wrap_posts, "catch-up wraps")

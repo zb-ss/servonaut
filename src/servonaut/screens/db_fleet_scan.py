@@ -19,11 +19,13 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.services.db_fleet_scan_service import (
     DbFleetScanService,
     FleetDbScanResult,
     FleetDbScanRow,
 )
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -31,7 +33,7 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 logger = logging.getLogger(__name__)
 
 
-class DbFleetScanScreen(WorkspaceScreen):
+class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
     """Bulk-scan the fleet for DB credentials and commit them to the vault."""
 
     CHAT_REFLOW = True
@@ -44,6 +46,7 @@ class DbFleetScanScreen(WorkspaceScreen):
         Binding("escape", "back", "Back", show=True),
         Binding("s", "rescan", "Rescan", show=True),
         Binding("a", "commit_all", "Commit all", show=True),
+        Binding("c", "press_button('fleet_commit_selected')", "Commit selected", show=True),
     ]
 
     def __init__(self, instances: List[Dict[str, Any]]) -> None:
@@ -77,7 +80,7 @@ class DbFleetScanScreen(WorkspaceScreen):
                         Static("Review and store", classes="db-section-title"),
                         Static("Scanning…", id="fleet_db_status", classes="db-status-band"),
                         Horizontal(
-                            Button("Commit selected", id="fleet_commit_selected"),
+                            Button(action_label("Commit selected", "c"), id="fleet_commit_selected"),
                             Button("Commit all", id="fleet_commit_all", variant="success"),
                             Button("Rescan", id="fleet_rescan"),
                             id="fleet_db_buttons",

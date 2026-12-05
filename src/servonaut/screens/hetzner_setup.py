@@ -44,7 +44,9 @@ from servonaut.services.object_storage_regions import (
     HETZNER_S3_REGIONS,
 )
 from servonaut.runtime import RuntimeCapabilityError, detect_runtime
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.secret_input import SecretInput
@@ -55,7 +57,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class HetznerSetupScreen(WorkspaceScreen):
+class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     """Guided setup wizard for Hetzner Cloud — token + defaults.
 
     Opened with no arguments it sets up the primary project. ``add_extra``
@@ -71,6 +73,10 @@ class HetznerSetupScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        # Ctrl keys only: the form is all text fields.
+        Binding("ctrl+t", "press_button('btn_hetzner_test')", "Test", show=True),
+        Binding("ctrl+s", "press_button('btn_hetzner_save')", "Save", show=True),
+        Binding("ctrl+n", "press_button('btn_hetzner_add_project')", "Add project", show=True),
     ]
 
     DEFAULT_CSS = """
@@ -381,11 +387,11 @@ class HetznerSetupScreen(WorkspaceScreen):
         ]
 
     def _action_buttons(self) -> List[Widget]:
-        test = Button("Test connection", id="btn_hetzner_test", variant="default")
+        test = Button(action_label("Test connection", "ctrl+t"), id="btn_hetzner_test", variant="default")
         back = Button("Back", id="btn_hetzner_back")
         if self._account_mode:
-            return [test, Button("Test & save", id="btn_hetzner_save", variant="primary"), back]
-        save = Button("Save & enable", id="btn_hetzner_save", variant="primary")
+            return [test, Button(action_label("Test & save", "ctrl+s"), id="btn_hetzner_save", variant="primary"), back]
+        save = Button(action_label("Save & enable", "ctrl+s"), id="btn_hetzner_save", variant="primary")
         keep_off = Button("Save", id="btn_hetzner_disable")
         self._label_save_buttons(
             save, keep_off, self.app.config_manager.get().hetzner.enabled
@@ -394,7 +400,7 @@ class HetznerSetupScreen(WorkspaceScreen):
             test,
             save,
             keep_off,
-            Button("Add another project", id="btn_hetzner_add_project"),
+            Button(action_label("Add another project", "ctrl+n"), id="btn_hetzner_add_project"),
             back,
         ]
 
@@ -406,7 +412,8 @@ class HetznerSetupScreen(WorkspaceScreen):
         "Disable Hetzner" while it is on, a plain "Save" while it is off (an
         Object-Storage-only setup saves its keys without listing servers).
         """
-        save.label = "Save" if enabled else "Save & enable"
+        save.label = action_label("Save" if enabled else "Save & enable", "ctrl+s")
+        # No key: Disable saves at once, with no confirm.
         keep_off.label = "Disable Hetzner" if enabled else "Save"
         keep_off.variant = "error" if enabled else "default"
 

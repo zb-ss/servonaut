@@ -3199,7 +3199,8 @@ class TestCustomServersDemoMode:
         mock_app = _make_mock_app(demo=True)
         query_one = MagicMock()
         with patch.object(type(screen), "app", new_callable=_app_property(mock_app)):
-            with patch.object(screen, "query_one", query_one):
+            with patch.object(screen, "query_one", query_one), \
+                    patch.object(screen, "refresh_bindings"):
                 screen._show_form()
         assert query_one.called
         mock_app.notify.assert_not_called()

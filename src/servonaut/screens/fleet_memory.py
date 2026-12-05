@@ -39,6 +39,7 @@ from textual.widgets import Button, DataTable, Footer, Static, TabPane, TabbedCo
 
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import connection_instance, real_instance_id
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -332,7 +333,7 @@ class _FleetActionRow(ActionRow):
         return -(-len(buttons) // self.wrapped_columns(buttons, hint=hint))
 
 
-class FleetMemoryScreen(WorkspaceScreen):
+class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     """Fleet-wide view of memory status + bulk memory operations.
 
     Discoverability tier 1: a dedicated sidebar entry that makes the memory
@@ -411,9 +412,18 @@ class FleetMemoryScreen(WorkspaceScreen):
         Binding("a", "toggle_auto_scan", "Toggle auto-scan", show=True),
         Binding("a", "drift_ack", "Ack", show=True),
         Binding("u", "drift_unack", "Unacknowledged only", show=True),
+        Binding("enter", "drift_view_diff", "Diff", show=True),
         Binding("o", "drift_open_server", "Open server", show=True),
         Binding("m", "drift_open_memory", "Open memory", show=True),
         Binding("ctrl+s", "export_start", "Export", show=True),
+        # One key for the Open Memory Sync button of whichever tab is open: the
+        # mixin skips the binding whose button is on the other tab.
+        Binding("y", "press_button('btn-drift-open-sync')", "Memory Sync", show=True),
+        Binding("y", "press_button('btn-export-open-sync')", "Memory Sync", show=True),
+        Binding("1", "press_button('btn-export-preset-7d')", "Last 7d", show=False),
+        Binding("2", "press_button('btn-export-preset-30d')", "Last 30d", show=False),
+        Binding("3", "press_button('btn-export-preset-90d')", "Last 90d", show=False),
+        Binding("4", "press_button('btn-export-preset-all')", "All time", show=False),
     ]
 
     # Row keys (see _row_key) of the servers marked to share together. Kept
@@ -431,8 +441,11 @@ class FleetMemoryScreen(WorkspaceScreen):
         return super().app  # type: ignore
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         tab = getattr(self, "_active_tab_key", "fleet")
-        if action in ("drift_ack", "drift_unack", "drift_open_server", "drift_open_memory") and tab != "drift":
+        drift_only = ("drift_ack", "drift_unack", "drift_view_diff", "drift_open_server", "drift_open_memory")
+        if action in drift_only and tab != "drift":
             return False
         if action in ("drift_open_server", "drift_open_memory"):
             try:
@@ -456,7 +469,7 @@ class FleetMemoryScreen(WorkspaceScreen):
             return False
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(self, initial_tab: str = "fleet") -> None:
         super().__init__()
@@ -1747,6 +1760,18 @@ class FleetMemoryScreen(WorkspaceScreen):
             pass
         except Exception:
             logger.debug("Could not toggle unacknowledged filter", exc_info=True)
+
+    def action_drift_view_diff(self) -> None:
+        # The table and the buttons take Enter themselves; this is the key
+        # for every other focus on the tab.
+        try:
+            from servonaut.widgets.memory_panes import MemoryDriftPane
+
+            self.query_one("#memory_drift_pane", MemoryDriftPane).action_view_diff()
+        except NoMatches:
+            pass
+        except Exception:
+            logger.debug("Could not open drift diff", exc_info=True)
 
     def action_drift_open_server(self) -> None:
         try:

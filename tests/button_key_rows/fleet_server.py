@@ -1,0 +1,61 @@
+"""Keys for the fleet screen, the server page and their dialogs."""
+
+from __future__ import annotations
+
+from tests.button_key_rows import KeyRow
+
+_FLEET = "servonaut.screens.instance_list:InstanceListScreen"
+_ADD = "servonaut.screens.instance_list:AddServerModal"
+_ACTIONS = "servonaut.screens.server_actions:ServerActionsScreen"
+_SERVER = "servonaut.screens.server_actions"
+_POWER = "servonaut.screens.power_confirm:PowerActionConfirmModal"
+_CUSTOM = "servonaut.screens.custom_servers:CustomServersScreen"
+_RENAME = "servonaut.screens.custom_servers:_CustomRenameConfirmModal"
+_PICKER = "servonaut.screens.log_picker:LogPickerModal"
+_PATHS = "servonaut.screens.log_picker:ManagePathsModal"
+
+ROWS = [
+    # The chip row is tight: the key is in the chip's tooltip, not on its label.
+    KeyRow(
+        _FLEET, "chip_state_all", "x", hint="tooltip",
+        covered_by="tests/test_fleet_quick_filters.py::test_x_clears_both_filters_and_types_x_into_the_search_box",
+    ),
+    KeyRow(_FLEET, "btn_empty_add_custom", "C"),
+    KeyRow(_FLEET, "btn_empty_cloud_settings", "G"),
+    KeyRow(_FLEET, "btn_empty_teams", "T"),
+    KeyRow(_ADD, "add_server_custom", "c"),
+    KeyRow(_ADD, "add_server_aws", "a"),
+    KeyRow(_ADD, "add_server_hetzner", "h"),
+    KeyRow(_ADD, "add_server_ovh", "o"),
+    KeyRow(_ADD, "add_srv_connect_provider", "p"),
+    KeyRow(_ACTIONS, "btn_ovh_resize", "z"),
+    KeyRow(_ACTIONS, "btn_ovh_snapshots", "n"),
+    KeyRow(_ACTIONS, "btn_ovh_firewall", "F"),
+    KeyRow(_ACTIONS, "btn_ovh_reinstall", "I"),
+    KeyRow(_ACTIONS, "btn_power_start", "g"),
+    KeyRow(_ACTIONS, "btn_power_stop", "x"),
+    KeyRow(_ACTIONS, "btn_power_reboot", "X"),
+    KeyRow(_ACTIONS, "btn_local_key", "L"),
+    KeyRow(_ACTIONS, "btn_copy_id", "i"),
+    KeyRow(_ACTIONS, "btn_copy_summary", "y"),
+    KeyRow(f"{_SERVER}:OwnKeyUpdateModal", "own_key_update", "u"),
+    KeyRow(f"{_SERVER}:ConfirmSshVerifyModal", "btn_ssh_verify_confirm", "y"),
+    KeyRow(f"{_SERVER}:TeamTargetModal", "team_target_confirm", "ctrl+s"),
+    KeyRow(_POWER, "btn_power_confirm_yes", "y"),
+    KeyRow(_CUSTOM, "btn_save_server", "ctrl+s"),
+    # Escape already closes the form (see the bug fixes); the button shows the cap.
+    KeyRow(_CUSTOM, "btn_cancel_form", "escape", action="back"),
+    KeyRow(_CUSTOM, "btn_custom_open_server", "o"),
+    KeyRow(_CUSTOM, "btn_custom_bind_vault", "u"),
+    KeyRow(_CUSTOM, "btn_custom_share_team", "S"),
+    KeyRow(_RENAME, "custom_rename_confirm", "y"),
+    KeyRow(_PICKER, "log_picker_add", "ctrl+n"),
+    KeyRow(_PATHS, "manage_browse", "b"),
+    KeyRow(_PATHS, "manage_add_file", "n"),
+    KeyRow(_PATHS, "manage_add_dir", "N"),
+    KeyRow(_PATHS, "manage_edit", "e"),
+    KeyRow(_PATHS, "manage_remove", "d"),
+]
+
+KEYLESS: dict[tuple[str, str], str] = {
+}

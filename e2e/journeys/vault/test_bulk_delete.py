@@ -127,7 +127,10 @@ async def test_bulk_delete_keeps_a_selection_the_filter_hides_and_deletes_it(
         await wait_for_async(lambda: listing.option_count == 3, desc="all rows shown again")
         await wait_for_async(lambda: count_reads("1 selected of 3 (3 shown)"), desc="hidden selection kept")
 
-        modal.query_one("#bulk_action_submit", Button).press()
+        # The dialog arms Review once the picker's change reaches it; a press before that is a no-op.
+        submit = modal.query_one("#bulk_action_submit", Button)
+        await wait_for_async(lambda: not submit.disabled, desc="review armed")
+        submit.press()
         await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen is not modal
                              and bool(app.screen.query("#bulk_action_confirm_input")), desc="deletion reviewed")
         review = app.screen

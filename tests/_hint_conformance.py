@@ -32,6 +32,9 @@ def bound_actions(screen: Screen) -> dict[str, str]:
 def record_actions(screen: Screen, calls: list[str]) -> None:
     """Replace every ``action_*`` of *screen* by a recorder that does nothing else."""
     for name in dir(type(screen)):
+        # action_press_button stays real: a key then presses the button and records what a click does.
+        if name == "action_press_button":
+            continue
         if name.startswith("action_") and callable(getattr(type(screen), name)):
             def stub(*args: Any, _name: str = name, **kwargs: Any) -> _Done:
                 calls.append(_name.removeprefix("action_"))

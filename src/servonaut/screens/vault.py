@@ -31,6 +31,7 @@ from textual.timer import Timer
 from textual.worker import Worker
 
 from servonaut.utils.markup import cell, literal
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
 from servonaut.screens._batch_status import failure_details
@@ -49,7 +50,7 @@ from servonaut.services.vault.errors import (
 )
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.duplicates import copy_state, created_time, duplicate_copies
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.filterable_selection import SortOrder
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
@@ -173,10 +174,12 @@ class VaultRevealModal(ModalScreen[None]):
         self.dismiss()
 
 
-class VaultSecretPromptModal(ModalScreen[Optional[str]]):
+class VaultSecretPromptModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Collect one secret through a masked Textual input without displaying it."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    # Escape is the dialog's Cancel: the same button, so the same result.
+    BINDINGS = [Binding("escape", "press_button('vault_secret_cancel')", "Cancel", show=False)]
 
     def __init__(self, title: str, prompt: str) -> None:
         super().__init__()
@@ -191,7 +194,7 @@ class VaultSecretPromptModal(ModalScreen[Optional[str]]):
             body=DialogBody(Static(markup_literal(self._prompt))),
             status=SecretInput(id="vault_secret_input"),
             actions=DialogActions(
-                Button("Cancel", id="vault_secret_cancel"),
+                Button(action_label("Cancel", "esc"), id="vault_secret_cancel"),
                 Button("Continue", id="vault_secret_continue"),
             ),
             size="standard", id="vault_secret_modal",
@@ -199,6 +202,11 @@ class VaultSecretPromptModal(ModalScreen[Optional[str]]):
 
     def on_mount(self) -> None:
         self.query_one("#vault_secret_input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Enter in the field is Continue."""
+        event.stop()
+        self.action_press_button("vault_secret_continue")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "vault_secret_continue":
@@ -219,10 +227,12 @@ RECOVERY_CANCEL_HINT_ROTATE = "Cancel keeps your current recovery key."
 RECOVERY_CANCEL_HINT_RESET = "Cancel keeps your current vault identity."
 
 
-class VaultRecoveryConfirmModal(ModalScreen[bool]):
+class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Show a recovery key once and require two randomly selected groups."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    # Escape is the Cancel button: it sets was_cancelled the same way.
+    BINDINGS = [Binding("escape", "press_button('vault_recovery_cancel')", "Cancel", show=False)]
     # The key, two re-entry fields and the buttons need more rows than a bare
     # 24-row terminal leaves under the toast lane and frame padding, so only
     # the shortest terminals take the shared compact chrome; from 29 rows the
@@ -266,11 +276,23 @@ class VaultRecoveryConfirmModal(ModalScreen[bool]):
             # body scrolls and would hide it on a short terminal.
             actions=DialogActions(
                 *hint,
-                Button("Cancel", id="vault_recovery_cancel"),
+                Button(action_label("Cancel", "esc"), id="vault_recovery_cancel"),
                 Button("Confirm", id="vault_recovery_confirm"),
             ),
             size="large", id="vault_recovery_confirm_modal",
         )
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Enter moves to the next re-entry field; in the last one it confirms."""
+        event.stop()
+        fields = [self.query_one(f"#vault_recovery_group_{index}", Input) for index in self._checks]
+        if event.input not in fields:
+            return
+        position = fields.index(event.input)
+        if position + 1 < len(fields):
+            fields[position + 1].focus()
+        elif all(field.value.strip() for field in fields):
+            self.action_press_button("vault_recovery_confirm")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.was_cancelled = event.button.id == "vault_recovery_cancel"
@@ -284,10 +306,17 @@ class VaultRecoveryConfirmModal(ModalScreen[bool]):
         self.dismiss(valid)
 
 
-class VaultSasConfirmModal(ModalScreen[bool]):
+class VaultSasConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Hold the one approval comparison at the UI boundary."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    # Escape is the dialog's Cancel: the same button, so the same result.
+    BINDINGS = [
+        Binding("escape", "press_button('vault_sas_no')", "Cancel", show=False),
+        Binding("n", "press_button('vault_sas_no')", "Mismatch", show=False),
+        # Matches has no key: the same y that opens this dialog (or its repeat)
+        # must never accept the comparison before the number is read.
+    ]
 
     def __init__(self, sas: str) -> None:
         super().__init__()
@@ -300,7 +329,7 @@ class VaultSasConfirmModal(ModalScreen[bool]):
             heading=Static("[bold]Compare this safety number on both devices[/bold]"),
             body=DialogBody(Static(markup_literal(strip_terminal_controls(self._sas)), id="vault_sas")),
             actions=DialogActions(
-                Button("Mismatch", id="vault_sas_no"),
+                Button(action_label("Mismatch", "n"), id="vault_sas_no"),
                 Button("Matches", id="vault_sas_yes"),
             ),
             id="vault_sas_modal",
@@ -310,12 +339,16 @@ class VaultSasConfirmModal(ModalScreen[bool]):
         self.dismiss(event.button.id == "vault_sas_yes")
 
 
-class VaultMemberApprovalModal(ModalScreen[bool]):
+class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
     """Approve or skip one team member waiting for vault access; Skip is the default."""
 
     DEFAULT_CLASSES = "dialog-screen"
 
-    BINDINGS = [Binding("escape", "skip", "Skip", show=False)]
+    BINDINGS = [
+        Binding("escape", "skip", "Skip", show=False),
+        # Approve has no key: dialogs follow each other and a repeated key
+        # must not approve a member whose identity was not read.
+    ]
 
     def __init__(
         self, entry: Mapping[str, Any], safety_number: str, changed: bool, vault_name: str = "",
@@ -340,7 +373,7 @@ class VaultMemberApprovalModal(ModalScreen[bool]):
             body=DialogBody(*named, *body[:-1]),
             status=Vertical(Static(Text(strip_terminal_controls(self._safety_number)), id="vault_member_sas"), body[-1]),
             actions=DialogActions(
-                Button("Skip", id="vault_member_skip"),
+                Button(action_label("Skip", "esc"), id="vault_member_skip"),
                 Button("Approve", id="vault_member_approve", variant="warning" if self._changed else "primary"),
             ),
             size="large", id="vault_member_modal",
@@ -356,10 +389,15 @@ class VaultMemberApprovalModal(ModalScreen[bool]):
         self.dismiss(event.button.id == "vault_member_approve")
 
 
-class VaultPendingDeviceModal(ModalScreen[bool]):
+class VaultPendingDeviceModal(ButtonKeysMixin, ModalScreen[bool]):
     """Offer an approver the verified pending-device review path."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    # Escape is the dialog's Cancel: the same button, so the same result.
+    BINDINGS = [
+        Binding("escape", "press_button('vault_pending_device_later')", "Cancel", show=False),
+        Binding("r", "press_button('vault_pending_device_review')", "Review devices", show=False),
+    ]
 
     def __init__(self, device: Mapping[str, Any]) -> None:
         super().__init__()
@@ -377,8 +415,8 @@ class VaultPendingDeviceModal(ModalScreen[bool]):
                 Static("Review the device and compare its safety number before approving."),
             ),
             actions=DialogActions(
-                Button("Later", id="vault_pending_device_later"),
-                Button("Review devices", id="vault_pending_device_review"),
+                Button(action_label("Later", "esc"), id="vault_pending_device_later"),
+                Button(action_label("Review devices", "r"), id="vault_pending_device_review"),
             ),
             id="vault_pending_device_modal",
         )
@@ -667,7 +705,7 @@ _EXPOSURE_RESOLUTIONS: tuple[tuple[str, str], ...] = (
 )
 
 
-class VaultExposureActionModal(ModalScreen[Optional[dict[str, str]]]):
+class VaultExposureActionModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, str]]]):
     """Collect an explicit exposure resolution or per-host rotation request.
 
     Dismisses with ``{"resolution", "note"}``, or for a rotation with
@@ -678,7 +716,11 @@ class VaultExposureActionModal(ModalScreen[Optional[dict[str, str]]]):
     DEFAULT_CLASSES = "dialog-screen"
 
     AUTO_FOCUS = ""  # the pickers focus themselves once their options load
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    # A note field takes printable keys, so Continue is a ctrl+ key.
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("ctrl+s", "press_button('vault_exposure_confirm')", "Continue", show=False),
+    ]
     DEFAULT_CSS = """
     VaultExposureActionModal #vault_exposure_modal > Horizontal {
         height: auto;
@@ -711,8 +753,8 @@ class VaultExposureActionModal(ModalScreen[Optional[dict[str, str]]]):
             heading=Static("[bold]Rotate exposed SSH key[/bold]" if self._rotation else "[bold]Resolve exposure[/bold]"),
             body=DialogBody(*fields),
             actions=DialogActions(
-                Button("Cancel", id="vault_exposure_cancel"),
-                Button("Continue", id="vault_exposure_confirm", disabled=True),
+                Button(action_label("Cancel", "esc"), id="vault_exposure_cancel"),
+                Button(action_label("Continue", "ctrl+s"), id="vault_exposure_confirm", disabled=True),
             ),
             size="large" if self._rotation else "standard", id="vault_exposure_modal",
         )
@@ -751,10 +793,15 @@ class VaultExposureActionModal(ModalScreen[Optional[dict[str, str]]]):
             picker.refresh_after_demo_toggle()
 
 
-class VaultImportedReferenceModal(ModalScreen[Optional[dict[str, str]]]):
+class VaultImportedReferenceModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, str]]]):
     """Choose one imported Bitwarden reference for an explicit migration."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    # Escape is the Keep references button; Enter belongs to the focused list.
+    BINDINGS = [
+        Binding("escape", "press_button('vault_import_bind_cancel')", "Keep references", show=False),
+        Binding("ctrl+s", "press_button('vault_import_bind_continue')", "Choose server", show=False),
+    ]
 
     def __init__(self, references: list[dict[str, str]]) -> None:
         super().__init__()
@@ -799,8 +846,8 @@ class VaultImportedReferenceModal(ModalScreen[Optional[dict[str, str]]]):
                 SelectionList(*self._options({0}), id="vault_import_bind_list"),
             ),
             actions=DialogActions(
-                Button("Keep references", id="vault_import_bind_cancel"),
-                Button("Choose server", id="vault_import_bind_continue"),
+                Button(action_label("Keep references", "esc"), id="vault_import_bind_cancel"),
+                Button(action_label("Choose server", "ctrl+s"), id="vault_import_bind_continue"),
             ),
             size="large", id="vault_import_bind_reference_modal",
         )
@@ -816,7 +863,7 @@ class VaultImportedReferenceModal(ModalScreen[Optional[dict[str, str]]]):
         self.dismiss(self._references[selected[0]] if 0 <= selected[0] < len(self._references) else None)
 
 
-class VaultImportedTeamBindingModal(ModalScreen[Optional[dict[str, str]]]):
+class VaultImportedTeamBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, str]]]):
     """Collect an explicit team target for a matching imported reference.
 
     Dismisses with ``{"team", "server_id", "login"}``, or ``None`` when cancelled.
@@ -825,7 +872,11 @@ class VaultImportedTeamBindingModal(ModalScreen[Optional[dict[str, str]]]):
     DEFAULT_CLASSES = "dialog-screen"
 
     AUTO_FOCUS = ""  # the pickers focus themselves once their options load
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    # A login field takes printable keys, so Review is a ctrl+ key.
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("ctrl+s", "press_button('vault_import_bind_target_continue')", "Review binding", show=False),
+    ]
     DEFAULT_CSS = """
     VaultImportedTeamBindingModal #vault_import_bind_message {
         color: $text-muted;
@@ -850,8 +901,8 @@ class VaultImportedTeamBindingModal(ModalScreen[Optional[dict[str, str]]]):
             ),
             status=Input(placeholder="SSH login (optional)", id="vault_import_bind_login"),
             actions=DialogActions(
-                Button("Cancel", id="vault_import_bind_target_cancel"),
-                Button("Review binding", id="vault_import_bind_target_continue", disabled=True),
+                Button(action_label("Cancel", "esc"), id="vault_import_bind_target_cancel"),
+                Button(action_label("Review binding", "ctrl+s"), id="vault_import_bind_target_continue", disabled=True),
             ),
             size="large", id="vault_import_bind_target_modal",
         )
@@ -896,10 +947,15 @@ def _rotation_summary(exposures: Any) -> str:
     return done
 
 
-class VaultCreateModal(ModalScreen[Optional[Mapping[str, Any]]]):
+class VaultCreateModal(ButtonKeysMixin, ModalScreen[Optional[Mapping[str, Any]]]):
     """Pick which vault to create: a personal one, or one for a team you run."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    # Escape is the dialog's Cancel: the same button, so the same result.
+    BINDINGS = [
+        Binding("escape", "press_button('vault_create_cancel')", "Cancel", show=False),
+        Binding("ctrl+s", "press_button('vault_create_confirm')", "Create", show=False),
+    ]
 
     def __init__(self, options: list[Mapping[str, Any]]) -> None:
         super().__init__()
@@ -920,8 +976,8 @@ class VaultCreateModal(ModalScreen[Optional[Mapping[str, Any]]]):
                 value=0, allow_blank=False, id="vault_create_target",
             ),
             actions=DialogActions(
-                Button("Cancel", id="vault_create_cancel"),
-                Button("Create", id="vault_create_confirm"),
+                Button(action_label("Cancel", "esc"), id="vault_create_cancel"),
+                Button(action_label("Create", "ctrl+s"), id="vault_create_confirm"),
             ),
             id="vault_create_modal",
         )
@@ -937,11 +993,14 @@ class VaultCreateModal(ModalScreen[Optional[Mapping[str, Any]]]):
         self.dismiss(self._options[index] if isinstance(index, int) and 0 <= index < len(self._options) else None)
 
 
-class VaultServerTargetModal(ModalScreen[Optional[dict[str, Any]]]):
+class VaultServerTargetModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, Any]]]):
     """Pick a server before opening VaultBindingModal from VaultScreen."""
 
     DEFAULT_CLASSES = "dialog-screen"
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("ctrl+s", "press_button('vault_bind_target_confirm')", "Continue", show=False),
+    ]
     DEFAULT_CSS = """
     VaultServerTargetModal #vault_bind_target_modal {
         width: 72;
@@ -986,8 +1045,8 @@ class VaultServerTargetModal(ModalScreen[Optional[dict[str, Any]]]):
                 id="vault_bind_target_select",
             ),
             actions=DialogActions(
-                Button("Cancel", id="vault_bind_target_cancel"),
-                Button("Continue", variant="primary", id="vault_bind_target_confirm"),
+                Button(action_label("Cancel", "esc"), id="vault_bind_target_cancel"),
+                Button(action_label("Continue", "ctrl+s"), variant="primary", id="vault_bind_target_confirm"),
             ),
             id="vault_bind_target_modal",
         )
@@ -1009,7 +1068,7 @@ class VaultServerTargetModal(ModalScreen[Optional[dict[str, Any]]]):
         self.dismiss(None)
 
 
-class VaultAddDeviceModal(ModalScreen[Optional[str]]):
+class VaultAddDeviceModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Say who approves this computer before it asks, and offer Recover instead.
 
     Dismisses with ``"start"``, ``"recover"`` or ``None``.
@@ -1025,7 +1084,10 @@ class VaultAddDeviceModal(ModalScreen[Optional[str]]):
     #vault_add_device_cancel, #vault_add_device_recover, #vault_add_device_start { width: 1fr; min-width: 0; }
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("r", "press_button('vault_add_device_recover')", "Use Recover instead", show=False),
+    ]
 
     def __init__(self, device_name: str, *, key_file_missing: bool) -> None:
         super().__init__()
@@ -1042,7 +1104,7 @@ class VaultAddDeviceModal(ModalScreen[Optional[str]]):
             ),
             actions=DialogActions(
                 Button("Cancel", id="vault_add_device_cancel"),
-                Button("Use Recover instead", id="vault_add_device_recover"),
+                Button(action_label("Use Recover instead", "r"), id="vault_add_device_recover"),
                 Button("Start", variant="primary", id="vault_add_device_start"),
             ),
             size="large", id="vault_add_device_modal",
@@ -1141,7 +1203,7 @@ async def _cancel_pending_device(service: Any) -> None:
 _NEEDS_THIS_DEVICE = ("remote_identity", "custody_missing")
 
 
-class VaultScreen(WorkspaceScreen):
+class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     """Full-screen vault metadata, device state, and exposure entry point."""
 
     CHAT_REFLOW = True
@@ -1170,6 +1232,24 @@ class VaultScreen(WorkspaceScreen):
         Binding("l", "vaults", "Vaults", show=False),
         Binding("i", "items", "Items", show=False),
         Binding("m", "roster", "Members", show=False),
+        Binding("w", "press_button('vault_cancel_wait')", "Stop waiting", show=False),
+        Binding("s", "press_button('vault_setup')", "Setup", show=False),
+        Binding("a", "press_button('vault_add_device')", "Add device", show=False),
+        Binding("k", "press_button('vault_recover')", "Recover", show=False),
+        Binding("c", "press_button('vault_create')", "Create vault", show=False),
+        Binding("p", "press_button('vault_import')", "Import SSH", show=False),
+        Binding("n", "press_button('vault_rename_key')", "Rename key", show=False),
+        Binding("x", "press_button('vault_delete_key')", "Delete key", show=False),
+        Binding("u", "press_button('vault_auto_bind')", "Auto-bind keys", show=False),
+        Binding("b", "press_button('vault_bind_key')", "Bind to server", show=False),
+        Binding("f", "press_button('vault_confirm_identity')", "Confirm identity", show=False),
+        Binding("y", "press_button('vault_approve')", "Approve device", show=False),
+        Binding("o", "press_button('vault_resolve_exposure')", "Resolve exposure", show=False),
+        Binding("t", "press_button('vault_rotate_exposure')", "Rotate exposed key", show=False),
+        Binding("K", "press_button('vault_recovery_rotate')", "Rotate recovery key", show=False),
+        Binding("R", "press_button('vault_rotate')", "Rotate vault key", show=False),
+        Binding("X", "press_button('vault_reset')", "Reset identity", show=False),
+        Binding("D", "press_button('vault_delete_keys')", "Delete multiple", show=False),
     ]
 
     _READY_ACTIONS = (
@@ -1233,7 +1313,7 @@ class VaultScreen(WorkspaceScreen):
                         yield Static("", id="vault_next_step", markup=False)
                         with Horizontal(id="vault_busy_row"):
                             yield BusyIndicator(id="vault_busy")
-                            yield ActionButton("Stop waiting", id="vault_cancel_wait", role="error", disabled=True)
+                            yield ActionButton("Stop waiting", "w", id="vault_cancel_wait", role="error", disabled=True)
                     with ActionRow(id="vault_views", prefer_one_line=True):
                         for button_id, text, key, short in _VIEW_TABS:
                             yield ActionButton(text, key, short=short, id=button_id, classes="vault_view")
@@ -1256,44 +1336,44 @@ class VaultScreen(WorkspaceScreen):
                                 with Vertical(id="vault_onboarding_group", classes="vault_action_group"):
                                     yield Static("Identity and devices", classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Setup", id="vault_setup")
-                                        yield ActionButton("Add device", id="vault_add_device")
-                                        yield ActionButton("Recover", id="vault_recover")
+                                        yield ActionButton("Setup", "s", id="vault_setup")
+                                        yield ActionButton("Add device", "a", id="vault_add_device")
+                                        yield ActionButton("Recover", "k", id="vault_recover")
                                 with Vertical(id="vault_keys_group", classes="vault_action_group"):
                                     yield Static("Keys and items", classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Create vault", id="vault_create")
-                                        yield ActionButton("Import SSH", id="vault_import")
+                                        yield ActionButton("Create vault", "c", id="vault_create")
+                                        yield ActionButton("Import SSH", "p", id="vault_import")
                                     with ActionRow(classes="vault_group_buttons"):
                                         yield ActionButton("Reveal", "v", id="vault_reveal")
-                                        yield ActionButton("Rename key", id="vault_rename_key")
+                                        yield ActionButton("Rename key", "n", id="vault_rename_key")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Delete key", id="vault_delete_key", role="error")
+                                        yield ActionButton("Delete key", "x", id="vault_delete_key", role="error")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Auto-bind keys", id="vault_auto_bind")
-                                        yield ActionButton("Bind to server", id="vault_bind_key")
+                                        yield ActionButton("Auto-bind keys", "u", id="vault_auto_bind")
+                                        yield ActionButton("Bind to server", "b", id="vault_bind_key")
                                 with Vertical(id="vault_identity_group", classes="vault_action_group"):
                                     yield Static("Identity and access", classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Confirm identity", short="Confirm ID", id="vault_confirm_identity")
-                                        yield ActionButton("Approve device", short="Approve", id="vault_approve")
+                                        yield ActionButton("Confirm identity", "f", short="Confirm ID", id="vault_confirm_identity")
+                                        yield ActionButton("Approve device", "y", short="Approve", id="vault_approve")
                                     with ActionRow(classes="vault_group_buttons"):
                                         yield ActionButton("Process grants", "g", id="vault_grants")
                                 with Vertical(id="vault_maintenance_group", classes="vault_action_group"):
                                     yield Static("Exposures", classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Resolve exposure", short="Resolve", id="vault_resolve_exposure")
+                                        yield ActionButton("Resolve exposure", "o", short="Resolve", id="vault_resolve_exposure")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Rotate exposed SSH key", short="Rotate key", id="vault_rotate_exposure", role="warning")
+                                        yield ActionButton("Rotate exposed SSH key", "t", short="Rotate key", id="vault_rotate_exposure", role="warning")
                                 with Vertical(id="vault_danger_group", classes="vault_action_group"):
                                     yield Static("Irreversible", classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Rotate vault key", short="Rotate vault", id="vault_rotate", role="error")
-                                        yield ActionButton("Reset identity", id="vault_reset", role="error")
+                                        yield ActionButton("Rotate vault key", "R", short="Rotate vault", id="vault_rotate", role="error")
+                                        yield ActionButton("Reset identity", "X", id="vault_reset", role="error")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Rotate recovery key", short="Rotate recovery", id="vault_recovery_rotate", role="error")
+                                        yield ActionButton("Rotate recovery key", "K", short="Rotate recovery", id="vault_recovery_rotate", role="error")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Delete multiple", short="Delete keys", id="vault_delete_keys", role="error")
+                                        yield ActionButton("Delete multiple", "D", short="Delete keys", id="vault_delete_keys", role="error")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1860,6 +1940,8 @@ class VaultScreen(WorkspaceScreen):
         except NoMatches:
             return  # the screen is closing
         self._sync_presentation_state()
+        # Keys follow the buttons: one whose button is disabled leaves the footer.
+        self.refresh_bindings()
 
     def _sync_presentation_state(self) -> None:
         """Show the existing allowed controls without changing their guards."""
@@ -3204,7 +3286,15 @@ class VaultScreen(WorkspaceScreen):
             return bool(await self.app.push_screen_wait(
                 VaultRecoveryConfirmModal(recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_ROTATE)
             ))
-        self.run_worker(self._rotate_recovery_key(confirm), group="vault", exclusive=True)
+        def confirmed(accepted: Optional[bool]) -> None:
+            if accepted:
+                self.run_worker(self._rotate_recovery_key(confirm), group="vault", exclusive=True)
+        from servonaut.screens.snapshot_manager import ConfirmModal
+        self.app.push_screen(ConfirmModal(
+            title="Rotate recovery key",
+            message="Replace your recovery key? The old one stops working once you confirm the new one.",
+            danger=True,
+        ), confirmed)
 
     async def _rotate_recovery_key(self, confirmation: Any) -> None:
         service = self._service()

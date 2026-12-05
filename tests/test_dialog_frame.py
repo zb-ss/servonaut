@@ -92,9 +92,11 @@ async def test_short_dialog_keeps_safe_focus_and_returns_to_origin(
             await pilot.press(*"web-1")
             await pilot.pause()
             assert field.value == "web-1" and not confirm.disabled
+            # Enter only moves focus to the confirm button; it never confirms.
             await pilot.press("enter")
             await pilot.pause()
             assert app.screen is screen and results == []
+            assert screen.focused is confirm
             await pilot.press("escape")
         else:
             await pilot.press("enter")
@@ -246,15 +248,18 @@ async def test_long_confirmation_initially_types_into_input(
         await pilot.press(*"web-1")
         await pilot.pause()
         assert field.value == "web-1"
-        assert not screen.query_one("#btn_confirm", Button).disabled
+        confirm = screen.query_one("#btn_confirm", Button)
+        assert not confirm.disabled
+        # The first Enter only moves focus; the second presses the button.
         await pilot.press("enter")
         await pilot.pause()
         assert app.screen is screen and results == []
-        await pilot.press("escape")
+        assert screen.focused is confirm
+        await pilot.press("enter")
         await pilot.pause()
         if worker is not None:
             await worker.wait()
-        assert results == [False]
+        assert results == [True]
         assert app.screen is not screen
 
 

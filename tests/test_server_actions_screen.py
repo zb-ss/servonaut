@@ -1679,3 +1679,131 @@ class TestFleetLaunchers:
         assert bound["t"] == ("open_files", "Files")
         assert bound["c"] == ("open_console", "Console")
         assert bound["l"] == ("follow_log", "Logs")
+
+
+# ---- keys that press a button ------------------------------------------------
+
+
+_AWS_ROW = {"id": "i-example-1", "name": "web-1", "type": "t3.micro", "state": "running",
+            "public_ip": "1.1.1.1", "region": "us-east-1"}
+
+
+class TestServerActionKeys:
+    @pytest.mark.asyncio
+    async def test_i_copies_the_id_exactly_as_the_click(self):
+        from tests._async_bounds import wait_until
+        from tests.test_workflow_navigation_bridges import _make_cloud_host
+
+        app = _make_cloud_host(lambda: ServerActionsScreen(dict(_AWS_ROW)))
+        async with app.run_test(size=(160, 50)) as pilot:
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+            screen = app.screen
+            copied = []
+            with patch.object(screen, "_copy_to_clipboard", lambda text, what: copied.append(text)):
+                screen.query_one("#btn_copy_id").press()
+                await pilot.pause()
+                await pilot.press("i")
+                await pilot.pause()
+            assert len(copied) == 2 and copied[0] == copied[1] == "i-example-1"
+
+    @pytest.mark.asyncio
+    async def test_x_opens_the_stop_question_and_stops_only_after_yes(self):
+        from servonaut.screens.power_confirm import PowerActionConfirmModal
+        from tests._async_bounds import wait_until
+        from tests.test_workflow_navigation_bridges import _make_cloud_host
+
+        app = _make_cloud_host(lambda: ServerActionsScreen(dict(_AWS_ROW)))
+        app.aws_service.stop_instance = AsyncMock(return_value=True)
+        async with app.run_test(size=(160, 50)) as pilot:
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+            screen = app.screen
+            await wait_until(lambda: not screen.query_one("#btn_power_stop").disabled)
+            await pilot.press("x")
+            await wait_until(lambda: isinstance(app.screen, PowerActionConfirmModal))
+            await wait_until(lambda: app.focused is not None)
+            assert app.focused.id == "btn_power_confirm_no"
+            app.aws_service.stop_instance.assert_not_awaited()
+            await pilot.press("y")
+            await wait_until(lambda: app.aws_service.stop_instance.await_count == 1)
+
+    @pytest.mark.asyncio
+    async def test_keys_of_a_provider_card_that_is_not_shown_do_nothing(self):
+        from tests._async_bounds import wait_until
+        from tests.test_workflow_navigation_bridges import _make_cloud_host
+
+        app = _make_cloud_host(lambda: ServerActionsScreen(dict(_AWS_ROW)))
+        async with app.run_test(size=(160, 50)) as pilot:
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+            screen = app.screen
+            assert not screen.query("#btn_ovh_snapshots")
+            await pilot.press("n", "z", "F", "I")
+            await pilot.pause()
+            assert app.screen is screen
+
+    @pytest.mark.asyncio
+    async def test_a_disabled_power_button_ignores_its_key(self):
+        from servonaut.screens.power_confirm import PowerActionConfirmModal
+        from tests._async_bounds import wait_until
+        from tests.test_workflow_navigation_bridges import _make_cloud_host
+
+        row = {"id": "i-example-2", "name": "db-1", "type": "t3.small", "state": "stopped",
+               "region": "us-east-1"}
+        app = _make_cloud_host(lambda: ServerActionsScreen(dict(row)))
+        async with app.run_test(size=(160, 50)) as pilot:
+            await wait_until(lambda: isinstance(app.screen, ServerActionsScreen) and app.screen.is_mounted)
+            screen = app.screen
+            await wait_until(lambda: bool(screen.query("#btn_power_stop")))
+            assert screen.query_one("#btn_power_stop").disabled
+            await pilot.press("x", "X")
+            await pilot.pause()
+            assert not isinstance(app.screen, PowerActionConfirmModal)
+
+
+class TestDialogKeys:
+    @staticmethod
+    def _host(modal):
+        from textual.app import App
+
+        class _Host(App):
+            def __init__(self):
+                super().__init__()
+                self.results = []
+
+            def on_mount(self):
+                self.push_screen(modal, self.results.append)
+
+        return _Host()
+
+    @pytest.mark.asyncio
+    async def test_y_confirms_the_ssh_check_like_the_button(self):
+        app = self._host(ConfirmSshVerifyModal("web-1", has_ref=True))
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("y")
+            await pilot.pause()
+        assert app.results == [True]
+
+    @pytest.mark.asyncio
+    async def test_u_updates_the_own_key_while_enter_keeps_it(self):
+        from servonaut.screens.server_actions import OwnKeyUpdateModal
+
+        app = self._host(OwnKeyUpdateModal("Your key differs."))
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.focused.id == "own_key_keep"
+            await pilot.press("u")
+            await pilot.pause()
+        assert app.results == [True]
+
+    @pytest.mark.asyncio
+    async def test_ctrl_s_continues_while_the_team_select_has_focus(self):
+        from servonaut.screens.server_actions import TeamTargetModal
+
+        teams = [{"slug": "ops", "name": "Ops"}, {"slug": "dev", "name": "Dev"}]
+        app = self._host(TeamTargetModal(teams))
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.focused.id == "team_target_select"
+            await pilot.press("ctrl+s")
+            await pilot.pause()
+        assert app.results == [teams[0]]

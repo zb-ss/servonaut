@@ -15,9 +15,10 @@ from typing import Any, List, Optional, Tuple
 
 from rich.markup import escape
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Container, Horizontal
 from textual.css.query import NoMatches
-from textual.widgets import Button, Input, Select, Static
+from textual.widgets import Button, DataTable, Input, Select, Static
 
 from servonaut.config.schema import AWSAccount
 from servonaut.screens._provider_accounts import shown_label
@@ -32,6 +33,7 @@ from servonaut.screens.settings.accounts import (
     suggest_label,
 )
 from servonaut.screens.settings.forms import setting_row
+from servonaut.widgets.action_button import action_label
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +83,14 @@ class AwsAccountsSection(AccountsSection):
     PROVIDER = "aws"
     HELP = "Each extra account is a named profile from ~/.aws/config."
     COLUMNS = ("Label", "Profile", "Regions")
+
+    # Repeats the base keys: the input guard reads only the host class's own list.
+    BINDINGS = [
+        Binding("n", "account_add", "Add", show=False),
+        Binding("e", "account_edit", "Edit", show=False),
+        Binding("d", "account_remove", "Remove", show=False),
+        Binding("p", "press_button('btn_aws_account_add_profile')", "From profiles", show=False),
+    ]
 
     DEFAULT_CSS = """
     AwsAccountsSection #aws_account_form {
@@ -147,7 +157,7 @@ class AwsAccountsSection(AccountsSection):
     def action_buttons(self) -> List[Button]:
         add, edit, remove = super().action_buttons()
         detected = Button(
-            "Add from profiles", id="btn_aws_account_add_profile", classes="accounts-action"
+            action_label("Add from profiles", "p"), id="btn_aws_account_add_profile", classes="accounts-action"
         )
         return [add, detected, edit, remove]
 
@@ -184,12 +194,12 @@ class AwsAccountsSection(AccountsSection):
             Static("", id="aws_account_form_error"),
             Horizontal(
                 Button(
-                    "Save account",
+                    action_label("Save", "ctrl+s"),
                     id="btn_aws_account_save",
                     variant="primary",
                     classes="aws-account-form-action",
                 ),
-                Button("Cancel", id="btn_aws_account_cancel", classes="aws-account-form-action"),
+                Button(action_label("Cancel", "esc"), id="btn_aws_account_cancel", classes="aws-account-form-action"),
                 id="aws_account_form_actions",
             ),
             id="aws_account_form",
@@ -315,6 +325,14 @@ class AwsAccountsSection(AccountsSection):
         self._set_error(config, "")
         self.query_one("#aws_account_form").display = True
         (picker if detected else label_input).focus()
+
+    def close_open_form(self) -> bool:
+        """Escape: close the account form like its Cancel; False when it is not open."""
+        if not self.query_one("#aws_account_form").display:
+            return False
+        self._close_form()
+        self.query_one(DataTable).focus()
+        return True
 
     def _close_form(self) -> None:
         """Hide the form and empty it, so no real name lingers off screen."""

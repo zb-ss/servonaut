@@ -1090,3 +1090,44 @@ def test_helpers_fall_back_to_the_default_services_on_a_stand_in_app() -> None:
         assert accounts.aws_context(app) is None
         assert accounts.object_storage_accounts(app, "aws") == []
         assert accounts.object_storage(app, "aws") is services["aws_object_storage_service"]
+
+
+@pytest.mark.asyncio
+async def test_create_ctrl_s_opens_the_launch_confirm_and_launches_nothing(ec2) -> None:
+    from unittest.mock import AsyncMock
+
+    from servonaut.screens.aws_create import AWSCreateScreen
+    from servonaut.screens.confirm_action import ConfirmActionScreen
+
+    app = Host(_registry(_config(extra=False)), AWSCreateScreen)
+    async with app.run_test(size=(160, 80)) as pilot:
+        screen = app.screen
+        await _wait_for_create_tables(pilot, screen)
+        name = screen.query_one("#aws_input_name", Input)
+        name.value = "web-1"
+        name.focus()
+        app.push_screen_wait = AsyncMock(return_value=False)
+        await pilot.press("ctrl+s")
+        await _wait_for(pilot, lambda: app.push_screen_wait.await_count == 1, "the confirm")
+        assert isinstance(app.push_screen_wait.await_args.args[0], ConfirmActionScreen)
+        assert not ec2["prod"].called("run_instances")
+        # Printable keys are typed, not run, while the name field has focus.
+        await pilot.press("r")
+        assert name.value.endswith("r")
+
+
+@pytest.mark.asyncio
+async def test_create_r_does_nothing_while_the_refresh_button_is_hidden(ec2) -> None:
+    from servonaut.screens.aws_create import AWSCreateScreen
+
+    app = Host(_registry(_config(extra=False)), AWSCreateScreen)
+    async with app.run_test(size=(160, 80)) as pilot:
+        screen = app.screen
+        await _wait_for_create_tables(pilot, screen)
+        button = screen.query_one("#btn_aws_refresh_keys", Button)
+        button.display = False
+        calls = len(ec2["prod"].called("list_key_pairs"))
+        screen.query_one("#aws_regions_table", DataTable).focus()
+        await pilot.press("r")
+        await pilot.pause(0.1)
+        assert len(ec2["prod"].called("list_key_pairs")) == calls

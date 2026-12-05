@@ -10,6 +10,7 @@ from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.content import Content
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Input, Static
@@ -117,7 +118,7 @@ class ConfirmModal(ModalScreen[bool]):
 
     AUTO_FOCUS = "#btn_confirm_no"
 
-    def __init__(self, title: str, message: str, danger: bool = False) -> None:
+    def __init__(self, title: str, message: "str | Content", danger: bool = False) -> None:
         super().__init__(classes="dialog-screen")
         self._title = title
         self._message = message

@@ -287,6 +287,11 @@ async def test_manage_paths_actions_are_framed_and_return_exact_sentinels(size: 
             options.highlighted = 0
             await pilot.pause()
             await _click(pilot, button)
+            if button == "#manage_remove":
+                # Removing asks first; Cancel is focused and nothing is returned yet.
+                await wait_until(lambda: app.screen is not screen)
+                assert results == []
+                await _click(pilot, "#btn_confirm_yes")
             await wait_until(lambda: app.screen is not screen)
             assert results == [expected]
 

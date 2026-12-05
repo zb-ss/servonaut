@@ -23,6 +23,7 @@ from textual.widgets.text_area import Selection
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.settings.shell import DiscardChangesModal
 from servonaut.styles.themes import SERVONAUT_ANSI_DARK, SERVONAUT_ANSI_LIGHT
+from servonaut.widgets.action_button import label_words
 from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame
 from tests._async_bounds import wait_until
@@ -142,6 +143,17 @@ def _assert_readable(
     assert not failures, f"{theme}/{label}: " + json.dumps(failures, sort_keys=True)
 
 
+def _assert_key_letter_readable(button: Button, words: str, theme: str) -> None:
+    cap = button.label.plain.split(words, 1)[1].strip()
+    if not cap:  # a keyless button has no cap
+        return
+    letter_at = 1 if cap.startswith("\u2590") else 0
+    glyph, style = _painted_glyphs(button, cap)[letter_at]
+    evidence = _glyph_evidence(glyph, style, theme)
+    ratio = evidence["palettes"]["matching"]["contrast"]
+    assert ratio >= 4.5, f"{theme}: key letter {glyph!r} at {ratio:.2f}:1"
+
+
 async def _tab_to(pilot: Pilot, widget: Widget) -> None:
     for _ in range(len(widget.screen.focus_chain) + 1):
         if widget.app.focused is widget:
@@ -197,8 +209,11 @@ async def test_enabled_severity_action_paints_readable_complete_native_label(
             assert button.mouse_hover is ("hover" in state)
             assert screen.region.contains_region(button.region)
             assert app.get_widget_at(*button.region.center)[0] is button
-            label = button.label.plain.strip()
+            # The cap's half-block edges only draw its outline, so contrast is
+            # measured on the words and on the key letter.
+            label = label_words(button).strip()
             _assert_readable(button, label, theme, record_property)
+            _assert_key_letter_readable(button, label, theme)
             if "focus" in state:
                 assert all(style.underline for _, style in _painted_glyphs(button, label))
             assert button.region == outer and results == []

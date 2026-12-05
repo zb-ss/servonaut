@@ -24,6 +24,7 @@ from servonaut.screens import server_actions
 from servonaut.screens.server_actions import (
     ConfirmSshVerifyModal, OwnKeyUpdateModal, VaultBindingModal, VaultBindingScopeModal,
 )
+from servonaut.widgets.action_button import label_words
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 from tests._async_bounds import wait_until
@@ -453,7 +454,7 @@ async def test_verify_variant_disclosure_and_explicit_pointer_result(kind: str) 
         assert disclosure in text
         _layout(app, modal)
         button = modal.query_one("#btn_ssh_verify_confirm", Button)
-        assert button.label.plain == ("Add SSH Ref" if kind == "verify-no-ref" else "Verify")
+        assert label_words(button) == ("Add SSH Ref" if kind == "verify-no-ref" else "Verify")
         await tab_to(pilot, button)
         await _click(app, pilot, button)
         await wait_until(lambda: app.screen is app.landing)

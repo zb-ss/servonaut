@@ -34,6 +34,7 @@ from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Input, Static, TextArea
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import connection_instance, real_fleet_rows
 from servonaut.services.shared_servers import own_twin
 from servonaut.services.memory.private_address import (
@@ -76,7 +77,7 @@ from servonaut.services.memory.status import (
     STATUS_STALE,
     compute_memory_status,
 )
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.same_server_notices import SameServerNotices
 from servonaut.widgets.sidebar import Sidebar
@@ -223,7 +224,7 @@ def _observed_value_text(data: Optional[Dict[str, Any]], key: str) -> str:
     return _value_text(data.get("observed", {}).get(key, ""))
 
 
-class PinKeyModal(ModalScreen[Optional[str]]):
+class PinKeyModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Modal for pinning a declared value for a memory field.
 
     Args:
@@ -250,6 +251,8 @@ class PinKeyModal(ModalScreen[Optional[str]]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
+        # ctrl+s: the value field has focus, so a printable key would be typed.
+        Binding("ctrl+s", "press_button('pin_btn_confirm')", "Pin", show=False),
     ]
 
     def __init__(self, module: str, key: str, current_value: str = "") -> None:
@@ -290,7 +293,7 @@ class PinKeyModal(ModalScreen[Optional[str]]):
             ),
             actions=DialogActions(
                 Button("Cancel", variant="default", id="pin_btn_cancel"),
-                Button("Pin", variant="primary", id="pin_btn_confirm"),
+                Button(action_label("Pin", "ctrl+s"), variant="primary", id="pin_btn_confirm"),
                 id="pin_btn_row",
             ),
             id="pin_modal_container",
@@ -321,7 +324,7 @@ class _SummaryCancelled(Exception):
     """The user closed the passphrase dialog of the hosted-summary fall-back."""
 
 
-class SimpleConfirmModal(ModalScreen[bool]):
+class SimpleConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Lightweight confirm modal that asks a yes/no question.
 
     Args:
@@ -346,6 +349,8 @@ class SimpleConfirmModal(ModalScreen[bool]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
+        # No stays first and focused: Enter on arrival never confirms.
+        Binding("y", "press_button('confirm_yes_btn')", "Yes", show=False),
     ]
 
     def __init__(self, message: str | Text | Content) -> None:
@@ -360,7 +365,7 @@ class SimpleConfirmModal(ModalScreen[bool]):
             body=DialogBody(Static(self._message, id="confirm_message")),
             actions=DialogActions(
                 Button("No", variant="default", id="confirm_no_btn"),
-                Button("Yes", variant="warning", id="confirm_yes_btn"),
+                Button(action_label("Yes", "y"), variant="warning", id="confirm_yes_btn"),
                 id="confirm_btn_row",
             ),
             id="confirm_container",
@@ -406,7 +411,7 @@ async def _keep_busy_draft(
     )
 
 
-class MemoryScreen(WorkspaceScreen):
+class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     """Screen for viewing and managing server memory modules.
 
     Displays observed + declared data per module, supports in-place probing
@@ -444,6 +449,9 @@ class MemoryScreen(WorkspaceScreen):
         Binding("A", "enhance_with_ai", "Enhance local", show=True),
         Binding("H", "build_ai_summary", "Generate hosted", show=True),
         Binding("f", "toggle_superseded", "Superseded", show=False),
+        # The banner is hidden unless Memory Sync needs setting up; the key follows it.
+        # Not in the footer: it already lists a dozen keys.
+        Binding("u", "press_button('btn_open_memory_sync_setup')", "Set up sync", show=False),
     ]
 
     # Actions that reach the server itself or change its stored memory.
@@ -475,11 +483,13 @@ class MemoryScreen(WorkspaceScreen):
     _findings_by_key: Dict[str, Tuple[Dict[str, Any], List[Dict[str, Any]]]] = {}
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         if self._read_only and action in self._HOST_ACTIONS:
             return False
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(self, instance: dict, grant_candidates: Any = None) -> None:
         """Initialise MemoryScreen.
@@ -646,7 +656,7 @@ class MemoryScreen(WorkspaceScreen):
                         Container(
                             Static("", id="memory-cloud-banner-text"),
                             ActionButton(
-                                "Set up", role="primary", id="btn_open_memory_sync_setup"
+                                "Set up", "u", role="primary", id="btn_open_memory_sync_setup"
                             ),
                             id="memory-cloud-banner",
                             classes="hidden",

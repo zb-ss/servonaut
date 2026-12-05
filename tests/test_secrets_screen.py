@@ -663,3 +663,48 @@ class TestClearActionVisibility:
                 await pilot.pause(0.05)
                 text = _collect_rendered_text(app)
         assert "Clear cached config" not in text
+
+
+class TestOpenDocsKey:
+    """'Open docs' has its own key (d); o stays with the team settings."""
+
+    @staticmethod
+    def _cases():
+        from servonaut.services.secret_provider import LocalProvider
+
+        return {
+            "unauthenticated": (_mock_auth(authenticated=False), _mock_guard(allow_secrets=False), None),
+            "free": (_mock_auth(plan="free"), _mock_guard(allow_secrets=False), None),
+            "local": (_mock_auth(plan="solo"), _mock_guard(allow_secrets=True), LocalProvider()),
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", ["unauthenticated", "free", "local"])
+    async def test_docs_button_carries_d_and_both_open_the_docs(self, state, monkeypatch):
+        from servonaut.screens import secrets as secrets_module
+
+        opened: list[str] = []
+        monkeypatch.setattr(
+            secrets_module, "open_browser_url", lambda notify, url, **kw: opened.append(url)
+        )
+        auth, guard, provider = self._cases()[state]
+        with patch(
+            "servonaut.services.secret_provider_resolver.resolve_secret_provider",
+            return_value=provider,
+        ):
+            app = _WrapperApp(auth=auth, guard=guard)
+            async with app.run_test(headless=True) as pilot:
+                await pilot.pause()
+                await pilot.pause(0.05)
+                docs = [b for b in app.screen.query(ActionButton) if b.words == "Open docs"]
+                assert [b.id for b in docs] == ["secrets_action_d"]
+                assert docs[0]._key == "d"
+                docs[0].press()
+                await pilot.pause()
+                assert opened == [secrets_module._DOCS_URL]
+                await pilot.press("d")
+                await pilot.pause()
+                assert opened == [secrets_module._DOCS_URL] * 2
+                assert not any(
+                    b._key == "o" and b.words == "Open docs" for b in app.screen.query(ActionButton)
+                )

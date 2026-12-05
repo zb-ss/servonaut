@@ -94,7 +94,7 @@ RUN_HINT_NARROW = "Enter run · ↑↓ history · Ctrl+R saved · Ctrl+T new tab
 
 FULL_SCREEN_MESSAGE = (
     "{name} needs a real terminal and is not run here. "
-    "Press s to open an SSH session."
+    "Use SSH connect to open an SSH session."
 )
 BUSY_MESSAGE = (
     "A command is still running. Ctrl+C stops it; "
@@ -356,13 +356,23 @@ class ConsoleScreen(WorkspaceScreen):
                         yield Label(literal(self._prompt()), id="console_prompt")
                         yield Input(placeholder="command", id="console_input")
                         yield Button("SSH connect", id="console_ssh_connect", compact=True,
-                                     tooltip="Open an SSH session in a terminal window · s")
+                                     tooltip="Open an SSH session in a terminal window")
                     yield Static(RUN_HINT, id="console_run_hint", markup=False)
         yield Footer()
 
     @staticmethod
     def _tool_label(label: str, key: Optional[str]) -> str:
         return f"{label} · {key}" if key else label
+
+    def _typing(self) -> bool:
+        """A text field has focus: a letter typed goes into it, so no letter is advertised."""
+        return isinstance(self.focused, (Input, TextArea))
+
+    def on_descendant_focus(self) -> None:
+        self._update_tools()
+
+    def on_descendant_blur(self) -> None:
+        self._update_tools()
 
     def _colours_enabled(self) -> bool:
         try:
@@ -605,7 +615,9 @@ class ConsoleScreen(WorkspaceScreen):
         if not self.is_attached:
             return
         pane = self._active()
+        typing = self._typing()
         for button_id, (label, key, short) in _TOOLS.items():
+            key = None if typing else key
             try:
                 button = self.query_one(f"#{button_id}", Button)
             except NoMatches:

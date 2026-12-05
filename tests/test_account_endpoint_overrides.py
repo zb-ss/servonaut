@@ -825,6 +825,8 @@ async def test_tui_logout_with_a_refused_api_url_points_to_local_sign_out(
             app, LoginScreen, required=("#btn_logout",),
         )
         account.query_one("#btn_logout", Button).press()
+        await wait_until(lambda: len(app.screen.query("#btn_confirm_yes")) > 0)
+        app.screen.query_one("#btn_confirm_yes", Button).press()
         await wait_until(
             lambda: any(n.message.startswith("Logout error:") for n in app._notifications)
         )

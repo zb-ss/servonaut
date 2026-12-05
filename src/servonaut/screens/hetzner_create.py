@@ -37,6 +37,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Static
 from servonaut.screens._busy_work import BusyWork
 from servonaut.utils.markup import cell, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import replace_instances
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -49,6 +50,7 @@ from servonaut.screens._provider_accounts import (
     shown_label,
 )
 from servonaut.widgets.account_picker import AccountPicker
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -60,7 +62,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class HetznerCreateScreen(WorkspaceScreen):
+class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     """Wizard for creating a new Hetzner Cloud server."""
 
     DEFAULT_CSS = """
@@ -76,6 +78,8 @@ class HetznerCreateScreen(WorkspaceScreen):
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
+        Binding("ctrl+s", "press_button('btn_hetzner_create_submit')", "Create", show=True),
+        Binding("ctrl+r", "press_button('btn_hetzner_register_key')", "Register key", show=True),
     ]
 
     # Label of the chosen project; "" is the default project.
@@ -88,7 +92,7 @@ class HetznerCreateScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # State
@@ -185,7 +189,7 @@ class HetznerCreateScreen(WorkspaceScreen):
                             ),
                             RedrawnTable(id="hetzner_keys_table"),
                             Button(
-                                "Register SSH key",
+                                action_label("Register SSH key", "ctrl+r"),
                                 id="btn_hetzner_register_key",
                             ),
                             classes="compute-form-section",
@@ -201,7 +205,7 @@ class HetznerCreateScreen(WorkspaceScreen):
                         classes="compute-review-note",
                     ),
                     Horizontal(
-                        Button("Create server", variant="primary",
+                        Button(action_label("Create", "ctrl+s"), variant="primary",
                                id="btn_hetzner_create_submit"),
                         Button("Back", variant="default",
                                id="btn_hetzner_create_back"),

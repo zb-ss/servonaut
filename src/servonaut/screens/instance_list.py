@@ -22,6 +22,7 @@ from textual.worker import Worker, WorkerState
 from servonaut.utils.ssh_names import SSHRefusal
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens import _vault_bind
 from servonaut.screens._vault_bind import (
     apply_vault_binding,
@@ -41,7 +42,7 @@ from servonaut.screens._fleet_filter import (
 from servonaut.screens._fleet_load import FleetLoad, format_ago, render_load
 from servonaut.screens._footer_fit import fit_footer
 from servonaut.widgets._layout_refit import LayoutRefitMixin
-from servonaut.widgets.action_button import ActionButton, ActionRole
+from servonaut.widgets.action_button import ActionButton, ActionRole, action_label
 from servonaut.widgets.fleet_skeleton import FleetSkeleton
 from servonaut.widgets.fleet_values import FleetValueLine, FleetValues, ValueRow, instance_values
 from servonaut.widgets.link_button import LinkButton
@@ -126,20 +127,31 @@ class FleetChip(Button):
 
     def __init__(self, group: str, value: str, label: str) -> None:
         key = "f" if group == "state" else "p"
+        tooltip = f"Filter the list; press {key} to cycle these choices"
+        if group == "state" and value == ALL:
+            # The chip row is tight: the key lives in the tooltip, not on the label.
+            tooltip += "; press x to show every server"
         super().__init__(
             label, id=f"chip_{group}_{value}", classes="fleet-chip", compact=True,
-            tooltip=f"Filter the list; press {key} to cycle these choices",
+            tooltip=tooltip,
         )
         self.group = group
         self.value = value
         self.base_label = label
 
 
-class AddServerModal(ModalScreen[Optional[str]]):
+class AddServerModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Choose whether to add a custom SSH host or launch a cloud server."""
 
     DEFAULT_CLASSES = "dialog-screen"
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("c", "press_button('add_server_custom')", "Custom", show=False),
+        Binding("a", "press_button('add_server_aws')", "AWS", show=False),
+        Binding("h", "press_button('add_server_hetzner')", "Hetzner", show=False),
+        Binding("o", "press_button('add_server_ovh')", "OVH", show=False),
+        Binding("p", "press_button('add_srv_connect_provider')", "Connect provider", show=False),
+    ]
     DEFAULT_CSS = """
     AddServerModal #add_server_modal {
         width: 68;
@@ -171,16 +183,16 @@ class AddServerModal(ModalScreen[Optional[str]]):
         has_hetzner = provider_ready(self.app, "hetzner")
         has_ovh = provider_ready(self.app, "ovh")
         choices: list[Button] = [
-            Button("Custom SSH server", variant="primary", id="add_server_custom", compact=True),
+            Button(action_label("Custom SSH server", "c"), variant="primary", id="add_server_custom", compact=True),
         ]
         if has_aws:
-            choices.append(Button("AWS EC2 instance", id="add_server_aws", compact=True))
+            choices.append(Button(action_label("AWS EC2 instance", "a"), id="add_server_aws", compact=True))
         if has_hetzner:
-            choices.append(Button("Hetzner Cloud server", id="add_server_hetzner", compact=True))
+            choices.append(Button(action_label("Hetzner Cloud server", "h"), id="add_server_hetzner", compact=True))
         if has_ovh:
-            choices.append(Button("OVH Public Cloud instance", id="add_server_ovh", compact=True))
+            choices.append(Button(action_label("OVH Public Cloud instance", "o"), id="add_server_ovh", compact=True))
         if not (has_aws and has_hetzner and has_ovh):
-            choices.append(Button("Connect cloud provider…", id="add_srv_connect_provider", compact=True))
+            choices.append(Button(action_label("Connect cloud provider…", "p"), id="add_srv_connect_provider", compact=True))
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -213,7 +225,7 @@ class AddServerModal(ModalScreen[Optional[str]]):
         self.dismiss(None)
 
 
-class InstanceListScreen(WorkspaceScreen):
+class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     """Screen displaying list of EC2 instances with search/filter."""
 
     DEFAULT_CSS = """
@@ -260,6 +272,13 @@ class InstanceListScreen(WorkspaceScreen):
         return super().app # type: ignore
 
     BINDINGS = [
+        # Keys for the empty-fleet card and the "All" chip; they stay out of the
+        # footer, which is already full.
+        Binding("x", "press_button('chip_state_all')", "Show all", show=False,
+                tooltip="Clear the state and provider filters"),
+        Binding("C", "press_button('btn_empty_add_custom')", "Add custom server", show=False),
+        Binding("G", "press_button('btn_empty_cloud_settings')", "Cloud settings", show=False),
+        Binding("T", "press_button('btn_empty_teams')", "Teams", show=False),
         # A tooltip shows on hovering the footer entry and is the key's
         # description on the help screen.
         Binding("r", "refresh", "Refresh", show=True,
@@ -305,6 +324,10 @@ class InstanceListScreen(WorkspaceScreen):
                 tooltip="Copy the selected server's details"),
         Binding("Y", "copy_value", "Copy value", show=True,
                 tooltip="Pick one value of the selected server to copy"),
+        # The memory banner's keys work from the fleet table; they are capitals
+        # because y and n above are Copy row and Add server.
+        Binding("B", "press_button('memory_prompt_accept')", "Build memory", show=False),
+        Binding("N", "press_button('memory_prompt_dismiss')", "Not now", show=False),
         # Only while providers are answering (see check_action); otherwise the
         # key goes on to the focused widget as before.
         Binding("escape", "cancel_slow_providers", "Cancel slow", show=False,
@@ -354,6 +377,10 @@ class InstanceListScreen(WorkspaceScreen):
     _SPINNER_SECONDS = 0.15
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            # The mixin decides (button present, shown, enabled); the guard holds
+            # a printable key back while typing; the rail check comes after.
+            return super().check_action(action, parameters)
         if action == "use_vault_key" and (
             self._vault_binding
             or not getattr(self.app, "vault_available", False)
@@ -365,7 +392,7 @@ class InstanceListScreen(WorkspaceScreen):
             return self._load.active and not isinstance(self.focused, (Input, TextArea))
         if getattr(self, "_nodes", None) is not None and self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     @property
     def active_bindings(self):
@@ -552,9 +579,12 @@ class InstanceListScreen(WorkspaceScreen):
                                 id="empty_fleet_text",
                             )
                             with Horizontal(id="empty_fleet_actions"):
-                                yield Button("Add custom server", variant="primary", id="btn_empty_add_custom")
-                                yield Button("Cloud settings", id="btn_empty_cloud_settings")
-                                yield Button("Teams", id="btn_empty_teams")
+                                yield Button(
+                                    action_label("Add custom server", "C"),
+                                    variant="primary", id="btn_empty_add_custom",
+                                )
+                                yield Button(action_label("Cloud settings", "G"), id="btn_empty_cloud_settings")
+                                yield Button(action_label("Teams", "T"), id="btn_empty_teams")
                         yield FleetSkeleton(id="fleet_skeleton")
                         yield FleetSummaryLine("", id="fleet_summary", markup=False)
                     with Vertical(id="fleet_inspector", classes="fleet-inspector"):

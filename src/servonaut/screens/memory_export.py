@@ -19,6 +19,7 @@ from textual.widgets import Button, Footer, Input, Label, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -114,11 +115,11 @@ class _MemoryExportContentMixin:
                         Static("Archive date range", classes="memory-secondary-heading"),
                         Horizontal(
                             ActionRow(
-                                ActionButton("Last 7d", short="7d", id="btn-export-preset-7d"),
-                                ActionButton("Last 30d", short="30d", id="btn-export-preset-30d"),
-                                ActionButton("Last 90d", short="90d", id="btn-export-preset-90d"),
-                                ActionButton("All time", short="All", id="btn-export-preset-all"),
-                                ActionButton("Open Memory Sync", short="Sync", id="btn-export-open-sync"),
+                                ActionButton("Last 7d", "1", short="7d", id="btn-export-preset-7d"),
+                                ActionButton("Last 30d", "2", short="30d", id="btn-export-preset-30d"),
+                                ActionButton("Last 90d", "3", short="90d", id="btn-export-preset-90d"),
+                                ActionButton("All time", "4", short="All", id="btn-export-preset-all"),
+                                ActionButton("Open Memory Sync", "y", short="Sync", id="btn-export-open-sync"),
                                 id="export-presets",
                             ),
                             Container(
@@ -187,6 +188,8 @@ class _MemoryExportContentMixin:
                 set_role("primary" if not configured else "default")
         except NoMatches:
             return
+        # The y key follows the button.
+        self.screen.refresh_bindings()
         if sync_svc is not None:
             try:
                 status = self.query_one("#export-status", Static)
@@ -296,7 +299,7 @@ class _MemoryExportContentMixin:
             event.stop()
 
 
-class MemoryExportScreen(_MemoryExportContentMixin, WorkspaceScreen):
+class MemoryExportScreen(ButtonKeysMixin, _MemoryExportContentMixin, WorkspaceScreen):
     """Screen for exporting memory archives with Ed25519 signature verification.
 
     Tier-gated on ``memory_compliance_export``.  Provides from/to date inputs,
@@ -318,12 +321,20 @@ class MemoryExportScreen(_MemoryExportContentMixin, WorkspaceScreen):
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
         Binding("ctrl+s", "start_export", "Export", show=True),
+        # The date fields take digits and y while they have focus (the guard holds these back).
+        Binding("1", "press_button('btn-export-preset-7d')", "Last 7d", show=False),
+        Binding("2", "press_button('btn-export-preset-30d')", "Last 30d", show=False),
+        Binding("3", "press_button('btn-export-preset-90d')", "Last 90d", show=False),
+        Binding("4", "press_button('btn-export-preset-all')", "All time", show=False),
+        Binding("y", "press_button('btn-export-open-sync')", "Memory Sync", show=True),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "press_button":
+            return super().check_action(action, parameters)
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # Compose

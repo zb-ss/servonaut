@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
+import pytest_asyncio
 from textual.app import App
 from textual.widgets import Button, Input, Static
 
@@ -172,3 +173,94 @@ async def test_record_delete_renders_literal_values_and_preserves_targets(
         service.delete_record.assert_not_awaited()
         service.refresh_zone.assert_not_awaited()
         app.ovh_audit.log_action.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Keys that press the screen's buttons
+# ---------------------------------------------------------------------------
+
+
+class _KeyHost(App):
+    demo_mode = False
+    redaction_service = None
+
+    def on_mount(self) -> None:
+        self.push_screen(OVHDNSScreen())
+
+
+@pytest_asyncio.fixture
+async def dns_screen():
+    """The DNS screen on a bare host, with its sidebar and loaders stubbed out."""
+    from servonaut.styles import CSS_FILES
+
+    _KeyHost.CSS_PATH = CSS_FILES
+    app = _KeyHost()
+    with (
+        patch.object(OVHDNSScreen, "workspace_sidebar", new=lambda self: Static(id="sidebar")),
+        patch.object(OVHDNSScreen, "_load_domains", new=AsyncMock()),
+        patch.object(OVHDNSScreen, "_load_rdns", new=AsyncMock()),
+    ):
+        async with app.run_test(size=(166, 47)) as pilot:
+            await pilot.pause()
+            yield app, pilot
+
+
+@pytest.mark.asyncio
+async def test_n_opens_the_record_form_like_the_click_and_types_n_in_a_field(dns_screen) -> None:
+    app, pilot = dns_screen
+    screen = app.screen
+    screen._selected_zone = "example.net"
+    form = screen.query_one("#record_form")
+    assert not form.display
+    await pilot.press("n")
+    await pilot.pause()
+    assert form.display
+    assert app.focused is screen.query_one("#input_type", Input)
+    await pilot.press("n")
+    await pilot.pause()
+    assert screen.query_one("#input_type", Input).value == "n"
+    assert form.display
+
+
+@pytest.mark.asyncio
+async def test_d_opens_the_typed_confirm_and_deletes_nothing_before_it(dns_screen) -> None:
+    from textual.widgets import DataTable
+
+    app, pilot = dns_screen
+    screen = app.screen
+    service = SimpleNamespace(delete_record=AsyncMock())
+    screen._selected_zone = "example.net"
+    screen._records = [{"id": 7, "fieldType": "A", "subDomain": "www", "target": "192.0.2.1", "ttl": 300}]
+    table = screen.query_one("#records_table", DataTable)
+    table.add_columns("Type")
+    table.add_row("A")
+    screen.set_focus(table)
+    with patch.object(screen, "_get_dns_service", return_value=service):
+        await pilot.press("d")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmActionScreen)
+        assert app.screen.query_one("#btn_confirm", Button).disabled
+        service.delete_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_key_does_nothing_while_its_button_is_hidden(dns_screen) -> None:
+    app, pilot = dns_screen
+    screen = app.screen
+    screen._selected_zone = "example.net"
+    screen.query_one("#dns_actions").display = False
+    await pilot.press("n")
+    await pilot.pause()
+    assert not screen.query_one("#record_form").display
+
+
+@pytest.mark.asyncio
+async def test_the_keys_show_on_their_buttons(dns_screen) -> None:
+    from servonaut.widgets.action_button import label_words
+
+    app, _pilot = dns_screen
+    screen = app.screen
+    for button_id, words in (("btn_add", "Add record"), ("btn_rdns_delete", "Delete rDNS")):
+        button = screen.query_one(f"#{button_id}", Button)
+        assert label_words(button) == words
+        assert "▐" in button.label.plain

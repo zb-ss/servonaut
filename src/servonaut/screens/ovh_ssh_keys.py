@@ -45,6 +45,7 @@ from rich.cells import cell_len
 from servonaut.utils.text_fit import cut
 from servonaut.utils.markup import inert_text, literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_settings,
@@ -54,7 +55,7 @@ from servonaut.screens._provider_accounts import (
 )
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.widgets.account_picker import AccountPicker
-from servonaut.widgets.action_button import ActionButton, ActionRow
+from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.screens._table_cursor import keep_selected_row
 from servonaut.widgets.planned_table import PlannedTable, plannable_width
 from servonaut.widgets.safe_header import SafeHeader
@@ -90,7 +91,7 @@ class _ProjectKeysTable(PlannedTable):
             self.scroll_visible(animate=False, immediate=True)
 
 
-class OVHSSHKeysScreen(WorkspaceScreen):
+class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     """Manage OVH Public Cloud project SSH keys."""
 
     CHAT_REFLOW = True
@@ -104,6 +105,8 @@ class OVHSSHKeysScreen(WorkspaceScreen):
         Binding("n", "add_key", "Add", show=True),
         Binding("d", "delete_key", "Delete", show=True),
         Binding("r", "refresh", "Refresh", show=True),
+        Binding("ctrl+s", "press_button('btn_save_key')", "Save", show=True),
+        Binding("ctrl+o", "press_button('btn_ovh_ssh_pick_vault')", "From vault", show=True),
     ]
 
     # Label of the chosen account; "" is the default account.
@@ -118,7 +121,7 @@ class OVHSSHKeysScreen(WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     def __init__(
         self,
@@ -193,7 +196,7 @@ class OVHSSHKeysScreen(WorkspaceScreen):
                             id="ovh_ssh_select_local_pub",
                         ),
                         Button(
-                            "Pick public key from vault",
+                            action_label("Pick public key from vault", "ctrl+o"),
                             id="btn_ovh_ssh_pick_vault",
                         ),
                         Label("Key name:"),
@@ -219,9 +222,9 @@ class OVHSSHKeysScreen(WorkspaceScreen):
                 ),
                 Horizontal(
                     Button(
-                        "Save", id="btn_save_key", variant="primary",
+                        action_label("Save", "ctrl+s"), id="btn_save_key", variant="primary",
                     ),
-                    Button("Cancel", id="btn_cancel_form"),
+                    Button(action_label("Cancel", "esc"), id="btn_cancel_form"),
                     id="add_key_form_actions",
                     classes="hidden",
                 ),
@@ -529,7 +532,18 @@ class OVHSSHKeysScreen(WorkspaceScreen):
             public_key=str(result.get("public_key") or ""),
         )
 
+    def _close_open_form(self) -> bool:
+        """Close the add form like its Cancel; False when it is not open."""
+        if self.query_one("#add_key_form").has_class("hidden"):
+            return False
+        self._hide_form()
+        self.query_one("#ssh_keys_table").focus()
+        return True
+
     def action_back(self) -> None:
+        # Escape closes an open form first; a second Escape leaves.
+        if self._close_open_form():
+            return
         self.dismiss(self._last_added_key_name or self._keys_mutated)
 
     def action_refresh(self) -> None:

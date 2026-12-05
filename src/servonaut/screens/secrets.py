@@ -102,7 +102,7 @@ class SecretsScreen(WorkspaceScreen):
         "r": "refresh", "l": "list_secrets", "c": "clear_cache",
         "o": "open_team_settings", "u": "open_upgrade", "i": "install_bws",
         "g": "guided_setup", "v": "db_coverage", "s": "open_login",
-        "b": "bw_vault",
+        "b": "bw_vault", "d": "open_docs",
     }
 
     BINDINGS = [
@@ -112,6 +112,7 @@ class SecretsScreen(WorkspaceScreen):
         Binding("c", "clear_cache", "Clear", show=False),
         Binding("o", "open_team_settings", "Open settings", show=False),
         Binding("u", "open_upgrade", "Upgrade", show=False),
+        Binding("d", "open_docs", "Open docs", show=False),
         Binding("i", "install_bws", "Install bws", show=False),
         Binding("g", "guided_setup", "Setup", show=True),
         Binding("v", "db_coverage", "Coverage", show=True),
@@ -124,7 +125,7 @@ class SecretsScreen(WorkspaceScreen):
             return False
         if self.navigation_focused:
             return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return check_action_passthrough(self, action, parameters)
 
     # ------------------------------------------------------------------
     # Compose
@@ -349,7 +350,7 @@ class SecretsScreen(WorkspaceScreen):
             "Actions",
             self._actions(
                 ("s", "Open login"),
-                ("o", "Open docs"),
+                ("d", "Open docs"),
             ),
         ))
 
@@ -380,7 +381,7 @@ class SecretsScreen(WorkspaceScreen):
             "Actions",
             self._actions(
                 ("u", "Open pricing"),
-                ("o", "Open docs"),
+                ("d", "Open docs"),
             ),
         ))
 
@@ -560,7 +561,7 @@ class SecretsScreen(WorkspaceScreen):
         actions.extend([
             ("l", "List stored secrets"),
             ("u", "Upgrade for team secrets"),
-            ("o", "Open docs"),
+            ("d", "Open docs"),
         ])
         # If a server-supplied config is cached (e.g. a broken team config that
         # forced this local fallback), offer Clear here too — otherwise the
@@ -720,6 +721,9 @@ class SecretsScreen(WorkspaceScreen):
             url,
             opened_text=f"Opened {url} in your browser.",
         )
+
+    def action_open_docs(self) -> None:
+        open_browser_url(self.notify, _DOCS_URL)
 
     def action_open_upgrade(self) -> None:
         open_browser_url(self.notify, PRICING_URL)

@@ -71,8 +71,8 @@ def prompt_calls(monkeypatch):
 @pytest.mark.parametrize(
     ("how", "expected"),
     [
-        ("click-build", "build"), ("key-y", "build"),
-        ("click-dismiss", "dismiss"), ("key-n", "dismiss"),
+        ("click-build", "build"), ("key-B", "build"),
+        ("click-dismiss", "dismiss"), ("key-N", "dismiss"),
     ],
 )
 async def test_memory_prompt_buttons_and_keys_run_the_same_actions(
@@ -135,3 +135,48 @@ async def test_ip_ban_enter_still_works_after_row_clicks_and_arrow_keys() -> Non
         await pilot.press("down", "enter")
         await pilot.pause()
         assert field.value == "8.8.8.8"
+
+
+@pytest.mark.usefixtures("navigation_open")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key, expected", [("B", "build"), ("N", "dismiss")])
+async def test_banner_keys_work_from_the_fleet_table(monkeypatch, key, expected) -> None:
+    from textual.widgets import Input
+
+    from servonaut.screens.instance_list import InstanceListScreen
+    from servonaut.widgets.instance_table import InstanceTable
+    from tests.test_fleet_focus_and_footer import _FleetHost, _open_fleet
+
+    calls: list[str] = []
+    monkeypatch.setattr(MemoryPrompt, "_dispatch_build", lambda self: calls.append("build"))
+    monkeypatch.setattr(MemoryPrompt, "_increment_dismissal", lambda self: calls.append("dismiss"))
+    monkeypatch.setattr(InstanceListScreen, "action_copy_row", lambda self: calls.append("copy"))
+    monkeypatch.setattr(InstanceListScreen, "action_add_server", lambda self: calls.append("add"))
+    app = _FleetHost()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open_fleet(pilot)
+        container = screen.query_one("#instance_list_container")
+        await container.mount(
+            MemoryPrompt({"id": "id-app-1", "name": "app-1"}),
+            after=screen.query_one("#search_input"),
+        )
+        table = screen.query_one(InstanceTable)
+        table.focus()
+        await pilot.pause()
+        await pilot.press("y", "n")  # the table's own keys keep their meaning
+        await pilot.pause()
+        assert calls == ["copy", "add"]
+        calls.clear()
+        await pilot.press(key)
+        await pilot.pause()
+        assert calls == [expected]
+        assert not screen.query(MemoryPrompt)
+        # With the banner gone the keys do nothing.
+        await pilot.press("B", "N")
+        await pilot.pause()
+        assert calls == [expected]
+        # And a capital B typed in the search box is typed.
+        search = screen.query_one("#search_input", Input)
+        search.focus()
+        await pilot.press("B")
+        assert search.value == "B"

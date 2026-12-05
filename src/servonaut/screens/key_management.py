@@ -10,21 +10,21 @@ from textual.binding import Binding
 from textual.containers import Container, Vertical, Horizontal, ScrollableContainer
 
 from textual.content import Content
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.utils.markup import literal
-from servonaut.widgets.action_button import ActionButton
+from servonaut.widgets.action_button import ActionButton, action_label
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from textual.widgets import Footer, Static, Input, Button, DataTable, Label, Select
 from textual.worker import Worker
 
-from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import real_fleet_rows
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 
-class KeyManagementScreen(WorkspaceScreen):
+class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     """SSH key management screen."""
 
     CHAT_REFLOW = True
@@ -62,6 +62,12 @@ class KeyManagementScreen(WorkspaceScreen):
         Binding("escape", "back", "Back", show=True),
         Binding("r", "refresh", "Refresh", show=True),
         Binding("delete", "remove_mapping", "Remove override", show=True),
+        # The screen is mostly a form, so these are ctrl+ keys that work while typing.
+        Binding("ctrl+o", "press_button('btn_keys_open_vault')", "Open vault", show=False),
+        Binding("ctrl+s", "press_button('btn_set_default')", "Set default", show=True),
+        Binding("ctrl+n", "press_button('btn_add_mapping')", "Add mapping", show=False),
+        Binding("ctrl+t", "press_button('btn_add_agent')", "Add to agent", show=False),
+        Binding("ctrl+l", "press_button('btn_list_agent')", "List agent keys", show=False),
     ]
 
     def __init__(self, target_instance_id: Optional[str] = None) -> None:
@@ -72,9 +78,7 @@ class KeyManagementScreen(WorkspaceScreen):
         # Delete acts on the overrides table only, so it never fires from elsewhere.
         if action == "remove_mapping" and getattr(self.focused, "id", None) != "instance_keys_table":
             return None
-        if self.navigation_focused:
-            return super().check_action(action, parameters)
-        return check_action_passthrough(self, action)
+        return super().check_action(action, parameters)
 
     def compose(self) -> ComposeResult:
         """Separate connection policy from keys available on this computer."""
@@ -94,7 +98,7 @@ class KeyManagementScreen(WorkspaceScreen):
                         "Tip: use Vault to encrypt SSH keys once and share or rotate them across your team.",
                         id="keys_vault_text",
                     )
-                    yield LinkButton("Open vault", id="btn_keys_open_vault")
+                    yield LinkButton("Open vault", key="ctrl+o", id="btn_keys_open_vault")
                 with Horizontal(id="keys_sections"):
                     with Vertical(id="key_connection_column"):
                         yield Static("Connection keys", classes="key-column-title")
@@ -105,7 +109,7 @@ class KeyManagementScreen(WorkspaceScreen):
                             yield Label("Key path")
                             with Horizontal(classes="setting_row"):
                                 yield Input(placeholder="~/.ssh/id_ed25519", id="input_default_key")
-                                yield Button("Set default", id="btn_set_default", variant="primary")
+                                yield Button(action_label("Set default", "ctrl+s"), id="btn_set_default", variant="primary")
                         with Vertical(id="instance_key_section", classes="key-section"):
                             yield Static("Per-server overrides", classes="key-section-title")
                             yield Static("Use a different key for a specific instance ID.", classes="key-section-note")
@@ -122,7 +126,7 @@ class KeyManagementScreen(WorkspaceScreen):
                                 with Vertical(classes="key-field"):
                                     yield Label("Key path")
                                     yield Input(placeholder="~/.ssh/server_key", id="input_mapping_key")
-                                yield Button("Add mapping", id="btn_add_mapping", variant="primary")
+                                yield Button(action_label("Add mapping", "ctrl+n"), id="btn_add_mapping", variant="primary")
                             yield RedrawnTable(id="instance_keys_table", cursor_type="row")
                             yield ActionButton(
                                 "Remove override", "Del", role="error",
@@ -137,8 +141,8 @@ class KeyManagementScreen(WorkspaceScreen):
                             yield Label("Key to load into the agent")
                             with Horizontal(classes="setting_row"):
                                 yield Input(placeholder="Path to SSH key", id="input_agent_key")
-                                yield Button("Add to agent", id="btn_add_agent", variant="primary")
-                            yield Button("List agent keys", id="btn_list_agent")
+                                yield Button(action_label("Add to agent", "ctrl+t"), id="btn_add_agent", variant="primary")
+                            yield Button(action_label("List agent keys", "ctrl+l"), id="btn_list_agent")
                             yield Static("", id="agent_keys_output")
                         with Vertical(id="available_key_section", classes="key-section"):
                             yield Static("Available key files", classes="key-section-title")

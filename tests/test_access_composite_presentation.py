@@ -896,3 +896,15 @@ async def test_native_bw_selection_dedupe_counts_and_public_consistency(boundari
     boundaries.bw.ensure_servonaut_folder.assert_awaited_once_with("Example")
     boundaries.bw.create_ssh_key_item.assert_awaited_once_with(name=NAME, private_key="fixture transient text", public_key="ssh-ed25519 fixture comment", key_fingerprint="SHA256:fixture0", folder_id="folder-1")
     boundaries.bw.sync_now.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reference_editor_ctrl_o_opens_the_vault_picker_while_a_field_has_focus(boundaries):
+    app = _Host(boundaries)
+    _returns(boundaries.bw.list_items, [BwItemSummary(id="item-1", name=NAME, type=5, has_ssh_key=True)])
+    screen = SshRefEditorModal(ROW)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _open(app, pilot, screen, [])
+        screen.query_one("#collection_id", Input).focus()
+        await pilot.press("ctrl+o")
+        await wait_until(lambda: isinstance(app.screen, BwItemPickerModal))

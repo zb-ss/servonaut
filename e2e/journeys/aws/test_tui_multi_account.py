@@ -271,6 +271,7 @@ async def test_ip_ban_config_acts_in_its_account(tui, seed, moto):
         await t.wait_for_toast("No IPs currently banned in 'second-waf'")
         await t.fill("#ip_input", ADDRESS)
         await t.click("#btn_ban")
+        await t.click("#btn_confirm_yes")
         await t.wait_for_toast(f"^Banned {ADDRESS} via WAF IP set$", severity="information")
 
     assert moto.waf_addresses(ip_set, region=REGION, role_arn=role) == [f"{ADDRESS}/32"]

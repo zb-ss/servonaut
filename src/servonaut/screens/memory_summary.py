@@ -11,6 +11,8 @@ from textual.containers import Container, Horizontal, ScrollableContainer, Verti
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Markdown, Select, Static
 
+from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.widgets.action_button import action_label
 from servonaut.styles import CSS_FILES as _APP_CSS_FILES
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -211,7 +213,7 @@ class MemorySummaryScreen(WorkspaceScreen):
         self.app.pop_screen()
 
 
-class AIEnhanceConsentModal(ModalScreen[Optional[str]]):
+class AIEnhanceConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Select one configured provider and grant one-time summary consent."""
 
     DEFAULT_CSS = """
@@ -261,6 +263,7 @@ class AIEnhanceConsentModal(ModalScreen[Optional[str]]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
+        Binding("y", "press_button('ai-enhance-confirm')", "Consent", show=False),
     ]
 
     def __init__(self, provider_names: Sequence[str]) -> None:
@@ -311,7 +314,7 @@ class AIEnhanceConsentModal(ModalScreen[Optional[str]]):
             actions=DialogActions(
                 Button("Cancel", id="ai-enhance-cancel"),
                 Button(
-                    "Consent and enhance",
+                    action_label("Consent and enhance", "y"),
                     variant="warning",
                     id="ai-enhance-confirm",
                 ),

@@ -31,6 +31,7 @@ from servonaut.config.schema import (
 from servonaut.screens.hetzner_setup import HetznerSetupScreen
 from servonaut.screens.ovh_setup import OVHSetupScreen
 from servonaut.styles import CSS_FILES
+from servonaut.widgets.action_button import label_words
 
 pytestmark = pytest.mark.asyncio
 
@@ -380,9 +381,9 @@ class TestHetznerPrimary:
         app = Host(_manager(tmp_path, _hetzner_config()), HetznerSetupScreen)
         async with app.run_test(size=(160, 50)) as pilot:
             await pilot.pause()
-            assert str(app.screen.query_one("#btn_hetzner_save", Button).label) == "Save"
+            assert label_words(app.screen.query_one("#btn_hetzner_save", Button)) == "Save"
             disable = app.screen.query_one("#btn_hetzner_disable", Button)
-            assert str(disable.label) == "Disable Hetzner"
+            assert label_words(disable) == "Disable Hetzner"
 
     async def test_object_storage_only_setup_saves_without_enabling(
         self, tmp_path, hetzner_service
@@ -393,9 +394,9 @@ class TestHetznerPrimary:
         async with app.run_test(size=(160, 50)) as pilot:
             await pilot.pause()
             screen = app.screen
-            assert str(screen.query_one("#btn_hetzner_save", Button).label) == "Save & enable"
+            assert label_words(screen.query_one("#btn_hetzner_save", Button)) == "Save & enable"
             keep_off = screen.query_one("#btn_hetzner_disable", Button)
-            assert str(keep_off.label) == "Save"
+            assert label_words(keep_off) == "Save"
             _fill(screen, {
                 "hetzner_input_s3_access_key": "$HETZNER_S3_ACCESS_KEY",
                 "hetzner_input_s3_secret_key": "$HETZNER_S3_SECRET_KEY",
@@ -426,9 +427,9 @@ class TestHetznerPrimary:
             screen = app.screen
             screen.query_one("#btn_hetzner_save", Button).press()
             await _wait(pilot, lambda: _reread(tmp_path).hetzner.enabled)
-            assert str(screen.query_one("#btn_hetzner_save", Button).label) == "Save"
+            assert label_words(screen.query_one("#btn_hetzner_save", Button)) == "Save"
             disable = screen.query_one("#btn_hetzner_disable", Button)
-            assert str(disable.label) == "Disable Hetzner"
+            assert label_words(disable) == "Disable Hetzner"
             release.set()
             await _settle(pilot)
 
@@ -711,8 +712,8 @@ class TestOvhPrimary:
         app = Host(_manager(tmp_path, _ovh_config()), OVHSetupScreen)
         async with app.run_test(size=(160, 50)) as pilot:
             await pilot.pause()
-            assert str(app.screen.query_one("#btn_ovh_save", Button).label) == "Save"
-            assert str(app.screen.query_one("#btn_ovh_disable", Button).label) == "Disable OVH"
+            assert label_words(app.screen.query_one("#btn_ovh_save", Button)) == "Save"
+            assert label_words(app.screen.query_one("#btn_ovh_disable", Button)) == "Disable OVH"
 
     async def test_object_storage_only_setup_saves_without_enabling(
         self, tmp_path, ovh_service
@@ -723,9 +724,9 @@ class TestOvhPrimary:
         async with app.run_test(size=(160, 50)) as pilot:
             await pilot.pause()
             screen = app.screen
-            assert str(screen.query_one("#btn_ovh_save", Button).label) == "Save & enable"
+            assert label_words(screen.query_one("#btn_ovh_save", Button)) == "Save & enable"
             keep_off = screen.query_one("#btn_ovh_disable", Button)
-            assert str(keep_off.label) == "Save"
+            assert label_words(keep_off) == "Save"
             _fill(screen, {
                 "ovh_input_s3_access_key": "$OVH_S3_ACCESS_KEY",
                 "ovh_input_s3_secret_key": "$OVH_S3_SECRET_KEY",
@@ -760,8 +761,8 @@ class TestOvhPrimary:
             screen = app.screen
             screen.query_one("#btn_ovh_save", Button).press()
             await _wait(pilot, lambda: _reread(tmp_path).ovh.enabled)
-            assert str(screen.query_one("#btn_ovh_save", Button).label) == "Save"
-            assert str(screen.query_one("#btn_ovh_disable", Button).label) == "Disable OVH"
+            assert label_words(screen.query_one("#btn_ovh_save", Button)) == "Save"
+            assert label_words(screen.query_one("#btn_ovh_disable", Button)) == "Disable OVH"
             release.set()
             await _settle(pilot)
 

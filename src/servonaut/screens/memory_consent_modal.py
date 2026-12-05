@@ -26,7 +26,9 @@ from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -48,7 +50,7 @@ SERVONAUT_AI = "Servonaut AI"
 OLLAMA = "Ollama"
 
 
-class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
+class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Capture explicit user consent for memory injection.
 
     Returns via ``dismiss``:
@@ -65,6 +67,9 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
 
     BINDINGS = [
         Binding("escape", "dismiss_none", "Decide later", show=True),
+        # Allow and Deny have no key: this opens when a chat turn is sent, so a
+        # user still typing would save a lasting answer with a stray letter.
+        Binding("w", "press_button('btn_details')", "What's sent", show=False),
     ]
     DEFAULT_CLASSES = "dialog-screen"
 
@@ -168,7 +173,7 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
                     "Keep the earlier scope" if self._update else "Deny",
                     id="btn_deny", variant="default",
                 ),
-                Button("What's sent?", id="btn_details", variant="default"),
+                Button(action_label("What's sent?", "w"), id="btn_details", variant="default"),
                 id="consent_buttons",
             ),
             id="consent_container",

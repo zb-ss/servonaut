@@ -20,7 +20,9 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -58,7 +60,7 @@ class PowerActionText:
         return f"{self.failed.format(server=server)}: {reason}"
 
 
-class PowerActionConfirmModal(ModalScreen[bool]):
+class PowerActionConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Ask whether to run a disruptive power action on one server.
 
     Dismisses with ``True`` only when the action button is pressed. "No" has
@@ -67,6 +69,8 @@ class PowerActionConfirmModal(ModalScreen[bool]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
+        # The key confirms; focus stays on "No" so a stray Enter still cancels.
+        Binding("y", "press_button('btn_power_confirm_yes')", "Confirm", show=False),
     ]
 
     # Textual focuses this as soon as the modal is composed, so "No" holds
@@ -119,7 +123,7 @@ class PowerActionConfirmModal(ModalScreen[bool]):
             body=DialogBody(Static(self.message, id="power_confirm_message")),
             actions=DialogActions(
                 Button("No", id="btn_power_confirm_no"),
-                Button(self._action, variant="warning", id="btn_power_confirm_yes"),
+                Button(action_label(self._action, "y"), variant="warning", id="btn_power_confirm_yes"),
                 id="power_confirm_buttons",
             ),
             id="power_confirm_container",

@@ -20,6 +20,8 @@ from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widgets import Button, Input, Static
 
+from servonaut.widgets.action_button import action_label
+
 logger = logging.getLogger(__name__)
 
 
@@ -97,7 +99,7 @@ class SettingsPanel(Vertical):
         yield Static("", id=f"status_{self.PANEL_ID}", classes="panel-status")
         yield Horizontal(
             Static("", id=f"dirty_{self.PANEL_ID}", classes="dirty-marker"),
-            Button("Save changes", id=f"save_{self.PANEL_ID}", variant="primary"),
+            Button(action_label("Save changes", "ctrl+s"), id=f"save_{self.PANEL_ID}", variant="primary"),
             id=f"panel_save_dock_{self.PANEL_ID}",
             classes="panel-save-dock",
         )
@@ -321,6 +323,13 @@ class SettingsPanel(Vertical):
         self._loaded = True
         self._settling = True
         self._schedule_rebaseline(self._REBASELINE_FRAMES)
+
+    def close_open_form(self) -> bool:
+        """Close an inline form the panel has open (like its Cancel).
+
+        True when one was open, so Escape closes it before leaving Settings.
+        """
+        return False
 
     def has_unsaved_changes(self) -> bool:
         """Whether leaving this panel now would lose edits.

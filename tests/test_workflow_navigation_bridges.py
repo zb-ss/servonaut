@@ -2315,6 +2315,11 @@ async def test_server_actions_custom_edit_rename_and_delete_lifecycle(tmp_path) 
         cs_svc.remove_server("my-box-renamed")
         app.instances = []
         cs2._last_saved_name = None
+        # Back does what the form's Cancel does, also when the form was opened
+        # from the server page: it closes the form and stays on the screen.
+        cs2.action_back()
+        await wait_until(lambda: not cs2.query_one("#add_form").display)
+        assert app.screen is cs2
         cs2.action_back()
         await wait_until(lambda: app.screen is not cs2)
         await wait_until(lambda: app.screen is not sa)

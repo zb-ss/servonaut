@@ -684,3 +684,65 @@ async def test_breadcrumb_shows_object_keys_literally() -> None:
         await pilot.pause()
         text = str(screen.query_one("#s3_breadcrumb", Static).render())
         assert text == "media-assets (uk) / [bold]odd"
+
+
+def _pushed_harness(listing: BucketListing):
+    """Like _listing_harness, but the screen is pushed, so it is the active one."""
+    app, svc = _listing_harness("aws", listing)
+    cls = type(app)
+    cls.compose = lambda self: iter(())
+    cls.on_mount = lambda self: self.push_screen(ObjectStorageScreen("aws"))
+    return app, svc
+
+
+@pytest.mark.asyncio
+async def test_n_opens_the_new_bucket_form_like_the_click() -> None:
+    from textual.widgets import Button
+
+    app, svc = _pushed_harness(_TWO_REGIONS)
+    async with app.run_test(headless=True, size=(160, 50)) as pilot:
+        await _wait_for(pilot, lambda: svc.search_buckets.called)
+        screen = app.screen
+        screen.query_one("#s3_table").focus()
+        await pilot.press("n")
+        await pilot.pause()
+        assert screen.query_one("#s3_new_bucket_form").display is True
+        assert "n" in str(screen.query_one("#btn_s3_new_bucket", Button).label)
+
+        # Typing in the name field types; it does not run another key's action.
+        name = screen.query_one("#s3_input_bucket_name", Input)
+        name.focus()
+        await pilot.press("n", "m")
+        assert name.value == "nm"
+        assert screen.query_one("#s3_move_form").display is False
+
+
+@pytest.mark.asyncio
+async def test_escape_closes_an_open_form_before_leaving() -> None:
+    app, svc = _pushed_harness(_TWO_REGIONS)
+    async with app.run_test(headless=True, size=(160, 50)) as pilot:
+        await _wait_for(pilot, lambda: svc.search_buckets.called)
+        screen = app.screen
+        screen._show_new_bucket_form()
+        screen.query_one("#s3_input_bucket_name", Input).focus()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert screen.query_one("#s3_new_bucket_form").display is False
+        assert app.screen is screen
+        assert screen.query_one("#s3_table").has_focus
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.screen is not screen
+
+
+@pytest.mark.asyncio
+async def test_s_does_nothing_while_the_share_button_is_hidden() -> None:
+    app, svc = _pushed_harness(_TWO_REGIONS)
+    async with app.run_test(headless=True, size=(160, 50)) as pilot:
+        await _wait_for(pilot, lambda: svc.search_buckets.called)
+        screen = app.screen
+        screen.query_one("#btn_s3_share").display = False
+        screen.query_one("#s3_table").focus()
+        await pilot.press("s")
+        await pilot.pause()
+        svc.generate_presigned_url.assert_not_called()

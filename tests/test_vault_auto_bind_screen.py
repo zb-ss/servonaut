@@ -23,6 +23,7 @@ from servonaut.services.vault.auto_bind import (
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.styles import CSS_FILES
 from tests._shown_label import shown_label
+from servonaut.widgets.action_button import label_words
 from tests._async_bounds import wait_for_click_target, wait_for_screen_ready, wait_until
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
@@ -196,7 +197,7 @@ async def test_nothing_is_bound_until_the_fingerprints_are_confirmed() -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         await wait_until(lambda: _rows(app))
         apply = app.screen.query_one("#auto_bind_apply", Button)
-        assert str(apply.label) == "Bind selected (1)" and not apply.disabled
+        assert label_words(apply) == "Bind selected (1)" and not apply.disabled
 
         apply.press()
         await pilot.pause()
@@ -1237,3 +1238,32 @@ async def test_a_failed_auto_bind_is_logged_once_per_server(caplog: pytest.LogCa
     lines = [r.getMessage() for r in caplog.records if r.name == vault_auto_bind.__name__ and r.levelname == "WARNING"]
     assert lines == ["Vault key binding failed for web-1: this server already has a vault key"]
     assert HOST_KEY.split()[1] not in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_keys_select_bind_and_hold_back_a_disabled_bind() -> None:
+    service = _Service()
+    app = _Host(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: _rows(app))
+        apply = app.screen.query_one("#auto_bind_apply", Button)
+
+        # n is Select none: Bind selected then has nothing to bind, so b does nothing.
+        await pilot.press("n")
+        await wait_until(lambda: apply.disabled)
+        await pilot.press("b")
+        await pilot.pause()
+        assert service.binds == []
+
+        await pilot.press("a")
+        await wait_until(lambda: not apply.disabled)
+
+        # b is the same path as the button: the fingerprints must be confirmed first.
+        await pilot.press("b")
+        await pilot.pause()
+        assert service.binds == []
+
+        app.screen.query_one("#auto_bind_trust", Checkbox).value = True
+        await pilot.press("b")
+        await wait_until(lambda: "Bound vault keys to 1 of 1" in _status(app))
+    assert len(service.binds) == 1

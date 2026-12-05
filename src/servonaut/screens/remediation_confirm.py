@@ -25,7 +25,9 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
+from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal
+from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
     DialogActions,
@@ -85,11 +87,15 @@ def revert_plan_summary(preview: Dict[str, Any]) -> str:
     return NO_REVERT_TEXT
 
 
-class RemediationConfirmModal(ModalScreen[Optional[str]]):
+class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Preview + typed-RUN confirmation for one remediation action."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=True),
+        # ctrl+ keys: the typed field has focus, so a printable key would be typed.
+        # Execute is disabled until RUN is typed, so its key does nothing before.
+        Binding("ctrl+r", "press_button('remediation_confirm_run')", "Execute", show=False),
+        Binding("ctrl+t", "press_button('remediation_confirm_dry_run')", "Dry run", show=False),
     ]
 
     AUTO_FOCUS = "#remediation_confirm_input"
@@ -181,7 +187,7 @@ class RemediationConfirmModal(ModalScreen[Optional[str]]):
             ),
             actions=DialogActions(
                 Button(
-                    "Execute", id="remediation_confirm_run",
+                    action_label("Execute", "ctrl+r"), id="remediation_confirm_run",
                     variant="primary" if self._dry_run else "error",
                     disabled=True,
                 ),
@@ -189,7 +195,7 @@ class RemediationConfirmModal(ModalScreen[Optional[str]]):
                     []
                     if self._dry_run
                     else [Button(
-                        "Dry run first", id="remediation_confirm_dry_run",
+                        action_label("Dry run first", "ctrl+t"), id="remediation_confirm_dry_run",
                         variant="default",
                     )]
                 ),
@@ -206,6 +212,15 @@ class RemediationConfirmModal(ModalScreen[Optional[str]]):
             self.query_one("#remediation_confirm_run", Button).disabled = (
                 not armed
             )
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Enter on RUN moves focus to Execute; it never executes by itself."""
+        if event.input.id != "remediation_confirm_input":
+            return
+        event.stop()
+        execute = self.query_one("#remediation_confirm_run", Button)
+        if not execute.disabled:
+            execute.focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
