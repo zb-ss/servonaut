@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import weakref
@@ -132,10 +133,15 @@ class SshLog:
         return {**os.environ, SSH_LOG_ENV: self.path}
 
     def read(self) -> str:
-        """Everything ssh wrote so far."""
+        """What ssh wrote so far, without its note that it saved a host key.
+
+        That note (see ``is_known_hosts_notice``) only says a first
+        connection went ahead; next to a command's output it reads like a
+        problem, so no caller passes it on.
+        """
         try:
             with open(self.path, "r", encoding="utf-8", errors="replace") as handle:
-                return handle.read()
+                return without_known_hosts_notices(handle.read())
         except OSError:
             return ""
 
@@ -179,6 +185,15 @@ def is_known_hosts_notice(line: str) -> bool:
     """
     text = line.strip()
     return text.startswith("Warning: Permanently added ") and "to the list of known hosts" in text
+
+
+def without_known_hosts_notices(text: str) -> str:
+    """*text* without ssh's notes that it saved a new host key."""
+    if "Permanently added" not in text:
+        return text
+    return "".join(
+        line for line in text.splitlines(keepends=True) if not is_known_hosts_notice(line)
+    )
 
 
 # How much of ssh's own log a failure message quotes.
@@ -453,6 +468,25 @@ def run_ssh(argv: Sequence[Union[str, os.PathLike]], **kwargs: Any) -> subproces
     result.diagnostics = diagnostics
     result.stderr = with_diagnostics(diagnostics, result.stderr)
     return result
+
+
+def run_ssh_attached(argv: Sequence[Union[str, os.PathLike]]) -> int:
+    """Run ssh on the user's terminal and return its exit status.
+
+    stdin, stdout and stderr pass straight through, so an interactive shell,
+    piped input and a remote command's output behave as with plain ssh.
+    ssh's own messages go to a private SshLog instead (a bastion hop's too)
+    and follow on stderr once ssh exits, without the note that it saved a
+    new host key, which would otherwise land in a script's output.
+    """
+    with SshLog() as log:
+        try:
+            return subprocess.run(log.command(argv), env=log.environment()).returncode
+        finally:
+            messages = log.read()
+            if messages.strip():
+                sys.stderr.write(messages if messages.endswith("\n") else messages + "\n")
+                sys.stderr.flush()
 
 
 async def run_ssh_subprocess(

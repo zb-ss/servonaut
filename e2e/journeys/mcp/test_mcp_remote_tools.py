@@ -39,11 +39,6 @@ def _split(result: str) -> tuple[str, list[str]]:
     return stdout, [line for line in stderr.splitlines() if line.strip()]
 
 
-def _only_host_key_notices(stderr: list[str]) -> bool:
-    # The app turns off known-hosts checking, so OpenSSH notes every new key.
-    return all(line.startswith("Warning: Permanently added") for line in stderr)
-
-
 def _audit(sandbox) -> list[dict]:
     path = sandbox.home / ".servonaut" / "mcp_audit.jsonl"
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
@@ -68,7 +63,9 @@ async def test_standard_level_reads_a_real_server(mcp, journey, fake_cloud, sshd
     assert tail.endswith("[transport_used: ssh]")
     stdout, stderr = _split(tail)
     assert stdout == "worker: job 1 done\nworker: job 2 done\n"
-    assert _only_host_key_notices(stderr), stderr
+    # The first connection saves the host key without telling the agent.
+    assert stderr == [], stderr
+    assert "Permanently added" not in info, info
     assert "CRON[901]" in logs and "Started Daily" not in logs
     assert info.splitlines()[0] == WEB_1
     assert "load average" in info and "/dev/vda1" in info and "Mem:" in info
