@@ -59,6 +59,7 @@ from textual.widgets import Button, Input, Label, Static, TextArea
 
 from servonaut.services.memory.provider import instance_provider
 from servonaut.widgets.link_button import LinkButton
+from servonaut.utils.demo_display import connection_instance, display_text
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.utils.markup import literal
 from servonaut.widgets.chat_tool_result import (
@@ -905,6 +906,17 @@ class ChatPanel(Widget):
 
         return None, text
 
+    def refresh_after_demo_toggle(self) -> None:
+        """Redraw what the panel shows after demo mode was switched.
+
+        The banner at once; the conversation too, unless a turn is running:
+        a rebuild would drop the reply being streamed, and the turn redraws
+        the conversation when it ends.
+        """
+        self._update_memory_banner()
+        if not self._thinking:
+            self._refresh_messages()
+
     def _update_memory_banner(self) -> None:
         """Show or hide the stale-memory banner based on the current instance."""
         try:
@@ -923,9 +935,13 @@ class ChatPanel(Widget):
             banner.add_class("hidden")
             return
 
+        # Demo mode redacts the fleet rows in place: memory is kept under the
+        # real server, so it is looked up there and only its stand-in shown.
+        inst = connection_instance(self.app, inst) or inst
         instance_id = inst.get("id") or ""
         instance_name = inst.get("name") or ""
         provider = instance_provider(inst)
+        shown_id = _rich_escape(display_text(self.app, instance_id))
 
         try:
             config = self.app.config_manager.get()
@@ -963,7 +979,7 @@ class ChatPanel(Widget):
         if not stored_modules:
             banner.update(
                 f"[$text-accent]🧠 No memory yet for[/$text-accent] "
-                f"[bold]{_rich_escape(instance_id)}[/bold]. "
+                f"[bold]{shown_id}[/bold]. "
                 f"Build one and I can answer instantly without SSH round-trips. "
                 f"[@click=action_build_memory]Build now[/]"
                 + team_line
@@ -994,7 +1010,7 @@ class ChatPanel(Widget):
 
         module_list = ", ".join(_rich_escape(m) for m in stale)
         banner.update(
-            f"[$text-warning]Memory is stale for[/$text-warning] [bold]{_rich_escape(instance_id)}[/bold] "
+            f"[$text-warning]Memory is stale for[/$text-warning] [bold]{shown_id}[/bold] "
             f"(modules: {module_list}). "
             f"[@click=action_refresh_memory]Refresh[/]"
             + team_line
@@ -1143,11 +1159,26 @@ class ChatPanel(Widget):
             return redaction.redact_name
         return lambda name: name
 
-    def action_refresh_memory(self) -> None:
-        """Refresh stale memory for the currently active instance."""
+    def _memory_target(self) -> Optional[dict]:
+        """The real server the memory banner acts on, or None after saying why.
+
+        In demo mode the active row is a stand-in: the probe must reach the
+        real server, and never one demo mode cannot name.
+        """
+        from servonaut.screens._demo_resolve import refuse_unresolved
+
         inst, _ = self._resolve_active_instance("")
         if inst is None:
             self.app.notify("No active instance selected.", severity="warning")
+            return None
+        if refuse_unresolved(self.app, inst):
+            return None
+        return connection_instance(self.app, inst) or inst
+
+    def action_refresh_memory(self) -> None:
+        """Refresh stale memory for the currently active instance."""
+        inst = self._memory_target()
+        if inst is None:
             return
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
@@ -1165,15 +1196,14 @@ class ChatPanel(Widget):
         time, and clears the stale cache on completion so the banner
         updates to green without waiting for the next render tick.
         """
-        inst, _ = self._resolve_active_instance("")
+        inst = self._memory_target()
         if inst is None:
-            self.app.notify("No active instance selected.", severity="warning")
             return
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
             return
-        name = inst.get("name") or inst.get("id") or "server"
-        self.app.notify(f"🧠 Building memory for {name}…")
+        name = display_text(self.app, inst.get("name") or inst.get("id") or "server")
+        self.app.notify(f"🧠 Building memory for {name}…", markup=False)
 
         async def _build_then_refresh() -> None:
             try:
@@ -1181,18 +1211,19 @@ class ChatPanel(Widget):
                     report = await memory_service.build_report(inst)
                     if report.unsaved_message:
                         self.app.notify(
-                            report.unsaved_message, severity="warning",
+                            display_text(self.app, report.unsaved_message), severity="warning",
                             markup=False, timeout=20,
                         )
                     elif report.has_any_success:
                         self.app.notify(
-                            f"Memory built for {name}: {report.count} modules."
+                            f"Memory built for {name}: {report.count} modules.",
+                            markup=False,
                         )
                     elif report.unreached_message:
                         # The message says why nothing was probed (a refused
                         # host key names the host and the recovery command).
                         self.app.notify(
-                            report.unreached_message,
+                            display_text(self.app, report.unreached_message),
                             severity="error", markup=False, timeout=20,
                         )
                     else:
@@ -1201,13 +1232,14 @@ class ChatPanel(Widget):
                             f"({report.overall_reason or 'unknown'}). "
                             "Check SSH connectivity.",
                             severity="warning",
+                            markup=False,
                         )
                 else:
                     await memory_service.refresh(inst)
-                    self.app.notify(f"Memory built for {name}.")
+                    self.app.notify(f"Memory built for {name}.", markup=False)
             except Exception as exc:  # noqa: BLE001
                 self.app.notify(
-                    f"Memory build failed for {name}: {exc}",
+                    display_text(self.app, f"Memory build failed for {name}: {exc}"),
                     severity="error",
                     markup=False,
                 )

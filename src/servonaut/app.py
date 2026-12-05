@@ -3506,12 +3506,18 @@ class ServonautApp(App):
         screen must be right when the user returns to it, not only the one
         on top. One failing hook must not leave the others showing stale data.
         """
+        from servonaut.widgets.chat_panel import ChatPanel
         from servonaut.widgets.secret_input import SecretInput
         from servonaut.widgets.status_bar import StatusBar
 
         for screen in list(self.screen_stack):
             for secret in screen.query(SecretInput):
                 secret.refresh_after_demo_toggle()
+            for panel in screen.query(ChatPanel):
+                try:
+                    panel.refresh_after_demo_toggle()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Demo toggle refresh failed on the chat: %s", exc)
             hook = getattr(screen, "refresh_after_demo_toggle", None)
             if callable(hook):
                 try:
