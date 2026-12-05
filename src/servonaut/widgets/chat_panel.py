@@ -61,10 +61,16 @@ from servonaut.services.memory.provider import instance_provider
 from servonaut.widgets.link_button import LinkButton
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.utils.markup import literal
+from servonaut.widgets.chat_tool_result import (
+    result_content, result_header, shown_lines, tool_result_widget,
+)
 
 # D6 — module-level ``logger`` placed AFTER all imports so static analysers
 # can verify import ordering and lint rules don't flag the gap.
 logger = logging.getLogger(__name__)
+
+#: Tool calls whose name a later result row can look up (the newest ones).
+_MAX_REMEMBERED_TOOL_NAMES = 256
 
 
 # Minimal AI Logo (Matches Website)
@@ -1815,11 +1821,7 @@ class ChatPanel(Widget):
             # read as tags or actions. Redaction is display-only; the
             # on-disk session stays raw.
             if msg.role == "tool":
-                widget = Static(
-                    self._stored_tool_row_content(msg.content or ""),
-                    classes="chat-message-tool",
-                )
-                container.mount(widget)
+                container.mount(self._stored_tool_row_widget(msg.content or ""))
                 continue
             shown = self._redacted(msg.content or "")
             if msg.role == "user":
@@ -1865,6 +1867,8 @@ class ChatPanel(Widget):
                 str(row.get("tool_call_id", "")),
                 str(row.get("status", "ok")),
                 self._redacted(str(row.get("body", ""))),
+                tool=str(row.get("tool", "")),
+                allowed_for_chat=row.get("allowed_for_chat") is True,
             )
         if isinstance(row, dict) and row.get("kind") == "skipped":
             return self._tool_skipped_content(
@@ -1876,18 +1880,33 @@ class ChatPanel(Widget):
             pass
         return literal(self._redacted(stored))
 
+    def _stored_tool_row_widget(self, stored: str) -> Widget:
+        """The chat row for a saved ``role="tool"`` message.
+
+        A saved tool result is drawn like a live one (folded when long);
+        skipped tools and rows saved by earlier versions are one line of text.
+        """
+        try:
+            row = json.loads(stored)
+        except (ValueError, RecursionError):
+            row = None
+        if isinstance(row, dict) and row.get("kind") == "result":
+            return tool_result_widget(
+                str(row.get("tool", "")),
+                str(row.get("tool_call_id", "")),
+                str(row.get("status", "ok")),
+                self._redacted(str(row.get("body", ""))),
+                allowed_for_chat=row.get("allowed_for_chat") is True,
+            )
+        return Static(self._stored_tool_row_content(stored), classes="chat-message-tool")
+
     @staticmethod
-    def _tool_result_content(tool_id: str, status: str, body: str) -> Content:
-        parts: List[Union[str, Content]] = [
-            Content.styled("Tool result", "dim italic"),
-            " ",
-            literal(tool_id, "bold"),
-            " ",
-            literal(f"({status})", "dim"),
-        ]
-        if body:
-            parts.extend(["\n", literal(body)])
-        return Content.assemble(*parts)
+    def _tool_result_content(
+        tool_id: str, status: str, body: str, *, tool: str = "", allowed_for_chat: bool = False,
+    ) -> Content:
+        """A tool result as one block of text: its header, then every line shown."""
+        header = result_header(tool, tool_id, status, allowed_for_chat=allowed_for_chat)
+        return result_content(header, shown_lines(body))
 
     @staticmethod
     def _tool_skipped_content(tool_name: str, reason: str) -> Content:
@@ -2225,6 +2244,7 @@ class ChatPanel(Widget):
         # one. Unpaired sessions (None) leave the next turn to create a
         # fresh Cloud thread on first send.
         self._remote_conversation_id = session.remote_conversation_id
+        self._end_tool_allowances()
         self._total_tokens = 0
         self._total_cost = 0.0
         ChatPanel._clear_last_turn_debit(self)
@@ -2252,6 +2272,7 @@ class ChatPanel(Widget):
         if is_current:
             self._session = chat_service.create_session()
             self._remote_conversation_id = None
+            self._end_tool_allowances()
             self._total_tokens = 0
             self._total_cost = 0.0
             ChatPanel._clear_last_turn_debit(self)
@@ -2272,6 +2293,7 @@ class ChatPanel(Widget):
         # appending to the prior thread. Without this, "New chat" looks
         # local-only but the server keeps writing to the old thread.
         self._remote_conversation_id = None
+        self._end_tool_allowances()
         self._total_tokens = 0
         self._total_cost = 0.0
         ChatPanel._clear_last_turn_debit(self)
@@ -4998,6 +5020,8 @@ class ChatPanel(Widget):
             respond_by=_respond_by(data.get("respond_by")),
         )
 
+        self._remember_tool_name(call.tool_call_id, call.tool)
+
         # INFO-level so users running without --debug can see the flow.
         # Args may carry user data; log only the tool name and ids.
         logger.info(
@@ -5102,10 +5126,10 @@ class ChatPanel(Widget):
             except Exception:
                 body = result_summary.strip()
 
-        widget = Static(
-            self._tool_result_content(tool_id, status, body),
-            classes="chat-message-tool",
-        )
+        tool = self._tool_name_for(tool_id)
+        ran_without_asking = getattr(self._tool_bridge(), "ran_without_asking", None)
+        allowed = callable(ran_without_asking) and ran_without_asking(tool_id) is True
+        widget = tool_result_widget(tool, tool_id, status, body, allowed_for_chat=allowed)
         container.mount(widget)
         # Tool-result rows can be quite tall (multi-line summary). Pin
         # the viewport to the bottom so the user sees the latest tool
@@ -5113,9 +5137,44 @@ class ChatPanel(Widget):
         self.call_after_refresh(self._follow_tail)
         # Persist if the user opted to keep tool results in local history.
         # Default True (debug-friendly); toggle off in Settings to drop.
-        self._maybe_persist_tool_message(
-            {"kind": "result", "tool_call_id": tool_id, "status": status, "body": body}
-        )
+        row: Dict[str, Any] = {
+            "kind": "result", "tool_call_id": tool_id, "status": status, "body": body,
+        }
+        if tool:
+            row["tool"] = tool
+        if allowed:
+            row["allowed_for_chat"] = True
+        self._maybe_persist_tool_message(row)
+
+    def _remember_tool_name(self, tool_call_id: str, tool: str) -> None:
+        """Note which tool a call runs, so its result row can name it.
+
+        The service's result event carries only the call's id. Kept for the
+        last calls only; a result whose call is not known shows the id.
+        """
+        names = getattr(self, "_tool_names", None)
+        if names is None:
+            names = self._tool_names = {}
+        if tool_call_id and tool:
+            names[tool_call_id] = tool
+            while len(names) > _MAX_REMEMBERED_TOOL_NAMES:
+                names.pop(next(iter(names)))
+
+    def _tool_name_for(self, tool_call_id: str) -> str:
+        return (getattr(self, "_tool_names", None) or {}).get(tool_call_id, "")
+
+    def _end_tool_allowances(self) -> None:
+        """A new or another chat: "Allow all for this chat" no longer applies."""
+        end = getattr(self._tool_bridge(), "end_allow_all", None)
+        if callable(end):
+            end()
+
+    def _tool_bridge(self) -> Any:
+        """The app's Servonaut AI tool bridge, or ``None`` (none yet, or no app)."""
+        try:
+            return getattr(self.app, "ai_tool_bridge", None)
+        except Exception:  # noqa: BLE001 — a panel outside a running app
+            return None
 
     def _render_tool_skipped_row(self, tool_name: str, reason: str) -> None:
         """Append a soft-skip row for tools the bridge couldn't dispatch.
