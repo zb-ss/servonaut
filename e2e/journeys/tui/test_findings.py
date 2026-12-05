@@ -11,6 +11,10 @@ until RUN is typed exactly, the client polls while the finding is
 remediating, and it settles as resolved. The applied ban can be undone the
 same way (preview, RUN, poll).
 
+The same flood can offer a rate limit instead of a ban: the card shows the
+rates the offer lists, the user picks one, and the preview and the run both
+carry it.
+
 The confirmation gate holds: with anything but RUN typed, neither Enter
 nor Execute sends anything, and Escape backs out without a request. A
 preview already confirmed elsewhere is refused by the service, and the
@@ -26,7 +30,10 @@ import pytest
 from rich.text import Text
 
 from e2e.harness import fleet
-from e2e.harness.fake_cloud.routes_findings import waf_ban_remediation
+from e2e.harness.fake_cloud.routes_findings import (
+    rate_limit_remediation,
+    waf_ban_remediation,
+)
 from e2e.harness.fake_cloud.wire import expected
 from e2e.harness.session_seed import seed_session
 
@@ -38,7 +45,7 @@ FLOOD = "Request flood from one address"
 CERT = "TLS certificate expires in 12 days"
 
 
-def _seed(seed, fake_cloud) -> str:
+def _seed(seed, fake_cloud, *, rate_limit: bool = False) -> str:
     from servonaut.config.schema import IPBanConfig
 
     fake_cloud.configure(mcp_connections=0)
@@ -70,7 +77,10 @@ def _seed(seed, fake_cloud) -> str:
             "4,200 requests in 5 minutes, 0 blocked",
             "abuse score 87",
         ],
-        remediations=[waf_ban_remediation(SOURCE_IP)],
+        remediations=[
+            waf_ban_remediation(SOURCE_IP),
+            *([rate_limit_remediation()] if rate_limit else []),
+        ],
     )
     fake_cloud.findings.add(
         instance_id=fleet.APP_1.instance_id,
@@ -225,6 +235,53 @@ async def test_inbox_dry_run_remediate_and_undo(tui, seed, fake_cloud):
     assert [r["status"] for r in posts] == [202, 202, 202]
     tokens = [r["body"]["confirm_token"] for r in posts]
     assert len(set(tokens)) == 3
+    fake_cloud.assert_no_unexpected_errors(*expected("no secret store on file"))
+
+
+async def test_rate_limit_sends_the_rate_the_user_picks(tui, seed, fake_cloud):
+    flood = _seed(seed, fake_cloud, rate_limit=True)
+    picker = "#btn_finding_remediate_1_rate"
+    async with tui() as t:
+        await _open_flood(t)
+        await _in_view(t, picker)
+        assert t.on_screen(picker).value == "2000"
+        assert _text(t, picker) == "[ 500 | 2000 | 10000 ]"
+        assert _text(t, ".finding_param_unit") == "requests per 5 min"
+
+        # Pick the lowest rate with the mouse, on its value.
+        assert await t.pilot.click(picker, offset=(len("[ "), 0))
+        await t.wait_until(lambda: t.on_screen(picker).value == "500", desc="500 picked")
+
+        await _open_preview(t, "#btn_finding_remediate_1", "LIVE EXECUTION")
+        assert f"rate-limit {SOURCE_IP} to 500 req/5min via WAF" in _text(
+            t, "#remediation_confirm_command"
+        )
+        await t.click("#remediation_confirm_dry_run")
+        await t.wait_until(
+            lambda: "DRY RUN" in _text(t, "#remediation_confirm_header"), desc="dry-run preview"
+        )
+        assert f"rate-limit {SOURCE_IP} to 500 req/5min via WAF (dry run)" in _text(
+            t, "#remediation_confirm_command"
+        )
+        await _confirm(t)
+        await t.wait_for_toast(r"^Dry run passed — the live remediation should work\.")
+        # The pick survives the card being drawn again.
+        await t.wait_until(
+            lambda: t.find(picker) and t.on_screen(picker).value == "500", desc="still 500"
+        )
+
+    assert fake_cloud.findings.executed() == [
+        {"finding_id": flood, "kind": "remediate", "action": "rate_limit",
+         "dry_run": True, "method": None, "rate": "500"},
+    ]
+    previews = [
+        r for r in fake_cloud.requests()
+        if r["path"] == f"/api/v1/findings/{flood}/remediate/preview"
+    ]
+    assert [r["query"]["rate"] for r in previews] == ["500", "500"]
+    (post,) = _posts(fake_cloud, flood)
+    assert (post["status"], post["body"]["rate"]) == (202, "500")
+    assert fake_cloud.findings.get(flood)["status"] == "detected"
     fake_cloud.assert_no_unexpected_errors(*expected("no secret store on file"))
 
 
