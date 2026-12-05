@@ -1704,29 +1704,44 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 return row
         return None
 
+    def _vault_identity_ready(self) -> bool:
+        """Whether this computer's Servonaut Vault identity is unlocked (keys and certificates need it)."""
+        return getattr(getattr(self.app, "vault_command_service", None), "is_unlocked", False) is True
+
+    def _vault_key_badge(self, label: str) -> Content:
+        """The badge for a key or certificate that needs this computer's Vault identity.
+
+        Ready only while the identity is unlocked; otherwise it says what is missing.
+        """
+        if self._vault_identity_ready():
+            return literal(f"● {label} ready", "$text-success")
+        return literal(f"○ {label} · needs Vault setup", "dim")
+
     def _inspector_key_badge(self, instance: dict) -> Optional[Content]:
         binding = instance.get("credential_binding")
         if instance.get("is_shared") is True:
             if (instance.get("ssh_ca") or {}).get("enrolled"):
-                return literal("● SSH CA ready", "$text-success")
+                return self._vault_key_badge("SSH CA")
             if isinstance(binding, Mapping) and binding.get("source") == "servonaut_vault":
-                return literal("● team key ready", "$text-success")
+                return self._vault_key_badge("team key")
             return literal("○ Shared · local key", "dim")
         if (instance.get("ssh_ca") or {}).get("enrolled"):
-            return literal("● SSH CA ready", "$text-success")
+            return self._vault_key_badge("SSH CA")
         real_id = str(real_instance_id(self.app, instance.get("id")) or instance.get("id") or "")
         personal_bound = getattr(self.app, "_personal_vault_bound_ids", ())
         if (
             isinstance(binding, Mapping) and binding.get("source") == "servonaut_vault"
         ) or (real_id and real_id in personal_bound):
-            return literal("● vault key ready", "$text-success")
+            return self._vault_key_badge("vault key")
         twin = self._matching_team_row(instance)
         if twin is not None:
             if (twin.get("ssh_ca") or {}).get("enrolled"):
-                return literal("● SSH CA (via team)", "$text-success")
+                if self._vault_identity_ready():
+                    return literal("● SSH CA (via team)", "$text-success")
+                return literal("○ SSH CA (via team) · needs Vault setup", "dim")
             twin_binding = twin.get("credential_binding")
             if isinstance(twin_binding, Mapping) and twin_binding.get("source") == "servonaut_vault":
-                return literal("● team key ready", "$text-success")
+                return self._vault_key_badge("team key")
             return literal("○ Shared · local key", "dim")
         return None
 
