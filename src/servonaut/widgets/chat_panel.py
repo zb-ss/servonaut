@@ -4679,7 +4679,10 @@ class ChatPanel(Widget):
                     break
                 showing = modal in getattr(self.app, "screen_stack", [modal])
                 if seen and not showing:
-                    return None  # closed by navigation, without an answer
+                    # Answered, with the callback not run yet, or closed by
+                    # navigation without an answer (None).
+                    answer = getattr(modal, "answer", None)
+                    return answer if isinstance(answer, str) else None
                 seen = seen or showing
                 if loop.time() >= deadline:
                     _close_if_shown(self.app, modal)
