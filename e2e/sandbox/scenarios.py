@@ -32,7 +32,7 @@ from e2e.harness import aws, fleet, remote_fleet
 from e2e.harness.aws import waf_log_record
 from e2e.harness.cloudtrail_stub import cloudtrail_event
 from e2e.harness.fake_providers import hetzner as fake_hetzner
-from e2e.harness.fake_cloud.routes_findings import block_ip_remediation
+from e2e.harness.fake_cloud.routes_findings import block_ip_remediation, rate_limit_remediation
 from e2e.harness.fake_providers import ovh as fake_ovh
 from e2e.harness.seed import HomeSeeder
 from e2e.sandbox.state import MULTI_ACCOUNT, SCENARIOS
@@ -144,7 +144,7 @@ class ScenarioSeeder:
         entries += self._ovh(multi)
         custom_web_1 = self._custom_web_1()
         entries.append(custom_web_1)
-        self._seed_finding(custom_web_1)
+        self._seed_findings(custom_web_1)
         self._config(multi)
         notes = [
             "SSH works for the servers marked ssh=yes; every other address is refused "
@@ -239,8 +239,12 @@ class ScenarioSeeder:
         ovh.seed_ip_block("2.3.4.5/32", routed_to=fleet.OVH_VPS_PROXY_1.service_name)
         ovh.seed_ip_block("3.4.5.6/32")
 
-    def _seed_finding(self, server: FleetEntry) -> None:
-        """One open finding on *server*, for the findings inbox (signed-in sandboxes)."""
+    def _seed_findings(self, server: FleetEntry) -> None:
+        """Two open findings for the findings inbox (signed-in sandboxes).
+
+        Failed SSH logins on *server*, with a ban, and a fleet-wide request
+        flood whose rate limit asks for one of the rates it lists.
+        """
         if self.fake_cloud is None:
             return
         self.fake_cloud.findings.add(
@@ -252,6 +256,16 @@ class ScenarioSeeder:
             severity="medium",
             evidence={"source_ip": "9.9.9.9", "failed_logins_5m": "48"},
             remediations=[block_ip_remediation()],
+        )
+        self.fake_cloud.findings.add(
+            detector="malicious_traffic",
+            rule="ip_flood",
+            title="Request flood from one address",
+            description="One address sent most of the requests in the last five minutes.",
+            severity="high",
+            dimension="ip:1.1.1.1",
+            evidence=["source ip: 1.1.1.1", "4,200 requests in 5 minutes, 0 blocked"],
+            remediations=[rate_limit_remediation()],
         )
 
     def _ovh(self, multi: bool) -> list[FleetEntry]:

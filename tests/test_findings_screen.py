@@ -1768,6 +1768,21 @@ _WAF_BAN_OFFER = {
 }
 
 
+# The request-flood rate limit, as the service offers it: the rate is one of
+# the values it lists, and a person picks it.
+_RATE_LIMIT_OFFER = {
+    "label": "Rate-limit the source",
+    "description": "Apply a scoped WAF rate-based rule instead of a hard ban.",
+    "action": "rate_limit", "risk_tier": "medium", "reversible": True, "automatable": True,
+    "params": [{"name": "rate", "type": "string", "required": True,
+                "enum": ["500", "2000", "10000"]}],
+}
+
+
+def _rate_offer(**param) -> dict:
+    return {**_RATE_LIMIT_OFFER, "params": [{**_RATE_LIMIT_OFFER["params"][0], **param}]}
+
+
 class TestDeclaredRemediationParams:
     """Offers say which parameters the service needs; the screen supplies them or says why not."""
 
@@ -1850,7 +1865,8 @@ class TestDeclaredRemediationParams:
 
     @pytest.mark.asyncio
     async def test_an_offer_needing_a_rate_is_manual(self):
-        # The screen cannot choose a rate, so a Run button would only fail at preview.
+        # With no values listed there is nothing to pick, so a Run button would
+        # only fail at preview.
         finding = _finding(remediations=[{
             "label": "Rate-limit the source",
             "description": "Apply a scoped WAF rate-based rule instead of a hard ban.",
@@ -1869,6 +1885,204 @@ class TestDeclaredRemediationParams:
                 "Manual action — this option needs a rate value that Servonaut can't set yet."
                 in _rendered_text(app)
             )
+
+
+class TestRemediationRateChoice:
+    """A required param with listed values is picked on the card and sent as picked."""
+
+    @staticmethod
+    def _app(offer=_RATE_LIMIT_OFFER, **finding):
+        svc = _mock_findings_service()
+
+        async def preview(finding_id, action, *, dry_run=False, **params):
+            return {
+                "finding_id": finding_id, "action": action, "exec_risk": "medium",
+                "reversible": True, "dry_run": dry_run,
+                "command": {"verb": action, "human": f"rate-limit 9.9.9.9 to {params.get('rate')}"},
+                "confirm_token": "tok-signed", "expires_at": "2026-07-04T14:00:00Z",
+            }
+
+        svc.remediate_preview = AsyncMock(side_effect=preview)
+        app = _WrapperApp(
+            screen=FindingDetailScreen(_finding(remediations=[offer], **finding)),
+            auth=_mock_auth(), findings_service=svc,
+        )
+        return app, svc
+
+    @staticmethod
+    async def _picker(app):
+        from servonaut.widgets.segmented_choice import SegmentedChoice
+
+        screen = await _wait_for_screen(app, FindingDetailScreen)
+        await wait_until(lambda: len(screen.query(SegmentedChoice)) == 1)
+        return screen.query_one(SegmentedChoice)
+
+    @pytest.mark.asyncio
+    async def test_the_rate_is_a_choice_with_the_middle_value_preselected(self):
+        app, _svc = self._app()
+        async with app.run_test(headless=True):
+            picker = await self._picker(app)
+            assert picker.values == ["500", "2000", "10000"]
+            assert picker.value == "2000"
+            assert str(picker.render()) == "[ 500 | 2000 | 10000 ]"
+            text = _rendered_text(app)
+            assert "Rate" in text.splitlines()
+            assert "requests per 5 min" in text
+            assert "Manual action" not in text
+            assert list(app.screen._remediation_buttons) == ["btn_finding_remediate_0"]
+
+    @pytest.mark.asyncio
+    async def test_the_picked_rate_goes_to_preview_and_run_live_and_dry(self):
+        app, svc = self._app()
+        async with app.run_test(headless=True) as pilot:
+            picker = await self._picker(app)
+            screen = app.screen
+            picker.focus()
+            await pilot.press("left")
+            await wait_until(lambda: picker.value == "500")
+
+            screen.query_one("#btn_finding_remediate_0").press()
+            modal = await _wait_for_confirm_modal(app)
+            assert svc.remediate_preview.await_args.kwargs == {
+                "dry_run": False, "method": None, "rate": "500",
+            }
+            modal.dismiss("dry_run")
+            await wait_until(
+                lambda: svc.remediate_preview.await_count == 2
+                and app.screen is not modal
+            )
+            dry = await _wait_for_confirm_modal(app)
+            assert svc.remediate_preview.await_args.kwargs == {
+                "dry_run": True, "method": None, "rate": "500",
+            }
+            dry.dismiss("confirm")
+            await wait_until(
+                lambda: svc.remediate.await_count == 1 and _workers_idle(screen)
+            )
+            assert svc.remediate.await_args.kwargs == {
+                "dry_run": True, "method": None, "rate": "500",
+            }
+
+            # The re-rendered card keeps the pick; changing it applies to the
+            # next Run.
+            await wait_until(
+                lambda: screen.query("#btn_finding_remediate_0_rate")
+                and screen.query_one("#btn_finding_remediate_0_rate") is not picker
+            )
+            fresh = screen.query_one("#btn_finding_remediate_0_rate")
+            assert fresh.value == "500"
+            fresh.focus()
+            await pilot.press("right", "right", "right")
+            await wait_until(lambda: fresh.value == "10000")
+            screen.query_one("#btn_finding_remediate_0").press()
+            live = await _wait_for_confirm_modal(app)
+            assert svc.remediate_preview.await_args.kwargs == {
+                "dry_run": False, "method": None, "rate": "10000",
+            }
+            live.dismiss("confirm")
+            await wait_until(
+                lambda: svc.remediate.await_count == 2 and _workers_idle(screen)
+            )
+            assert svc.remediate.await_args.kwargs == {
+                "dry_run": False, "method": None, "rate": "10000",
+            }
+
+    @pytest.mark.asyncio
+    async def test_a_click_picks_a_value(self):
+        from servonaut.styles import CSS_FILES
+
+        class _StyledApp(_WrapperApp):
+            CSS_PATH = CSS_FILES
+
+        app = _StyledApp(
+            screen=FindingDetailScreen(_finding(remediations=[_RATE_LIMIT_OFFER])),
+            auth=_mock_auth(), findings_service=_mock_findings_service(),
+        )
+        async with app.run_test(headless=True, size=(100, 30)) as pilot:
+            picker = await self._picker(app)
+
+            def in_view() -> bool:
+                picker.scroll_visible(animate=False, immediate=True)
+                region = picker.region
+                return region.height > 0 and app.screen.region.contains_region(region)
+
+            await wait_until(in_view)
+            await pilot.pause()
+            # All of it fits the narrow terminal on one line.
+            assert picker.region.height == 1
+            assert picker.region.width == len("[ 500 | 2000 | 10000 ]")
+            assert await pilot.click(picker, offset=(len("[ 500 | 2000 | "), 0))
+            await wait_until(lambda: picker.value == "10000")
+            assert await pilot.click(picker, offset=(len("[ "), 0))
+            await wait_until(lambda: picker.value == "500")
+            # The brackets and separators pick nothing.
+            assert await pilot.click(picker, offset=(0, 0))
+            await pilot.pause()
+            assert picker.value == "500"
+
+    @pytest.mark.parametrize("param, expected", [
+        ({"default": "10000"}, "10000"),
+        ({"default": 500}, "500"),
+        ({"default": "7"}, "2000"),
+        ({"enum": ["500", "2000"]}, "2000"),
+        ({"enum": [None, {}, "", "500", "500", True]}, "500"),
+    ])
+    def test_the_preselected_value(self, param, expected):
+        (spec,) = FindingDetailScreen._param_choices(_rate_offer(**param))
+        assert spec.default == expected
+        assert expected in spec.values
+
+    def test_the_wording_comes_from_the_offer_when_it_sends_it(self):
+        (spec,) = FindingDetailScreen._param_choices(
+            _rate_offer(label="Cap", unit="requests a minute")
+        )
+        assert (spec.label, spec.unit) == ("Cap", "requests a minute")
+        (spec,) = FindingDetailScreen._param_choices(_rate_offer(description="per window"))
+        assert (spec.label, spec.unit) == ("Rate", "per window")
+        # Only the rate limit's rate has a unit of the client's own.
+        other = {**_RATE_LIMIT_OFFER, "action": "rate_limit_path"}
+        assert FindingDetailScreen._param_choices(other)[0].unit == ""
+
+    @pytest.mark.parametrize("offer", [
+        _rate_offer(enum=[]),
+        _rate_offer(enum="500"),
+        _rate_offer(enum=[None, {}]),
+        # A listed parameter the client cannot send stays manual.
+        _rate_offer(name="multiplier"),
+    ])
+    def test_nothing_to_pick_or_send_stays_manual(self, offer):
+        assert FindingDetailScreen._param_choices(offer) == []
+        assert FindingDetailScreen._unfillable_params(offer)
+
+    @pytest.mark.asyncio
+    async def test_no_choice_beside_a_value_nobody_can_supply(self):
+        offer = {**_RATE_LIMIT_OFFER, "params": [
+            *_RATE_LIMIT_OFFER["params"], {"name": "window", "required": True},
+        ]}
+        app, _svc = self._app(offer)
+        async with app.run_test(headless=True):
+            await _wait_for_screen(app, FindingDetailScreen)
+            await wait_until(lambda: "a window value" in _rendered_text(app))
+            assert not app.screen.query(".finding_param_choice")
+            assert app.screen._remediation_buttons == {}
+
+    @pytest.mark.asyncio
+    async def test_a_resolved_finding_shows_no_choice(self):
+        app, _svc = self._app(status="resolved")
+        async with app.run_test(headless=True):
+            await _wait_for_screen(app, FindingDetailScreen)
+            await wait_until(lambda: "Rate-limit the source" in _rendered_text(app))
+            assert not app.screen.query(".finding_param_choice")
+            assert app.screen._remediation_buttons == {}
+
+    @pytest.mark.asyncio
+    async def test_server_values_are_shown_literally(self):
+        app, _svc = self._app(_rate_offer(enum=["[bold]1", "2[/]"], label="[red]", unit="[/x]"))
+        async with app.run_test(headless=True):
+            picker = await self._picker(app)
+            assert str(picker.render()) == "[ [bold]1 | 2[/] ]"
+            text = _rendered_text(app)
+            assert "[red]" in text and "[/x]" in text
 
 
 class TestDetailBodyPageScrolling:

@@ -575,6 +575,99 @@ VaultBindingModal Container#vault_bind_modal #vault_bind_confirm,
     height: auto;
 }
 
+/* Revoke certificate: wide enough for the list's four columns. */
+#ca_revoke_modal {
+    width: 110;
+}
+
+#ca_revoke_intro,
+#ca_revoke_message {
+    height: auto;
+}
+
+#ca_revoke_filter_row {
+    height: 3;
+}
+
+#ca_revoke_filter {
+    width: 1fr;
+}
+
+#ca_revoke_count {
+    width: auto;
+    height: 3;
+    padding: 1 0 0 1;
+    color: $text-muted;
+}
+
+#ca_revoke_certificates {
+    height: auto;
+    border: round $border-blurred;
+}
+
+#ca_revoke_certificates:focus-within {
+    border: round $accent;
+}
+
+#ca_revoke_loading,
+#ca_revoke_message {
+    padding: 0 1;
+}
+
+#ca_revoke_columns {
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
+    text-style: bold;
+}
+
+#ca_revoke_list {
+    height: auto;
+    max-height: 10;
+    padding: 0;
+    border: none;
+    background: transparent;
+}
+
+#ca_revoke_list > .option-list--option {
+    padding: 0 1;
+}
+
+/* The picked row is the choice, so it stays marked while a field has focus. */
+#ca_revoke_list > .option-list--option-highlighted {
+    background: $block-cursor-background;
+    color: $block-cursor-foreground;
+    text-style: $block-cursor-text-style;
+}
+
+#ca_revoke_serial_label {
+    margin-top: 1;
+}
+
+/* Short terminals: the frame gives up its spacing so the list keeps rows. */
+CaRevokeModal.-dialog-tight > #ca_revoke_modal,
+CaRevokeModal.-dialog-minimal > #ca_revoke_modal {
+    max-height: 100%;
+    padding: 0 2;
+}
+
+CaRevokeModal.-dialog-tight #ca_revoke_serial_label,
+CaRevokeModal.-dialog-minimal #ca_revoke_serial_label {
+    margin-top: 0;
+}
+
+CaRevokeModal.-dialog-tight #ca_revoke_list {
+    max-height: 6;
+}
+
+CaRevokeModal.-dialog-minimal #ca_revoke_list {
+    max-height: 3;
+}
+
+CaRevokeModal.-dialog-tight > #ca_revoke_modal > .dialog-body {
+    margin-bottom: 0;
+}
+
 /* Auto-bind: the review of which vault key each server gets. */
 #auto_bind_layout {
     height: 1fr;

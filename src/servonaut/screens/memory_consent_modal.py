@@ -198,6 +198,18 @@ class MemoryInjectionConsentModal(ModalScreen[Optional[str]]):
             "with your own API key. Servonaut's service does not see it.\n"
         )
 
+    answer: Optional[str] = None
+    """The answer the dialog closed with (``None`` until then, or for none).
+
+    Textual takes a dialog off the screen at once but runs its result
+    callback a moment later, so a caller that sees the dialog gone reads the
+    answer here instead of taking the gap for "closed without an answer".
+    """
+
+    def dismiss(self, result: Optional[str] = None):  # type: ignore[override]
+        self.answer = result
+        return super().dismiss(result)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn_allow":
             self.dismiss("allowed")
