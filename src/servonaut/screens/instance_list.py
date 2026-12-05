@@ -688,6 +688,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 settle("startup")
             self._release_team_memory_hold()
 
+    def on_screen_suspend(self) -> None:
+        # The vault key dialog now covers the list: the note announcing it is done.
+        if self._vault_binding:
+            self._sync_memory_note()
+
     def on_screen_resume(self) -> None:
         """Refresh updated timer and reload fleet rows if mutated on a pushed screen."""
         if self.is_being_dismantled() or not self.is_attached:

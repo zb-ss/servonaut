@@ -192,7 +192,7 @@ AWSManagerScreen.-content-narrow .provider-manager-rail,
 HetznerManagerScreen.-content-narrow .provider-manager-rail,
 OVHManagerScreen.-content-narrow .provider-manager-rail {
     width: 1fr;
-    margin: 0;
+    margin: 0 0 1 0;
 }
 
 AWSManagerScreen.-content-narrow #aws_mgr_table,
@@ -225,10 +225,6 @@ AWSManagerScreen.-content-narrow #aws_mgr_hint,
 HetznerManagerScreen.-content-narrow #hetzner_mgr_hint,
 OVHManagerScreen.-content-narrow #ovh_mgr_hint {
     display: none;
-}
-
-.provider-manager-content .provider-manager-rail:first-child {
-    margin: 0 0 1 0;
 }
 
 AWSManagerScreen.-content-narrow .provider-manager-selection,

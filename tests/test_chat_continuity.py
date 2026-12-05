@@ -101,7 +101,7 @@ def _workspace_layout_settled(
     ):
         return False
     _, narrow = screen._reflow_thresholds()
-    available = screen._available_content_width(row, None)
+    available = screen._available_content_width(row.content_region.size, None)
     if available is None or screen.has_class("-content-narrow") != (available < narrow):
         return False
     return (

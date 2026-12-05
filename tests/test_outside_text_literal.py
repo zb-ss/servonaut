@@ -179,9 +179,12 @@ async def test_cloudtrail_table_pickers_and_detail(no_backstop, kind) -> None:  
             if screen._events:
                 break
         await _settle(pilot, 5)
-        # The column is as wide as the table allows: compare the cells themselves.
-        cells = [str(cell) for cell in screen.query_one("#cloudtrail_table", DataTable).get_row_at(0)]
-        assert payload in cells
+        # A column shortens a long value; what it keeps is the text as typed.
+        table = screen.query_one("#cloudtrail_table", DataTable)
+        labels = [str(column.label) for column in table.ordered_columns]
+        user = str(table.get_row_at(0)[labels.index("User")])
+        assert user.endswith("…") or user == payload
+        assert payload.startswith(user.removesuffix("…"))
         assert clickable_cells(app) == []
 
         screen._show_event_detail(event)

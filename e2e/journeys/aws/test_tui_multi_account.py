@@ -84,9 +84,16 @@ def _column(t, selector: str, index: int) -> list[str]:
     return [row[index] for row in table_text(t, selector)]
 
 
+def _column_index(t, selector: str, label: str) -> int:
+    """Where *label* is among the columns shown; narrow tables leave some out."""
+    table = t.on_screen(selector)
+    return [str(column.label) for column in table.ordered_columns].index(label)
+
+
 def _manager_state(t, name: str) -> str:
     """The EC2 manager's State cell for the row named *name*."""
-    return next(row[4] for row in table_text(t, "#aws_mgr_table") if row[1] == name)
+    state = _column_index(t, "#aws_mgr_table", "State")
+    return next(row[state] for row in table_text(t, "#aws_mgr_table") if row[1] == name)
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +304,8 @@ async def test_object_storage_lists_the_picked_accounts_buckets(tui, seed, moto)
 
 def _ec2_manager_state(t, name: str) -> str:
     """The EC2 manager's State cell for the row named *name*."""
-    return next(row[4] for row in table_text(t, "#aws_mgr_table") if row[1] == name)
+    state = _column_index(t, "#aws_mgr_table", "State")
+    return next(row[state] for row in table_text(t, "#aws_mgr_table") if row[1] == name)
 
 
 def _list_state(t, name: str) -> Optional[str]:

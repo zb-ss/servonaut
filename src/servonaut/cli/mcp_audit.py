@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 
 from servonaut.mcp.audit_query import (
     AuditFilter,
     AuditQueryService,
-    format_access_line,
+    format_access_lines,
     format_summary_text,
     parse_since,
 )
@@ -100,6 +101,11 @@ def add_mcp_parser(subparsers: argparse._SubParsersAction) -> None:
         dest="as_json",
         action="store_true",
         help="Emit matching entries as JSON.",
+    )
+    audit.add_argument(
+        "--wide",
+        action="store_true",
+        help="Print full rows on a terminal instead of fitting them to its width.",
     )
     audit.add_argument(
         "-n",
@@ -203,8 +209,12 @@ def handle_mcp_command(args: argparse.Namespace) -> int:
         print("No matching audit entries found.")
         return 0
 
-    for entry in page.entries:
-        print(format_access_line(entry))
+    # Fit rows to the terminal only when a person is reading them; piped output stays full.
+    fit_width = None
+    if sys.stdout.isatty() and not args.wide:
+        fit_width = shutil.get_terminal_size().columns
+    for line in format_access_lines(page.entries, width=fit_width):
+        print(line)
 
     if page.total_matches > len(page.entries):
         print(

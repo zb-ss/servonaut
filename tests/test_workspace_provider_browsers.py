@@ -270,10 +270,10 @@ TOOLBARS = {
     "dns": (("#dns_actions", DNS_BUTTONS), ("#rdns_actions", RDNS_BUTTONS)),
     "vault": (("#bw_vault_mgr_actions", VAULT_BUTTONS),),
 }
-# Derived native first focus: the content container is the first focusable
-# widget in DOM order (the single-account picker is disabled). open_case
-# characterises it.
-PRIMARY = {"s3": "#s3_container", "dns": "#dns_container", "vault": "#bw_vault_mgr_container"}
+# First focus, characterised by open_case: OVH DNS opens on its zones; the
+# others on the content container, the first focusable widget in DOM order
+# (the single-account picker is disabled).
+PRIMARY = {"s3": "#s3_container", "dns": "#domains_table", "vault": "#bw_vault_mgr_container"}
 TARGETS = {
     "s3": ("#s3_table",) + S3_BUTTONS,
     "dns": ("#domains_table", "#records_table") + DNS_BUTTONS + ("#rdns_table",) + RDNS_BUTTONS,
@@ -837,3 +837,102 @@ async def test_action_hints_are_bindings_and_the_key_matches_the_click(case: Ref
         calls: list[str] = []
         record_actions(screen, calls)
         assert await assert_hints_match_bindings(pilot, screen, calls) >= 1
+
+
+MANY_RECORDS = [
+    {"id": 200 + index, "fieldType": "A", "subDomain": f"host{index:02d}",
+     "target": f"192.0.2.{index + 1}", "ttl": 3600}
+    for index in range(24)
+]
+
+
+async def _open_zone_with_many_records(app: _BrowserHost, pilot: Pilot) -> OVHDNSScreen:
+    """Open OVH DNS at a short terminal with the first zone's records loaded."""
+    dns = app.ovh_dns_service
+    stored = [dict(record) for record in MANY_RECORDS]
+    dns.list_records.side_effect = lambda zone: [dict(record) for record in stored]
+
+    def create(zone: str, field_type: str, sub_domain: str, target: str, ttl: int) -> bool:
+        stored.append({"id": 900, "fieldType": field_type, "subDomain": sub_domain,
+                       "target": target, "ttl": ttl})
+        return True
+
+    app.allow(dns.refresh_zone, app.ovh_audit.log_action)
+    dns.create_record.side_effect = create
+    await wait_until(lambda: isinstance(app.screen, InstanceListScreen))
+    screen = OVHDNSScreen()
+    await app.push_screen(screen)
+    await _ready(screen)
+    await _focus_table(pilot, screen, "#domains_table", 0)
+    await pilot.press("enter")
+    records = screen.query_one("#records_table", DataTable)
+    await wait_until(lambda: records.row_count == len(MANY_RECORDS))
+    return screen
+
+
+def _screen_text(app: ServonautApp) -> str:
+    return "\n".join(strip.text for strip in app.screen._compositor.render_strips())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(142, 35), (100, 30)])
+async def test_dns_opens_with_focus_on_the_domains(size: tuple[int, int]) -> None:
+    app = _BrowserHost(True)
+    async with app.run_test(size=size) as pilot:
+        screen = await _opener("dns")(app, pilot)
+        await _ready(screen)
+        domains = screen.query_one("#domains_table", DataTable)
+        await wait_until(lambda: app.focused is domains)
+
+
+@pytest.mark.asyncio
+async def test_add_record_form_is_fully_on_screen_with_focus_in_its_first_field() -> None:
+    app = _BrowserHost(True)
+    async with app.run_test(size=(142, 35)) as pilot:
+        screen = await _open_zone_with_many_records(app, pilot)
+        form = screen.query_one("#record_form")
+        assert not form.display
+        screen.query_one("#btn_add", Button).press()
+        first_field = screen.query_one("#input_type", Input)
+        await wait_until(lambda: form.display and app.focused is first_field)
+        await wait_until(lambda: form.region.height > 0)
+        await wait_until(lambda: screen.region.contains_region(form.region))
+
+
+@pytest.mark.asyncio
+async def test_saving_a_record_leaves_focus_on_the_records_and_selects_the_new_one() -> None:
+    app = _BrowserHost(True)
+    async with app.run_test(size=(142, 35)) as pilot:
+        screen = await _open_zone_with_many_records(app, pilot)
+        records = screen.query_one("#records_table", DataTable)
+        screen.query_one("#btn_add", Button).press()
+        await wait_until(lambda: screen.query_one("#record_form").display)
+        screen.query_one("#input_type", Input).value = "A"
+        screen.query_one("#input_subdomain", Input).value = "fresh"
+        screen.query_one("#input_target", Input).value = "198.51.100.77"
+        screen.query_one("#btn_save", Button).press()
+        await wait_until(lambda: records.row_count == len(MANY_RECORDS) + 1)
+        await wait_until(lambda: app.focused is records)
+        assert records.cursor_row == len(MANY_RECORDS)
+        await wait_until(lambda: "198.51.100.77" in _screen_text(app))
+
+
+@pytest.mark.asyncio
+async def test_saving_reverse_dns_leaves_focus_on_the_reverse_dns_entries() -> None:
+    app = _BrowserHost(True)
+    app.allow(app.ovh_ip_service.set_reverse_dns, app.ovh_audit.log_action)
+    app.ovh_ip_service.set_reverse_dns.return_value = True
+    async with app.run_test(size=(142, 35)) as pilot:
+        screen = await _opener("dns")(app, pilot)
+        await _ready(screen)
+        screen.query_one("#btn_rdns_edit", Button).press()
+        hostname = screen.query_one("#input_rdns_hostname", Input)
+        await wait_until(lambda: app.focused is hostname)
+        hostname.value = "mail2.example.com."
+        save = screen.query_one("#btn_rdns_save", Button)
+        save.focus()
+        await wait_until(lambda: app.focused is save)
+        await pilot.press("enter")
+        await wait_until(lambda: not screen.query_one("#rdns_form").display)
+        entries = screen.query_one("#rdns_table", DataTable)
+        await wait_until(lambda: app.focused is entries)

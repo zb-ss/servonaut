@@ -236,7 +236,7 @@ async def test_manager_lists_every_account_with_qualified_names(ec2) -> None:
     from servonaut.screens.aws_manager import AWSManagerScreen
 
     app = Host(_registry(), AWSManagerScreen)
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(160, 50)) as pilot:
         table = app.screen.query_one("#aws_mgr_table", DataTable)
         await _wait_for(pilot, lambda: table.row_count == 4, "both accounts' rows")
         assert _names(table) == [
@@ -967,7 +967,7 @@ async def test_demo_manager_shows_stand_in_labels_and_acts_in_the_real_account(e
     app = _demo(Host(_registry(_config(extra_label="sandbox")), AWSManagerScreen))
     stand_in = app.redaction_service.redact_account_label("sandbox")
     assert stand_in != "sandbox"
-    async with app.run_test() as pilot:
+    async with app.run_test(size=(160, 50)) as pilot:
         screen = app.screen
         table = screen.query_one("#aws_mgr_table", DataTable)
         await _wait_for(pilot, lambda: table.row_count == 3, "both accounts' rows")
