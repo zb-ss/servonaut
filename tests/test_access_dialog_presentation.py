@@ -17,7 +17,7 @@ from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.login import LoginScreen, PassphraseModal
 from servonaut.services import config_crypto
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame
-from tests._async_bounds import wait_until
+from tests._async_bounds import wait_for_click_target, wait_until
 from tests._workspace_reflow_conformance import collapse_chat, open_case, open_chat
 from tests.test_workspace_access_reflow import (
     CASES, _AccessHost, _fake_access_boundaries as _fake_access_boundaries,
@@ -420,8 +420,10 @@ async def test_login_native_logout_calls_only_fake_auth_and_preserves_failure_st
         screen = await open_case(CASES[2], app, pilot)
         await _target(app, pilot, "#btn_logout")
         await _click(pilot, "#btn_logout")
-        # The confirmation is the screen before its buttons are mounted.
+        # The confirmation is the screen before its buttons are mounted, and
+        # they are mounted before they are laid out.
         await wait_until(lambda: app.screen is not screen and bool(app.screen.query("#btn_confirm_yes")))
+        await wait_for_click_target(app, "#btn_confirm_yes")
         await _click(pilot, "#btn_confirm_yes")
         if failure:
             await wait_until(lambda: any(message == "Logout error: fixture logout failure Ω" and kwargs.get("markup") is False for message, kwargs in app.notes))
