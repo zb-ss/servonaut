@@ -506,6 +506,34 @@ async def test_vault_capabilities_option_announces_only_known_features(qa_sandbo
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(JOURNEY_TIMEOUT)
+async def test_identity_confirmation_option_waits_for_the_e_mailed_link(qa_sandbox):
+    """--identity-confirmation email: a new vault identity waits until `confirm-identity`."""
+    before = _files(qa_sandbox.person.base)
+    current = await qa_sandbox.up("--signed-in", "--identity-confirmation", "email")
+    assert current["identity_confirmation"] == "email"
+
+    early = await qa_sandbox.command("confirm-identity")
+    assert early.returncode == 1 and "owner has no vault identity yet" in early.stderr, early.stderr
+    nobody = await qa_sandbox.command("confirm-identity", "--as", "member")
+    assert nobody.returncode == 1 and "no person called 'member'" in nobody.stderr, nobody.stderr
+
+    code, text = await asyncio.to_thread(_on_terminal, qa_sandbox, ("run", "--", "vault", "setup"), _recovery_groups)
+    assert code == 0, text
+    waiting = await qa_sandbox.command("run", "--", "vault", "status")
+    assert "Confirm your vault identity" in waiting.stdout, waiting.stdout + waiting.stderr
+
+    confirmed = await qa_sandbox.command("confirm-identity")
+    assert confirmed.returncode == 0, confirmed.stderr
+    assert "owner opened the e-mailed link" in confirmed.stdout
+    ready = await qa_sandbox.command("run", "--", "vault", "status")
+    assert ready.returncode == 0 and "Confirm your vault identity" not in ready.stdout, ready.stdout
+
+    await qa_sandbox.down()
+    qa_sandbox.assert_gone(before)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(JOURNEY_TIMEOUT)
 async def test_bitwarden_option_seeds_fleet_keys_and_forwards_session(qa_sandbox):
     before = _files(qa_sandbox.person.base)
     current = await qa_sandbox.up("--signed-in", "--bitwarden")
