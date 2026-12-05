@@ -641,9 +641,13 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             return self._login
         return value
 
+    def _team_label(self) -> str:
+        """The team's display name; its slug only when the row carries no name."""
+        return str(self._instance.get("team_name") or self._team or "")
+
     def _scope_text(self) -> str:
         if self._team:
-            return f"Shared server in team {self._team}: everyone in the team uses this key."
+            return f"Shared server in team {self._team_label()}: everyone in the team uses this key."
         return "Your server: the key is used only by you."
 
     def action_cancel(self) -> None:
@@ -839,7 +843,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             self.query_one("#vault_bind_key_actions", Horizontal).add_class("-hidden")
             if self._team:
                 msg = (
-                    f"Team {self._team} has no vault you can read yet: "
+                    f"Team {self._team_label()} has no vault you can read yet: "
                     + ("use Create vault below." if self._creatable_vaults else "an owner or admin must create it first.")
                 )
             else:
