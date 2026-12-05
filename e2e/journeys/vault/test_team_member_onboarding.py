@@ -152,7 +152,7 @@ async def test_an_invited_member_gets_the_team_vault_and_server(
     fake_cloud.sign_in_next_as(MEMBER_ID)
     login = cli(member, "login", "--no-browser")
     assert login.returncode == 0, login.describe()
-    assert "Signed in successfully (plan: teams)" in login.stdout, login.describe()
+    assert "Signed in successfully (plan: Teams)" in login.stdout, login.describe()
     assert read_session(member.home)["user_id"] == MEMBER_ID
     assert read_session(owner.home)["user_id"] == OWNER_ID
 

@@ -115,6 +115,17 @@ def _load_env_overrides() -> None:
     load_secrets_env()
 
 
+def _plan_text(auth: Any) -> str:
+    """The plan as the Account screen words it: "Solo", "Free, plus Teams through Ops"."""
+    from servonaut.services.plan_coverage import PlanCoverage
+    from servonaut.services.plan_labels import plan_label
+
+    coverage = getattr(auth, "plan_coverage", None)
+    if isinstance(coverage, PlanCoverage):
+        return coverage.plan_line(auth.plan)
+    return plan_label(auth.plan)
+
+
 def handle_login_command(args: argparse.Namespace) -> int:
     """Implement ``servonaut login``. Returns a process exit code."""
     from servonaut.services.auth_service import AuthService
@@ -123,7 +134,7 @@ def handle_login_command(args: argparse.Namespace) -> int:
     auth = AuthService()
     if auth.is_authenticated and not getattr(args, 'force', False):
         print(
-            f"Already signed in (plan: {auth.plan}). "
+            f"Already signed in (plan: {_plan_text(auth)}). "
             "Run `servonaut login --force` to re-authenticate."
         )
         return _EXIT_SUCCESS
@@ -201,7 +212,7 @@ async def _do_login(auth: Any, *, no_browser: bool) -> int:
         )
         return _EXIT_ERROR
 
-    print(f"Signed in successfully (plan: {auth.plan}).")
+    print(f"Signed in successfully (plan: {_plan_text(auth)}).")
     print("Tokens saved to ~/.servonaut/auth.json — all CLI subcommands "
           "and the MCP server now share this session.")
     return _EXIT_SUCCESS

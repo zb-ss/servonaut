@@ -88,7 +88,7 @@ def test_login_success_prints_url_code_and_plan(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "https://servonaut.dev/activate" in out
     assert "ABCD-EFGH" in out
-    assert "plan: solo" in out
+    assert "plan: Solo" in out
     # expires_in (60s) bounds the poll budget, not the 120s default.
     kwargs = auth.poll_for_token.call_args.kwargs
     assert kwargs["max_wait_seconds"] == 60
@@ -209,3 +209,48 @@ def test_logout_revokes_and_reports(monkeypatch, capsys):
     assert rc == 0
     assert "Signed out" in capsys.readouterr().out
     auth.logout.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# the plan, as people read it
+# ---------------------------------------------------------------------------
+
+
+def _with_coverage(auth, *, plan, own_plan=None, teams=()):
+    from servonaut.services.plan_coverage import CoverageTeam, PlanCoverage
+
+    auth.plan = plan
+    auth.plan_coverage = PlanCoverage(
+        own_plan=own_plan,
+        coverage_teams=tuple(CoverageTeam(slug=name.lower(), name=name) for name in teams),
+    )
+    return auth
+
+
+def test_login_names_the_plan_not_its_slug(monkeypatch, capsys):
+    auth = _with_coverage(_make_auth(), plan="teams")
+    _patch_auth(monkeypatch, auth)
+
+    assert cli_login.handle_login_command(_ns()) == 0
+
+    assert "Signed in successfully (plan: Teams)." in capsys.readouterr().out
+
+
+def test_login_says_which_team_covers_a_member(monkeypatch, capsys):
+    auth = _with_coverage(_make_auth(), plan="teams", own_plan="free", teams=["Ops"])
+    _patch_auth(monkeypatch, auth)
+
+    assert cli_login.handle_login_command(_ns()) == 0
+
+    assert "Signed in successfully (plan: Free, plus Teams through Ops)." in capsys.readouterr().out
+
+
+def test_already_signed_in_names_the_plan_the_same_way(monkeypatch, capsys):
+    auth = _with_coverage(
+        _make_auth(authenticated=True), plan="teams", own_plan="solo", teams=["Ops"],
+    )
+    _patch_auth(monkeypatch, auth)
+
+    assert cli_login.handle_login_command(_ns()) == 0
+
+    assert "Already signed in (plan: Solo, plus Teams through Ops)." in capsys.readouterr().out
