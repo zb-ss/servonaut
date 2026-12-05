@@ -328,6 +328,8 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
         button = self.query_one("#ca_revoke_confirm", Button)
         if str(button.label) != label:
             button.label = label
+            # A new label alone keeps the button's old width and cuts the serial off.
+            button.refresh(layout=True)
 
     def _submit(self) -> None:
         serial = self._chosen_serial()

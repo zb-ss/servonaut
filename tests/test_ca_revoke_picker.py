@@ -125,6 +125,27 @@ async def test_the_certificates_are_listed_with_the_first_one_picked(size: tuple
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES)
+async def test_the_review_button_shows_its_whole_label_as_the_choice_changes(
+    size: tuple[int, int],
+) -> None:
+    """The button grows with its label, so the serial it names is never cut off."""
+    app = _Host(_Listing())
+    async with app.run_test(size=size) as pilot:
+        await _listed(app)
+        button = app.screen.query_one("#ca_revoke_confirm", Button)
+
+        def shows(label: str) -> bool:
+            return str(button.label) == label and button.content_region.width >= len(label)
+
+        await wait_until(lambda: shows("Review revoke of #57…"))
+        app.screen.query_one("#ca_revoke_serial", Input).value = "123456"
+        await wait_until(lambda: shows("Review revoke of #123456…"))
+        await pilot.press("escape")
+        await wait_until(lambda: bool(app.dismissed))
+
+
+@pytest.mark.asyncio
 async def test_arrows_move_the_pick_and_enter_reviews_it() -> None:
     app = _Host(_Listing())
     async with app.run_test(size=(160, 50)) as pilot:
