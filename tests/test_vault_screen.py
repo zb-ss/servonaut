@@ -864,6 +864,22 @@ async def test_the_footer_offers_no_vault_record_keys_until_the_identity_is_conf
 
 
 @pytest.mark.asyncio
+async def test_demo_mode_hides_the_address_the_link_was_e_mailed_to() -> None:
+    from servonaut.services.redaction_service import RedactionService
+
+    app = _WaitingHost(_CountingService(trust="pending_confirmation"))
+    app.demo_mode = True
+    app.redaction_service = RedactionService()
+
+    async with app.run_test(size=(160, 50)):
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        shown = str(screen.query_one("#vault_status", Static).render())
+        assert "Check your e-mail." in shown
+        assert "member@example.com" not in shown
+
+
+@pytest.mark.asyncio
 async def test_the_waiting_screen_notices_the_opened_link_by_itself() -> None:
     service = _CountingService(trust="pending_confirmation")
     app = _WaitingHost(service, check_seconds=0.1)
