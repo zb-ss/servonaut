@@ -141,6 +141,9 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # Reason: DialogFrame + global Input/Button styling for certificate revocation modals
         "ca_revoke_note",         # Reason: Input inside CaRevokeModal DialogBody; global Input styling
         "ca_revoke_serial",       # Reason: Input inside CaRevokeModal DialogBody; global Input styling
+        "ca_revoke_title",        # Reason: Static heading inside CaRevokeModal DialogFrame
+        "ca_revoke_cancel",       # Reason: Button inside CaRevokeModal DialogActions
+        "ca_revoke_confirm",      # Reason: Button inside CaRevokeModal DialogActions
         "ca_revoke_final_title",  # Reason: Static heading inside CaRevokeConfirmModal DialogFrame
         "ca_revoke_final_cancel",  # Reason: Button inside CaRevokeConfirmModal DialogActions
         "ca_revoke_final_confirm",  # Reason: Button inside CaRevokeConfirmModal DialogActions

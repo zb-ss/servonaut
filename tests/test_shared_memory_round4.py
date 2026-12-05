@@ -180,6 +180,50 @@ def test_the_consent_wait_returns_the_answer():
     assert run(scenario()) == "allowed"
 
 
+def test_the_consent_wait_keeps_an_answer_whose_callback_has_not_run_yet():
+    """Textual takes the dialog off the screen before it runs the result
+    callback: an answer given in that gap is not "closed without an answer"."""
+    from servonaut.widgets.chat_panel import ChatPanel
+
+    modal = MagicMock(spec=MemoryInjectionConsentModal)
+    stack = [object(), modal]
+    panel, _pushed = _consent_panel(stack, seconds=30)
+
+    async def scenario():
+        task = asyncio.ensure_future(ChatPanel._ask_consent(panel, modal))
+        await asyncio.sleep(0.4)
+        modal.answer = "allowed"  # dismissed with Allow; callback still queued
+        stack.remove(modal)
+        return await asyncio.wait_for(task, 3)
+
+    assert run(scenario()) == "allowed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("press", "expected"), [("#btn_allow", "allowed"), ("#btn_deny", "denied"), (None, None)])
+async def test_the_consent_dialog_keeps_the_answer_it_closes_with(press, expected):
+    from textual.app import App
+    from textual.widgets import Button
+
+    answers: List[Any] = []
+    modal = MemoryInjectionConsentModal()
+    app = App()
+    async with app.run_test(size=(160, 50)) as pilot:
+        app.push_screen(modal, answers.append)
+        await pilot.pause()
+        if press:
+            modal.query_one(press, Button).press()
+        else:
+            await pilot.press("escape")
+        for _ in range(20):
+            await pilot.pause()
+            if answers:
+                break
+        assert modal not in app.screen_stack
+    assert answers == [expected]
+    assert modal.answer == expected
+
+
 def test_a_cancelled_turn_closes_the_consent_dialog():
     from servonaut.widgets.chat_panel import ChatPanel
 

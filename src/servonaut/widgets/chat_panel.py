@@ -60,12 +60,19 @@ from textual.widgets import Button, Input, Label, Static, TextArea
 from servonaut.services.memory.provider import instance_provider
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.link_button import LinkButton
+from servonaut.utils.demo_display import connection_instance, display_text
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.utils.markup import literal
+from servonaut.widgets.chat_tool_result import (
+    result_content, result_header, shown_lines, tool_result_widget,
+)
 
 # D6 — module-level ``logger`` placed AFTER all imports so static analysers
 # can verify import ordering and lint rules don't flag the gap.
 logger = logging.getLogger(__name__)
+
+#: Tool calls whose name a later result row can look up (the newest ones).
+_MAX_REMEMBERED_TOOL_NAMES = 256
 
 
 # Minimal AI Logo (Matches Website)
@@ -925,6 +932,17 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         return None, text
 
+    def refresh_after_demo_toggle(self) -> None:
+        """Redraw what the panel shows after demo mode was switched.
+
+        The banner at once; the conversation too, unless a turn is running:
+        a rebuild would drop the reply being streamed, and the turn redraws
+        the conversation when it ends.
+        """
+        self._update_memory_banner()
+        if not self._thinking:
+            self._refresh_messages()
+
     def _update_memory_banner(self) -> None:
         """Show or hide the stale-memory banner based on the current instance."""
         try:
@@ -943,9 +961,13 @@ class ChatPanel(ButtonKeysMixin, Widget):
             banner.add_class("hidden")
             return
 
+        # Demo mode redacts the fleet rows in place: memory is kept under the
+        # real server, so it is looked up there and only its stand-in shown.
+        inst = connection_instance(self.app, inst) or inst
         instance_id = inst.get("id") or ""
         instance_name = inst.get("name") or ""
         provider = instance_provider(inst)
+        shown_id = _rich_escape(display_text(self.app, instance_id))
 
         try:
             config = self.app.config_manager.get()
@@ -983,7 +1005,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if not stored_modules:
             banner.update(
                 f"[$text-accent]🧠 No memory yet for[/$text-accent] "
-                f"[bold]{_rich_escape(instance_id)}[/bold]. "
+                f"[bold]{shown_id}[/bold]. "
                 f"Build one and I can answer instantly without SSH round-trips. "
                 f"[@click=action_build_memory]Build now[/]"
                 + team_line
@@ -1014,7 +1036,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         module_list = ", ".join(_rich_escape(m) for m in stale)
         banner.update(
-            f"[$text-warning]Memory is stale for[/$text-warning] [bold]{_rich_escape(instance_id)}[/bold] "
+            f"[$text-warning]Memory is stale for[/$text-warning] [bold]{shown_id}[/bold] "
             f"(modules: {module_list}). "
             f"[@click=action_refresh_memory]Refresh[/]"
             + team_line
@@ -1163,11 +1185,26 @@ class ChatPanel(ButtonKeysMixin, Widget):
             return redaction.redact_name
         return lambda name: name
 
-    def action_refresh_memory(self) -> None:
-        """Refresh stale memory for the currently active instance."""
+    def _memory_target(self) -> Optional[dict]:
+        """The real server the memory banner acts on, or None after saying why.
+
+        In demo mode the active row is a stand-in: the probe must reach the
+        real server, and never one demo mode cannot name.
+        """
+        from servonaut.screens._demo_resolve import refuse_unresolved
+
         inst, _ = self._resolve_active_instance("")
         if inst is None:
             self.app.notify("No active instance selected.", severity="warning")
+            return None
+        if refuse_unresolved(self.app, inst):
+            return None
+        return connection_instance(self.app, inst) or inst
+
+    def action_refresh_memory(self) -> None:
+        """Refresh stale memory for the currently active instance."""
+        inst = self._memory_target()
+        if inst is None:
             return
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
@@ -1185,15 +1222,14 @@ class ChatPanel(ButtonKeysMixin, Widget):
         time, and clears the stale cache on completion so the banner
         updates to green without waiting for the next render tick.
         """
-        inst, _ = self._resolve_active_instance("")
+        inst = self._memory_target()
         if inst is None:
-            self.app.notify("No active instance selected.", severity="warning")
             return
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
             return
-        name = inst.get("name") or inst.get("id") or "server"
-        self.app.notify(f"🧠 Building memory for {name}…")
+        name = display_text(self.app, inst.get("name") or inst.get("id") or "server")
+        self.app.notify(f"🧠 Building memory for {name}…", markup=False)
 
         async def _build_then_refresh() -> None:
             try:
@@ -1201,18 +1237,19 @@ class ChatPanel(ButtonKeysMixin, Widget):
                     report = await memory_service.build_report(inst)
                     if report.unsaved_message:
                         self.app.notify(
-                            report.unsaved_message, severity="warning",
+                            display_text(self.app, report.unsaved_message), severity="warning",
                             markup=False, timeout=20,
                         )
                     elif report.has_any_success:
                         self.app.notify(
-                            f"Memory built for {name}: {report.count} modules."
+                            f"Memory built for {name}: {report.count} modules.",
+                            markup=False,
                         )
                     elif report.unreached_message:
                         # The message says why nothing was probed (a refused
                         # host key names the host and the recovery command).
                         self.app.notify(
-                            report.unreached_message,
+                            display_text(self.app, report.unreached_message),
                             severity="error", markup=False, timeout=20,
                         )
                     else:
@@ -1221,13 +1258,14 @@ class ChatPanel(ButtonKeysMixin, Widget):
                             f"({report.overall_reason or 'unknown'}). "
                             "Check SSH connectivity.",
                             severity="warning",
+                            markup=False,
                         )
                 else:
                     await memory_service.refresh(inst)
-                    self.app.notify(f"Memory built for {name}.")
+                    self.app.notify(f"Memory built for {name}.", markup=False)
             except Exception as exc:  # noqa: BLE001
                 self.app.notify(
-                    f"Memory build failed for {name}: {exc}",
+                    display_text(self.app, f"Memory build failed for {name}: {exc}"),
                     severity="error",
                     markup=False,
                 )
@@ -1841,11 +1879,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # read as tags or actions. Redaction is display-only; the
             # on-disk session stays raw.
             if msg.role == "tool":
-                widget = Static(
-                    self._stored_tool_row_content(msg.content or ""),
-                    classes="chat-message-tool",
-                )
-                container.mount(widget)
+                container.mount(self._stored_tool_row_widget(msg.content or ""))
                 continue
             shown = self._redacted(msg.content or "")
             if msg.role == "user":
@@ -1867,10 +1901,18 @@ class ChatPanel(ButtonKeysMixin, Widget):
         self._update_stats()
 
     def _redacted(self, text: str) -> str:
-        """*text* as demo mode shows it; unchanged outside demo mode."""
+        """*text* as demo mode shows it; unchanged outside demo mode.
+
+        The fleet's real names, hosts and ids become their stand-ins as well
+        as addresses, accounts and secrets: a server's name has no shape the
+        stream rules alone would recognise.
+        """
         redaction = getattr(self.app, "redaction_service", None)
         if not getattr(self.app, "demo_mode", False) or redaction is None:
             return text
+        shown = display_text(self.app, text)
+        if shown != text:
+            return shown
         scrubbed = redaction.scrub_stream(text)
         return scrubbed if isinstance(scrubbed, str) else text
 
@@ -1891,6 +1933,8 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 str(row.get("tool_call_id", "")),
                 str(row.get("status", "ok")),
                 self._redacted(str(row.get("body", ""))),
+                tool=str(row.get("tool", "")),
+                allowed_for_chat=row.get("allowed_for_chat") is True,
             )
         if isinstance(row, dict) and row.get("kind") == "skipped":
             return self._tool_skipped_content(
@@ -1902,18 +1946,33 @@ class ChatPanel(ButtonKeysMixin, Widget):
             pass
         return literal(self._redacted(stored))
 
+    def _stored_tool_row_widget(self, stored: str) -> Widget:
+        """The chat row for a saved ``role="tool"`` message.
+
+        A saved tool result is drawn like a live one (folded when long);
+        skipped tools and rows saved by earlier versions are one line of text.
+        """
+        try:
+            row = json.loads(stored)
+        except (ValueError, RecursionError):
+            row = None
+        if isinstance(row, dict) and row.get("kind") == "result":
+            return tool_result_widget(
+                str(row.get("tool", "")),
+                str(row.get("tool_call_id", "")),
+                str(row.get("status", "ok")),
+                self._redacted(str(row.get("body", ""))),
+                allowed_for_chat=row.get("allowed_for_chat") is True,
+            )
+        return Static(self._stored_tool_row_content(stored), classes="chat-message-tool")
+
     @staticmethod
-    def _tool_result_content(tool_id: str, status: str, body: str) -> Content:
-        parts: List[Union[str, Content]] = [
-            Content.styled("Tool result", "dim italic"),
-            " ",
-            literal(tool_id, "bold"),
-            " ",
-            literal(f"({status})", "dim"),
-        ]
-        if body:
-            parts.extend(["\n", literal(body)])
-        return Content.assemble(*parts)
+    def _tool_result_content(
+        tool_id: str, status: str, body: str, *, tool: str = "", allowed_for_chat: bool = False,
+    ) -> Content:
+        """A tool result as one block of text: its header, then every line shown."""
+        header = result_header(tool, tool_id, status, allowed_for_chat=allowed_for_chat)
+        return result_content(header, shown_lines(body))
 
     @staticmethod
     def _tool_skipped_content(tool_name: str, reason: str) -> Content:
@@ -2254,6 +2313,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # one. Unpaired sessions (None) leave the next turn to create a
         # fresh Cloud thread on first send.
         self._remote_conversation_id = session.remote_conversation_id
+        self._end_tool_allowances()
         self._total_tokens = 0
         self._total_cost = 0.0
         ChatPanel._clear_last_turn_debit(self)
@@ -2281,6 +2341,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if is_current:
             self._session = chat_service.create_session()
             self._remote_conversation_id = None
+            self._end_tool_allowances()
             self._total_tokens = 0
             self._total_cost = 0.0
             ChatPanel._clear_last_turn_debit(self)
@@ -2301,6 +2362,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # appending to the prior thread. Without this, "New chat" looks
         # local-only but the server keeps writing to the old thread.
         self._remote_conversation_id = None
+        self._end_tool_allowances()
         self._total_tokens = 0
         self._total_cost = 0.0
         ChatPanel._clear_last_turn_debit(self)
@@ -4646,7 +4708,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
                     break
                 showing = modal in getattr(self.app, "screen_stack", [modal])
                 if seen and not showing:
-                    return None  # closed by navigation, without an answer
+                    # Answered, with the callback not run yet, or closed by
+                    # navigation without an answer (None).
+                    answer = getattr(modal, "answer", None)
+                    return answer if isinstance(answer, str) else None
                 seen = seen or showing
                 if loop.time() >= deadline:
                     _close_if_shown(self.app, modal)
@@ -4816,12 +4881,11 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # Demo-mode: always scrub a DISPLAY COPY on every token;
             # `accumulated` (the raw text) is kept intact so that
             # _finalise_servonaut_turn persists the original content to disk.
-            # Redaction is display-only: _refresh_messages applies scrub_stream
-            # again at render time over the full stored message.
-            # Performance: ~25–40µs × ~10 tokens/sec = 0.4ms/sec — invisible.
-            display_accumulated = accumulated
-            if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None) is not None:
-                display_accumulated = self.app.redaction_service.scrub_stream(accumulated)
+            # Redaction is display-only: _refresh_messages applies it again
+            # at render time over the full stored message. The fleet's known
+            # identifiers are cached by the app, so a token costs a string
+            # scan, not a rebuild.
+            display_accumulated = self._redacted(accumulated)
             # Live-update the thinking bubble with the running text so
             # the user sees streaming output without re-render.
             # ``_update_thinking_status`` shows its argument literally.
@@ -5027,6 +5091,8 @@ class ChatPanel(ButtonKeysMixin, Widget):
             respond_by=_respond_by(data.get("respond_by")),
         )
 
+        self._remember_tool_name(call.tool_call_id, call.tool)
+
         # INFO-level so users running without --debug can see the flow.
         # Args may carry user data; log only the tool name and ids.
         logger.info(
@@ -5131,10 +5197,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
             except Exception:
                 body = result_summary.strip()
 
-        widget = Static(
-            self._tool_result_content(tool_id, status, body),
-            classes="chat-message-tool",
-        )
+        tool = self._tool_name_for(tool_id)
+        ran_without_asking = getattr(self._tool_bridge(), "ran_without_asking", None)
+        allowed = callable(ran_without_asking) and ran_without_asking(tool_id) is True
+        widget = tool_result_widget(tool, tool_id, status, body, allowed_for_chat=allowed)
         container.mount(widget)
         # Tool-result rows can be quite tall (multi-line summary). Pin
         # the viewport to the bottom so the user sees the latest tool
@@ -5142,9 +5208,44 @@ class ChatPanel(ButtonKeysMixin, Widget):
         self.call_after_refresh(self._follow_tail)
         # Persist if the user opted to keep tool results in local history.
         # Default True (debug-friendly); toggle off in Settings to drop.
-        self._maybe_persist_tool_message(
-            {"kind": "result", "tool_call_id": tool_id, "status": status, "body": body}
-        )
+        row: Dict[str, Any] = {
+            "kind": "result", "tool_call_id": tool_id, "status": status, "body": body,
+        }
+        if tool:
+            row["tool"] = tool
+        if allowed:
+            row["allowed_for_chat"] = True
+        self._maybe_persist_tool_message(row)
+
+    def _remember_tool_name(self, tool_call_id: str, tool: str) -> None:
+        """Note which tool a call runs, so its result row can name it.
+
+        The service's result event carries only the call's id. Kept for the
+        last calls only; a result whose call is not known shows the id.
+        """
+        names = getattr(self, "_tool_names", None)
+        if names is None:
+            names = self._tool_names = {}
+        if tool_call_id and tool:
+            names[tool_call_id] = tool
+            while len(names) > _MAX_REMEMBERED_TOOL_NAMES:
+                names.pop(next(iter(names)))
+
+    def _tool_name_for(self, tool_call_id: str) -> str:
+        return (getattr(self, "_tool_names", None) or {}).get(tool_call_id, "")
+
+    def _end_tool_allowances(self) -> None:
+        """A new or another chat: "Allow all for this chat" no longer applies."""
+        end = getattr(self._tool_bridge(), "end_allow_all", None)
+        if callable(end):
+            end()
+
+    def _tool_bridge(self) -> Any:
+        """The app's Servonaut AI tool bridge, or ``None`` (none yet, or no app)."""
+        try:
+            return getattr(self.app, "ai_tool_bridge", None)
+        except Exception:  # noqa: BLE001 — a panel outside a running app
+            return None
 
     def _render_tool_skipped_row(self, tool_name: str, reason: str) -> None:
         """Append a soft-skip row for tools the bridge couldn't dispatch.

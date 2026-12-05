@@ -574,6 +574,27 @@ ChatPanel .chat-message-tool {
     border-left: solid $border-blurred;
 }
 
+/* A long tool result folds to one row (the title); Enter or a click on it
+   unfolds the rest below. Drawn like the other tool rows, not like a
+   generic Collapsible (no top rule, no bold title). */
+ChatPanel .chat-message-tool.chat-tool-folded {
+    border-top: none;
+    padding: 0 1;
+}
+
+ChatPanel .chat-tool-folded > CollapsibleTitle {
+    width: 1fr;
+    padding: 0;
+    text-style: none;
+    color: $text;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+ChatPanel .chat-tool-folded > Contents {
+    padding: 0 0 0 2;
+}
+
 ChatPanel .chat-welcome {
     margin: 0 0 1 0;
     padding: 1;

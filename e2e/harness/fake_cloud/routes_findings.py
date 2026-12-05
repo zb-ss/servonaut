@@ -8,8 +8,9 @@ This module owns everything under ``/api/v1/findings``. :class:`FindingsCloud`
 * remediation is two-step and server-signed. ``GET /{id}/remediate/preview``
   builds the exact command for one of the finding's own playbook actions
   and a single-use confirm token: a nonce and an HMAC over (finding,
-  action, dry run, method, command). ``POST /{id}/remediate`` recomputes the
-  HMAC from what it is asked to run and refuses a mismatch (403
+  action, dry run, method, command; the rate is part of the command).
+  ``POST /{id}/remediate`` recomputes the HMAC from what it is asked to
+  run and refuses a mismatch (403
   ``remediation_token_invalid``) or a spent token (409
   ``remediation_token_used``), then claims ``remediating`` and answers 202
   at once, like the real asynchronous endpoint;
@@ -21,7 +22,8 @@ This module owns everything under ``/api/v1/findings``. :class:`FindingsCloud`
   and a live run resolves it. A live ban (``block_ip``, or ``ban_ip``, the
   fleet WAF detector's name for it) leaves a revertible handle. A ban needs
   a ``method`` from the offer's declared ``params``, as the service
-  requires;
+  requires, and a rate limit a ``rate`` from them, which the preview, its
+  token and the run all carry;
 * ``GET /{id}/revert/preview`` and ``POST /{id}/revert`` undo it the same
   way, signed over the method of the ban being undone (the finding stays
   ``resolved``; the outcome is in ``last_revert``).
@@ -56,7 +58,9 @@ EDGE_METHODS = INSTANCE_METHODS[:3]
 BLOCK_METHODS = frozenset(INSTANCE_METHODS)
 # Actions that ban an address; the service builds both with the block_ip verb.
 BAN_ACTIONS = frozenset({"block_ip", "ban_ip"})
-# The service's answer to a ban it cannot build (no method, or a wrong one).
+RATE_LIMIT = "rate_limit"
+# The service's answer to a command it cannot build (a parameter is missing,
+# or is not one the offer lists).
 _UNBUILDABLE = "The remediation could not be built for this finding."
 _TRIAGE = {"ack": "acked", "resolve": "resolved", "suppress": "suppressed"}
 _REMEDIABLE = frozenset({"detected", "acked"})
@@ -76,6 +80,7 @@ class _Ticket:
 
     finding_id: str
     method: Optional[str]
+    rate: Optional[str]
     expires_at: dt.datetime
     used: bool = False
 
@@ -126,6 +131,22 @@ def waf_ban_remediation(address: str) -> dict[str, Any]:
         "reversible": True,
         "automatable": True,
         "params": [_method_param(EDGE_METHODS)],
+    }
+
+
+def rate_limit_remediation() -> dict[str, Any]:
+    """The request-flood playbook's rate limit, as the service offers it."""
+    return {
+        "action": "rate_limit",
+        "label": "Rate-limit the source",
+        "description": "Apply a scoped WAF rate-based rule instead of a hard ban.",
+        "risk_tier": "medium",
+        "reversible": True,
+        "automatable": True,
+        "params": [
+            {"name": "rate", "type": "string", "required": True,
+             "enum": ["500", "2000", "10000"]},
+        ],
     }
 
 
@@ -267,20 +288,22 @@ class FindingsCloud:
                 plan = (finding.get("last_remediation") or {}).get("revert") or {}
                 if plan.get("executable") is not True or finding["status"] != "resolved":
                     return 409, _body("remediation_bad_status", "Nothing to revert")
-                action, method = "unblock_ip", _handle_method(plan)
+                action, method, rate = "unblock_ip", _handle_method(plan), None
             else:
                 action, method = query.get("action", ""), query.get("method")
-                problem = self._remediation_problem(finding, action, method)
+                rate = query.get("rate")
+                problem = self._remediation_problem(finding, action, method, rate)
                 if problem:
                     return problem
-            human = _command(finding, action, method, dry_run)
-            token, ticket = self._issue(finding_id, action, dry_run, method, human)
+            human = _command(finding, action, method, dry_run, rate)
+            token, ticket = self._issue(finding_id, action, dry_run, method, rate, human)
         ban = action in BAN_ACTIONS
+        limit = action == RATE_LIMIT
         preview: dict[str, Any] = {
             "finding_id": finding_id,
             # A live ban, and a live undo (it re-opens the box to the
             # address), are rated higher than their dry runs.
-            "exec_risk": "medium" if (ban or revert) and not dry_run else "low",
+            "exec_risk": "medium" if (ban or limit or revert) and not dry_run else "low",
             "dry_run": dry_run,
             "command": {"verb": "block_ip" if ban else action, "human": human},
             "confirm_token": token,
@@ -303,7 +326,8 @@ class FindingsCloud:
         return 200, preview
 
     def _remediation_problem(
-        self, finding: dict[str, Any], action: str, method: Optional[str]
+        self, finding: dict[str, Any], action: str, method: Optional[str],
+        rate: Optional[str],
     ) -> Optional[tuple[int, dict[str, Any]]]:
         offered = {r.get("action"): r for r in finding.get("remediations") or []}
         option = offered.get(action)
@@ -319,6 +343,11 @@ class FindingsCloud:
                 return 422, _body("block_ip_method_required", _UNBUILDABLE)
             if method not in _declared_methods(option):
                 return 422, _body("block_ip_method_invalid", _UNBUILDABLE)
+        if action == RATE_LIMIT:
+            if not rate:
+                return 422, _body("rate_limit_rate_required", _UNBUILDABLE)
+            if rate not in _declared_values(option, "rate"):
+                return 422, _body("rate_limit_rate_invalid", _UNBUILDABLE)
         if finding["status"] not in _REMEDIABLE:
             return 409, _body("remediation_bad_status", f"status is {finding['status']}")
         return None
@@ -333,11 +362,13 @@ class FindingsCloud:
         return hmac.new(self._key, message, hashlib.sha256).hexdigest()
 
     def _issue(
-        self, finding_id: str, action: str, dry_run: bool, method: Optional[str], command: str
+        self, finding_id: str, action: str, dry_run: bool, method: Optional[str],
+        rate: Optional[str], command: str,
     ) -> tuple[str, _Ticket]:
         nonce = secrets.token_hex(8)
         signature = self._signature(nonce, finding_id, action, dry_run, method, command)
-        ticket = _Ticket(finding_id, method, _now() + dt.timedelta(seconds=TOKEN_TTL_SECONDS))
+        expires_at = _now() + dt.timedelta(seconds=TOKEN_TTL_SECONDS)
+        ticket = _Ticket(finding_id, method, rate, expires_at)
         self._tickets[nonce] = ticket
         return f"rct_{nonce}.{signature}", ticket
 
@@ -353,7 +384,7 @@ class FindingsCloud:
 
     def _verified_ticket(
         self, token: str, finding: dict[str, Any], action: str, dry_run: bool,
-        method: Optional[str],
+        method: Optional[str], rate: Optional[str],
     ) -> Optional[_Ticket]:
         """The ticket *token* was issued for, if its HMAC covers this request."""
         nonce, _, signature = token.removeprefix("rct_").partition(".")
@@ -361,7 +392,8 @@ class FindingsCloud:
         if ticket is None or not token.startswith("rct_"):
             return None
         expected = self._signature(
-            nonce, finding["id"], action, dry_run, method, _command(finding, action, method, dry_run)
+            nonce, finding["id"], action, dry_run, method,
+            _command(finding, action, method, dry_run, rate),
         )
         return ticket if hmac.compare_digest(signature, expected) else None
 
@@ -375,12 +407,13 @@ class FindingsCloud:
                 return 404, _body("not_found", "No such finding")
             if revert:
                 # The method is the applied ban's, never the caller's.
-                action = "unblock_ip"
+                action, rate = "unblock_ip", None
                 method = _handle_method((finding.get("last_remediation") or {}).get("revert") or {})
             else:
                 action, method = str(body.get("action") or ""), body.get("method")
+                rate = body.get("rate")
             token = str(body.get("confirm_token") or "")
-            ticket = self._verified_ticket(token, finding, action, dry_run, method)
+            ticket = self._verified_ticket(token, finding, action, dry_run, method, rate)
             if ticket is None or ticket.expires_at < _now():
                 return 403, _body("remediation_token_invalid", "Confirm token does not match")
             if ticket.used:
@@ -398,10 +431,13 @@ class FindingsCloud:
                 dispatched_at=_now().isoformat(),
             )
             finding["status"] = "remediating"
-            self._executed.append(
-                {"finding_id": finding_id, "kind": self._runs[finding_id].kind,
-                 "action": action, "dry_run": dry_run, "method": ticket.method}
-            )
+            record = {
+                "finding_id": finding_id, "kind": self._runs[finding_id].kind,
+                "action": action, "dry_run": dry_run, "method": ticket.method,
+            }
+            if ticket.rate is not None:
+                record["rate"] = ticket.rate
+            self._executed.append(record)
         return 202, {
             "accepted": True,
             "finding_id": finding_id,
@@ -470,12 +506,17 @@ def _address(finding: dict[str, Any]) -> str:
     return "the reported address"
 
 
+def _declared_values(option: dict[str, Any], name: str) -> frozenset[str]:
+    """The values *option* lists for its parameter *name*, if it lists any."""
+    for param in option.get("params") or ():
+        if isinstance(param, dict) and param.get("name") == name and param.get("enum"):
+            return frozenset(param["enum"])
+    return frozenset()
+
+
 def _declared_methods(option: dict[str, Any]) -> frozenset[str]:
     """The ban methods *option* accepts: its ``method`` param's enum, else all."""
-    for param in option.get("params") or ():
-        if isinstance(param, dict) and param.get("name") == "method" and param.get("enum"):
-            return frozenset(param["enum"])
-    return BLOCK_METHODS
+    return _declared_values(option, "method") or BLOCK_METHODS
 
 
 def _ban_revert_plan(finding: dict[str, Any], method: Optional[str]) -> dict[str, Any]:
@@ -493,12 +534,17 @@ def _handle_method(plan: dict[str, Any]) -> Optional[str]:
     return handle.get("method") if isinstance(handle, dict) else None
 
 
-def _command(finding: dict[str, Any], action: str, method: Optional[str], dry_run: bool = False) -> str:
+def _command(
+    finding: dict[str, Any], action: str, method: Optional[str],
+    dry_run: bool = False, rate: Optional[str] = None,
+) -> str:
     """The byte-for-byte command string a preview shows."""
     address = _address(finding)
     suffix = " (dry run)" if dry_run else ""
     if action in BAN_ACTIONS:
         return f"ban {address} via {method}{suffix}"
+    if action == RATE_LIMIT:
+        return f"rate-limit {address} to {rate} req/5min via WAF{suffix}"
     if action == "unblock_ip":
         return f"unblock {address} via {method}{suffix}"
     return f"{action} on {finding.get('instance_id')}"

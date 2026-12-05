@@ -3,7 +3,7 @@
 The block-storage screen creates, attaches and detaches volumes; the fake
 answers those calls the way the API does and keeps the volume list in step,
 so a person walking the sandbox sees what they just did. The sandbox seeds
-volumes, IPs routed to servers and one finding for the same reason.
+volumes, IPs routed to servers and two findings for the same reason.
 """
 
 from __future__ import annotations
@@ -92,16 +92,22 @@ def test_the_sandbox_seeds_volumes_and_routed_ips(providers):
     assert routed["3.4.5.6/32"] is None
 
 
-def test_the_sandbox_seeds_one_open_finding():
+def test_the_sandbox_seeds_two_open_findings():
     class _Cloud:
         findings = FindingsCloud()
 
     seeder = ScenarioSeeder.__new__(ScenarioSeeder)
     seeder.fake_cloud = _Cloud()
     server = type("Entry", (), {"instance_id": "custom-web-1"})()
-    seeder._seed_finding(server)
+    seeder._seed_findings(server)
 
-    rows = _Cloud.findings.listing({})["findings"]
-    assert len(rows) == 1
-    assert rows[0]["instance_id"] == "custom-web-1" and rows[0]["status"] == "detected"
-    assert rows[0]["remediations"][0]["action"] == "block_ip"
+    rows = {row["rule"]: row for row in _Cloud.findings.listing({})["findings"]}
+    assert set(rows) == {"auth_bruteforce_ip", "ip_flood"}
+    assert all(row["status"] == "detected" for row in rows.values())
+    ssh = rows["auth_bruteforce_ip"]
+    assert ssh["instance_id"] == "custom-web-1"
+    assert ssh["remediations"][0]["action"] == "block_ip"
+    # The flood's rate limit lists its rates, so the card offers a choice.
+    (rate_limit,) = rows["ip_flood"]["remediations"]
+    assert rate_limit["action"] == "rate_limit"
+    assert rate_limit["params"][0]["enum"] == ["500", "2000", "10000"]

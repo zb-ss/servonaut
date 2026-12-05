@@ -50,7 +50,9 @@ def _runtime(tmp_path: Path):
     ))
 
 
-def _app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ServonautApp:
+def _app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, memory: bool = False,
+) -> ServonautApp:
     from servonaut.services.cache_service import CacheService
 
     runtime = _runtime(tmp_path)
@@ -65,7 +67,7 @@ def _app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ServonautApp:
             "ssh_key": SERVER_KEY, "port": 22,
         }],
         "ovh": {"enabled": False, "cloud_project_ids": [OVH_PROJECT]},
-        "memory": {"enabled": False},
+        "memory": {"enabled": memory},
         "relay": {
             "base_url": "https://loopback.invalid",
             "mercure_url": "https://loopback.invalid/.well-known/mercure",
@@ -312,3 +314,131 @@ async def test_provider_errors_quoting_a_real_name_are_redacted(tmp_path, monkey
         assert "vps-acme01" not in message and "acme-mail" not in message
         assert app.redaction_service.redact_instance_id(vps["id"]) in message
         assert markup is False
+
+
+@pytest.mark.asyncio
+async def test_the_chat_memory_banner_and_conversation_follow_demo_mode(
+    tmp_path, monkeypatch,
+) -> None:
+    """The open chat is redrawn, and memory is still found under the real server."""
+    from servonaut.services.chat_service import ChatMessage
+    from servonaut.widgets.chat_panel import ChatPanel
+
+    real_id = f"custom-{SERVER_NAME}"
+    contact = "ops@example.com"
+    app = _app(tmp_path, monkeypatch, memory=True)
+    async with app.run_test(headless=True, size=(200, 60)) as pilot:
+        await _settle(pilot)
+        # Memory is kept under the real server only, and it is stale.
+        monkeypatch.setattr(app.memory_service, "get_all_modules",
+                            lambda iid, *_a, **_k: {"os": {}} if iid == real_id else {})
+        monkeypatch.setattr(app.memory_service, "stale_modules",
+                            lambda iid, *_a, **_k: ["os"] if iid == real_id else [])
+        await pilot.press("f2")
+        for _ in range(50):
+            await pilot.pause()
+            if app.screen.query(ChatPanel):
+                break
+        panel = app.screen.query_one(ChatPanel)
+        panel._session.messages.append(ChatMessage(role="user", content=f"Mail {contact}"))
+        panel._refresh_messages()
+        await _settle(pilot)
+
+        def banner() -> str:
+            return str(panel.query_one("#chat-memory-banner", Static).render())
+
+        def conversation() -> str:
+            return "\n".join(str(row.render()) for row in panel.query("#chat-messages Static"))
+
+        assert "Memory is stale for" in banner() and real_id in banner()
+        assert contact in conversation()
+
+        app.action_toggle_demo()
+        await _settle(pilot)
+        assert "Memory is stale for" in banner()
+        assert _visible(banner(), (*REAL_VALUES, real_id)) == []
+        assert contact not in conversation()
+
+        app.action_toggle_demo()
+        await _settle(pilot)
+        assert real_id in banner()
+        assert contact in conversation()
+
+
+@pytest.mark.asyncio
+async def test_the_chat_builds_memory_for_the_real_server_in_demo_mode(
+    tmp_path, monkeypatch,
+) -> None:
+    """"Build now" probes the real server; what it reports stays redacted."""
+    from servonaut.widgets.chat_panel import ChatPanel
+
+    real_id = f"custom-{SERVER_NAME}"
+    app = _app(tmp_path, monkeypatch, memory=True)
+    async with app.run_test(headless=True, size=(200, 60)) as pilot:
+        await _settle(pilot)
+        probed: list = []
+
+        async def build_report(instance):
+            probed.append(dict(instance))
+            raise RuntimeError(f"ssh to {SERVER_HOST} as {SERVER_USER} timed out")
+
+        notes: list = []
+        monkeypatch.setattr(app.memory_service, "build_report", build_report)
+        monkeypatch.setattr(app, "notify", lambda message, **_kw: notes.append(str(message)))
+        await pilot.press("f2")
+        for _ in range(50):
+            await pilot.pause()
+            if app.screen.query(ChatPanel):
+                break
+        panel = app.screen.query_one(ChatPanel)
+        app.action_toggle_demo()
+        await _settle(pilot)
+        notes.clear()
+
+        panel.action_build_memory()
+        await _settle(pilot)
+        assert [(row["id"], row["name"]) for row in probed] == [(real_id, SERVER_NAME)]
+        assert any("Memory build failed" in note for note in notes), notes
+        assert _visible("\n".join(notes), (*REAL_VALUES, real_id)) == []
+
+
+@pytest.mark.asyncio
+async def test_the_chat_shows_the_fleet_s_stand_ins_in_demo_mode(tmp_path, monkeypatch) -> None:
+    """A real name, id or host quoted in the conversation is replaced, tool results too."""
+    from servonaut.services.chat_service import ChatMessage
+    from servonaut.widgets.chat_panel import ChatPanel
+    from servonaut.widgets.chat_tool_result import FoldedToolResult
+
+    real_id = f"custom-{SERVER_NAME}"
+    app = _app(tmp_path, monkeypatch)
+    async with app.run_test(headless=True, size=(200, 60)) as pilot:
+        await _settle(pilot)
+        await pilot.press("f2")
+        for _ in range(50):
+            await pilot.pause()
+            if app.screen.query(ChatPanel):
+                break
+        panel = app.screen.query_one(ChatPanel)
+        app.action_toggle_demo()
+        await _settle(pilot)
+
+        panel._session.messages.append(
+            ChatMessage(role="user", content=f"Is {SERVER_NAME} ({real_id}) up at {SERVER_HOST}?")
+        )
+        panel._remember_tool_name("tc_1", "get_server_memory")
+        panel._render_tool_result_row({
+            "tool_call_id": "tc_1", "status": "ok",
+            "result_summary": (
+                f"# Memory — {SERVER_NAME} ({real_id})\n"
+                f"host: {SERVER_HOST}\nuser: {SERVER_USER}\nnginx: active\nphp-fpm: active"
+            ),
+        })
+        panel._refresh_messages()
+        await _settle(pilot)
+
+        shown = "\n".join(
+            [str(row.render()) for row in panel.query("#chat-messages Static")]
+            + [row.text for row in panel.query(FoldedToolResult)]
+        )
+        assert "get_server_memory" in shown
+        assert _visible(shown, (SERVER_NAME, real_id, SERVER_HOST, SERVER_USER)) == []
