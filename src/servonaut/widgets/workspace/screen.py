@@ -174,16 +174,22 @@ class WorkspaceScreen(Screen):
     def _sync_chat_layout(self) -> None:
         minimum, narrow = self._reflow_thresholds()
         row = next(iter(self.query("#main-layout")), None)
-        if row is None or not row.content_region.width:
+        if row is None:
             return
         panel = next(iter(self.query("#chat-panel")), None)
         is_open = panel is not None and not panel._collapsed
+        if not row.content_region.width:
+            if not is_open:
+                self._choose_width_before_layout(narrow)
+            return
         self._set_layout_class("-chat-open", is_open)
         self._set_layout_class(
             "-chat-compact",
             is_open and 0 < row.content_region.height < _CHAT_COMPACT_HEIGHT,
         )
-        available = self._available_content_width(row, panel if is_open else None)
+        available = self._available_content_width(
+            row.content_region.size, panel if is_open else None,
+        )
         if available is None:
             return
         self._set_layout_class(
@@ -194,14 +200,24 @@ class WorkspaceScreen(Screen):
             self._chat_column_panel = None
             self._chat_column_scalars = None
 
+    def _choose_width_before_layout(self, narrow: int) -> None:
+        """Pick the narrow layout before the first frame, so nothing moves after it.
+
+        The row is not laid out yet, but it will span the terminal.
+        """
+        available = self._available_content_width(self.app.size, None)
+        if available is not None:
+            self._set_layout_class("-content-narrow", available < narrow)
+
     def _set_layout_class(self, name: str, enabled: bool) -> None:
         if self.has_class(name) != enabled:
             self.set_class(enabled, name)
 
     def _available_content_width(
-        self, row: Widget, panel: Widget | None,
+        self, size: Size, panel: Widget | None,
     ) -> Fraction | None:
-        size, viewport = row.content_region.size, self.app.size
+        """Cells of a content row of *size* left beside the navigation and *panel*."""
+        viewport = self.app.size
         available = Fraction(size.width)
         sidebar = next(iter(self.query(Sidebar)), None)
         if sidebar is not None and sidebar.display:
@@ -214,7 +230,7 @@ class WorkspaceScreen(Screen):
                 return None
             available -= width + styles.margin.width
         if panel is not None:
-            width = self._chat_column_width(row, panel)
+            width = self._chat_column_width(self.query_one("#main-layout"), panel)
             if width is None:
                 return None
             available -= width + panel.styles.margin.width

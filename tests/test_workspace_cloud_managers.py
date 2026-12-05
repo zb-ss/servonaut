@@ -449,3 +449,42 @@ async def test_narrow_hetzner_rail_keeps_its_spacing_when_focus_moves() -> None:
         await pilot.press("tab")
         await pilot.pause()
         assert gap() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("screen_type,table_id", [
+    (AWSManagerScreen, "aws_mgr_table"),
+    (HetznerManagerScreen, "hetzner_mgr_table"),
+])
+async def test_narrow_layout_is_chosen_before_the_first_frame(
+    monkeypatch: pytest.MonkeyPatch, screen_type: type[WorkspaceScreen], table_id: str,
+) -> None:
+    row_widths: list[int] = []
+    set_class = screen_type.set_class
+
+    def record(screen, add: bool, *names: str, **kwargs):
+        if add and "-content-narrow" in names:
+            row_widths.append(screen.query_one("#main-layout").content_region.width)
+        return set_class(screen, add, *names, **kwargs)
+
+    monkeypatch.setattr(screen_type, "set_class", record)
+    app = _CloudApp(screen_type, True)
+    async with app.run_test(size=(120, 35)):
+        screen = await _ready(app, table_id)
+        await wait_until(lambda: screen.has_class("-content-narrow"))
+        assert row_widths[0] == 0, "the screen was laid out wide before it turned narrow"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("screen_type,table_id", [
+    (AWSManagerScreen, "aws_mgr_table"),
+    (HetznerManagerScreen, "hetzner_mgr_table"),
+])
+async def test_wide_terminal_keeps_the_wide_manager_layout(
+    screen_type: type[WorkspaceScreen], table_id: str,
+) -> None:
+    app = _CloudApp(screen_type, True)
+    async with app.run_test(size=(160, 50)):
+        screen = await _ready(app, table_id)
+        await wait_until(lambda: screen.query_one("#main-layout").content_region.width == 160)
+        assert not screen.has_class("-content-narrow")
