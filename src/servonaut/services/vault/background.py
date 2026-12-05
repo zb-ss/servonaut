@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+from collections.abc import Callable
+from typing import Any, Optional
 
 from .crypto import VaultCryptoError
 from .identity_store import IdentityStoreError
@@ -19,14 +22,24 @@ def unlock_vault_for_startup(service) -> bool:
         return False
 
 
-async def poll_vault(service, *, discovered: bool = False) -> None:
-    """Refresh access without treating event hints as authorization."""
+async def poll_vault(
+    service, *, discovered: bool = False, on_results: Optional[Callable[[list[Any]], Any]] = None,
+) -> None:
+    """Refresh access without treating event hints as authorization.
+
+    *on_results* receives each run's grant results, so an app can say who
+    was given access.
+    """
     if not discovered and not await service.discover():
         return
     while True:
         try:
             if service.unlock_existing_identity():
-                await service.process_grants(interactive=False)
+                results = await service.process_grants(interactive=False)
+                if on_results is not None:
+                    reported = on_results(results)
+                    if inspect.isawaitable(reported):
+                        await reported
         except Exception as exc:
             # Never auto-grant from a failed custody or integrity check. Keep
             # listening so signed REST can recover from a transient refusal.

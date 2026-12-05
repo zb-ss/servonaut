@@ -542,12 +542,9 @@ async def _handle_ssh_async(args: Any) -> int:
         instance, resolved = await resolve_target(resolver, instance, instances)
     except Exception as exc:  # A configured native binding must fail closed.
         logger.warning("Native Vault SSH resolution failed: %s", type(exc).__name__)
-        from servonaut.services.vault.errors import vault_failure_reason
+        from servonaut.services.ssh_ref_resolver import native_failure_message
 
-        print(
-            f"The configured Vault SSH credential could not be used ({vault_failure_reason(exc)}).",
-            file=sys.stderr,
-        )
+        print(native_failure_message(exc, instance, instances, surface="cli"), file=sys.stderr)
         return _EXIT_GENERIC_ERROR
 
     if resolved is None:

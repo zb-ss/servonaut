@@ -52,7 +52,7 @@ from servonaut.services.team_sharing import (
     shared_custom_servers,
 )
 from servonaut.services.team_service import ALREADY_SHARED, FAILED, SHARED, ShareResult
-from servonaut.services.vault.display import markup_literal, terminal_safe
+from servonaut.services.vault.display import markup_literal, role_label, terminal_safe
 from servonaut.services.team_rules_view import (
     TITLE as AGENT_RULES_TITLE,
     agent_rules_lines,
@@ -1065,7 +1065,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             name = self.app.redaction_service.redact_name(name)
         text = Text.assemble((f"Team: {name}", "bold"), f"\n{self._team_seat_line}")
         if self._has_team_detail:
-            role = terminal_safe(self._current_team_role or "unknown")
+            role = role_label(self._current_team_role) or "Unknown"
             text.append(
                 f"\nYour role: {role}   Members: {len(self._members)}   "
                 f"Shared servers: {len(self._shared_servers)}   Config versions: {len(self._team_configs)}"
@@ -1440,7 +1440,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 owned_count += 1
             table.add_row(
                 cell(terminal_safe(_s(team.get("name", "")))),
-                cell(terminal_safe(role)),
+                cell(role_label(role)),
                 cell(terminal_safe(team.get("member_count", ""))),
                 key=slug,
             )
@@ -1466,7 +1466,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         for member in members:
             table.add_row(
                 cell(terminal_safe(_s(self._member_display_email(member)))),
-                cell(terminal_safe(member.get("role", ""))),
+                cell(role_label(member.get("role", ""))),
                 self._format_status(member),
             )
 

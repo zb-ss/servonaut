@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from types import SimpleNamespace
 from textual.app import App, ComposeResult
 from textual.containers import VerticalScroll
 from textual.screen import Screen
@@ -344,9 +345,11 @@ async def test_setup_result_is_purposeful_metadata_not_raw_identity_payload() ->
         await screen._setup(lambda _key: True)
         status = _status_text(screen)
         # Setup goes straight on to the next step instead of asking for a refresh.
-        assert "Confirm your vault identity" in status
+        assert status.startswith("Check your e-mail.")
         assert "not-for-status" not in status
-        assert not screen.query_one("#vault_items", Button).disabled
+        # The vault actions wait for the confirmed identity instead of being refused.
+        assert screen._identity_state == "confirming"
+        assert screen.query_one("#vault_items", Button).disabled
 
 
 @pytest.mark.asyncio
@@ -777,34 +780,197 @@ def _status_text(screen) -> str:
     return str(screen.query_one("#vault_status", Static).render())
 
 
+class _WaitingHost(_VaultHost):
+    """A signed-in member whose identity waits for its e-mailed link."""
+
+    def __init__(self, service, *, check_seconds: float = 30.0) -> None:
+        super().__init__(service)
+        self.auth_service = SimpleNamespace(
+            account_email="member@example.com", is_authenticated=True, has_feature=lambda _name: False,
+        )
+        vault = SimpleNamespace(identity_confirmation_check_seconds=check_seconds)
+        self.config_manager = SimpleNamespace(get=lambda: SimpleNamespace(vault=vault))
+        self.toasts: list[str] = []
+
+    def notify(self, message, *args, **kwargs) -> None:
+        self.toasts.append(str(message))
+
+
+def _shown_actions(screen) -> set[str]:
+    return {button.id for button in screen.query("#vault_actions Button") if not button.disabled}
+
+
+class _CountingService(_OnboardingService):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.status_calls = 0
+        self.list_calls = 0
+
+    async def status(self):
+        self.status_calls += 1
+        return await super().status()
+
+    async def list_vaults(self):
+        self.list_calls += 1
+        return await super().list_vaults()
+
+
 @pytest.mark.asyncio
-async def test_unconfirmed_identity_shows_how_to_confirm_it_and_confirms_here() -> None:
+async def test_an_identity_waiting_for_its_link_says_check_your_e_mail_and_hides_the_vault_actions() -> None:
+    service = _CountingService(trust="pending_confirmation")
+    app = _WaitingHost(service)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        text = _status_text(screen)
+        assert text.startswith("Check your e-mail.\nWe e-mailed a link to member@example.com. "
+                               "Open it to confirm this computer's vault identity.\n")
+        assert "Servonaut checks again by itself every 30 seconds and when you come back to it." in text
+        assert "Send a new link confirms at once instead." in text
+        assert text.endswith("Vault actions open once your identity is confirmed.")
+        assert str(screen.query_one("#vault_identity_state", Static).render()) == "Waiting for e-mail"
+        # Only the two waiting steps can act; every other vault action stays out of sight.
+        assert _shown_actions(screen) == {"vault_check_link", "vault_confirm_identity"}
+        assert screen.has_class("-identity-pending")
+        assert screen.query_one("#vault_check_link", Button).has_class("-next-action")
+        assert service.list_calls == 0
+
+        await pilot.press("c")  # Create vault's key does nothing while the identity waits
+        await pilot.pause()
+        assert app.screen is screen
+
+
+@pytest.mark.asyncio
+async def test_the_footer_offers_no_vault_record_keys_until_the_identity_is_confirmed() -> None:
+    service = _CountingService(trust="pending_confirmation")
+    app = _WaitingHost(service)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        for action in ("vaults", "items", "reveal", "exposures", "devices", "roster", "grants"):
+            assert screen.check_action(action, ()) is False, action
+        footer_keys = {key for key, active in app.active_bindings.items() if active.binding.show and active.enabled}
+        assert not footer_keys & {"v", "e", "d", "g"}
+        await pilot.press("g")
+        await pilot.pause()
+        assert not app.toasts  # nothing refuses: the key is simply not offered
+
+        service.trust = "confirmed"
+        screen.query_one("#vault_check_link", Button).press()
+        await wait_until(lambda: screen._identity_state == "ready" and not screen._busy_work)
+        assert screen.check_action("grants", ()) is True
+
+
+@pytest.mark.asyncio
+async def test_demo_mode_hides_the_address_the_link_was_e_mailed_to() -> None:
+    from servonaut.services.redaction_service import RedactionService
+
+    app = _WaitingHost(_CountingService(trust="pending_confirmation"))
+    app.demo_mode = True
+    app.redaction_service = RedactionService()
+
+    async with app.run_test(size=(160, 50)):
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        shown = str(screen.query_one("#vault_status", Static).render())
+        assert "Check your e-mail." in shown
+        assert "member@example.com" not in shown
+
+
+@pytest.mark.asyncio
+async def test_the_waiting_screen_notices_the_opened_link_by_itself() -> None:
+    service = _CountingService(trust="pending_confirmation")
+    app = _WaitingHost(service, check_seconds=0.1)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        service.trust = "confirmed"  # the person opens the e-mailed link
+
+        await wait_until(lambda: screen._identity_state == "ready" and not screen._busy_work, timeout=10)
+        assert "Your vault identity is confirmed." in app.toasts
+        assert "Create your personal vault" in _status_text(screen)
+        assert screen._link_timer is None
+
+
+@pytest.mark.asyncio
+async def test_coming_back_to_the_terminal_checks_for_the_opened_link() -> None:
+    service = _CountingService(trust="pending_confirmation")
+    app = _WaitingHost(service)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        before = service.status_calls
+        service.trust = "confirmed"
+        app.app_focus = False
+        app.app_focus = True
+
+        await wait_until(lambda: screen._identity_state == "ready" and not screen._busy_work, timeout=10)
+        assert service.status_calls > before
+
+
+@pytest.mark.asyncio
+async def test_check_now_looks_again_and_keeps_waiting_until_the_link_is_opened() -> None:
+    service = _CountingService(trust="pending_confirmation")
+    app = _WaitingHost(service)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
+        before = service.status_calls
+
+        screen.query_one("#vault_check_link", Button).press()
+
+        await wait_until(lambda: service.status_calls > before and not screen._busy_work)
+        await pilot.pause()
+        assert screen._identity_state == "confirming"
+        assert "Check your e-mail." in _status_text(screen)
+
+
+@pytest.mark.asyncio
+async def test_send_a_new_link_confirms_at_once_after_a_recent_two_factor_sign_in() -> None:
     service = _OnboardingService(trust="pending_confirmation")
-    app = _VaultHost(service)
+    app = _WaitingHost(service)
 
     async with app.run_test(size=(160, 50)) as pilot:
         screen = app.screen
-        await wait_until(lambda: "Confirm your vault identity" in _status_text(screen))
-        assert not screen.query_one("#vault_confirm_identity", Button).disabled
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
 
         screen.query_one("#vault_confirm_identity", Button).press()
 
-        await wait_until(lambda: "Confirm your vault identity" not in _status_text(screen)
-                         and "Create your personal vault" in _status_text(screen))
+        await wait_until(lambda: "Create your personal vault" in _status_text(screen))
+        assert "Your vault identity is confirmed." in app.toasts
 
 
 @pytest.mark.asyncio
-async def test_confirmation_by_e_mail_says_to_open_the_link_then_refresh() -> None:
+async def test_send_a_new_link_says_a_link_is_on_its_way_and_keeps_waiting() -> None:
     service = _OnboardingService(trust="pending_confirmation", confirm_state="email_sent")
-    app = _VaultHost(service)
+    app = _WaitingHost(service)
 
     async with app.run_test(size=(160, 50)) as pilot:
         screen = app.screen
-        await wait_until(lambda: "Confirm your vault identity" in _status_text(screen))
+        await wait_until(lambda: screen._identity_state == "confirming" and not screen._busy_work)
 
-        screen.query_one("#vault_confirm_identity", Button).press()
+        await pilot.press("f")
 
-        await wait_until(lambda: "We e-mailed you a new confirmation link" in _status_text(screen))
+        await wait_until(lambda: "We e-mailed you a new link. Open it: Servonaut notices by itself." in app.toasts)
+        assert screen._identity_state == "confirming"
+        assert "Check your e-mail." in _status_text(screen)
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_identity_offers_no_confirm_step() -> None:
+    app = _WaitingHost(_OnboardingService(trust="confirmed"))
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen._identity_state == "ready" and not screen._busy_work)
+        assert screen.query_one("#vault_confirm_identity", Button).disabled
+        assert screen.query_one("#vault_check_link", Button).disabled
+        assert screen._link_timer is None
 
 
 @pytest.mark.asyncio
@@ -1227,13 +1393,13 @@ async def test_a_key_does_nothing_while_its_button_is_disabled() -> None:
 
 
 @pytest.mark.asyncio
-async def test_f_confirms_the_identity_like_the_button() -> None:
+async def test_f_sends_a_new_link_like_the_button() -> None:
     service = _OnboardingService(trust="pending_confirmation")
     app = _VaultHost(service)
 
     async with app.run_test(size=(160, 50)) as pilot:
         screen = app.screen
-        await wait_until(lambda: "Confirm your vault identity" in _status_text(screen))
+        await wait_until(lambda: "Check your e-mail." in _status_text(screen))
 
         await pilot.press("f")
 

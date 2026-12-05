@@ -194,3 +194,20 @@ async def test_team_and_member_labels_are_literal_markup():
         screen._populate_members_table([{"user": {"name": "[bold]Member[/bold]"}, "role": "member"}])
         assert str(screen.query_one("#teams_table", DataTable).get_row_at(0)[0]) == "[/]"
         assert str(screen.query_one("#members_table", DataTable).get_row_at(0)[0]) == "[bold]Member[/bold]"
+
+
+async def test_team_roles_are_shown_with_people_facing_names():
+    service = _make_team_service()
+    app = _WrapperApp(auth_service=_make_auth_service(), team_service=service)
+    async with app.run_test() as pilot:
+        screen = await _open_team(app, pilot)
+        screen._populate_teams_table([{"slug": "eng", "name": "Engineering", "role": "owner"}])
+        screen._populate_members_table([
+            {"user": {"name": "Ada"}, "role": "admin"},
+            {"user": {"name": "Bo"}, "role": "viewer"},
+        ])
+        teams = screen.query_one("#teams_table", DataTable)
+        members = screen.query_one("#members_table", DataTable)
+        assert str(teams.get_row_at(0)[1]) == "Owner"
+        assert [str(members.get_row_at(i)[1]) for i in range(2)] == ["Admin", "Viewer"]
+        assert screen._team_roles["eng"] == "owner"  # logic keeps the raw value

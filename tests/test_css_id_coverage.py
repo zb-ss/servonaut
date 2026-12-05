@@ -147,6 +147,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "ca_revoke_final_title",  # Reason: Static heading inside CaRevokeConfirmModal DialogFrame
         "ca_revoke_final_cancel",  # Reason: Button inside CaRevokeConfirmModal DialogActions
         "ca_revoke_final_confirm",  # Reason: Button inside CaRevokeConfirmModal DialogActions
+        "vault_recovery_mismatch",  # Reason: Static line inside VaultRecoveryConfirmModal DialogBody; dialog text styling
         # Reason: DialogFrame + global Button styling for bws CLI install confirmation modal
         "bws_install_title",      # Reason: Static heading inside BwsInstallConfirmModal DialogFrame
         "bws_install_cancel",     # Reason: Button inside BwsInstallConfirmModal DialogActions
@@ -203,6 +204,7 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "vault_add_device",
         "vault_approve",
         "vault_auto_bind",
+        "vault_check_link",
         "vault_confirm_identity",
         "vault_create",
         "vault_delete_key",

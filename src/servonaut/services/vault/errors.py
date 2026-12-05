@@ -322,6 +322,9 @@ def _failure_reason(exc: BaseException) -> str:
         return _failure_reason(cause)
     if isinstance(exc, VaultUserError):
         return str(exc)
+    if getattr(exc, "user_message_safe", False) is True:
+        # A wrapper whose own message is written for users (no cause to look through).
+        return str(exc)
     if isinstance(exc, ClientUpdateRequiredError):
         return format_update_required_message(exc)
     if isinstance(exc, APIError) and exc.code == "device_not_active":

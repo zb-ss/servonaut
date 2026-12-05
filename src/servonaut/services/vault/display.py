@@ -38,6 +38,46 @@ def markup_literal(value: object) -> str:
     return str(value).replace("[", "\\[")
 
 
+_ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}
+
+_MEMBER_STATUS_LABELS = {
+    "awaiting_identity": "Needs Vault setup",
+    "awaiting_confirmation": "Waiting for e-mail confirmation",
+    "awaiting_grant": "Waiting for access",
+    "granted": "Has access",
+    "not_eligible": "No vault access (viewer)",
+}
+
+_DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
+
+
+def _readable(value: object) -> str:
+    """Terminal-safe *value* with underscores as spaces and a leading capital."""
+    text = terminal_safe(value).replace("_", " ").strip()
+    return text[:1].upper() + text[1:]
+
+
+def role_label(value: object) -> str:
+    """The people-facing name of a team role; the raw value never changes."""
+    if value is None:
+        return ""
+    return _ROLE_LABELS.get(str(value).strip().lower()) or _readable(value)
+
+
+def member_status_label(value: object) -> str:
+    """The people-facing name of a vault member's status."""
+    if value is None:
+        return ""
+    return _MEMBER_STATUS_LABELS.get(str(value).strip().lower()) or _readable(value)
+
+
+def device_status_label(value: object) -> str:
+    """The people-facing name of a device's status."""
+    if value is None:
+        return ""
+    return _DEVICE_STATUS_LABELS.get(str(value).strip().lower()) or _readable(value)
+
+
 def flatten_rows(value: Any, prefix: str = "") -> list[tuple[str, Any]]:
     """Dotted ``key: value`` rows of nested mappings and lists, nested data included."""
     if isinstance(value, Mapping):
@@ -101,8 +141,9 @@ def grant_summary(results: Any) -> str:
         entry for run in runs for entry in (run.get("pending_confirmation") or [])
         if isinstance(entry, Mapping)
     ]
+    standing = [sentence for run in runs if (sentence := access_standing(run))]
     if not (granted or skipped or pending):
-        return "No one is waiting for access."
+        return " ".join(["No one is waiting for access.", *standing])
     sentences = []
     if granted:
         sentences.append(f"Granted access to {_count(granted, 'member', 'members')}.")
@@ -114,7 +155,62 @@ def grant_summary(results: Any) -> str:
         sentences.append(waiting + ".")
     if skipped:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
-    return " ".join(sentences)
+    return " ".join([*sentences, *standing])
+
+
+# Where a team vault's members stand, in the order they are said; statuses
+# not listed are counted under the last phrase.
+_STANDING = (
+    (("granted",), "has access", "have access"),
+    (("awaiting_confirmation",), "is waiting for e-mail confirmation", "are waiting for e-mail confirmation"),
+    (("awaiting_identity",), "needs Vault setup", "need Vault setup"),
+    (("awaiting_grant", "awaiting_approval", "identity_changed"), "is waiting for access", "are waiting for access"),
+    (("not_eligible",), "is a viewer", "are viewers"),
+    (("identity_compromised",), "needs a new vault identity", "need a new vault identity"),
+)
+
+
+def vault_owner_label(run: Mapping[str, Any]) -> str:
+    """A grant run's vault as people say it: "Example team's vault", else its name."""
+    vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
+    team = terminal_safe(vault.get("team_name") or "").strip()
+    if team:
+        return f"{team}'s vault"
+    name = terminal_safe(vault.get("name") or "").strip()
+    return f'the vault "{name}"' if name else "the vault"
+
+
+def access_standing(run: Mapping[str, Any]) -> str:
+    """Where a team vault's members stand after a grant run, or "" for a personal vault."""
+    vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
+    counts = run.get("access_counts")
+    if vault.get("kind") != "team" or not isinstance(counts, Mapping) or not counts:
+        return ""
+    known = {status for statuses, _one, _many in _STANDING for status in statuses}
+    parts = []
+    for statuses, one, many in _STANDING:
+        number = sum(int(counts.get(status) or 0) for status in statuses)
+        if number:
+            parts.append(_count(number, one, many))
+    other = sum(int(value or 0) for status, value in counts.items() if status not in known)
+    if other:
+        parts.append(_count(other, "has another status", "have another status"))
+    return f"In {vault_owner_label(run)}: {', '.join(parts)}." if parts else ""
+
+
+def granted_access_lines(results: Any) -> list[str]:
+    """One sentence per vault in which a grant run gave members access, for a toast."""
+    runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
+    lines = []
+    for run in runs:
+        members = [m for m in run.get("granted_members") or [] if isinstance(m, Mapping)]
+        if not members:
+            continue
+        names = [terminal_safe(member_label(member)) for member in members]
+        who = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        verb = "now has" if len(names) == 1 else "now have"
+        lines.append(f"{who} {verb} access to {vault_owner_label(run)}.")
+    return lines
 
 
 # Said before an SSH key rotation's outcome when it rotated the vault key first.

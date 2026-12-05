@@ -492,7 +492,7 @@ async def test_no_teams_explains_where_to_join_one_and_refresh_lists_them_again(
         screen = app.screen
         team = await _teams_loaded(screen)
         assert team.disabled and team.prompt == "No teams"
-        assert "create or join one from Team management" in _text(screen, "ca_hint")
+        assert "ask a team owner or admin to invite you" in _text(screen, "ca_hint")
 
         service.teams = list(_TEAMS)
         await pilot.press("r")

@@ -1940,10 +1940,10 @@ class TestSharedServerConnect:
             screen._current_team_slug = "ops"
             await screen._load_team_detail("ops")
             screen.query_one("#btn_connect_shared", Button).press()
-            await pilot.pause()
-            messages = [str(n.message) for n in app._notifications]
-
-        assert "This team shares no servers yet." in messages
+            # The press is a message: wait for its toast, not for a frame.
+            await wait_until(lambda: "This team shares no servers yet." in [
+                str(n.message) for n in app._notifications
+            ])
 
 
 # ---------------------------------------------------------------------------
@@ -2008,7 +2008,7 @@ class TestAgentRulesCard:
             assert card.display is True
 
         assert "Owner: standard · Admin: standard · Member: readonly · Viewer: readonly" in text
-        assert "Your role: member (readonly)" in text
+        assert "Your role: Member (readonly)" in text
         assert "web-01: Admin dangerous" in text
         assert "Servonaut's built-in list" in text
         assert r"\bcurl\b" in text

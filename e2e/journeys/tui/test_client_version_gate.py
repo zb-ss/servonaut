@@ -54,7 +54,7 @@ async def _view_ops(t) -> None:
     await t.nav("nav_teams")
     await t.wait_for_screen("TeamManagementScreen")
     rows = await t.wait_until(lambda: t.table_rows("#teams_table"), desc="teams listed")
-    assert rows == [["Ops", "owner", "2"]]
+    assert rows == [["Ops", "Owner", "2"]]
     await t.click("#btn_view_team")
 
 
@@ -208,7 +208,7 @@ async def test_log_mode_keeps_relay_and_teams_working(tui, seed, fake_cloud):
 
         await _view_ops(t)
         await t.wait_until(
-            lambda: "Your role: owner" in str(t.on_screen("#team_header", Static).render()),
+            lambda: "Your role: Owner" in str(t.on_screen("#team_header", Static).render()),
             desc="team details loaded",
         )
         (team_request,) = fake_cloud.requests(TEAM_PATH)

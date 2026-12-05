@@ -286,7 +286,7 @@ async def test_preflight_refuses_before_any_call(env, break_it):
     ("locked", "Unlock your vault on this device first, then try again. Nothing was changed."),
     ("pending_confirmation", (
         "Confirm your vault identity first: open the link we e-mailed you. If the link "
-        "expired, choose Confirm identity on the Vault screen or run "
+        "expired, choose Send a new link on the Vault screen or run "
         "servonaut vault identity confirm to get a new one. Nothing was changed."
     )),
     ("no_identity", (

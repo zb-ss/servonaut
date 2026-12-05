@@ -14,7 +14,7 @@ _SERVICE_WORDING = "Service wording that must never reach the user."
 _EXPECTED = {
     "vault_not_ready": (
         "Your vault is not ready for this. Unlock your vault on this device and confirm your vault "
-        "identity (open the link we e-mailed you, or choose Confirm identity on the Vault screen), "
+        "identity (open the link we e-mailed you, or choose Send a new link on the Vault screen), "
         "then try again."
     ),
     "fingerprint_mismatch": "Your Memory Sync key changed on another device. Nothing was moved. Open Memory Sync and try again.",
