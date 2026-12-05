@@ -26,6 +26,7 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from textual.widgets import Button, DataTable, Footer, Input, Label, Select, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._fetch_focus import FetchFocusMixin
 from servonaut.screens._provider_accounts import (
     cloudwatch_service,
     provider_accounts,
@@ -123,7 +124,7 @@ def _reset_columns(table: DataTable, columns: Sequence[Tuple[str, int]]) -> None
         table.add_column(label, width=width)
 
 
-class CloudWatchBrowserScreen(WorkspaceScreen):
+class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
     """Screen for browsing AWS CloudWatch log groups and events."""
 
     CHAT_REFLOW = True
@@ -150,7 +151,8 @@ class CloudWatchBrowserScreen(WorkspaceScreen):
 
     # Label of the AWS account whose logs are read ("" = default).
     _account: str = ""
-    _refocus_after_fetch: bool = False
+    FETCH_BUTTON_ID = "cw_btn_fetch"
+    RESULTS_TABLE_ID = "cloudwatch_events_table"
 
     def __init__(self) -> None:
         super().__init__()
@@ -534,25 +536,6 @@ class CloudWatchBrowserScreen(WorkspaceScreen):
 
     def action_back(self) -> None:
         self.app.pop_screen()
-
-    def _hold_fetch(self) -> None:
-        """Disable Fetch while it runs, remembering whether it had the focus."""
-        button = self.query_one("#cw_btn_fetch", Button)
-        had_focus = self.focused is button
-        button.disabled = True
-        if had_focus:
-            # Textual would hand the focus to Back, where Enter leaves the screen.
-            self._refocus_after_fetch = True
-            self.set_focus(None)
-
-    def _finish_fetch(self, found: bool = False) -> None:
-        """Re-enable Fetch and place a focus it held, unless the user moved on."""
-        button = self.query_one("#cw_btn_fetch", Button)
-        button.disabled = False
-        refocus, self._refocus_after_fetch = self._refocus_after_fetch, False
-        if refocus and self.focused is None:
-            target = self.query_one("#cloudwatch_events_table", DataTable) if found else button
-            target.focus()
 
     def action_fetch(self) -> None:
         region_select = self.query_one("#cw_select_region", Select)

@@ -28,6 +28,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Input, Label, Select, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._fetch_focus import FetchFocusMixin
 from servonaut.screens._cloudtrail_columns import COLUMNS, fit_cell, plan_columns
 from servonaut.screens._provider_accounts import (
     cloudtrail_service,
@@ -146,7 +147,7 @@ class FilterValueModal(ModalScreen[Optional[str]]):
         self.dismiss(None)
 
 
-class CloudTrailBrowserScreen(WorkspaceScreen):
+class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
     """Screen for browsing and filtering AWS CloudTrail events."""
 
     CHAT_REFLOW = True
@@ -168,7 +169,8 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
 
     # Label of the AWS account whose trail is read ("" = default).
     _account: str = ""
-    _refocus_after_fetch: bool = False
+    FETCH_BUTTON_ID = "ct_btn_fetch"
+    RESULTS_TABLE_ID = "cloudtrail_table"
 
     def __init__(self) -> None:
         super().__init__()
@@ -846,25 +848,6 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
 
     def action_back(self) -> None:
         self.app.pop_screen()
-
-    def _hold_fetch(self) -> None:
-        """Disable Fetch while it runs, remembering whether it had the focus."""
-        button = self.query_one("#ct_btn_fetch", Button)
-        had_focus = self.focused is button
-        button.disabled = True
-        if had_focus:
-            # Textual would hand the focus to Back, where Enter leaves the screen.
-            self._refocus_after_fetch = True
-            self.set_focus(None)
-
-    def _finish_fetch(self, found: bool = False) -> None:
-        """Re-enable Fetch and place a focus it held, unless the user moved on."""
-        button = self.query_one("#ct_btn_fetch", Button)
-        button.disabled = False
-        refocus, self._refocus_after_fetch = self._refocus_after_fetch, False
-        if refocus and self.focused is None:
-            target = self.query_one("#cloudtrail_table", DataTable) if found else button
-            target.focus()
 
     def action_fetch(self) -> None:
         region_select = self.query_one("#ct_select_region", Select)
