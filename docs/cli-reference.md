@@ -826,6 +826,7 @@ servonaut ca policy --team TEAM [--set '{"...": "..."}']
 servonaut ca enroll SERVER --team TEAM [--break-glass-item ITEM_ID]
 servonaut ca refresh SERVER --team TEAM [--yes]
 servonaut ca unenroll SERVER --team TEAM [--yes]
+servonaut ca certificates --team TEAM [--all]
 servonaut ca revoke SERIAL --team TEAM [--note TEXT] [--yes]
 servonaut ca krl --team TEAM [--server SERVER]
 servonaut ca audit --team TEAM
@@ -859,8 +860,11 @@ fingerprint.
 
 The enrollment path uses a versioned local script and structured enrollment
 data. It refuses unrecognised script versions and does not execute server
-supplied shell text. `ca revoke` revokes one issued certificate by its serial
-number; `--note` records why. Enrolled hosts refuse the certificate once they
+supplied shell text. `ca certificates` lists the team's certificates that can
+still be revoked, newest first: the serial, the member who holds it, its logins
+and when it expires. `--all` adds expired, revoked and server certificates.
+`ca revoke` revokes one issued certificate by its serial number; `--note`
+records why. Enrolled hosts refuse the certificate once they
 have the new revocation list: `ca krl` delivers the signed list to selected
 enrolled hosts. `ca audit` verifies the append-only certificate issuance log.
 

@@ -119,3 +119,33 @@ async def test_signed_out_the_list_holds_only_the_own_servers(tui, seed, fake_cl
         await t.settle()
         assert sorted(_rows(t)) == OWN
         assert fake_cloud.requests("/api/v1/teams") == []
+
+
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)], ids=["160x50", "100x30"])
+async def test_sharing_a_server_shows_on_its_page_at_once(tui, seed, fake_cloud, size):
+    """Shift+S on an own server's page: the header says it is shared, short terminals too."""
+    fake_cloud.configure(plan="teams")
+    fake_cloud.account.configure(teams=[{**TEAM, "role": "owner"}], shared_servers={"ops": []})
+    seed.config()
+    seed.cache(fleet.cache_rows(), fresh=True)
+    seed_session(seed.home, fake_cloud)
+    async with tui(size=size) as t:
+        await t.wait_until(lambda: "app-1" in _rows(t), desc="app-1 listed")
+        await t.select_instance("app-1")
+        await t.press("enter")
+        await t.wait_for_screen("ServerActionsScreen")
+        assert "shared" not in str(t.on_screen("#server_context").visual)
+
+        await t.press("S")
+        await t.wait_for_screen("ShareServersConfirmModal")
+        await t.click("#share_confirm_share")
+        await t.wait_for_toast(r"^Shared with team Ops\.$")
+        await t.wait_for_screen("ServerActionsScreen")
+        await t.wait_until(
+            lambda: str(t.on_screen("#server_context").visual).endswith(" · shared with Ops"),
+            desc="the header names the team",
+        )
+
+        await t.press("escape")
+        await t.wait_for_screen("InstanceListScreen")
+        await t.wait_until(lambda: "app-1 · shared" in _rows(t), desc="the list marks it shared")

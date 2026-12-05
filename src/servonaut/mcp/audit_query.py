@@ -639,7 +639,10 @@ def format_access_line(entry: Mapping[str, Any]) -> str:
     if rc_str:
         parts.append(rc_str)
     if summary != "-":
-        parts.append(json.dumps(summary))
+        # Quoted as written: the summary is already one line and ends the
+        # row, and JSON escaping would double every backslash in a command
+        # or a blocklist pattern (--json is the machine-readable form).
+        parts.append(f'"{summary}"')
     return "  ".join(parts)
 
 
