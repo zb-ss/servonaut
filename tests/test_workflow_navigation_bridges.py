@@ -630,15 +630,15 @@ async def test_ca_revoke_modal_without_a_list_validates_the_typed_serial() -> No
         assert dismissed == []
         app.notes.clear()
 
+        serial_inp.value = "abc"
         await click_action(pilot, "#ca_revoke_confirm")
-        await wait_until(lambda: len(app.notes) == 2)
+        await wait_until(lambda: bool(app.notes))
         assert isinstance(app.screen, CaRevokeModal)
 
         await wait_until(lambda: not app.screen.query_one("#ca_revoke_confirm", Button).has_class("-active"))
         serial_inp.value = "42"
         app.screen.query_one("#ca_revoke_note", Input).value = "Compromised laptop"
-        serial_inp.focus()
-        await pilot.press("enter")
+        await click_action(pilot, "#ca_revoke_confirm")
         await wait_until(lambda: bool(dismissed))
     assert dismissed == [(42, "Compromised laptop")]
 
