@@ -43,6 +43,7 @@ from servonaut.screens._browser import open_browser_url
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens._provider_accounts import UnknownAccountError, registry_for
+from servonaut.screens._remediation_params import ParamChoiceSpec, choice_spec
 from servonaut.services.findings_service import (
     FINDING_SEVERITIES,
     FINDING_STATUSES,
@@ -60,6 +61,7 @@ from servonaut.widgets.planned_table import PlannedTable, plannable_width
 from servonaut.utils.theme_text import rebuild_keeping_cursor, themed_text
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
+from servonaut.widgets.segmented_choice import SegmentedChoice
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
 logger = logging.getLogger(__name__)
@@ -976,6 +978,11 @@ class FindingDetailScreen(WorkspaceScreen):
         self._changed = False
         # button_id -> remediation dict, rebuilt on every render.
         self._remediation_buttons: Dict[str, Dict[str, Any]] = {}
+        # button_id -> parameter name -> the choice shown above that button.
+        self._param_pickers: Dict[str, Dict[str, SegmentedChoice]] = {}
+        # (button_id, parameter name) -> what the user picked, so a re-render
+        # (after a dry run, say) does not put the default back.
+        self._picked_params: Dict[tuple, str] = {}
         # True while a mutating remediation execute worker is in flight —
         # blocks a second launch from cancelling it (shared worker group).
         self._remediating = False
@@ -1041,6 +1048,7 @@ class FindingDetailScreen(WorkspaceScreen):
         # Rebuilt below alongside the DOM buttons — clear here so a
         # re-render with no remediations can't leave a stale mapping.
         self._remediation_buttons = {}
+        self._param_pickers = {}
 
         shown_title = redact_demo_text(self.app, str(f.get("title") or "(untitled)"))
         title.update(Content.assemble("🛡 ", literal(shown_title, "bold")))
@@ -1148,8 +1156,8 @@ class FindingDetailScreen(WorkspaceScreen):
                         classes="finding_remediation_manual",
                     ))
                 # A Run button for an option that needs a value this screen
-                # cannot supply (a rate limit's rate) would only fail at
-                # preview, so it is offered as manual guidance instead.
+                # cannot supply (one the offer lists no choices for) would
+                # only fail at preview, so it is offered as manual guidance.
                 unfillable = self._unfillable_params(rem)
                 if (can_remediate and action and action != "investigate"
                         and is_automatable and unfillable):
@@ -1169,6 +1177,7 @@ class FindingDetailScreen(WorkspaceScreen):
                         and is_automatable):
                     button_id = f"btn_finding_remediate_{index}"
                     self._remediation_buttons[button_id] = dict(rem)
+                    children.extend(self._param_rows(button_id, rem))
                     # ActionButton labels are literal, so the server-authored
                     # text needs no escaping.
                     run_label = str(rem.get("label") or action)[:40]
@@ -1218,6 +1227,34 @@ class FindingDetailScreen(WorkspaceScreen):
                 ),
             ))
         self._show_cards(cards)
+
+    def _param_rows(self, button_id: str, remediation: Dict[str, Any]) -> list:
+        """One choice row per value the user picks for this offer's Run."""
+        rows = []
+        pickers: Dict[str, SegmentedChoice] = {}
+        for spec in self._param_choices(remediation):
+            picked = self._picked_params.get((button_id, spec.name))
+            picker = SegmentedChoice(
+                spec.values,
+                picked if picked in spec.values else spec.default,
+                id=f"{button_id}_{spec.name}",
+                classes="finding_param_choice",
+            )
+            pickers[spec.name] = picker
+            rows.append(Horizontal(
+                Static(literal(spec.label), classes="finding_param_label"),
+                picker,
+                Static(literal(spec.unit, "dim"), classes="finding_param_unit"),
+                classes="finding_param_row",
+            ))
+        self._param_pickers[button_id] = pickers
+        return rows
+
+    def on_segmented_choice_changed(self, event: SegmentedChoice.Changed) -> None:
+        for button_id, pickers in self._param_pickers.items():
+            for name, picker in pickers.items():
+                if picker is event.choice:
+                    self._picked_params[(button_id, name)] = picker.value
 
     def _show_cards(self, cards: list) -> None:
         """Replace the detail's cards in one screen update.
@@ -1340,8 +1377,10 @@ class FindingDetailScreen(WorkspaceScreen):
         elif button_id == "btn_finding_revert":
             self._launch_revert(dry_run=False)
         elif button_id in self._remediation_buttons:
+            pickers = self._param_pickers.get(button_id, {})
             self._launch_remediation(
                 self._remediation_buttons[button_id], dry_run=False,
+                params={name: picker.value for name, picker in pickers.items()},
             )
 
     # ------------------------------------------------------------------
@@ -1357,7 +1396,7 @@ class FindingDetailScreen(WorkspaceScreen):
     _ACTIONS_REQUIRING_METHOD = frozenset({"block_ip", "ban_ip"})
 
     #: Declared parameters this screen fills in itself. Any other required
-    #: one (a rate limit's ``rate``) needs a value a person has to choose.
+    #: one needs a value a person chooses from the ones the offer lists.
     _FILLABLE_PARAMS = frozenset({"method"})
 
     #: Flags a provider service stamps on its instance dicts. AWS stamps
@@ -1435,11 +1474,25 @@ class FindingDetailScreen(WorkspaceScreen):
         ]
 
     @classmethod
+    def _param_choices(cls, remediation: Dict[str, Any]) -> List[ParamChoiceSpec]:
+        """Required parameters of *remediation* the user picks a value for."""
+        action = str(remediation.get("action") or "")
+        choices: Dict[str, ParamChoiceSpec] = {}
+        for param in cls._declared_params(remediation):
+            spec = choice_spec(action, param) if param.get("required") else None
+            if spec is not None:
+                choices.setdefault(spec.name, spec)
+        return list(choices.values())
+
+    @classmethod
     def _unfillable_params(cls, remediation: Dict[str, Any]) -> List[str]:
         """Required parameters of *remediation* this screen cannot supply."""
+        supplied = cls._FILLABLE_PARAMS | {
+            spec.name for spec in cls._param_choices(remediation)
+        }
         return sorted({
             param["name"] for param in cls._declared_params(remediation)
-            if param.get("required") and param["name"] not in cls._FILLABLE_PARAMS
+            if param.get("required") and param["name"] not in supplied
         })
 
     @classmethod
@@ -1560,6 +1613,7 @@ class FindingDetailScreen(WorkspaceScreen):
 
     def _launch_remediation(
         self, remediation: Dict[str, Any], *, dry_run: bool,
+        params: Optional[Dict[str, str]] = None,
     ) -> None:
         # A mutating execute worker shares this group and would be
         # cancelled by a new exclusive launch — refuse while one is live.
@@ -1570,7 +1624,7 @@ class FindingDetailScreen(WorkspaceScreen):
             )
             return
         self.run_worker(
-            self._remediation_preview_worker(remediation, dry_run),
+            self._remediation_preview_worker(remediation, dry_run, params or {}),
             name="finding_remediation_preview",
             group="findings_remediation",
             exclusive=True,
@@ -1578,6 +1632,7 @@ class FindingDetailScreen(WorkspaceScreen):
 
     async def _remediation_preview_worker(
         self, remediation: Dict[str, Any], dry_run: bool,
+        params: Dict[str, str],
     ) -> None:
         from servonaut.services.api_client import (
             APIError, NotFoundError, PaymentRequiredError,
@@ -1609,7 +1664,7 @@ class FindingDetailScreen(WorkspaceScreen):
 
         try:
             preview = await svc.remediate_preview(
-                finding_id, action, dry_run=dry_run, method=method,
+                finding_id, action, dry_run=dry_run, method=method, **params,
             )
         except NotFoundError:
             self.app.notify(
@@ -1660,14 +1715,14 @@ class FindingDetailScreen(WorkspaceScreen):
                 self.run_worker(
                     self._remediation_execute_worker(
                         finding_id, action, token,
-                        dry_run=dry_run, method=method,
+                        dry_run=dry_run, method=method, params=params,
                     ),
                     name="finding_remediation_execute",
                     group="findings_remediation",
                     exclusive=True,
                 )
             elif decision == "dry_run":
-                self._launch_remediation(remediation, dry_run=True)
+                self._launch_remediation(remediation, dry_run=True, params=params)
 
         # The preview envelope carries the raw verb, never a label, so the
         # header would read "block_ip". We already hold the playbook
@@ -1683,6 +1738,7 @@ class FindingDetailScreen(WorkspaceScreen):
     async def _remediation_execute_worker(
         self, finding_id: str, action: str, confirm_token: str,
         *, dry_run: bool, method: Optional[str] = None,
+        params: Dict[str, str],
     ) -> None:
         from servonaut.services.api_client import APIError, NotFoundError
 
@@ -1707,7 +1763,7 @@ class FindingDetailScreen(WorkspaceScreen):
             # edge timeout) and is read back by polling the finding.
             await svc.remediate(
                 finding_id, action, confirm_token,
-                dry_run=dry_run, method=method,
+                dry_run=dry_run, method=method, **params,
             )
             self.app.notify(
                 "Remediation is running server-side — waiting for the "

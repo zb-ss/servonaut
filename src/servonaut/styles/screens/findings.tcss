@@ -213,6 +213,26 @@
     color: $text-muted;
 }
 
+/* ---- A value the user picks for a remediation ---- */
+
+.finding_param_row {
+    height: auto;
+    padding: 0 0 0 2;
+}
+
+.finding_param_label {
+    width: auto;
+    height: auto;
+    margin: 0 3 0 0;
+}
+
+.finding_param_unit {
+    width: 1fr;
+    height: auto;
+    margin: 0 0 0 3;
+    color: $text-muted;
+}
+
 /* ---- Remediation run buttons ---- */
 
 .finding_remediation_run {

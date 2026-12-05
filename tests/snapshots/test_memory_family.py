@@ -83,6 +83,40 @@ async def _finding_detail(pilot: Any) -> None:
     await _harness.wait_for_screen(pilot, "FindingDetailScreen")
 
 
+_FLOOD = {
+    **_finding("fnd_05", "high", "detected", "Request flood from one address"),
+    "detector": "malicious_traffic",
+    "rule": "request_flood",
+    "description": "One address sent most of the requests in the last five minutes.",
+    "evidence": ["source ip: 9.9.9.9"],
+    "remediations": [{
+        "label": "Rate-limit the source",
+        "description": "Apply a scoped WAF rate-based rule instead of a hard ban.",
+        "action": "rate_limit",
+        "risk_tier": "medium",
+        "reversible": True,
+        "automatable": True,
+        "params": [{"name": "rate", "type": "string", "required": True,
+                    "enum": ["500", "2000", "10000"]}],
+    }],
+}
+
+
+async def _finding_rate_choice(pilot: Any) -> None:
+    from servonaut.screens.findings import FindingDetailScreen
+
+    _entitled_app(pilot.app)
+    pilot.app.push_screen(FindingDetailScreen(_FLOOD))
+    screen = await _harness.wait_for_screen(pilot, "FindingDetailScreen")
+    await _harness.wait_until(
+        pilot, lambda: len(screen.query(".finding_param_choice")) == 1, "the rate choice",
+    )
+    screen.query_one(".finding_param_choice").focus(scroll_visible=False)
+    body = screen.query_one("#finding_detail_body")
+    await pilot.pause()
+    body.scroll_end(animate=False, immediate=True)
+
+
 async def _drift(pilot: Any) -> None:
     from servonaut.screens.memory_drift import MemoryDriftScreen
 
@@ -132,6 +166,12 @@ def test_findings_inbox(screen_snapshot, size: str) -> None:
 def test_finding_detail(screen_snapshot, size: str) -> None:
     """One finding: triage actions above its evidence and remediation."""
     _capture(screen_snapshot, size, _finding_detail)
+
+
+@sizes
+def test_finding_rate_choice(screen_snapshot, size: str) -> None:
+    """A rate limit: the rate is picked on the card, above its Run button."""
+    _capture(screen_snapshot, size, _finding_rate_choice)
 
 
 @sizes
