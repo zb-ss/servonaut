@@ -1706,9 +1706,6 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             ])
         if short:
             identity = identity[:2]
-        shared_with = self._shared_with_line()
-        if shared_with.plain and not short:
-            identity.append(shared_with)
 
         route = Content.assemble(
             Content.styled(" · ", "dim"), path,
@@ -1716,7 +1713,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         heading = [Content.assemble(
             literal(name, "bold"), "  ", Content.styled("● ", "dim"), state,
             Content.styled(" · ", "dim"), literal(" · ".join([provider, *facts]), "dim"),
-            route,
+            route, self._shared_with_suffix(),
         )]
         if self._instance.get("account_qualified"):
             heading.append(line("Account", field("account", "-")))
@@ -1727,8 +1724,13 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             Content.assemble(Content.styled("Network · SSH", "bold"), gap, Content("\n").join(network)),
         )
 
-    def _shared_with_line(self) -> Content:
-        """``Also shared with: team …`` for one of the user's own servers a team shares too."""
+    def _shared_with_suffix(self) -> Content:
+        """`` · shared with …`` naming the teams that also share this own server.
+
+        It ends the header, which every terminal size shows, as the server
+        list marks the row ``· shared``: sharing with Shift+S then shows on
+        the page straight away, short terminals included.
+        """
         teams = [
             str(row.get("team_name") or row["team_slug"])
             for row in self._sharing_teams()
@@ -1736,7 +1738,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if not teams:
             return Content("")
         label = scrub_for_display(self.app, ", ".join(teams))
-        return Content.assemble(Content.styled("Also shared with:", "dim"), " ", literal(label))
+        return Content.assemble(Content.styled(" · ", "dim"), literal(f"shared with {label}"))
 
     def _sharing_teams(self) -> list[dict[str, Any]]:
         """The real shared row for each team also sharing this own server."""

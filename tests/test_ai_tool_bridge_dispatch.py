@@ -90,11 +90,11 @@ class TestLocalToolHandlerMapCompleteness:
             f"from ServonautTools: {missing}"
         )
 
-    def test_additional_local_handler_count_is_85(self):
+    def test_additional_local_handler_count_is_87(self):
         """Pin the active local-handler inventory beyond the two originals."""
         new_entries = {k for k in _LOCAL_TOOL_HANDLERS if k not in _ORIGINAL_TOOLS}
-        assert len(new_entries) == 85, (
-            f"Expected 85 additional entries, got {len(new_entries)}: {sorted(new_entries)}"
+        assert len(new_entries) == 87, (
+            f"Expected 87 additional entries, got {len(new_entries)}: {sorted(new_entries)}"
         )
 
 
@@ -137,6 +137,8 @@ _DISPATCH_CASES = [
     ("cloudwatch_list_log_groups", "cloudwatch_list_log_groups", "/aws/lambda/fn"),
     ("cloudwatch_get_log_events",  "cloudwatch_get_log_events",  "log event"),
     ("cloudwatch_top_ips",         "cloudwatch_top_ips",         "1.2.3.4"),
+    ("cloudwatch_insights",        "cloudwatch_insights",        "3 rows"),
+    ("aws_call",                   "aws_call",                   "{}"),
     ("cloudtrail_lookup_events",   "cloudtrail_lookup_events",   "event"),
     ("ip_ban_list_configs",        "ip_ban_list_configs",        "config"),
     ("ip_ban_list_banned",         "ip_ban_list_banned",         "banned ip"),
@@ -198,6 +200,49 @@ def test_dispatch_routes_to_correct_method(tool_name, expected_method, mock_retu
     # Result status is ok and content matches
     assert result.status == "ok"
     assert result.result == mock_return
+
+
+def test_every_tool_the_chat_catalog_may_send_has_a_route():
+    """Tools the Servonaut AI catalog advertises in chat must not come back
+    "not available in this CLI build"."""
+    from servonaut.services.ai_tool_bridge import _RELAY_TOOL_TO_TYPE
+
+    for tool in ("cloudwatch_insights", "aws_call", "describe_instance"):
+        assert tool in _LOCAL_TOOL_HANDLERS or tool in _RELAY_TOOL_TO_TYPE, tool
+
+
+@pytest.mark.parametrize("args", [
+    {"service": "ec2", "operation": "stop_instances", "mutate": True},
+    {"service": "ec2", "operation": "create_tags"},
+])
+def test_a_writing_aws_call_is_dangerous_whatever_the_server_sent(args):
+    bridge, tools = _make_bridge_with_tools({"aws_call": "done"})
+    bridge._auth.has_dangerous_ai_tools = False
+    call = ToolCall(
+        tool_call_id="tc-aws", tool="aws_call", args=args,
+        guard_level="standard", conversation_id="conv-1",
+    )
+
+    result = run(bridge.handle_tool_call(call))
+
+    assert call.guard_level == "dangerous"
+    assert result.status != "ok"
+    tools.aws_call.assert_not_called()
+
+
+def test_a_reading_aws_call_keeps_the_servers_tier_and_runs():
+    bridge, tools = _make_bridge_with_tools({"aws_call": "{\"Reservations\": []}"})
+    call = ToolCall(
+        tool_call_id="tc-aws-read", tool="aws_call",
+        args={"service": "ec2", "operation": "describe_instances"},
+        guard_level="standard", conversation_id="conv-1",
+    )
+
+    result = run(bridge.handle_tool_call(call))
+
+    assert call.guard_level == "standard"
+    assert result.status == "ok"
+    tools.aws_call.assert_called_once()
 
 
 def test_unknown_tool_returns_error():

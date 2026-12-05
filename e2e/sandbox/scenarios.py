@@ -245,12 +245,12 @@ class ScenarioSeeder:
             return
         self.fake_cloud.findings.add(
             instance_id=server.instance_id,
-            detector="web_traffic",
-            rule="request_flood",
-            title="Unusual request volume on port 443",
-            description="Requests from one address exceeded the usual rate for this server.",
+            detector="auth_bruteforce",
+            rule="auth_bruteforce_ip",
+            title="Repeated failed SSH logins from one address",
+            description="One address failed to log in over SSH many times in a few minutes.",
             severity="medium",
-            evidence={"source_ip": "9.9.9.9", "requests_per_minute": "1200"},
+            evidence={"source_ip": "9.9.9.9", "failed_logins_5m": "48"},
             remediations=[block_ip_remediation()],
         )
 

@@ -241,6 +241,31 @@ class TestCLIMcpAudit:
         summary_str = format_summary_text(page.summary)
         assert "By transport:" in summary_str
 
+    def test_cli_text_shows_commands_and_reasons_as_written(self, tmp_path, capsys):
+        now = datetime.now(timezone.utc)
+        live = tmp_path / "mcp_audit.jsonl"
+        _write_rows(live, [
+            _row(
+                now - timedelta(minutes=3),
+                args={"instance_id": "i-web1", "command": "sudo reboot", "transport": "auto"},
+                allowed=False,
+                reason=r"Command matches blocklist pattern: \breboot\b",
+                exit_code=None,
+            ),
+            _row(
+                now - timedelta(minutes=1),
+                args={"instance_id": "i-web1", "command": 'grep -E "café|x\\d" /var/log/app.log'},
+            ),
+        ])
+
+        rc = handle_mcp_command(self._parser().parse_args(["mcp", "audit", "--audit-path", str(live)]))
+
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert r'"sudo reboot [Command matches blocklist pattern: \breboot\b]"' in out
+        assert '"grep -E "café|x\\d" /var/log/app.log"' in out
+        assert "\\\\" not in out and "\\u00e9" not in out
+
     def test_cli_rejects_overflow_since_zero_limit_and_unreadable_file(self, tmp_path, capsys):
         parser = self._parser()
 

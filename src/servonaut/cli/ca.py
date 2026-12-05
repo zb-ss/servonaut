@@ -11,6 +11,7 @@ from dataclasses import asdict, is_dataclass
 from typing import Any, Optional
 
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
+from servonaut.services.vault.ca_certificates import certificate_line
 from servonaut.services.vault.display import flatten_rows, terminal_safe
 from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF, is_feature_disabled, vault_failure_reason
 
@@ -65,7 +66,17 @@ def add_ca_parser(subparsers: Any) -> None:
     scan.add_argument("--team", required=True)
     scan.add_argument("--server", action="append", default=[], help="Limit to this server; repeat for each.")
     scan.add_argument("--hours", type=int, default=24, help="How far back to look (1-720, default 24).")
-    revoke = commands.add_parser("revoke", help="Revoke one issued certificate by its serial.")
+    certificates = commands.add_parser(
+        "certificates", help="List the team's SSH certificates you can revoke, with their serials.",
+    )
+    certificates.add_argument("--team", required=True)
+    certificates.add_argument(
+        "--all", dest="include_all", action="store_true",
+        help="Also list expired, revoked and server certificates.",
+    )
+    revoke = commands.add_parser(
+        "revoke", help="Revoke one issued certificate by its serial (see `ca certificates`).",
+    )
     revoke.add_argument("serial", type=int)
     revoke.add_argument("--team", required=True)
     revoke.add_argument("--note", default=None, help="Reason recorded with the revocation.")
@@ -208,6 +219,11 @@ async def _handle(args: argparse.Namespace) -> int:
             value = await _invoke(
                 services, "ca_break_glass_scan", team=args.team, servers=args.server or None, since_hours=args.hours,
             )
+        elif args.ca_command == "certificates":
+            value = await _invoke(services, "ca_certificates", team=args.team, include_all=args.include_all)
+            if not args.json:
+                _print_certificates(value, args.team, include_all=args.include_all)
+                return _EXIT_OK
         elif args.ca_command == "revoke":
             if not _confirm(args, f"Revoke certificate serial {args.serial} for team {args.team}"):
                 return _EXIT_ABORTED
@@ -280,6 +296,23 @@ def _print_jobs(value: Any) -> None:
         return
     for job in jobs:
         print(f"{job['kind']} {job['server']}: run `{job['command']}`")
+
+
+def _print_certificates(value: Any, team: str, *, include_all: bool) -> None:
+    certificates = value.get("certificates") if isinstance(value, Mapping) else None
+    if not certificates:
+        if include_all:
+            print("This team has not issued any SSH certificates yet.")
+        else:
+            print(
+                "No certificate in this team can still be revoked. Add --all to list every "
+                "certificate the team issued."
+            )
+        return
+    for certificate in certificates:
+        print(certificate_line(certificate))
+    if not include_all:
+        print(f"Revoke one with: servonaut ca revoke <serial> --team {terminal_safe(team)}", file=sys.stderr)
 
 
 def _confirm_trust(summary: Mapping[str, Any]) -> bool:

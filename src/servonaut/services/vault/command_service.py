@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import datetime as datetime_module
 import hmac
 import logging
@@ -21,7 +22,7 @@ import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, MutableMapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, MutableMapping, Sequence
 
 from servonaut.config.manager import ConfigManager
 from servonaut.services.api_client import APIClient
@@ -35,6 +36,7 @@ from .app_keys import AppKeyItems
 from .auto_bind import is_personal_server
 from .binding_reads import BindingReadsPaused, PersonalBindingReads
 from .bindings import BindingDestinationChangedError, VaultBindingService
+from .ca_certificates import certificate_entry, is_revocable, login_labels, member_names, server_names
 from .ca_client import CertificateAuthorityClient
 from .ca_pins import CaPins
 from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, enrollment_error_code
@@ -3418,6 +3420,54 @@ class VaultCommandService:
 
     async def ca_certificate_summary(self, *, team: str, serial: int) -> dict[str, Any] | None:
         """Look up holder metadata for issued certificate *serial* from the team's CA log."""
+        try:
+            async with contextlib.aclosing(self._issued_rows(team)) as rows:
+                async for row in rows:
+                    try:
+                        row_serial = int(row.get("serial"))
+                    except (TypeError, ValueError):
+                        continue
+                    if row_serial == int(serial):
+                        principals = row.get("principals")
+                        return {
+                            "serial": row_serial,
+                            "key_id": str(row.get("key_id") or ""),
+                            "principals": [str(p) for p in principals] if isinstance(principals, Sequence) and not isinstance(principals, str) else [],
+                            "user_id": row.get("user_id"),
+                            "cert_type": row.get("cert_type"),
+                        }
+                    if row_serial > int(serial):
+                        return None
+        except VaultStateError:
+            return None
+        return None
+
+    async def ca_certificates(self, *, team: str, include_all: bool = False) -> dict[str, Any]:
+        """The team's issued SSH certificates, newest first, naming each holder.
+
+        By default only the ones a revoke still acts on: user certificates that
+        have neither expired nor been revoked. *include_all* lists every entry
+        of the issued log.
+        """
+        now = datetime_module.datetime.now(datetime_module.timezone.utc)
+        entries = []
+        async for row in self._issued_rows(team):
+            entry = certificate_entry(row, now)
+            if entry is not None and (include_all or is_revocable(entry)):
+                entries.append(entry)
+        entries.reverse()
+        users = [entry for entry in entries if entry["cert_type"] == "user"]
+        members = await self._team_member_names(team) if users else {}
+        servers = await self._team_server_names(team) if users else {}
+        for entry in entries:
+            user_id = entry.get("user_id")
+            entry["member"] = members.get(str(user_id)) if user_id is not None else None
+            if entry["cert_type"] == "user":
+                entry["logins"] = login_labels(entry["principals"], servers)
+        return {"team": team, "include_all": include_all, "certificates": entries}
+
+    async def _issued_rows(self, team: str) -> AsyncIterator[Mapping[str, Any]]:
+        """Every row of the team's issued-certificate log, oldest first."""
         from urllib.parse import urlencode
 
         cursor: str | None = None
@@ -3429,31 +3479,34 @@ class VaultCommandService:
             page = await self.api.get(f"/api/v1/teams/{team}/ssh-ca/issued?{urlencode(query)}")
             rows = page.get("data") if isinstance(page, Mapping) else None
             if not isinstance(rows, list):
-                return None
+                raise VaultStateError("the issued certificate log has an invalid shape")
             for row in rows:
-                if not isinstance(row, Mapping):
-                    continue
-                try:
-                    row_serial = int(row.get("serial"))
-                except (TypeError, ValueError):
-                    continue
-                if row_serial == int(serial):
-                    principals = row.get("principals")
-                    return {
-                        "serial": row_serial,
-                        "key_id": str(row.get("key_id") or ""),
-                        "principals": [str(p) for p in principals] if isinstance(principals, Sequence) and not isinstance(principals, str) else [],
-                        "user_id": row.get("user_id"),
-                        "cert_type": row.get("cert_type"),
-                    }
-                if row_serial > int(serial):
-                    return None
+                if isinstance(row, Mapping):
+                    yield row
             meta = page.get("meta") if isinstance(page, Mapping) else None
             next_cursor = meta.get("next_cursor") if isinstance(meta, Mapping) else None
             if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
-                return None
+                return
             seen.add(next_cursor)
             cursor = next_cursor
+
+    async def _team_member_names(self, team: str) -> dict[str, str]:
+        """Member emails by user id; empty when the team cannot be read (names are a courtesy)."""
+        try:
+            detail = await self.teams.get_team(team)
+        except APIError as exc:
+            logger.info("Team members unavailable for certificate holders (%s)", exc.status)
+            return {}
+        return member_names(detail) if isinstance(detail, Mapping) else {}
+
+    async def _team_server_names(self, team: str) -> dict[str, str]:
+        """Shared server names by id; empty when they cannot be read (names are a courtesy)."""
+        try:
+            servers = await self.teams.list_shared_servers(team)
+        except APIError as exc:
+            logger.info("Team servers unavailable for certificate logins (%s)", exc.status)
+            return {}
+        return server_names(servers) if isinstance(servers, list) else {}
 
     async def ca_audit(self, *, team: str) -> dict[str, Any]:
         anchored = self.state.load().get("ca_audit_heads", {}).get(team)
