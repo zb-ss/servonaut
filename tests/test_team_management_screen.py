@@ -1915,10 +1915,10 @@ class TestSharedServerConnect:
             screen._current_team_slug = "ops"
             await screen._load_team_detail("ops")
             screen.query_one("#btn_connect_shared", Button).press()
-            await pilot.pause()
-            messages = [str(n.message) for n in app._notifications]
-
-        assert "This team shares no servers yet." in messages
+            # The press is a message: wait for its toast, not for a frame.
+            await wait_until(lambda: "This team shares no servers yet." in [
+                str(n.message) for n in app._notifications
+            ])
 
 
 # ---------------------------------------------------------------------------
