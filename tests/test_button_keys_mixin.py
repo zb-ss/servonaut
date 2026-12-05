@@ -163,3 +163,30 @@ async def test_mixin_works_on_a_plain_widget() -> None:
         await pilot.pause()
         await pilot.press("n")
         assert widget.pressed == ["inner"]
+
+
+@pytest.mark.asyncio
+async def test_lookup_follows_a_button_that_is_replaced_or_removed() -> None:
+    """The remembered button is checked on every lookup, so a stale one is never pressed."""
+    app = _KeyApp()
+    async with app.run_test() as pilot:
+        screen = app.screen
+        screen.set_focus(None)
+        await pilot.pause()
+        first = screen.pressable_button("add")
+        assert first is not None and first.id == "add"
+        # The same button again, without a new search.
+        assert screen.pressable_button("add") is first
+
+        # Removed and mounted anew (a recompose does this): the new one is found.
+        await first.remove()
+        replacement = Button("Add", id="add")
+        await screen.mount(replacement)
+        await pilot.pause()
+        assert screen.pressable_button("add") is replacement
+
+        # Removed without a replacement: nothing to press.
+        await replacement.remove()
+        await pilot.pause()
+        assert screen.pressable_button("add") is None
+        assert screen.check_action("press_button", ("add",)) is False
