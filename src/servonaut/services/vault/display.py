@@ -48,6 +48,8 @@ _MEMBER_STATUS_LABELS = {
     "not_eligible": "No vault access (viewer)",
 }
 
+_DEVICE_STATUS_LABELS = {"pending": "Waiting for approval", "active": "Active", "revoked": "Revoked"}
+
 
 def _readable(value: object) -> str:
     """Terminal-safe *value* with underscores as spaces and a leading capital."""
@@ -67,6 +69,13 @@ def member_status_label(value: object) -> str:
     if value is None:
         return ""
     return _MEMBER_STATUS_LABELS.get(str(value).strip().lower()) or _readable(value)
+
+
+def device_status_label(value: object) -> str:
+    """The people-facing name of a device's status."""
+    if value is None:
+        return ""
+    return _DEVICE_STATUS_LABELS.get(str(value).strip().lower()) or _readable(value)
 
 
 def flatten_rows(value: Any, prefix: str = "") -> list[tuple[str, Any]]:

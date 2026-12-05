@@ -26,3 +26,10 @@ def test_role_label(raw: object, label: str) -> None:
 ])
 def test_member_status_label(raw: object, label: str) -> None:
     assert member_status_label(raw) == label
+
+
+def test_device_status_label() -> None:
+    from servonaut.services.vault.display import device_status_label
+
+    assert [device_status_label(raw) for raw in ("pending", "active", "revoked", "lost_key", None)] == [
+        "Waiting for approval", "Active", "Revoked", "Lost key", ""]

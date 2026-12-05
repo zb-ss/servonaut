@@ -29,3 +29,9 @@ async def test_members_table_shows_roles_and_states_in_words() -> None:
     rows = await _table("vault_roster", FakeVaultService(members=_MEMBERS))
     assert rows[0][:3] == ["Ada", "Admin", "Needs Vault setup"]
     assert rows[1][:3] == ["Bo", "Viewer", "No vault access (viewer)"]
+
+
+@pytest.mark.asyncio
+async def test_devices_table_shows_states_in_words() -> None:
+    rows = await _table("vault_devices", FakeVaultService())
+    assert [row[2] for row in rows] == ["Active", "Waiting for approval", "Revoked"]

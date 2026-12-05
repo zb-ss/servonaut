@@ -43,7 +43,7 @@ from servonaut.services.api_client import ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import (
-    VAULT_KEY_ROTATED_FIRST, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    VAULT_KEY_ROTATED_FIRST, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
     ssh_rotation_failure,
     strip_terminal_controls, terminal_safe,
 )
@@ -1610,7 +1610,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one("#vault_table", DataTable)
         table.clear(columns=True); table.add_columns("Name", "Platform", "Status", "Device ID")
         for row in self._devices:
-            table.add_row(cell(self.scrub_text(row.get("name") or "")), cell(self.scrub_text(row.get("platform") or "")), cell(self.scrub_text(row.get("status") or "")), cell(self.scrub_text(row.get("device_id") or "")))
+            table.add_row(cell(self.scrub_text(row.get("name") or "")), cell(self.scrub_text(row.get("platform") or "")), cell(self.scrub_text(device_status_label(row.get("status")))), cell(self.scrub_text(row.get("device_id") or "")))
 
     def _render_roster(self) -> None:
         self._records_heading("Members", len(self._roster), scoped=True)
@@ -1895,7 +1895,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _device_facts(self, row: Mapping[str, Any]) -> list[Content]:
         return [
-            self._title_fact(row.get("name"), row.get("status")),
+            self._title_fact(row.get("name"), row.get("status"), device_status_label(row.get("status"))),
             self._fact("Platform", row.get("platform")),
             self._fact("Device ID", row.get("device_id")),
         ]
