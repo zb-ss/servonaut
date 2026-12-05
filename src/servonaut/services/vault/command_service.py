@@ -1108,7 +1108,8 @@ class VaultCommandService:
                 and self.own_server_key_refusal(vault) is not None
             ):
                 continue
-            where = "your personal vault" if personal else f"team {owner.get('slug') or '?'}"
+            team_label = owner.get("name") or owner.get("slug") or "?"
+            where = "your personal vault" if personal else f"team {team_label}"
             label = f"{terminal_safe(vault.get('name') or 'Vault')} ({terminal_safe(where)})"
             choices.append((0 if personal else 1, {
                 "vault_id": vault_id, "label": label, "kind": "personal" if personal else "team",

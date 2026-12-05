@@ -2650,7 +2650,7 @@ async def test_vault_choices_offer_readable_vaults_personal_first_and_by_team() 
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
     cap = ["own_server_team_keys"]
     service.list_vaults = AsyncMock(return_value=[  # type: ignore[method-assign]
-        {"vault_id": "v-team", "kind": "team", "name": "Ops", "team": {"slug": "ops"}, "my_grant": {"version": 1},
+        {"vault_id": "v-team", "kind": "team", "name": "Ops", "team": {"slug": "ops", "name": "Ops crew"}, "my_grant": {"version": 1},
          "capabilities": cap, "my_role": "owner"},
         {"vault_id": "v-nocap", "kind": "team", "name": "Plain", "team": {"slug": "plain"},
          "my_grant": {"version": 1}, "my_role": "owner"},
@@ -2664,8 +2664,9 @@ async def test_vault_choices_offer_readable_vaults_personal_first_and_by_team() 
     for_team = await service.vault_choices(team="plain")
 
     assert [choice["vault_id"] for choice in every] == ["v-me", "v-team"]
-    assert every[0]["label"] == "Mine[2K (your personal vault)" and every[1]["label"] == "Ops (team ops)"
+    assert every[0]["label"] == "Mine[2K (your personal vault)" and every[1]["label"] == "Ops (team Ops crew)"
     assert [choice["vault_id"] for choice in for_team] == ["v-nocap"]
+    assert for_team[0]["label"] == "Plain (team plain)"  # no display name: the slug
 
 
 @pytest.mark.parametrize(("vault", "expected"), [
