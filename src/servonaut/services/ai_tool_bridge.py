@@ -652,6 +652,11 @@ def check_readonly_command(
     )
 
 
+#: Calls run under "Allow all for this chat" whose chat row is not drawn yet
+#: are remembered up to this many (a turn whose result never shows must not
+#: grow the set for the rest of the session).
+_MAX_UNMARKED_CALLS = 256
+
 @dataclass
 class ToolCall:
     """A ``tool_call`` SSE event the model wants the CLI to execute."""
@@ -681,6 +686,10 @@ class ToolCall:
     confirm_note: str = ""
     # Why the read-only check asked (the matcher's own sentence).
     check_reason: str = ""
+    # How the call was approved, when not by a plain yes: "allow_all_for_chat"
+    # (the user chose "Allow all for this chat" on it) or "allowed_for_chat"
+    # (an earlier "Allow all for this chat" covered it, so nobody was asked).
+    approval: str = ""
 
 
 @dataclass
@@ -811,6 +820,14 @@ class AIToolBridge(_FloorDangerousMixin):
         # without asking, read per call so config edits apply live. ``None``
         # = the built-in default list.
         self._readonly_commands = readonly_commands
+        # Conversations whose user chose "Allow all for this chat": their
+        # later yes/no calls run without asking. In memory only; the chat
+        # ends the allowance (``end_allow_all``) when it moves to another
+        # conversation.
+        self._chats_allowing_all: set[str] = set()
+        # Calls run under that allowance, until the chat has marked their row
+        # (insertion-ordered, so the oldest go first once the bound is hit).
+        self._ran_without_asking: Dict[str, None] = {}
         # conversation_id → {(tool, canonical_args_json): count}. Ordered so
         # the oldest conversation can be evicted when the bound is hit.
         self._repeated_call_counts: "OrderedDict[str, Dict[tuple, int]]" = (
@@ -1084,6 +1101,26 @@ class AIToolBridge(_FloorDangerousMixin):
         )
         return None
 
+    @staticmethod
+    def allow_all_applies(call: ToolCall) -> bool:
+        """Whether "Allow all for this chat" may cover *call*.
+
+        The rules of the own-key chat (yes/no calls only, never starting,
+        stopping, rebooting or powering a server), for a call that belongs
+        to a known conversation.
+        """
+        from servonaut.services.chat_tools import allow_all_covers
+
+        return bool(call.conversation_id) and allow_all_covers(call.tool, call.guard_level)
+
+    def end_allow_all(self) -> None:
+        """Forget every "Allow all for this chat": the next calls ask again."""
+        self._chats_allowing_all.clear()
+
+    def ran_without_asking(self, tool_call_id: str) -> bool:
+        """Whether *tool_call_id* ran under "Allow all for this chat" (answers once per call)."""
+        return self._ran_without_asking.pop(tool_call_id, False) is None
+
     async def _confirm_or_refuse(self, call: ToolCall) -> Optional[ToolResult]:
         """Ask for confirmation; return a refusal result, or ``None`` if approved.
 
@@ -1091,7 +1128,19 @@ class AIToolBridge(_FloorDangerousMixin):
         cancelled (the modal callback closes itself) and an error result
         tells the model the tool did not run, so a late answer can never
         execute a tool the service has already given up on.
+
+        A call that an earlier "Allow all for this chat" of its conversation
+        covers runs without asking; its audit row says so.
         """
+        from servonaut.services.chat_tools import ALLOW_ALL_FOR_CHAT
+
+        covered = self.allow_all_applies(call)
+        if covered and call.conversation_id in self._chats_allowing_all:
+            call.approval = "allowed_for_chat"
+            self._ran_without_asking[call.tool_call_id] = None
+            while len(self._ran_without_asking) > _MAX_UNMARKED_CALLS:
+                self._ran_without_asking.pop(next(iter(self._ran_without_asking)))
+            return None
         deadline = self._confirm_deadline(call)
         if deadline is not None and deadline <= 0:
             return self._error_with_audit(
@@ -1121,6 +1170,11 @@ class AIToolBridge(_FloorDangerousMixin):
             )
         except Exception as exc:  # noqa: BLE001 — defensive
             return self._confirm_failed(call, exc)
+        if allowed == ALLOW_ALL_FOR_CHAT and covered:
+            # This call is approved by its own answer; later ones are not asked.
+            call.approval = "allow_all_for_chat"
+            self._chats_allowing_all.add(call.conversation_id)
+            return None
         if not allowed:
             return self._deny_with_audit(
                 call, reason="user_declined", error_message="User declined.",
@@ -1824,6 +1878,8 @@ class AIToolBridge(_FloorDangerousMixin):
         extras: Dict[str, Any] = {}
         if extra_telemetry:
             extras.update(extra_telemetry)
+        if call.approval:
+            extras["approval"] = call.approval
         if call.readonly_check:
             ran = reason == "ok"
             extras["readonly_check"] = (

@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 import math
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 from rich.markup import escape
 
 from textual.app import ComposeResult
@@ -404,13 +404,17 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
 
 
 def build_modal_confirm(
-    app: Any, *, offer_allow_all: bool = False, requester: str = "Servonaut AI",
+    app: Any,
+    *,
+    offer_allow_all: Union[bool, Callable[[Any], bool]] = False,
+    requester: str = "Servonaut AI",
 ) -> Callable[[Any], Awaitable[Any]]:
     """Confirm callback that pushes the right modal and awaits the answer.
 
-    With *offer_allow_all* the yes/no dialog also offers "Allow all for this
-    chat", whose answer (``ALLOW_ALL_FOR_CHAT``) is returned as it is; every
-    other answer is a bool. *requester* names who asks in the dialog.
+    With *offer_allow_all* (``True``, or a rule that decides per call) the
+    yes/no dialog also offers "Allow all for this chat", whose answer
+    (``ALLOW_ALL_FOR_CHAT``) is returned as it is; every other answer is a
+    bool. *requester* names who asks in the dialog.
 
     Must be awaited from a worker (``push_screen_wait``). When the awaiting
     task is cancelled — the tool bridge's confirmation deadline passed, or
@@ -427,13 +431,16 @@ def build_modal_confirm(
             # Show the text that will run, not the text the model wrote.
             shown_args["command"] = checked
         if call.guard_level == "dangerous":
+            # Typed-RUN calls are asked one by one, always.
+            offered = False
             modal: ModalScreen[Any] = DangerousToolConfirmModal(
                 call.tool, shown_args, note=_note_of(call), requester=requester,
             )
         else:
+            offered = bool(offer_allow_all(call) if callable(offer_allow_all) else offer_allow_all)
             modal = ToolConfirmModal(
                 call.tool, shown_args, note=_note_of(call),
-                offer_allow_all=offer_allow_all, requester=requester,
+                offer_allow_all=offered, requester=requester,
             )
         try:
             result = await app.push_screen_wait(modal)
@@ -445,7 +452,7 @@ def build_modal_confirm(
             return False
         from servonaut.services.chat_tools import ALLOW_ALL_FOR_CHAT
 
-        if offer_allow_all and result == ALLOW_ALL_FOR_CHAT:
+        if offered and result == ALLOW_ALL_FOR_CHAT:
             return ALLOW_ALL_FOR_CHAT
         return result is True
 

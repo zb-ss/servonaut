@@ -1799,7 +1799,11 @@ class ServonautApp(App):
                     api_client=self.api_client,
                     relay_executors=relay,
                     mcp_audit=ai_audit,
-                    confirm_callback=build_modal_confirm(self),
+                    # The yes/no dialog offers "Allow all for this chat" for
+                    # the calls it may cover (the own-key chat's rules).
+                    confirm_callback=build_modal_confirm(
+                        self, offer_allow_all=AIToolBridge.allow_all_applies,
+                    ),
                     auth_service=self.auth_service,
                     audit_origin="ui",
                     # Inject the same ServonautTools the MCP server uses
