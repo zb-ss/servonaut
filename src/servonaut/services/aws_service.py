@@ -324,7 +324,11 @@ class AWSService(InstanceServiceInterface):
             regions = configured
         else:
             try:
-                ec2_client = self._client('ec2')
+                # describe_regions is global, but its client still needs a
+                # region. With none set (AWS never set up here, or keys
+                # without a region) boto3 fails with "You must specify a
+                # region" before it ever looks for credentials.
+                ec2_client = self._client('ec2', self._default_region() or _BUSIEST_REGION)
                 regions = [region['RegionName'] for region in ec2_client.describe_regions()['Regions']]
             except NoCredentialsError as e:
                 raise AWSNoCredentialsError(f"could not list AWS regions: {e}") from e
