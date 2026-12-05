@@ -25,6 +25,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
@@ -75,7 +76,10 @@ def _show_overflow_cue(screen: ModalScreen, prefix: str) -> None:
 
 def _follow_scroll(screen: ModalScreen, prefix: str) -> None:
     """Keep the cue in step with the scroll position (keys, wheel, scrollbar)."""
-    scroll = screen.query_one(f"#{prefix}_confirm_scroll", VerticalScroll)
+    try:
+        scroll = screen.query_one(f"#{prefix}_confirm_scroll", VerticalScroll)
+    except NoMatches:  # closed before it finished opening (cancelled or expired)
+        return
     screen.watch(scroll, "scroll_y", lambda _old, _new: _show_overflow_cue(screen, prefix))
     screen.call_after_refresh(_show_overflow_cue, screen, prefix)
 
