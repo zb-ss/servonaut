@@ -1080,16 +1080,28 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
     def _focus_loaded(self, widget: Widget) -> None:
         """Focus the control a finished load leads to, keeping an offered Fetch host key in view.
 
-        Focus alone centres the control and can push Fetch out of view, and
-        which of the two loads finishes last varies: so with Fetch offered,
-        both are scrolled into view once the layout has settled.
+        Textual's own focus scroll centres the control a frame later. Which
+        load finishes last varies, and that centring could land after the
+        host keys arrived and push Fetch out of view again. So the control is
+        focused without it and scrolled here, after the layout has settled:
+        together with Fetch when Fetch is offered by then.
         """
         fetch = self._offered_fetch_host_key()
-        if fetch is None:
-            widget.focus()
-            return
         widget.focus(scroll_visible=False)
-        self.call_after_refresh(self._reveal_fetch_host_key, fetch)
+        if fetch is not None:
+            self.call_after_refresh(self._reveal_fetch_host_key, fetch)
+        else:
+            self.call_after_refresh(self._scroll_loaded_into_view, widget)
+
+    def _scroll_loaded_into_view(self, widget: Widget) -> None:
+        """Bring a control focused after a load into view, with Fetch host key if it was offered meanwhile."""
+        if self.focused is not widget:
+            return  # the user moved on
+        fetch = self._offered_fetch_host_key()
+        if fetch is not None:
+            self.call_after_refresh(self._reveal_fetch_host_key, fetch)
+            return
+        widget.scroll_visible(animate=False, immediate=True)
 
     def _offer_fetch_host_key(self) -> None:
         """Put the focus on Fetch host key, when the dialog offers it for missing keys."""

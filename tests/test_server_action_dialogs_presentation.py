@@ -672,6 +672,53 @@ async def test_fetch_host_key_is_brought_into_view_when_it_is_offered(size: tupl
 
 
 @pytest.mark.asyncio
+async def test_a_control_focused_after_a_load_is_never_centred_a_frame_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key picker is focused before the host keys arrive; Fetch then shows and stays in view.
+
+    Textual centres a newly focused control a frame after focusing it. When
+    the host keys arrived in that frame, the centring landed after the Fetch
+    reveal and pushed Fetch out of view.
+    """
+    import threading
+
+    arrived = threading.Event()
+    monkeypatch.setattr(server_actions, "trusted_host_keys", lambda *args: arrived.wait(10) and [])
+    app = _Host()
+    async with app.run_test(size=(142, 35)) as pilot:
+        await wait_until(lambda: app.screen is app.landing)
+        modal = _make(app, "binding")
+        centred: list[object] = []
+        centre = modal.scroll_to_center
+
+        def record(widget, *args, **kwargs):
+            centred.append(getattr(widget, "id", widget))
+            return centre(widget, *args, **kwargs)
+
+        modal.scroll_to_center = record
+        await app.push_screen(modal, app.results.append)
+        item = modal.query_one("#vault_bind_item", Select)
+        await wait_until(lambda: item.value == ITEM_ID and modal.focused is item)
+        for _ in range(3):
+            await pilot.pause()
+        assert centred == []
+        body = modal.query_one(DialogBody)
+        assert body.scrollable_content_region.contains_region(item.region)
+
+        arrived.set()
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        await wait_until(lambda: not fetch.has_class("-hidden") and fetch.region.height > 0)
+        await wait_until(lambda: body.scrollable_content_region.contains_region(fetch.region))
+        for _ in range(3):
+            await pilot.pause()
+        assert modal.focused is item
+        assert body.scrollable_content_region.contains_region(fetch.region)
+        assert body.scrollable_content_region.contains_region(item.region)
+        assert centred == []
+
+
+@pytest.mark.asyncio
 async def test_fetch_host_key_stays_in_view_when_the_keys_load_after_it() -> None:
     app = _Host()
     gate = _Gate()
