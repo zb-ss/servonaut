@@ -608,7 +608,7 @@ class VaultSharedServerPicker(Vertical):
             return
         if not choices:
             select.prompt = "No teams"
-            self._say("No teams yet: create or join one from Team management.")
+            self._say("No teams yet. Create one in Team management, or accept an invitation from a team owner or admin.")
             return
         self._team_choices = choices
         select.prompt = "Choose a team"
