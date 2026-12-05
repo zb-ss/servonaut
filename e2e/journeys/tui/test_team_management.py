@@ -36,7 +36,7 @@ TEAM = "Example team"
 OWNER_EMAIL = "owner@example.com"
 COLLEAGUE_ID = 4243
 COLLEAGUE = "colleague@example.com"
-OWNER_ROW = [OWNER_EMAIL, "owner", "Active"]
+OWNER_ROW = [OWNER_EMAIL, "Owner", "Active"]
 
 
 def _seed(seed, fake_cloud, **config) -> str:
@@ -57,12 +57,12 @@ async def _open_team(t) -> None:
         await t.wait_until(lambda: t.nav_reachable("nav_teams"), desc="navigation shown")
     await t.nav("nav_teams")
     await t.wait_for_screen("TeamManagementScreen")
-    await t.wait_until(lambda: t.table_rows("#teams_table") == [[TEAM, "owner", "1"]], desc="team listed")
+    await t.wait_until(lambda: t.table_rows("#teams_table") == [[TEAM, "Owner", "1"]], desc="team listed")
     await t.click("#btn_view_team")
     # The team's sections open below the teams table, out of view until scrolled to.
     expected_header = (
         f"Team: {TEAM}\nSeats: 1 / 5\n"
-        "Your role: owner   Members: 1   Shared servers: 1   Config versions: 0"
+        "Your role: Owner   Members: 1   Shared servers: 1   Config versions: 0"
     )
     await t.wait_until(
         lambda: _text(t, "#team_header") == expected_header,
@@ -156,7 +156,7 @@ async def test_owner_invites_promotes_removes_and_shares(tui, seed, fake_cloud):
         await t.fill("#input_invite_email", COLLEAGUE)
         await _press(t, "#btn_send_invite")
         await t.wait_for_toast(rf"^Invite sent to {COLLEAGUE}\.$", severity="information")
-        await _members(t, [COLLEAGUE, "member", "Invited (expires in 6d)"])
+        await _members(t, [COLLEAGUE, "Member", "Invited (expires in 6d)"])
         [invited] = fake_cloud.requests(members, "POST")
         assert invited["body"] == {"email": COLLEAGUE, "role": "member"} and invited["status"] == 201
         pending = fake_cloud.account.members(slug)[1]
@@ -179,7 +179,7 @@ async def test_owner_invites_promotes_removes_and_shares(tui, seed, fake_cloud):
         await _choose(t, "#select_change_role", "Admin")
         await _press(t, "#btn_save_role")
         await t.wait_for_toast(rf"^{COLLEAGUE} is now Admin\.$")
-        await _members(t, [COLLEAGUE, "admin", "Invited (expires in 6d)"])
+        await _members(t, [COLLEAGUE, "Admin", "Invited (expires in 6d)"])
 
         # Inviting the same address again is refused with the service's reason.
         await _press(t, "#btn_invite")
@@ -192,7 +192,7 @@ async def test_owner_invites_promotes_removes_and_shares(tui, seed, fake_cloud):
         # The colleague accepts in their browser; viewing the team again shows it.
         fake_cloud.accept_invitation(COLLEAGUE)
         await t.click("#btn_view_team")
-        await _members(t, [COLLEAGUE, "admin", "Active"])
+        await _members(t, [COLLEAGUE, "Admin", "Active"])
         await _pick_member(t, 1)
         await _press(t, "#btn_copy_url")
         await t.wait_for_toast(r"^This member has already accepted\.$", severity="warning")

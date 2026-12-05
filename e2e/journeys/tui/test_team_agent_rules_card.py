@@ -36,7 +36,7 @@ def _card(t) -> list[str]:
 
 
 async def _view_ops(t) -> None:
-    await t.wait_until(lambda: t.table_rows("#teams_table") == [["Ops", "member", "2"]], desc="Ops listed")
+    await t.wait_until(lambda: t.table_rows("#teams_table") == [["Ops", "Member", "2"]], desc="Ops listed")
     await t.click("#btn_view_team")
 
 

@@ -43,7 +43,8 @@ from servonaut.services.api_client import ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import (
-    VAULT_KEY_ROTATED_FIRST, grant_summary, markup_literal, member_approval_lines, ssh_rotation_failure,
+    VAULT_KEY_ROTATED_FIRST, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    ssh_rotation_failure,
     strip_terminal_controls, terminal_safe,
 )
 from servonaut.services.vault.errors import (
@@ -1617,7 +1618,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         table.clear(columns=True); table.add_columns("Member", "Role", "Status", "Fingerprint")
         for member in self._roster:
             identity = member.get("identity") if isinstance(member.get("identity"), Mapping) else {}
-            table.add_row(cell(self.scrub_text(member.get("display_name") or member.get("user_id") or "")), cell(self.scrub_text(member.get("role") or "")), cell(self.scrub_text(member.get("status") or "")), cell(self.scrub_text(identity.get("fingerprint") or "")))
+            table.add_row(cell(self.scrub_text(member.get("display_name") or member.get("user_id") or "")), cell(self.scrub_text(role_label(member.get("role")))), cell(self.scrub_text(member_status_label(member.get("status")))), cell(self.scrub_text(identity.get("fingerprint") or "")))
 
     def _records_heading(self, label: str, count: int, *, scoped: bool = False) -> None:
         """Frame the current native table without changing its rows or selection."""
@@ -1860,12 +1861,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         text = self.scrub_text(value) if value not in (None, "") else "-"
         return Content.assemble((f"{label}: ", "$text-muted"), (text, style) if style else text)
 
-    def _title_fact(self, value: object, status: object = None) -> Content:
+    def _title_fact(self, value: object, status: object = None, status_label: object = None) -> Content:
         name = self.scrub_text(value or "Unnamed")
         if not status:
             return Content.styled(name, "bold")
         style = "$text-warning" if status == "pending" else "$text-muted"
-        return Content.assemble((name, "bold"), "  ", (self.scrub_text(status), style))
+        return Content.assemble((name, "bold"), "  ", (self.scrub_text(status_label or status), style))
 
     def _vault_facts(self, row: Mapping[str, Any]) -> list[Content]:
         counts = row.get("counts") if isinstance(row.get("counts"), Mapping) else {}
@@ -1902,8 +1903,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _member_facts(self, row: Mapping[str, Any]) -> list[Content]:
         identity = row.get("identity") if isinstance(row.get("identity"), Mapping) else {}
         return [
-            self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status")),
-            self._fact("Role", row.get("role")),
+            self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status"), member_status_label(row.get("status"))),
+            self._fact("Role", role_label(row.get("role"))),
             self._fact("Fingerprint", identity.get("fingerprint")),
         ]
 

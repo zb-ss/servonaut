@@ -167,7 +167,7 @@ async def test_stale_token_is_refreshed_and_the_request_retried(tui, seed, fake_
         await t.nav("nav_teams")
         await t.wait_for_screen("TeamManagementScreen")
         rows = await t.wait_until(lambda: t.table_rows("#teams_table"), desc="teams listed")
-        assert rows == [["Ops", "owner", "2"]]
+        assert rows == [["Ops", "Owner", "2"]]
 
         # A start-up request still in flight (the team's server list) can
         # meet the stale token before the Teams screen asks, or both can.

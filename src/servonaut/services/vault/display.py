@@ -38,6 +38,37 @@ def markup_literal(value: object) -> str:
     return str(value).replace("[", "\\[")
 
 
+_ROLE_LABELS = {"owner": "Owner", "admin": "Admin", "member": "Member", "viewer": "Viewer"}
+
+_MEMBER_STATUS_LABELS = {
+    "awaiting_identity": "Needs Vault setup",
+    "awaiting_confirmation": "Waiting for e-mail confirmation",
+    "awaiting_grant": "Waiting for access",
+    "granted": "Has access",
+    "not_eligible": "No vault access (viewer)",
+}
+
+
+def _readable(value: object) -> str:
+    """Terminal-safe *value* with underscores as spaces and a leading capital."""
+    text = terminal_safe(value).replace("_", " ").strip()
+    return text[:1].upper() + text[1:]
+
+
+def role_label(value: object) -> str:
+    """The people-facing name of a team role; the raw value never changes."""
+    if value is None:
+        return ""
+    return _ROLE_LABELS.get(str(value).strip().lower()) or _readable(value)
+
+
+def member_status_label(value: object) -> str:
+    """The people-facing name of a vault member's status."""
+    if value is None:
+        return ""
+    return _MEMBER_STATUS_LABELS.get(str(value).strip().lower()) or _readable(value)
+
+
 def flatten_rows(value: Any, prefix: str = "") -> list[tuple[str, Any]]:
     """Dotted ``key: value`` rows of nested mappings and lists, nested data included."""
     if isinstance(value, Mapping):
