@@ -518,11 +518,12 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         self._default_item_id = default_item_id
         # A team's first key for a server the user also lists as their own: its
         # host keys are found, and fetched, through the own row, which is where
-        # connecting to it records them. A team key that replaces another keeps
-        # the pins it already has.
+        # connecting to it records them. A team-only server has no own row: its
+        # host keys are found and fetched under the team row itself. A team key
+        # that replaces another keeps the pins it already has.
         binding = instance.get("credential_binding")
-        rebinding = isinstance(binding, Mapping) and binding.get("source") == _VAULT_SOURCE
-        self._own = own_instance if self._team and not rebinding else None
+        self._rebinding = bool(self._team) and isinstance(binding, Mapping) and binding.get("source") == _VAULT_SOURCE
+        self._own = own_instance if self._team and not self._rebinding else None
         self._trusted_keys: list[str] = []
         # What is on screen, kept raw so a demo-mode toggle can redraw it.
         self._vault_choices: list[dict[str, str]] = []
@@ -609,7 +610,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
     @property
     def _shows_host_keys(self) -> bool:
         """Whether the dialog lists the host keys this machine trusts (and can fetch them)."""
-        return not self._team or self._own is not None
+        return not self._rebinding
 
     def _suggested_login(self) -> str:
         """The login SSH would use for this server today, so a binding keeps it."""
