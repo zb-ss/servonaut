@@ -687,7 +687,7 @@ async def test_teams_member_joins_by_invitation_and_reaches_the_shared_server(qa
 
     # The member signs in as themselves, in their own home.
     login = await qa_sandbox.command("run", "--as", "member", "--", "login", "--no-browser")
-    assert login.returncode == 0 and "Signed in successfully (plan: teams)" in login.stdout, login.stdout + login.stderr
+    assert login.returncode == 0 and "Signed in successfully (plan: Teams)" in login.stdout, login.stdout + login.stderr
     assert read_session(member_home)["user_id"] == MEMBER_USER_ID
     assert read_session(owner_home)["user_id"] != MEMBER_USER_ID
 

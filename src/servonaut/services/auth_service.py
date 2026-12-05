@@ -571,6 +571,13 @@ class AuthService(AuthServiceInterface):
         return None
 
     @property
+    def entitlements_fetched_at(self) -> float:
+        """When the plan was last read from the server (epoch seconds; 0 when never)."""
+        if self._token is None:
+            return 0.0
+        return float(self._token.entitlements_fetched_at or 0.0)
+
+    @property
     def cached_teams(self) -> List[dict]:
         """Return currently cached team dicts when authenticated, without network."""
         if not self.is_authenticated or self._token is None:

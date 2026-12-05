@@ -54,7 +54,7 @@ async def test_pip_install_into_a_fresh_venv(
 
     _assert_cli_basics(venv, sandbox, build_version)
     login = support.ok(venv.run(sandbox, "login", "--no-browser"))
-    assert "Signed in successfully (plan: solo)" in login.stdout
+    assert "Signed in successfully (plan: Solo)" in login.stdout
     support.seed(installs, sandbox, venv.python)
 
     # The agent config names the installed console script, and that exact

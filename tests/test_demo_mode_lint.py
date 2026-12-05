@@ -602,13 +602,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/login.py", "_submit", "update",
                    "Writes hard-coded 'Logging in...' / 'Invalid credentials' "
                    "strings — code-controlled login-flow status."),
-    AllowlistEntry("screens/login.py", "_start_login", "update",
-                   "Writes 'Starting login...' — hard-coded string."),
-    AllowlistEntry("screens/login.py", "_cancel_login", "update",
-                   "Writes 'Login cancelled.' — hard-coded string."),
-    AllowlistEntry("screens/login.py", "_do_device_flow", "update",
-                   "Writes OAuth device-flow URL and polling status — "
-                   "pre-demo screen; URL is a servonaut.io auth endpoint."),
+    AllowlistEntry("screens/login.py", "_show_sign_in_code", "update",
+                   "Writes the one-time sign-in code and the sign-in page's address — "
+                   "short-lived, issued for this sign-in, no account or server data."),
 
     # main_menu.py — _update_stats writes server counts (integers, not names).
     AllowlistEntry("screens/main_menu.py", "_update_stats", "update",

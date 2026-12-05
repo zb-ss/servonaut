@@ -194,6 +194,20 @@ def _no_real_ssh_processes(request: pytest.FixtureRequest, monkeypatch: pytest.M
 
 
 @pytest.fixture(autouse=True)
+def _no_real_browser(monkeypatch: pytest.MonkeyPatch):
+    """Never start the desktop's browser from a unit test: every open finds none.
+
+    Pilot is not sandboxed from ``webbrowser``: a click on a link, or a
+    sign-in that opens its page by itself, would start a real browser on a
+    developer's desktop (and none on CI, so results differed). A test that
+    checks an open replaces ``webbrowser.open`` itself.
+    """
+    import webbrowser
+
+    monkeypatch.setattr(webbrowser, "open", lambda url, *args, **kwargs: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_team_agent_rules(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Start every test with no team agent rules loaded and only the bundled keys.
 

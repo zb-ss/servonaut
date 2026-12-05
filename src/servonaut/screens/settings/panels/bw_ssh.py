@@ -24,6 +24,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static
 
 from servonaut.screens.bw_unlock_modal import BW_UNLOCK_SCOPE_NOTE
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 from servonaut.widgets.sidebar import is_nav_route_visible
@@ -436,7 +437,7 @@ class BwSshPanel(SettingsPanel):
             if exc.status == 402:
                 self.app.notify(
                     "Personal SSH vault config requires a paid plan. "
-                    "Upgrade at https://servonaut.dev/pricing",
+                    f"Upgrade at {PRICING_URL}",
                     severity="warning",
                     markup=False,
                 )
