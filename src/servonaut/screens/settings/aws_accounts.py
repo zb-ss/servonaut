@@ -194,7 +194,7 @@ class AwsAccountsSection(AccountsSection):
             Static("", id="aws_account_form_error"),
             Horizontal(
                 Button(
-                    action_label("Save account", "ctrl+s"),
+                    action_label("Save", "ctrl+s"),
                     id="btn_aws_account_save",
                     variant="primary",
                     classes="aws-account-form-action",
