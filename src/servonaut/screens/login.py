@@ -467,6 +467,18 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#btn_open_browser").display = bool(opened)
         self.query_one("#device_url").display = bool(opened)
         self.call_after_refresh(self.refresh_bindings)
+        # Laid out over the next two frames; then bring the buttons into view.
+        self.call_after_refresh(self.call_after_refresh, self._reveal_sign_in_actions)
+
+    def _reveal_sign_in_actions(self) -> None:
+        """Scroll the card's buttons into view where a short terminal hides them."""
+        actions = self.query_one("#device_actions")
+        if not actions.display or not self.query_one("#device_flow_container").display:
+            return
+        container = self.query_one("#login_container")
+        if not container.can_view_entire(actions):
+            # At once: a deferred scroll could undo one the person starts meanwhile.
+            container.scroll_to_widget(actions, animate=False, immediate=True)
 
     def _start_countdown(self, seconds: int) -> None:
         self._stop_countdown()
