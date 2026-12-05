@@ -8,7 +8,9 @@ import subprocess
 from typing import List, Optional, Tuple
 
 from servonaut.services.interfaces import SCPServiceInterface
-from servonaut.services.ssh_host_keys import HostKeyPolicy, identity_file_args, pinned_host_key_options
+from servonaut.services.ssh_host_keys import (
+    HostKeyPolicy, identity_file_args, pinned_alias_options, pinned_host_key_options,
+)
 from servonaut.utils import scp_client
 from servonaut.utils.ssh_names import check_ssh_target
 from servonaut.utils.ssh_option_policy import raise_if_refused
@@ -96,7 +98,7 @@ class SCPService(SCPServiceInterface):
         cmd = self._build_base_args(
             key_path, proxy_jump, proxy_args, port, extra_options,
             identity_agent, identity_file, certificate_file, known_hosts_file,
-            sftp=sftp,
+            sftp=sftp, host=host,
         )
         # "--" keeps a path that starts with "-" from being read as an scp
         # option (such as "-oProxyCommand=...", which runs a local program).
@@ -157,7 +159,7 @@ class SCPService(SCPServiceInterface):
         cmd = self._build_base_args(
             key_path, proxy_jump, proxy_args, port, extra_options,
             identity_agent, identity_file, certificate_file, known_hosts_file,
-            sftp=sftp,
+            sftp=sftp, host=host,
         )
         if recursive:
             cmd.append('-r')
@@ -231,6 +233,7 @@ class SCPService(SCPServiceInterface):
         certificate_file: Optional[str] = None,
         known_hosts_file: Optional[str] = None,
         sftp: bool = False,
+        host: Optional[str] = None,
     ) -> List[str]:
         """Build base SCP command arguments.
 
@@ -239,6 +242,7 @@ class SCPService(SCPServiceInterface):
             proxy_jump: ProxyJump string.
             proxy_args: List of SSH proxy arguments (takes precedence over proxy_jump).
             extra_options: Extra ``-o KEY=VALUE`` entries for the target connection.
+            host: The target as the pinned ``known_hosts_file`` names it.
 
         Returns:
             List of base command arguments.
@@ -248,6 +252,10 @@ class SCPService(SCPServiceInterface):
         # known-hosts paths first would defeat the verified pin file.
         if known_hosts_file:
             cmd = ['scp', *pinned_host_key_options(known_hosts_file)]
+            if host:
+                # As in SSHService.build_ssh_command: a HostName override
+                # cannot move the lookup off the pinned name.
+                cmd.extend(pinned_alias_options(known_hosts_file, host, port))
         else:
             cmd = ['scp', *HostKeyPolicy.from_ssh_config(self._ssh_config).ssh_options()]
 
@@ -267,8 +275,8 @@ class SCPService(SCPServiceInterface):
 
         # Apply per-host extras (e.g. legacy algorithm negotiation). As in
         # SSHService.build_ssh_command: a Vault lease pins the host its key
-        # names, so a cloud server's HostKeyAlias would look up a name the
-        # lease's file does not hold.
+        # names, so another HostKeyAlias (a cloud server's, or a user's own)
+        # would look up a name the lease's file does not hold.
         if extra_options:
             for opt in extra_options:
                 option_name = opt.split("=", 1)[0].strip().casefold() if opt else ""

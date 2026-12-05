@@ -3182,15 +3182,21 @@ class VaultCommandService:
         hostname = instance.get("hostname") or instance.get("host") or instance.get("public_ip")
         if not isinstance(hostname, str) or not hostname:
             raise VaultStateError("enrolled server has no valid hostname")
-        requested_login = instance.get("login_user") or instance.get("username")
+        # A shared row without a login carries "" rather than leaving the key out.
+        requested_login = instance.get("login_user") or instance.get("username") or None
         if requested_login is None:
             if len(logins) != 1:
-                raise VaultStateError("SSH CA server has multiple logins; select one explicitly")
+                raise VaultUserError(
+                    "the team's SSH certificates allow several logins on this server, "
+                    "and the team's record of it names none to use"
+                )
             login = logins[0]
         else:
             login = str(requested_login)
             if login not in logins:
-                raise VaultStateError("selected SSH login is not authorised by the team CA")
+                raise VaultUserError(
+                    "the login set for this server is not one the team's SSH certificates allow on it"
+                )
         # The enrollment proof always uses its own certificate, so it proves the
         # current CA and policy and the issuance log ties a proof to each job.
         certificate = None if fresh else client.load_cached_certificate([server_id], purpose=purpose, status=status)

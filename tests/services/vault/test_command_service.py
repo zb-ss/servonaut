@@ -1821,6 +1821,67 @@ async def test_break_glass_scan_reports_each_new_in_window_login_once(tmp_path) 
     executor.read_auth_log.assert_awaited_with(24)
 
 
+def _ca_service(logins: tuple[str, ...]):
+    """A service whose team CA allows *logins* on server-1; it stops at the certificate."""
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())
+    client = MagicMock()
+    client.get_status = AsyncMock(return_value=SimpleNamespace(
+        enabled=True, host_ca_public_key="ssh-ed25519 AAAA", logins_by_server={"server-1": logins},
+    ))
+    client.load_cached_certificate = MagicMock(return_value=None)
+    client.register_device_key = AsyncMock(side_effect=RuntimeError("stop at the certificate"))
+    service._ca = lambda _team: client  # type: ignore[method-assign]
+    return service, client
+
+
+_ENROLLED_ROW = {
+    "id": "server-1", "is_shared": True, "team_slug": "team-a", "hostname": "web-1.example.com",
+    "ssh_ca": {"enrolled": True},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [
+    {**_ENROLLED_ROW, "username": ""},
+    {**_ENROLLED_ROW, "login_user": "", "username": ""},
+    {**_ENROLLED_ROW, "login_user": None},
+    _ENROLLED_ROW,
+])
+async def test_a_shared_row_without_a_login_uses_the_cas_only_login(row) -> None:
+    service, client = _ca_service(("deploy",))
+
+    # Past the login check: the certificate is requested.
+    with pytest.raises(RuntimeError, match="stop at the certificate"):
+        await service._resolve_ca_ssh(row)
+    client.register_device_key.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_several_ca_logins_and_none_named_says_what_is_missing() -> None:
+    service, client = _ca_service(("deploy", "ops"))
+
+    with pytest.raises(VaultUserError, match="several logins on this server.*names none"):
+        await service._resolve_ca_ssh({**_ENROLLED_ROW, "username": ""})
+    client.register_device_key.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_login_the_ca_does_not_allow_is_named_as_the_problem() -> None:
+    from servonaut.services.ssh_ref_resolver import VaultResolutionError
+    from servonaut.services.vault.errors import vault_failure_reason
+
+    service, _ = _ca_service(("deploy",))
+
+    with pytest.raises(VaultUserError) as refused:
+        await service._resolve_ca_ssh({**_ENROLLED_ROW, "username": "root"})
+    # The CLI shows the reason through the resolver's wrapper, not its class name.
+    try:
+        raise VaultResolutionError("Native Vault SSH credential could not be verified") from refused.value
+    except VaultResolutionError as wrapped:
+        reason = vault_failure_reason(wrapped)
+    assert reason == "the login set for this server is not one the team's SSH certificates allow on it"
+
+
 @pytest.mark.asyncio
 async def test_enrollment_proof_never_reuses_a_cached_certificate() -> None:
     service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config())

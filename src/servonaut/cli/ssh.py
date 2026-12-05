@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -35,6 +34,7 @@ from servonaut.services.ssh_credentials import VaultCredentialError, bastion_hop
 from servonaut.utils.instance_resolver import describe_candidate, match_instances, qualified_reference
 
 from servonaut.utils.ssh_names import SSHRefusal
+from servonaut.utils.ssh_utils import run_ssh_attached
 
 logger = logging.getLogger(__name__)
 
@@ -675,7 +675,7 @@ async def _connect_resolved(
                 known_hosts_file=resolved.known_hosts_path,
             )
             logger.debug("Running SSH (%s credential): %s", resolved.source, " ".join(cmd))
-            result = subprocess.run(cmd).returncode
+            result = run_ssh_attached(cmd)
             if result == _EXIT_SUCCESS:
                 await _report_successful_ssh(
                     instance, resolved.source, bw_ssh_config_service, team_service,
@@ -738,14 +738,12 @@ async def _connect_resolved(
                 extra_options=route["extra_options"],
             )
             logger.debug("Running SSH (BW key): %s", " ".join(cmd))
-            # Inherit stdin/stdout/stderr: interactive shells, piped stdin and
-            # a remote command's output all pass straight through.
-            result = subprocess.run(cmd)
-            if result.returncode == _EXIT_SUCCESS:
+            result = run_ssh_attached(cmd)
+            if result == _EXIT_SUCCESS:
                 await _report_successful_ssh(
                     instance, resolved.source, bw_ssh_config_service, team_service,
                 )
-            return result.returncode
+            return result
 
     else:
         # source == "local"
@@ -759,12 +757,12 @@ async def _connect_resolved(
             extra_options=route["extra_options"],
         )
         logger.debug("Running SSH (local key): %s", " ".join(cmd))
-        result = subprocess.run(cmd)
-        if result.returncode == _EXIT_SUCCESS:
+        result = run_ssh_attached(cmd)
+        if result == _EXIT_SUCCESS:
             await _report_successful_ssh(
                 instance, resolved.source, bw_ssh_config_service, team_service,
             )
-        return result.returncode
+        return result
 
 
 def _vault_runtime_for_cli() -> Any:
