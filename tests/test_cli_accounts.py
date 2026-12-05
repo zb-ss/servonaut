@@ -378,7 +378,7 @@ def test_ssh_logs_in_to_an_ovh_server_as_its_account_says(
                 ssh_service, MagicMock())
     with patch.object(ssh_mod, "_init_headless_services", return_value=headless), \
          patch.object(ssh_mod, "_load_instances", return_value=rows), \
-         patch.object(ssh_mod.subprocess, "run", return_value=MagicMock(returncode=0)):
+         patch.object(ssh_mod, "run_ssh_attached", return_value=0):
         rc = ssh_mod.handle_ssh_command(argparse.Namespace(
             instance=reference, user=user, port=None, remote_command=[],
         ))

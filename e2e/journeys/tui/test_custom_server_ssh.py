@@ -56,12 +56,21 @@ async def test_add_a_custom_server_and_ssh_into_it(tui, seed, journey):
     seed.config()
     seed.cache(fleet.cache_rows(), fresh=True)
     key = seed.ssh_key("web1_deploy")
+    # A key named neither *.pem nor id_*: the form's key picker still offers it.
+    # A fake key; the armor is assembled so secret scanners do not flag it.
+    armor = "OPENSSH " + "PRIVATE KEY-----"
+    key.write_text(f"-----BEGIN {armor}\nplaceholder\n-----END {armor}\n")
     journey.shims.when("ssh", f"{WEB_1.username}@{WEB_1.host}", rc=0)
 
     async with tui() as t:
         await t.nav("nav_custom_servers")
         await t.wait_for_screen("CustomServersScreen")
         await t.click("#btn_add_server")
+        picker = t.on_screen("#select_custom_ssh_key")
+        await t.wait_until(lambda: picker.display, desc="the key picker")
+        assert [value for _, value in picker._options if isinstance(value, str)] == [
+            "~/.ssh/web1_deploy"
+        ]
         await t.fill("#input_name", WEB_1.name)
         await t.fill("#input_host", WEB_1.host)
         await t.fill("#input_username", WEB_1.username)

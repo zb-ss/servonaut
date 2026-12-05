@@ -73,6 +73,17 @@ def pinned_hop_alias_value(host: str, port: Optional[int] = None) -> str:
     alias may route it), and looks its host key up under the name the
     pinned file uses for the bound address.
     """
+    return address_alias_value(host, port)
+
+
+def address_alias_value(host: str, port: Optional[int] = None) -> str:
+    """``HostKeyAlias`` naming *host*:*port* as known_hosts writes it.
+
+    ssh then looks the host key up (and records it) under that name even
+    when a ``HostName`` option, the server's own or one in the user's ssh
+    config, dials another address. A pinned connection still requires the
+    pinned key from whatever server it reaches.
+    """
     return f"HostKeyAlias={known_hosts_name(host, port)}"
 
 
@@ -80,6 +91,30 @@ def pinned_host_key_options(known_hosts_file: str | Path) -> List[str]:
     """Render strict verified-pin values as OpenSSH ``-o`` argument pairs."""
     values = pinned_host_key_option_values(known_hosts_file)
     return [item for value in values for item in ("-o", value)]
+
+
+def pinned_alias_options(known_hosts_file: str | Path, host: str, port: Optional[int] = None) -> List[str]:
+    """``-o HostKeyAlias=…`` naming *host*:*port* for a pinned connection.
+
+    A HostName override then dials another address without moving the
+    lookup off the pinned name (see :func:`address_alias_value`). Nothing
+    for a file that trusts a host CA: ssh checks a host certificate's
+    principals against the alias, and the CA signs host names, never
+    ``[host]:port``; its ``@cert-authority`` line names what ssh looks up
+    without one.
+    """
+    if _trusts_a_host_ca(known_hosts_file):
+        return []
+    return ["-o", address_alias_value(host, port)]
+
+
+def _trusts_a_host_ca(known_hosts_file: str | Path) -> bool:
+    try:
+        with open(os.path.expanduser(str(known_hosts_file)), encoding="utf-8", errors="replace") as handle:
+            return any(line.lstrip().startswith("@cert-authority") for line in handle)
+    except OSError:
+        # ssh cannot read it either and refuses the host; the alias changes nothing.
+        return False
 
 # ``off`` reproduces what each command sent before verification existed:
 # the ssh/scp commands discarded keys, the bastion hop and the connectivity

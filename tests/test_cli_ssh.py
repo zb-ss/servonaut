@@ -542,7 +542,7 @@ class TestHandleSshCommand:
         resolved = _resolved_local("/home/user/.ssh/id_rsa")
         events = []
 
-        def successful_ssh(command):
+        def successful_ssh(command, **kwargs):
             events.append("ssh")
             return MagicMock(returncode=0)
 
@@ -1374,6 +1374,10 @@ class TestRemoteCommandParsing:
         assert seen["args"].remote_command == ["uname", "-a"]
 
 
+# Arguments that would take the user's terminal away from ssh.
+_STDIO_KWARGS = {"stdin", "stdout", "stderr", "capture_output", "input"}
+
+
 class TestRemoteCommandDispatch:
     def _dispatch(self, args, resolved=None):
         instances = [_make_instance("i-abc", "web-1")]
@@ -1405,7 +1409,7 @@ class TestRemoteCommandDispatch:
         assert rc == 3
         assert ssh_svc.build_ssh_command.call_args.kwargs["remote_command"] == "uname -a"
         # stdin/stdout/stderr stay inherited so piped input reaches the command.
-        assert run.call_args.kwargs == {}
+        assert not _STDIO_KWARGS & set(run.call_args.kwargs)
 
     def test_without_command_the_session_stays_interactive(self):
         args = _make_args(instance="web-1")
@@ -1414,7 +1418,7 @@ class TestRemoteCommandDispatch:
         _, ssh_svc, run = self._dispatch(args)
 
         assert ssh_svc.build_ssh_command.call_args.kwargs["remote_command"] is None
-        assert run.call_args.kwargs == {}
+        assert not _STDIO_KWARGS & set(run.call_args.kwargs)
 
     def test_namespace_without_the_attribute_is_interactive(self):
         """Callers that build a Namespace by hand (older shape) still work."""
