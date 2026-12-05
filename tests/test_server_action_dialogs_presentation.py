@@ -639,6 +639,37 @@ async def test_fetch_host_key_is_brought_into_view_when_it_is_offered(size: tupl
 
 
 @pytest.mark.asyncio
+async def test_fetch_host_key_stays_in_view_when_the_keys_load_after_it() -> None:
+    app = _Host()
+    gate = _Gate()
+    app.service.gates["keys"] = gate
+    async with app.run_test(size=(142, 35)) as pilot:
+        await wait_until(lambda: app.screen is app.landing)
+        modal = _make(app, "binding")
+        await app.push_screen(modal, app.results.append)
+        await wait_until(gate.entered.is_set)
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        body = modal.query_one(DialogBody)
+        await wait_until(lambda: not fetch.has_class("-hidden") and fetch.region.height > 0)
+        await wait_until(lambda: body.scrollable_content_region.contains_region(fetch.region))
+        # The key list arrives last and adds lines above the button.
+        gate.release.set()
+        await wait_until(lambda: modal.query_one("#vault_bind_item", Select).value == ITEM_ID)
+        await wait_until(lambda: not modal._busy.is_busy)
+        item = modal.query_one("#vault_bind_item", Select)
+
+        def both_in_view() -> bool:
+            view = body.scrollable_content_region
+            return modal.focused is item and view.contains_region(item.region) and view.contains_region(fetch.region)
+
+        # Focusing the key picker centres it, which pushed Fetch out of view.
+        await wait_until(both_in_view)
+        await pilot.pause()
+        await pilot.pause()
+        assert both_in_view()
+
+
+@pytest.mark.asyncio
 async def test_revealing_fetch_host_key_scrolls_at_once_and_leaves_later_scrolls_alone() -> None:
     app = _Host()
     async with app.run_test(size=(142, 35)) as pilot:
