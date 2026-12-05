@@ -2257,9 +2257,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             scrub_for_display,
         )
         from servonaut.services.ssh_credentials import lost_team_key_hint
-        from servonaut.services.ssh_ref_resolver import SshRefResolver, resolve_target, team_key_hint
-        from servonaut.services.vault.errors import vault_failure_reason
-
+        from servonaut.services.ssh_ref_resolver import (
+            SshRefResolver, native_failure_message, resolve_target, team_key_hint,
+        )
         try:
             rows = team_rows(self.app)
             own_row = instance.get("is_shared") is not True
@@ -2298,7 +2298,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     "SSH credential resolution failed: %s", type(exc).__name__
                 )
                 self.app.notify(
-                    f"The configured SSH credential could not be used ({vault_failure_reason(exc)}).",
+                    scrub_for_display(self.app, native_failure_message(
+                        exc, instance, rows, lead="The configured SSH credential could not be used",
+                        vault_advice=False,
+                    )),
                     severity="error",
                     markup=False,
                 )
@@ -2379,7 +2382,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
 
             if resolved is None:
-                hint = team_key_hint(target, rows, vault_runtime)
+                hint = team_key_hint(target, rows, vault_runtime, surface="tui")
                 if hint:
                     self.app.notify(scrub_for_display(self.app, hint), severity="warning", markup=False)
                     return

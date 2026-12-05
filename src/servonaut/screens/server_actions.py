@@ -2624,10 +2624,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             instance, resolved = await resolve_target(resolver, instance, team_rows(self.app))
         except Exception as exc:  # Configured native credentials fail closed.
             logger.warning("Native Vault SSH resolution failed: %s", type(exc).__name__)
-            from servonaut.services.vault.errors import vault_failure_reason
+            from servonaut.services.ssh_ref_resolver import native_failure_message
 
             self.app.notify(
-                f"The configured Vault SSH credential could not be used ({vault_failure_reason(exc)}). Open Vault to unlock or approve this device.",
+                scrub_for_display(self.app, native_failure_message(exc, own, team_rows(self.app))),
                 severity="error",
                 markup=False,
             )
@@ -2647,6 +2647,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if resolved is None:
             hint = team_key_hint(
                 instance, team_rows(self.app), getattr(self.app, "vault_command_service", None),
+                surface="tui",
             )
             self.app.notify(
                 hint or "No SSH key configured for this instance. Press u to bind a Vault key or open Local SSH keys.",
@@ -3899,10 +3900,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         try:
             resolved = await resolver.resolve(instance)
         except Exception as exc:  # Configured native credentials fail closed.
-            from servonaut.services.vault.errors import vault_failure_reason
+            from servonaut.services.ssh_ref_resolver import native_failure_message
 
             self.app.notify(
-                f"The configured Vault SSH credential could not be used ({vault_failure_reason(exc)}).",
+                scrub_for_display(self.app, native_failure_message(exc, instance, team_rows(self.app), vault_advice=False)),
                 severity="error",
                 markup=False,
             )

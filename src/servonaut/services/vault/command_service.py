@@ -83,6 +83,7 @@ from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
 from .team_vault_client import (
     TeamVaultClient,
+    VaultIdentityMissingError,
     VaultStateError,
     _positive_int,
     _uuid,
@@ -2806,7 +2807,7 @@ class VaultCommandService:
         # exception; it is authenticated configuration and must fail closed.
         if self.store.identity is None:
             if requires_native:
-                raise VaultStateError(
+                raise VaultIdentityMissingError(
                     "native Vault SSH binding requires an unlocked Team Vault identity"
                 )
             return None
