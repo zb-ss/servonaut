@@ -72,6 +72,13 @@ def _rows(t) -> list[tuple[str, ...]]:
     return table_text(t, "#cloudtrail_table")
 
 
+def _detail_time(t) -> str:
+    """The selected event's "Time:" line; the table may leave the year out."""
+    visual = t.on_screen("#event_detail_text").visual
+    lines = getattr(visual, "plain", str(visual)).splitlines()
+    return next((line for line in lines if line.startswith("Time: ")), "")
+
+
 def _page_info(t) -> str:
     visual = t.on_screen("#ct_page_info").visual
     return getattr(visual, "plain", str(visual))
@@ -169,11 +176,14 @@ async def test_next_reads_the_rest_of_the_window(tui, seed, cloudtrail):
         # A resource without a type opens in the detail pane; the last such
         # event on the page sits below the fold, so the table scrolls to it.
         rows = _rows(t)
-        target = max(i for i, row in enumerate(rows) if row[1] == NAMES[3])
+        # The longest event name is shortened by the Event column.
+        target = max(i for i, row in enumerate(rows) if row[1].startswith(NAMES[3][:20]))
         assert target > 50
         await select_row(t, t.on_screen("#cloudtrail_table"), target)
+        await t.wait_until(
+            lambda: _detail_time(t).endswith(rows[target][0]), desc="the row's time"
+        )
         await t.wait_for_text(
-            f"Time: {rows[target][0]}",
             f"Event: {NAMES[3]}",
             "Resource name: sg-0e2e0000000000001",
         )
@@ -190,4 +200,5 @@ async def test_selected_row_details_match_while_filtered(tui, seed, cloudtrail):
         assert first[1] == "StopInstances", first
         await select_row(t, t.on_screen("#cloudtrail_table"), 0)
         # The details of the row now selected, not of an earlier selection.
-        await t.wait_for_text(f"Event: {first[1]}", f"Time: {first[0]}")
+        await t.wait_for_text(f"Event: {first[1]}")
+        await t.wait_until(lambda: _detail_time(t).endswith(first[0]), desc="the row's time")

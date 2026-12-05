@@ -17,7 +17,7 @@ from textual.binding import Binding
 from textual.content import Content
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 
-from servonaut.utils.markup import cell, literal
+from servonaut.utils.markup import cell, inert_text, literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -28,13 +28,16 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Input, Label, Select, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._fetch_focus import FetchFocusMixin
+from servonaut.screens._cloudtrail_columns import COLUMNS, fit_cell, plan_columns
 from servonaut.screens._provider_accounts import (
     cloudtrail_service,
     provider_accounts,
     show_account_labels,
 )
+from servonaut.screens._table_cursor import keep_selected_row
 from servonaut.widgets.account_picker import AccountPicker
-from servonaut.widgets.redrawn_table import RedrawnTable
+from servonaut.widgets.planned_table import PlannedTable, plannable_width
 import re
 
 _EC2_ID_RE = re.compile(r"i-[0-9a-f]{8,17}")
@@ -144,7 +147,7 @@ class FilterValueModal(ModalScreen[Optional[str]]):
         self.dismiss(None)
 
 
-class CloudTrailBrowserScreen(WorkspaceScreen):
+class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
     """Screen for browsing and filtering AWS CloudTrail events."""
 
     CHAT_REFLOW = True
@@ -166,6 +169,8 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
 
     # Label of the AWS account whose trail is read ("" = default).
     _account: str = ""
+    FETCH_BUTTON_ID = "ct_btn_fetch"
+    RESULTS_TABLE_ID = "cloudtrail_table"
 
     def __init__(self) -> None:
         super().__init__()
@@ -277,7 +282,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
                 )
                 with Horizontal(id="cloudtrail_workspace"):
                     yield Vertical(
-                        RedrawnTable(id="cloudtrail_table"),
+                        PlannedTable(id="cloudtrail_table"),
                         Horizontal(
                             ActionButton("Previous", "p", short="Prev", compact=True, id="ct_btn_prev"),
                             Static("", id="ct_page_info"),
@@ -299,9 +304,11 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
         self.query_one("#cloudtrail_filters").border_title = "Search activity"
         self.query_one("#cloudtrail_results").border_title = "Events"
         self.query_one("#event_detail").border_title = "Selected event"
-        table = self.query_one("#cloudtrail_table", DataTable)
-        table.add_columns("Time", "Event", "User", "Source IP", "Resource", "Region", "Error")
+        table = self.query_one("#cloudtrail_table", PlannedTable)
         table.cursor_type = "row"
+        # The columns follow the room the table itself has.
+        table.set_plan_handler(self._replan_table)
+        self._populate_table()
         self._update_pager()
         picker = self.query_one("#ct_filter_account", AccountPicker)
         self._account = picker.account
@@ -388,9 +395,10 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
             counts.pop("", None)
             select = self.query_one(f"#{widget_id}", Select)
             previous = select.value
+            # Rich Text labels: Select's type-to-search skips Textual Content.
             options = [
                 (
-                    literal(
+                    cell(
                         f"{self._username_label(value) if field == 'username' else value}"
                         f"  ({count})"
                     ),
@@ -413,9 +421,9 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
                         if field == "username"
                         else previous
                     )
-                    options.append((literal(f"{shown}  (0)"), previous))
+                    options.append((cell(f"{shown}  (0)"), previous))
                 else:
-                    options.append((literal(f"{previous}  (typed)"), previous))
+                    options.append((cell(f"{previous}  (typed)"), previous))
             options.append(("Type a value...", _TYPE_A_VALUE))
             self._suppress_filter_events = True
             try:
@@ -443,12 +451,12 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
                     select.value = Select.NULL
                     return
                 options = [
-                    (literal(str(text)), val)
+                    (cell(str(text)), val)
                     for text, val in select._options
                     if val is not Select.NULL and val != _TYPE_A_VALUE
                 ]
                 if value not in [val for _, val in options]:
-                    options.append((literal(f"{value}  (typed)"), value))
+                    options.append((cell(f"{value}  (typed)"), value))
                 options.append(("Type a value...", _TYPE_A_VALUE))
                 select.set_options(options)
                 select.value = value
@@ -573,28 +581,45 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
         self._populate_table()
         self._render_fetch_error()
 
+    def _replan_table(self) -> None:
+        """Redraw for a new table width, leaving the cursor on its event."""
+        with keep_selected_row(self.query_one("#cloudtrail_table", DataTable)):
+            self._populate_table()
+
     def _populate_table(self) -> None:
         table = self.query_one("#cloudtrail_table", DataTable)
-        table.clear()
+        rows = [self._event_row(ev) for ev in self._page_events]
+        widths = plan_columns(rows, plannable_width(table))
+        table.clear(columns=True)
+        for label, width in widths.items():
+            table.add_column(label, width=width)
+        for row in rows:
+            shown = dict(zip(COLUMNS, row))
+            table.add_row(
+                *(cell(fit_cell(label, shown[label], width)) for label, width in widths.items())
+            )
+
+    def _event_row(self, ev: Dict[str, Any]) -> tuple[str, ...]:
+        """One event's text per column, scrubbed and safe to draw."""
         # _s: scrub helper for PII fields; keeps taxonomy fields raw.
         def _s(x: str) -> str:
             if self.app.demo_mode and self.app.redaction_service:
                 return self.app.redaction_service.scrub_stream(x)
             return x
 
-        for ev in self._page_events:
-            event_time = ev.get("event_time", "")
-            if hasattr(event_time, "strftime"):
-                event_time = event_time.strftime("%Y-%m-%d %H:%M:%S")
-            table.add_row(
-                cell(event_time),
-                cell(ev.get("event_name", "")),       # public taxonomy — NOT scrubbed
-                cell(self._username_label(ev.get("username", ""))),
-                cell(_s(ev.get("source_ip", ""))),
-                cell(_s(ev.get("resource_name", "") or ev.get("resource_type", ""))),
-                cell(ev.get("region", "")),            # public taxonomy — NOT scrubbed
-                cell(ev.get("error_code", "") or ""),  # public taxonomy — NOT scrubbed
-            )
+        event_time = ev.get("event_time", "")
+        if hasattr(event_time, "strftime"):
+            event_time = event_time.strftime("%Y-%m-%d %H:%M:%S")
+        values = (
+            event_time,
+            ev.get("event_name", ""),  # public taxonomy — NOT scrubbed
+            self._username_label(ev.get("username", "")),
+            _s(ev.get("source_ip", "")),
+            _s(ev.get("resource_name", "") or ev.get("resource_type", "")),
+            ev.get("region", ""),  # public taxonomy — NOT scrubbed
+            ev.get("error_code", "") or "",  # public taxonomy — NOT scrubbed
+        )
+        return tuple(inert_text(str(value)) for value in values)
 
     def action_next_page(self) -> None:
         if self._current_page < self._total_pages - 1:
@@ -839,7 +864,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
         resource_type = selections["resource_type"]
 
         self._fetch_error = None
-        self.query_one("#ct_btn_fetch", Button).disabled = True
+        self._hold_fetch()
         self.query_one("#event_detail_text", Static).update("Loading...")
         self.query_one("#cloudtrail_table", DataTable).clear()
         self._events = []
@@ -887,7 +912,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
             self._fetch_error = message
             if self._render_fetch_error():
                 self.app.notify(message, severity="error", markup=False)
-            self.query_one("#ct_btn_fetch", Button).disabled = False
+            self._finish_fetch()
             return
 
         self._fetch_error = None
@@ -901,7 +926,7 @@ class CloudTrailBrowserScreen(WorkspaceScreen):
         self._populate_table()
         self._update_pager()
 
-        self.query_one("#ct_btn_fetch", Button).disabled = False
+        self._finish_fetch(found=bool(events))
         count = len(events)
         if count == 0:
             self.query_one("#event_detail_text", Static).update("No events found.")

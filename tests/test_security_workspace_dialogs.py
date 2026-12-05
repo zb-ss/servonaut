@@ -189,6 +189,22 @@ async def test_remediation_cancel_after_reflow_never_executes_signed_preview() -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True], ids=["live", "dry-run"])
+async def test_disabled_remediation_execute_keeps_its_label_readable(dry_run: bool) -> None:
+    app = _SecurityHost()
+    preview = {"command": {"human": "fixture command"}, "action": "fixture"}
+    async with app.run_test(size=(142, 35)):
+        modal = RemediationConfirmModal(preview, dry_run=dry_run)
+        await app.push_screen(modal)
+        await wait_until(lambda: bool(modal.query("#remediation_confirm_run")))
+        run = modal.query_one("#remediation_confirm_run", Button)
+        assert run.disabled
+        # The button dims as a whole; its label is not dimmed a second time.
+        await wait_until(lambda: run.styles.text_opacity == 1.0)
+        assert run.styles.opacity == pytest.approx(0.6)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["watch", "trail"])
 @pytest.mark.parametrize("failure", [False, True])
 async def test_native_event_fetch_loading_and_failure_clear_busy_control(

@@ -32,6 +32,7 @@ from servonaut.config.schema import CustomServer
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import (
+    connection_instance,
     display_text,
     real_fleet_rows,
     reconcile_team_memory,
@@ -243,7 +244,7 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
                                 yield ActionButton("Back", "esc", id="btn_back")
                         yield RedrawnTable(id="custom_servers_table")
                         yield Static(
-                            "Use the arrow keys to choose a host, or press e / Enter to edit. Scroll sideways for all connection fields.",
+                            "Use the arrow keys to choose a host: Enter opens it, e edits. Scroll sideways for all connection fields.",
                             classes="custom-record-note",
                         )
                     yield BusyIndicator(id="custom_busy")
@@ -530,8 +531,10 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
                     pass
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        if event.data_table.id == "custom_servers_table":
-            self.action_edit_server()
+        if event.data_table.id != "custom_servers_table" or self.app.screen is not self:
+            return
+        event.stop()
+        self.action_open_server()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle button press events."""
@@ -559,6 +562,15 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
     def action_add_server(self) -> None:
         """Show form to add a new server."""
         self._show_form()
+
+    def action_open_server(self) -> None:
+        """Open the server page of the selected host."""
+        row = self.query_one("#custom_servers_table", DataTable).cursor_row
+        servers = self.app.custom_server_service.list_servers()
+        if row < 0 or row >= len(servers):
+            self.app.notify("No server selected", severity="warning")
+            return
+        self._open_server_page(servers[row].name, missing="This server is not loaded in Instances yet.")
 
     def action_edit_server(self) -> None:
         """Show form to edit the selected server."""
@@ -983,15 +995,11 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception:
             pass
 
-    def _saved_display_row(self) -> Optional[dict]:
-        name = self._last_saved_name
-        if not name:
-            return None
+    def _fleet_row(self, name: str) -> Optional[dict]:
+        """The listed row of the custom server called *name*, as the fleet shows it."""
         for row in getattr(self.app, "instances", None) or []:
-            if row.get("is_custom") is True and row.get("name") == name:
-                return row
-        for row in real_fleet_rows(self.app) or []:
-            if row.get("is_custom") is True and row.get("name") == name:
+            # Demo mode lists stand-in names, so match on the record behind the row.
+            if row.get("is_custom") is True and connection_instance(self.app, row).get("name") == name:
                 return row
         return None
 
@@ -1005,9 +1013,14 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         return None
 
     def _open_saved_server(self) -> None:
-        row = self._saved_display_row()
+        self._open_server_page(
+            self._last_saved_name or "", missing="Saved server row is not loaded in Instances yet.",
+        )
+
+    def _open_server_page(self, name: str, *, missing: str) -> None:
+        row = self._fleet_row(name)
         if row is None:
-            self.app.notify("Saved server row is not loaded in Instances yet.", severity="warning")
+            self.app.notify(missing, severity="warning")
             return
         from servonaut.screens.server_actions import ServerActionsScreen
 

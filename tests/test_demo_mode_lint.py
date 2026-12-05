@@ -360,6 +360,11 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Pager shows 'Page N of M (K events total)' — code-controlled "
                    "count integers, not user streaming data."),
 
+    # cloudtrail_browser.py — the event table draws rows already scrubbed.
+    AllowlistEntry("screens/cloudtrail_browser.py", "_populate_table", "add_row",
+                   "Draws the rows _event_row() builds, which scrubs usernames, "
+                   "source addresses and resource names in demo mode."),
+
     # cloudtrail_browser.py — fetch status messages are hard-coded strings.
     AllowlistEntry("screens/cloudtrail_browser.py", "action_fetch", "update",
                    "Writes a hard-coded 'Fetching...' status string — no user data."),
@@ -547,13 +552,11 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Renders Hetzner datacenter taxonomy (fsn1, nbg1 etc.) "
                    "— provider-defined strings, not user PII."),
 
-    # hetzner_manager.py — _render_table feeds from self._instances which is
-    # now redacted in-place before _render_table is called (CRITICAL-3.1 fix).
-    # _set_status writes only static count strings.
-    AllowlistEntry("screens/hetzner_manager.py", "_render_table", "add_row",
-                   "self._instances are the display rows display_rows() derives "
-                   "from the fetched ones (redacted copies in demo mode) — safe "
-                   "by the time they reach add_row."),
+    # The cloud managers fill their tables from display rows, redacted before
+    # rendering. _set_status writes only static count strings.
+    AllowlistEntry("screens/_cloud_columns.py", "fill_inventory", "add_row",
+                   "Draws the rows the AWS and Hetzner managers pass in, built from "
+                   "their display rows (redacted copies in demo mode)."),
     AllowlistEntry("screens/hetzner_manager.py", "_set_status", "update",
                    "Writes hard-coded count strings ('N servers.') or error "
                    "messages that are scrubbed via scrub_stream in the callers "
@@ -985,10 +988,6 @@ _ALLOWLIST: List[AllowlistEntry] = [
     # redacted in-place by redact_instances() in _load_instances() before
     # _render_table is called. _set_status writes only hard-coded count strings
     # or error messages already scrubbed via scrub_stream() in callers.
-    AllowlistEntry("screens/aws_manager.py", "_render_table", "add_row",
-                   "self._instances are the display rows display_rows() derives "
-                   "from the fetched ones (redacted copies in demo mode) — safe "
-                   "by the time they reach add_row."),
     AllowlistEntry("screens/aws_manager.py", "_set_status", "update",
                    "Writes hard-coded count strings ('N instances.') or error "
                    "messages already scrubbed via scrub_stream() in the callers "

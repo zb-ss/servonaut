@@ -215,6 +215,8 @@ def _instant(value: Any) -> Optional[datetime]:
 class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
     """Findings inbox — fleet-wide, or scoped to one instance."""
 
+    # The default would be the state body, which is hidden while the table shows.
+    AUTO_FOCUS = "#findings_table"
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 104
     CONTENT_NARROW_WIDTH = 120
@@ -436,6 +438,17 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#findings_triage_workspace").display = not show
         if show:
             state.remove_children()
+        self.call_after_refresh(self._refocus_shown_part)
+
+    def _refocus_shown_part(self) -> None:
+        """Rescue a focus that is lost or hidden; leave a visible choice alone."""
+        focused = self.focused
+        if focused is not None and all(
+            node.display for node in focused.ancestors_with_self
+        ):
+            return
+        shown = "#findings_state_body" if self._gate_state != "active" else "#findings_table"
+        self.query_one(shown).focus()
 
     # ------------------------------------------------------------------
     # Gate + state cards
@@ -958,6 +971,8 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
     command client-side.
     """
 
+    # Open on the text: arrows scroll it, and Enter cannot triage by accident.
+    AUTO_FOCUS = "#finding_detail_body"
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 80
     CONTENT_NARROW_WIDTH = 96

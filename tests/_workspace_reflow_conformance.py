@@ -367,7 +367,7 @@ async def assert_visibility_combinations(
         if chat_open:
             chat_panel = screen.query_one(ChatPanel)
             available = screen._available_content_width(
-                screen.query_one("#main-layout"), chat_panel,
+                screen.query_one("#main-layout").content_region.size, chat_panel,
             )
             assert available is not None
             expected_replace = (

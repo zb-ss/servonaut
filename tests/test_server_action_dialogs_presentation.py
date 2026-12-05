@@ -5,7 +5,7 @@ import asyncio
 import socket
 import subprocess
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -222,13 +222,36 @@ async def _open(app: _Host, pilot: Pilot, kind: str, *, long: bool = False) -> M
     origin.focus()
     await wait_until(lambda: app.focused is origin)
     modal = _make(app, kind, long=long)
+    settled = _track_reveals(modal) if kind == "binding" else None
     await app.push_screen(modal, app.results.append)
-    if kind == "binding":
+    if settled is not None:
         await wait_until(lambda: modal.query_one("#vault_bind_item", Select).value == ITEM_ID)
         await wait_until(lambda: not modal._busy.is_busy)
+        # An offered Fetch host key is scrolled into view a frame after the
+        # loads end; a test scroll made before then would be undone.
+        await wait_until(settled)
     await pilot.pause()
     assert len(app.screen_stack) == 3
     return modal
+
+
+def _track_reveals(modal: VaultBindingModal) -> Callable[[], bool]:
+    """Count the Fetch host key reveals *modal* schedules and runs; the result says none is pending."""
+    counts = {"scheduled": 0, "ran": 0}
+    reveal, schedule = modal._reveal_fetch_host_key, modal.call_after_refresh
+
+    def ran(fetch: Button) -> None:
+        counts["ran"] += 1
+        reveal(fetch)
+
+    def scheduled(callback, *args, **kwargs) -> bool:
+        if callback is ran:
+            counts["scheduled"] += 1
+        return schedule(callback, *args, **kwargs)
+
+    modal._reveal_fetch_host_key = ran
+    modal.call_after_refresh = scheduled
+    return lambda: counts["scheduled"] == counts["ran"]
 
 
 def _painted(app: _Host, widget) -> str:
@@ -623,3 +646,81 @@ async def test_binding_trusted_keys_and_long_form_scroll_preserve_pinned_status_
             assert app.service.visits == []
         finally:
             gate.release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(142, 35), (160, 50)])
+async def test_fetch_host_key_is_brought_into_view_when_it_is_offered(size: tuple[int, int]) -> None:
+    app = _Host()
+    async with app.run_test(size=size) as pilot:
+        modal = await _open(app, pilot, "binding")
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        await wait_until(lambda: not fetch.has_class("-hidden"))
+        body = modal.query_one(DialogBody)
+        await wait_until(lambda: fetch.region.height > 0)
+        await wait_until(lambda: body.scrollable_content_region.contains_region(fetch.region))
+
+
+@pytest.mark.asyncio
+async def test_fetch_host_key_stays_in_view_when_the_keys_load_after_it() -> None:
+    app = _Host()
+    gate = _Gate()
+    app.service.gates["keys"] = gate
+    async with app.run_test(size=(142, 35)) as pilot:
+        await wait_until(lambda: app.screen is app.landing)
+        modal = _make(app, "binding")
+        await app.push_screen(modal, app.results.append)
+        await wait_until(gate.entered.is_set)
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        body = modal.query_one(DialogBody)
+        await wait_until(lambda: not fetch.has_class("-hidden") and fetch.region.height > 0)
+        await wait_until(lambda: body.scrollable_content_region.contains_region(fetch.region))
+        # The key list arrives last and adds lines above the button.
+        gate.release.set()
+        await wait_until(lambda: modal.query_one("#vault_bind_item", Select).value == ITEM_ID)
+        await wait_until(lambda: not modal._busy.is_busy)
+        item = modal.query_one("#vault_bind_item", Select)
+
+        def both_in_view() -> bool:
+            view = body.scrollable_content_region
+            return modal.focused is item and view.contains_region(item.region) and view.contains_region(fetch.region)
+
+        # Focusing the key picker centres it, which pushed Fetch out of view.
+        await wait_until(both_in_view)
+        await pilot.pause()
+        await pilot.pause()
+        assert both_in_view()
+
+
+@pytest.mark.asyncio
+async def test_revealing_fetch_host_key_scrolls_at_once_and_leaves_later_scrolls_alone() -> None:
+    app = _Host()
+    async with app.run_test(size=(142, 35)) as pilot:
+        modal = await _open(app, pilot, "binding")
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        await wait_until(lambda: not fetch.has_class("-hidden") and fetch.region.height > 0)
+        body = modal.query_one(DialogBody)
+        body.scroll_home(animate=False, immediate=True)
+        await wait_until(lambda: body.scroll_y == 0)
+        # No refresh in between: a scroll left for later would land on top of
+        # whatever the user scrolls to next.
+        modal._reveal_fetch_host_key(fetch)
+        assert body.scroll_y > 0
+        keys = modal.query_one("#vault_bind_host_keys", Input)
+        keys.scroll_visible(animate=False, immediate=True)
+        shown = body.scroll_y
+        await pilot.pause()
+        await pilot.pause()
+        assert body.scroll_y == shown
+
+
+@pytest.mark.asyncio
+async def test_binding_without_host_keys_moves_focus_to_fetch_host_key() -> None:
+    app = _Host()
+    async with app.run_test(size=(142, 35)) as pilot:
+        modal = await _open(app, pilot, "binding")
+        fetch = modal.query_one("#vault_bind_fetch_host_key", Button)
+        await wait_until(lambda: not fetch.has_class("-hidden"))
+        modal.query_one("#vault_bind_confirm", Button).press()
+        await wait_until(lambda: app.focused is fetch)
+        assert app.screen is modal

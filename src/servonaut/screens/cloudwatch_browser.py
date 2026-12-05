@@ -26,6 +26,7 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from textual.widgets import Button, DataTable, Footer, Input, Label, Select, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.screens._fetch_focus import FetchFocusMixin
 from servonaut.screens._provider_accounts import (
     cloudwatch_service,
     provider_accounts,
@@ -123,7 +124,7 @@ def _reset_columns(table: DataTable, columns: Sequence[Tuple[str, int]]) -> None
         table.add_column(label, width=width)
 
 
-class CloudWatchBrowserScreen(WorkspaceScreen):
+class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
     """Screen for browsing AWS CloudWatch log groups and events."""
 
     CHAT_REFLOW = True
@@ -150,6 +151,8 @@ class CloudWatchBrowserScreen(WorkspaceScreen):
 
     # Label of the AWS account whose logs are read ("" = default).
     _account: str = ""
+    FETCH_BUTTON_ID = "cw_btn_fetch"
+    RESULTS_TABLE_ID = "cloudwatch_events_table"
 
     def __init__(self) -> None:
         super().__init__()
@@ -455,7 +458,7 @@ class CloudWatchBrowserScreen(WorkspaceScreen):
             self.query_one("#cloudwatch_ips_table", DataTable), self._ip_columns([], [])
         )
         self._update_pager()
-        self.query_one("#cw_btn_fetch", Button).disabled = False
+        self._finish_fetch()
         self.query_one("#cloudwatch_detail_text", Static).update(
             "Select a log event to view the full message."
         )
@@ -557,7 +560,7 @@ class CloudWatchBrowserScreen(WorkspaceScreen):
         )
 
         self._fetch_error = None
-        self.query_one("#cw_btn_fetch", Button).disabled = True
+        self._hold_fetch()
         self.query_one("#cloudwatch_detail_text", Static).update("Loading...")
         self.query_one("#cloudwatch_events_table", DataTable).clear()
         self.query_one("#cloudwatch_ips_table", DataTable).clear()
@@ -596,7 +599,7 @@ class CloudWatchBrowserScreen(WorkspaceScreen):
             self._fetch_error = message
             if self._render_fetch_error():
                 self.app.notify(message, severity="error", markup=False)
-            self.query_one("#cw_btn_fetch", Button).disabled = False
+            self._finish_fetch()
             return
 
         self._fetch_error = None
@@ -610,7 +613,7 @@ class CloudWatchBrowserScreen(WorkspaceScreen):
         self._populate_events_table()
         self._update_pager()
 
-        self.query_one("#cw_btn_fetch", Button).disabled = False
+        self._finish_fetch(found=bool(events))
         count = len(events)
         if count == 0:
             self.query_one("#cloudwatch_detail_text", Static).update("No events found.")

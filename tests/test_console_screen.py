@@ -1,6 +1,7 @@
 """ConsoleScreen: Run tab, log tabs, keys, filter and lifecycle (no real SSH)."""
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import MagicMock
@@ -724,3 +725,31 @@ async def test_a_host_key_style_refusal_message_is_shown_without_starting_a_proc
         await submit(pilot, screen, "uptime")
         await wait_until(lambda: "refused: hostile [name]" in run_lines(screen))
         assert factory.created == [] and not screen._run_busy
+
+
+@pytest.mark.asyncio
+async def test_an_open_log_picker_gains_files_found_by_the_background_scan() -> None:
+    found = "/srv/app/discovered-service.log"
+    release = asyncio.Event()
+
+    class SlowScanLogs(FakeLogs):
+        async def scan_log_directories(self, instance, ssh, connection, rows=None):
+            await release.wait()
+            return [found]
+
+    app = Host(Factory(lambda c: {"ended": False}))
+    app.log_viewer_service = SlowScanLogs()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await open_console(app, pilot)
+        screen._panes[RUN_TAB_ID].output.focus()
+        await pilot.press("l")
+        await wait_until(lambda: isinstance(app.screen, LogPickerModal))
+        picker = app.screen
+        search = picker.query_one("#log_picker_search", Input)
+        await wait_until(lambda: app.focused is search)
+        await pilot.press(*"discovered")
+        await wait_until(lambda: "0 matches" in str(picker.query_one("#log_picker_count").render()))
+        release.set()
+        await wait_until(lambda: found in picker._option_map.values())
+        assert "1 match" in str(picker.query_one("#log_picker_count").render())
+        assert app.focused is search

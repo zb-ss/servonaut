@@ -484,3 +484,25 @@ async def test_invalid_scalar_save_focuses_field_and_leaves_disk_unchanged(
         await wait_until(lambda: field.has_class("field-error") and app.focused is field)
         assert message in str(panel.query_one(f"#status_{panel_id}", Static).render())
         assert (tmp_path / "config.json").read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_settings_opened_on_a_named_panel_focus_its_first_field(manager: ConfigManager) -> None:
+    app = _Host(manager, "mcp")
+    async with app.run_test(size=(142, 35)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, SettingsScreen))
+        await wait_until(lambda: bool(app.screen.query("#mcp_guard_level")))
+        guard = app.screen.query_one("#mcp_guard_level", Select)
+        await wait_until(lambda: app.focused is guard)
+
+
+@pytest.mark.asyncio
+async def test_plain_settings_keep_focus_on_the_search_box(manager: ConfigManager) -> None:
+    app = _Host(manager, None)  # type: ignore[arg-type]
+    async with app.run_test(size=(142, 35)) as pilot:
+        await wait_until(lambda: isinstance(app.screen, SettingsScreen))
+        search = app.screen.query_one("#settings-search", Input)
+        await wait_until(lambda: app.focused is search)
+        await pilot.press("x")
+        await wait_until(lambda: search.value == "x")
+        assert app.focused is search

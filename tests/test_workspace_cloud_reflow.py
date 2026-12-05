@@ -19,6 +19,7 @@ from servonaut.screens.hetzner_manager import HetznerManagerScreen
 from servonaut.screens.hetzner_ssh_keys import HetznerSSHKeysScreen
 from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.chat_panel import ChatPanel
+from servonaut.widgets.planned_table import PlannedTable
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
 from tests._async_bounds import wait_until
@@ -116,11 +117,16 @@ def _seed(screen: WorkspaceScreen) -> None:
         screen.query_one(DataTable).move_cursor(row=1)
 
 
+def _table_rows(table: DataTable) -> tuple:
+    if isinstance(table, PlannedTable):
+        # Its columns follow its width; which rows it lists, in order, does not.
+        return tuple(row.key.value for row in table.ordered_rows)
+    return tuple(tuple(table.get_row_at(i)) for i in range(table.row_count))
+
+
 def _state(screen: WorkspaceScreen) -> object:
     tables = tuple(
-        (table, table.cursor_row,
-         tuple(tuple(table.get_row_at(i)) for i in range(table.row_count)))
-        for table in screen.query(DataTable)
+        (table, table.cursor_row, _table_rows(table)) for table in screen.query(DataTable)
     )
     inputs = tuple((field, field.value) for field in screen.query(Input))
     accounts = tuple((picker, picker.account) for picker in screen.query(AccountPicker))
@@ -273,7 +279,7 @@ CASES = (
     ),
     ReflowCase(
         "aws-manager", _factory(AWSManagerScreen), _screen, _ready,
-        "#aws_mgr_container",
+        "#aws_mgr_table",
         ("#aws_mgr_table", "#btn_aws_mgr_refresh", "#btn_aws_mgr_new",
          "#btn_aws_mgr_start", "#btn_aws_mgr_terminate"),
         _seed, _state, (("#aws_mgr_table", "db-1"),), boundaries=_MEASURED_BOUNDARIES['aws-manager'],
@@ -288,7 +294,7 @@ CASES = (
     ),
     ReflowCase(
         "hetzner-manager", _factory(HetznerManagerScreen), _screen, _ready,
-        "#hetzner_mgr_container",
+        "#hetzner_mgr_table",
         ("#hetzner_mgr_table", "#btn_hetzner_mgr_refresh", "#btn_hetzner_mgr_new",
          "#btn_hetzner_mgr_power_on", "#btn_hetzner_mgr_delete"),
         _seed, _state, (("#hetzner_mgr_table", "db-1"),), boundaries=_MEASURED_BOUNDARIES['hetzner-manager'],
@@ -347,7 +353,7 @@ async def test_cloud_reflow_preserves_four_visibility_states_and_loaded_content(
         if chat_open:
             panel = screen.query_one(ChatPanel)
             available = screen._available_content_width(
-                screen.query_one("#main-layout"), panel,
+                screen.query_one("#main-layout").content_region.size, panel,
             )
             assert available is not None
             expected_replace = available < screen.CHAT_MIN_CONTENT_WIDTH
