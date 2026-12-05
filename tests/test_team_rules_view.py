@@ -38,7 +38,7 @@ class TestInForce:
         lines = agent_rules_lines(view_of())
 
         assert "Owner: standard · Admin: standard · Member: standard · Viewer: readonly" in lines
-        assert "Your role: member (standard)" in lines
+        assert "Your role: Member (standard)" in lines
         assert f"Allowed commands at the standard level: {BUILTIN_COMMANDS}" in lines
         assert "Blocked patterns the team adds to Servonaut's own: none" in lines
         assert lines[-1].startswith("Version 3 · last refreshed ")

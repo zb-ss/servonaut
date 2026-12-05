@@ -57,7 +57,7 @@ async def test_a_member_sees_the_rules_and_when_they_fall_back(tui, seed, fake_c
             "Agents on this team's shared servers run at these levels. "
             "Your own MCP settings can only make these stricter.",
             "Owner: standard · Admin: standard · Member: readonly · Viewer: readonly",
-            "Your role: member (readonly)",
+            "Your role: Member (readonly)",
             "Per server:",
             "  server-1: Member standard",
             "Allowed commands at the standard level: uptime, df",

@@ -1983,7 +1983,7 @@ class TestAgentRulesCard:
             assert card.display is True
 
         assert "Owner: standard · Admin: standard · Member: readonly · Viewer: readonly" in text
-        assert "Your role: member (readonly)" in text
+        assert "Your role: Member (readonly)" in text
         assert "web-01: Admin dangerous" in text
         assert "Servonaut's built-in list" in text
         assert r"\bcurl\b" in text
