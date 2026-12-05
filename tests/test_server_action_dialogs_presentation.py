@@ -5,7 +5,7 @@ import asyncio
 import socket
 import subprocess
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -222,13 +222,36 @@ async def _open(app: _Host, pilot: Pilot, kind: str, *, long: bool = False) -> M
     origin.focus()
     await wait_until(lambda: app.focused is origin)
     modal = _make(app, kind, long=long)
+    settled = _track_reveals(modal) if kind == "binding" else None
     await app.push_screen(modal, app.results.append)
-    if kind == "binding":
+    if settled is not None:
         await wait_until(lambda: modal.query_one("#vault_bind_item", Select).value == ITEM_ID)
         await wait_until(lambda: not modal._busy.is_busy)
+        # An offered Fetch host key is scrolled into view a frame after the
+        # loads end; a test scroll made before then would be undone.
+        await wait_until(settled)
     await pilot.pause()
     assert len(app.screen_stack) == 3
     return modal
+
+
+def _track_reveals(modal: VaultBindingModal) -> Callable[[], bool]:
+    """Count the Fetch host key reveals *modal* schedules and runs; the result says none is pending."""
+    counts = {"scheduled": 0, "ran": 0}
+    reveal, schedule = modal._reveal_fetch_host_key, modal.call_after_refresh
+
+    def ran(fetch: Button) -> None:
+        counts["ran"] += 1
+        reveal(fetch)
+
+    def scheduled(callback, *args, **kwargs) -> bool:
+        if callback is ran:
+            counts["scheduled"] += 1
+        return schedule(callback, *args, **kwargs)
+
+    modal._reveal_fetch_host_key = ran
+    modal.call_after_refresh = scheduled
+    return lambda: counts["scheduled"] == counts["ran"]
 
 
 def _painted(app: _Host, widget) -> str:
