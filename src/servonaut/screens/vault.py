@@ -31,6 +31,7 @@ from textual.timer import Timer
 from textual.worker import Worker
 
 from servonaut.utils.markup import cell, literal
+from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
@@ -1389,6 +1390,13 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if callable(getattr(service, "drain_device_pending_events", None)):
             self.run_worker(self._drain_pending_device_events(), group="vault-events", exclusive=True)
         self.run_worker(self._load(), group="vault", exclusive=True)
+        # A plan or team changed elsewhere since the last check shows now.
+        self.run_worker(
+            refresh_account(self.app, manual=False),
+            group="account_refresh",
+            exclusive=True,
+            exit_on_error=False,
+        )
 
     def on_resize(self) -> None:
         """Update the short-terminal action area."""

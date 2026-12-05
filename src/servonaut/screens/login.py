@@ -20,6 +20,7 @@ from textual.widgets import Button, Footer, Input, Static
 from textual.worker import Worker
 
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._account_refresh import account_check_due, refresh_account
 from servonaut.screens._browser import browser_window_available, launch_browser, open_browser_url
 from servonaut.services import device_flow
 from servonaut.services.plan_coverage import (
@@ -178,6 +179,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         Binding("y", "press_button('btn_copy_code')", "Copy code", show=True),
         Binding("o", "press_button('btn_logout')", "Log out", show=True),
         Binding("x", "press_button('btn_logout_local')", "Sign out here", show=True),
+        Binding("r", "press_button('btn_refresh_account')", "Refresh account", show=True),
         Binding("s", "press_button('btn_login_sync_config')", "Config snapshots", show=False),
     ]
 
@@ -287,6 +289,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                             Static("[bold]Signed-in account[/bold]", classes="account_section_heading"),
                             Static("", id="account_info"),
                             Static("", id="plan_info"),
+                            BusyIndicator(id="account_refresh_busy"),
                             Static(REDUNDANT_OFFER_TEXT, id="plan_offer"),
                             ActionButton(
                                 OPEN_BILLING_LABEL,
@@ -319,6 +322,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                     # toggle visibility based on state but their position is
                     # stable, which keeps the modal's visual rhythm.
                     Horizontal(
+                        Button(action_label("Refresh account", "r"), id="btn_refresh_account"),
                         Button(action_label("Logout", "o"), variant="error", id="btn_logout"),
                         Button(
                             action_label("Sign out on this device only", "x"),
@@ -397,6 +401,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             "btn_login_sync_config",
             "login_actions",
             "btn_back",
+            "btn_refresh_account",
             "btn_logout",
             "btn_logout_local",
         ):
@@ -537,9 +542,35 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#login_sync_row").display = can_sync
         self.query_one("#btn_login_sync_config").display = can_sync
         self.query_one("#login_actions").display = True
+        self.query_one("#btn_refresh_account").display = True
         self.query_one("#btn_logout").display = True
         self.query_one("#btn_logout_local").display = True
         self.query_one("#btn_back").display = True
+
+    def _start_account_refresh(self, *, manual: bool) -> None:
+        self.run_worker(
+            self._refresh_account(manual=manual),
+            group="account_refresh",
+            exclusive=True,
+            exit_on_error=False,
+        )
+
+    async def _refresh_account(self, *, manual: bool) -> None:
+        """Read the plan and teams again (when due, or when asked) and redraw them."""
+        auth = getattr(self.app, "auth_service", None)
+        if not manual and not account_check_due(auth):
+            return
+        busy = self.query_one("#account_refresh_busy", BusyIndicator)
+        button = self.query_one("#btn_refresh_account", Button)
+        busy.start("Checking your plan and teams")
+        button.disabled = True
+        try:
+            await refresh_account(self.app, manual=manual)
+        finally:
+            busy.stop()
+            button.disabled = False
+        if self.query_one("#logged_in_container").display and auth.is_authenticated:
+            self._show_logged_in_state()
 
     def _show_plan(self, auth, plan: str) -> None:
         """Own plan, the teams covering it, and the cancel offer when redundant."""
@@ -590,7 +621,12 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                     f"[bold]Logged in as:[/bold] {escape(str(email))}"
                 )
         except Exception:
-            pass
+            return
+        # A plan bought or an invitation accepted since the last check shows now.
+        try:
+            await self._refresh_account(manual=False)
+        except Exception:  # noqa: BLE001 - a failed re-check must not take the app down
+            logger.warning("Account re-check failed", exc_info=True)
 
     # ------------------------------------------------------------------
     # Button handlers
@@ -609,6 +645,8 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         elif button_id == "btn_copy_code":
             self._copy_code()
+        elif button_id == "btn_refresh_account":
+            self._start_account_refresh(manual=True)
         elif button_id == "btn_logout":
             self._confirm_logout()
         elif button_id == "btn_logout_local":

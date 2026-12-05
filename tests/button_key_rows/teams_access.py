@@ -58,6 +58,7 @@ ROWS = [
     KeyRow(_LOGIN, "btn_open_browser", "b"),
     KeyRow(_LOGIN, "btn_copy_code", "y"),
     KeyRow(_LOGIN, "btn_logout_local", "x"),
+    KeyRow(_LOGIN, "btn_refresh_account", "r"),
     KeyRow(_LOGIN, "btn_login_sync_config", "s"),
     KeyRow(_SETUP, "setup_install_bws", "ctrl+n"),
     KeyRow(_SETUP, "list_projects", "ctrl+l"),

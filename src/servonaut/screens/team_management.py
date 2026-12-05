@@ -22,6 +22,7 @@ from textual.widgets.selection_list import Selection
 
 from servonaut.utils.markup import cell, with_bold_values
 from servonaut.services.plan_labels import billing_url
+from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, connection_instance, real_fleet_rows, refuse_unresolved
@@ -558,6 +559,13 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         self._hide_no_auth_notice()
         self.run_worker(self._load_teams(), exclusive=True, name="load_teams")
+        # A plan or team changed elsewhere since the last check shows now.
+        self.run_worker(
+            refresh_account(self.app, manual=False),
+            group="account_refresh",
+            exclusive=True,
+            exit_on_error=False,
+        )
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
         """Reveal focused document controls above the fixed return row."""

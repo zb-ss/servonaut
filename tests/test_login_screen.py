@@ -705,3 +705,86 @@ class TestLoginScreenButtonKeys:
             await pilot.pause()
             assert not isinstance(app.screen, ConfirmActionScreen)
             assert app.screen.query_one("#btn_login", Button).display is True
+
+
+# ---------------------------------------------------------------------------
+# A plan or team changed elsewhere shows without a restart
+# ---------------------------------------------------------------------------
+
+
+def _signed_in_free_account(*, checked_ago: float) -> MagicMock:
+    """A Free session last checked *checked_ago* seconds ago; the next read says Solo."""
+    from servonaut.services.plan_coverage import PlanCoverage
+
+    auth = _make_auth_service(authenticated=True, plan="free")
+    auth.validate_token = AsyncMock(return_value=True)
+    auth.entitlements_fetched_at = time.time() - checked_ago
+    auth.plan_coverage = PlanCoverage(own_plan="free")
+    auth.cached_teams = []
+    auth.has_feature = MagicMock(return_value=False)
+    auth.get_plan_features = MagicMock(return_value={})
+
+    async def read_solo():
+        auth.plan = "solo"
+        auth.plan_coverage = PlanCoverage(own_plan="solo")
+        auth.entitlements_fetched_at = time.time()
+        return {"plan": "solo"}
+
+    auth.fetch_entitlements = AsyncMock(side_effect=read_solo)
+    auth.list_teams_or_none = AsyncMock(return_value=[])
+    return auth
+
+
+class TestLoginScreenAccountRefresh:
+    @pytest.mark.asyncio
+    async def test_opening_account_reads_a_plan_bought_elsewhere(self):
+        auth = _signed_in_free_account(checked_ago=600)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True, notifications=True) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            await wait_until(lambda: auth.fetch_entitlements.await_count == 1)
+            await wait_until(lambda: "Solo" in _plain(screen, "#plan_info"))
+            await wait_until(lambda: "Your plan is now Solo." in [n.message for n in app._notifications])
+            auth.list_teams_or_none.assert_awaited_once_with(force_refresh=True)
+
+    @pytest.mark.asyncio
+    async def test_opening_account_within_a_minute_of_the_last_check_reads_nothing(self):
+        auth = _signed_in_free_account(checked_ago=5)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await wait_until(lambda: auth.validate_token.await_count == 1)
+            for _ in range(3):
+                await pilot.pause()
+            auth.fetch_entitlements.assert_not_awaited()
+            assert "Free" in _plain(app.screen, "#plan_info")
+
+    @pytest.mark.asyncio
+    async def test_r_reads_the_plan_and_teams_now(self):
+        auth = _signed_in_free_account(checked_ago=5)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True, notifications=True) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            await wait_until(lambda: auth.validate_token.await_count == 1)
+            assert screen.query_one("#btn_refresh_account", Button).display is True
+            await pilot.press("r")
+            await wait_until(lambda: auth.fetch_entitlements.await_count == 1)
+            await wait_until(lambda: "Solo" in _plain(screen, "#plan_info"))
+            await wait_until(lambda: not screen.query_one("#btn_refresh_account", Button).disabled)
+
+    @pytest.mark.asyncio
+    async def test_refresh_is_not_offered_when_signed_out(self):
+        auth = _make_auth_service(authenticated=False)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            assert app.screen.query_one("#btn_refresh_account", Button).display is False
+            await pilot.press("r")
+            await pilot.pause()
+            auth.fetch_entitlements.assert_not_awaited()

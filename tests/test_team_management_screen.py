@@ -2260,3 +2260,16 @@ class TestTeamManagementButtonKeys:
             assert app.focused is field
             assert field.value == "ab"
             assert any("Close the open form" in message for _, message in notes), notes
+
+
+@pytest.mark.asyncio
+async def test_opening_teams_rechecks_the_plan_and_teams(monkeypatch) -> None:
+    """A team joined or a plan changed elsewhere since the last check shows without a restart."""
+    recheck = AsyncMock(return_value=False)
+    monkeypatch.setattr("servonaut.screens.team_management.refresh_account", recheck)
+    app = _WrapperApp(auth_service=_make_auth_service(), team_service=_make_team_service(_SAMPLE_TEAMS))
+
+    async with app.run_test() as pilot:
+        await wait_until(lambda: recheck.await_count == 1)
+        recheck.assert_awaited_once_with(app, manual=False)
+        await pilot.pause()

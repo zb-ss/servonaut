@@ -129,14 +129,22 @@ LoginScreen #device_code {
     text-style: bold;
 }
 
-LoginScreen #account_authorization_busy {
+LoginScreen #account_authorization_busy,
+LoginScreen #account_refresh_busy {
     color: $text-accent;
+}
+
+LoginScreen #account_refresh_busy {
+    width: 100%;
+    height: auto;
+    margin-top: 1;
 }
 
 LoginScreen #login_actions {
     layout: grid;
-    grid-size: 3;
-    grid-columns: 1fr 2fr 1fr;
+    grid-size: 4;
+    /* Sized to the labels: Refresh account r, Logout o, Sign out on this device only x, Back. */
+    grid-columns: 5fr 3fr 7fr 2fr;
     grid-rows: auto;
     grid-gutter: 0 1;
     width: 100%;
@@ -146,6 +154,7 @@ LoginScreen #login_actions {
 }
 
 LoginScreen #login_actions Button,
+LoginScreen #btn_refresh_account,
 LoginScreen #btn_login,
 LoginScreen #device_actions Button {
     width: 100%;
