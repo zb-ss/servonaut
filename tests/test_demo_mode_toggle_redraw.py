@@ -400,3 +400,45 @@ async def test_the_chat_builds_memory_for_the_real_server_in_demo_mode(
         assert [(row["id"], row["name"]) for row in probed] == [(real_id, SERVER_NAME)]
         assert any("Memory build failed" in note for note in notes), notes
         assert _visible("\n".join(notes), (*REAL_VALUES, real_id)) == []
+
+
+@pytest.mark.asyncio
+async def test_the_chat_shows_the_fleet_s_stand_ins_in_demo_mode(tmp_path, monkeypatch) -> None:
+    """A real name, id or host quoted in the conversation is replaced, tool results too."""
+    from servonaut.services.chat_service import ChatMessage
+    from servonaut.widgets.chat_panel import ChatPanel
+    from servonaut.widgets.chat_tool_result import FoldedToolResult
+
+    real_id = f"custom-{SERVER_NAME}"
+    app = _app(tmp_path, monkeypatch)
+    async with app.run_test(headless=True, size=(200, 60)) as pilot:
+        await _settle(pilot)
+        await pilot.press("f2")
+        for _ in range(50):
+            await pilot.pause()
+            if app.screen.query(ChatPanel):
+                break
+        panel = app.screen.query_one(ChatPanel)
+        app.action_toggle_demo()
+        await _settle(pilot)
+
+        panel._session.messages.append(
+            ChatMessage(role="user", content=f"Is {SERVER_NAME} ({real_id}) up at {SERVER_HOST}?")
+        )
+        panel._remember_tool_name("tc_1", "get_server_memory")
+        panel._render_tool_result_row({
+            "tool_call_id": "tc_1", "status": "ok",
+            "result_summary": (
+                f"# Memory — {SERVER_NAME} ({real_id})\n"
+                f"host: {SERVER_HOST}\nuser: {SERVER_USER}\nnginx: active\nphp-fpm: active"
+            ),
+        })
+        panel._refresh_messages()
+        await _settle(pilot)
+
+        shown = "\n".join(
+            [str(row.render()) for row in panel.query("#chat-messages Static")]
+            + [row.text for row in panel.query(FoldedToolResult)]
+        )
+        assert "get_server_memory" in shown
+        assert _visible(shown, (SERVER_NAME, real_id, SERVER_HOST, SERVER_USER)) == []

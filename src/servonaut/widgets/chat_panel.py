@@ -1875,10 +1875,18 @@ class ChatPanel(Widget):
         self._update_stats()
 
     def _redacted(self, text: str) -> str:
-        """*text* as demo mode shows it; unchanged outside demo mode."""
+        """*text* as demo mode shows it; unchanged outside demo mode.
+
+        The fleet's real names, hosts and ids become their stand-ins as well
+        as addresses, accounts and secrets: a server's name has no shape the
+        stream rules alone would recognise.
+        """
         redaction = getattr(self.app, "redaction_service", None)
         if not getattr(self.app, "demo_mode", False) or redaction is None:
             return text
+        shown = display_text(self.app, text)
+        if shown != text:
+            return shown
         scrubbed = redaction.scrub_stream(text)
         return scrubbed if isinstance(scrubbed, str) else text
 
@@ -4841,12 +4849,11 @@ class ChatPanel(Widget):
             # Demo-mode: always scrub a DISPLAY COPY on every token;
             # `accumulated` (the raw text) is kept intact so that
             # _finalise_servonaut_turn persists the original content to disk.
-            # Redaction is display-only: _refresh_messages applies scrub_stream
-            # again at render time over the full stored message.
-            # Performance: ~25–40µs × ~10 tokens/sec = 0.4ms/sec — invisible.
-            display_accumulated = accumulated
-            if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None) is not None:
-                display_accumulated = self.app.redaction_service.scrub_stream(accumulated)
+            # Redaction is display-only: _refresh_messages applies it again
+            # at render time over the full stored message. The fleet's known
+            # identifiers are cached by the app, so a token costs a string
+            # scan, not a rebuild.
+            display_accumulated = self._redacted(accumulated)
             # Live-update the thinking bubble with the running text so
             # the user sees streaming output without re-render.
             # ``_update_thinking_status`` shows its argument literally.
