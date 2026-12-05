@@ -46,7 +46,7 @@ COLUMNS: Sequence[_Column] = (
     _Column("index", "#"),
     _Column("name", "Name", max_width=32),
     _Column("state", "State"),
-    _Column("provider", "Provider", max_width=14),
+    _Column("provider", "Provider", max_width=24),
     _Column("public_ip", "Public IP", max_width=24),
     _Column("type", "Type", max_width=20),
     _Column("region", "Region", max_width=16),

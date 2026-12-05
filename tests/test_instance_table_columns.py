@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 from textual.app import App, ComposeResult
 
+from servonaut.services.shared_servers import shared_row
 from servonaut.widgets.instance_table import COLUMNS, SCROLL_HINT, InstanceTable
 
 OVH_VPS_ID = "vps-00000001.example.test"
@@ -31,6 +32,11 @@ def _server(name: str, **fields) -> dict:
     }
     row.update(fields)
     return row
+
+
+def _team_server(name: str, team_name: str) -> dict:
+    team = {"slug": "example-team", "name": team_name, "role": "member", "id": "team-1"}
+    return shared_row({"id": f"srv-{name}", "name": name, "hostname": "9.9.9.10"}, team)
 
 
 class _Host(App):
@@ -77,6 +83,24 @@ async def test_columns_fit_their_values_up_to_a_maximum() -> None:
         # State holds a short word: its column stays narrow.
         state = next(c for c in table.columns.values() if str(c.key.value) == "state")
         assert state.get_render_width(table) == len("running") + 2 * table.cell_padding
+
+
+@pytest.mark.asyncio
+async def test_a_team_row_shows_a_typical_team_name_in_full() -> None:
+    app = _Host()
+    async with app.run_test(size=(160, 16)) as pilot:
+        table = app.query_one(InstanceTable)
+        table.populate([
+            _server("app-1"),
+            _team_server("shared-1", "Example team"),
+            _team_server("shared-2", "x" * 40),
+        ])
+        await _settle(pilot)
+
+        cells = _cells(table, "provider")
+        assert "Team Example team" in cells
+        cut = next(cell for cell in cells if cell.startswith("Team xxx"))
+        assert cut.endswith("…") and len(cut) == 24
 
 
 @pytest.mark.asyncio
