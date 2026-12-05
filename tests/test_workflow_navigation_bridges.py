@@ -600,7 +600,7 @@ async def test_ca_confirm_modal_and_per_kind_enroll_text() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ca_revoke_modal_focus_no_enter_submit_and_validation() -> None:
+async def test_ca_revoke_modal_without_a_list_validates_the_typed_serial() -> None:
     dismissed: list[object] = []
 
     class _RevokeHost(ServonautApp):
@@ -622,28 +622,23 @@ async def test_ca_revoke_modal_focus_no_enter_submit_and_validation() -> None:
     app = _RevokeHost()
     async with app.run_test(size=(120, 40)) as pilot:
         await wait_until(lambda: isinstance(app.screen, CaRevokeModal) and app.screen.is_mounted)
-        # Initial focus is Cancel so pressing Enter immediately never submits
-        assert app.focused is app.screen.query_one("#ca_revoke_cancel", Button)
-
         serial_inp = app.screen.query_one("#ca_revoke_serial", Input)
-        serial_inp.focus()
-        # Enter presses the Review button, so an invalid serial is refused
-        # exactly as a click on it is.
-        serial_inp.value = "abc"
+        # With no list to pick from, the serial field takes the keyboard.
+        await wait_until(lambda: app.focused is serial_inp)
         await pilot.press("enter")
-        await wait_until(lambda: len(app.notes) == 1)
+        await wait_until(lambda: bool(app.notes))
         assert dismissed == []
-        assert isinstance(app.screen, CaRevokeModal)
+        app.notes.clear()
 
+        serial_inp.value = "abc"
         await click_action(pilot, "#ca_revoke_confirm")
-        await wait_until(lambda: len(app.notes) == 2)
+        await wait_until(lambda: bool(app.notes))
         assert isinstance(app.screen, CaRevokeModal)
 
         await wait_until(lambda: not app.screen.query_one("#ca_revoke_confirm", Button).has_class("-active"))
         serial_inp.value = "42"
         app.screen.query_one("#ca_revoke_note", Input).value = "Compromised laptop"
-        serial_inp.focus()
-        await pilot.press("enter")
+        await click_action(pilot, "#ca_revoke_confirm")
         await wait_until(lambda: bool(dismissed))
     assert dismissed == [(42, "Compromised laptop")]
 

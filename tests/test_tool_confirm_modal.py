@@ -305,3 +305,22 @@ def test_dialog_arguments_escape_a_backslash_inside_a_text_value():
 
     shown = _format_args({"command": 'a\\"b\\'}).plain
     assert shown == 'command: "a\\\\\\"b\\\\"'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("modal_class", [ToolConfirmModal, DangerousToolConfirmModal])
+async def test_a_dialog_closed_while_it_opens_does_not_fail(modal_class) -> None:
+    """A confirmation cancelled or expired as its dialog opens closes it cleanly."""
+    from textual.screen import Screen
+
+    class Host(App):
+        def on_mount(self) -> None:
+            modal = modal_class("aws_call", {"service": "ec2"})
+            self.push_screen(modal)
+            modal.dismiss(False)
+
+    app = Host()
+    async with app.run_test(headless=True) as pilot:
+        await wait_until(lambda: not isinstance(app.screen, modal_class))
+        await pilot.pause()
+        assert type(app.screen) is Screen

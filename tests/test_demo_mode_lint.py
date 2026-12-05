@@ -156,6 +156,12 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "in place by the app) plus _display_reverse_dns(), which "
                    "redacts the rDNS host in demo mode."),
 
+    AllowlistEntry("screens/_ca_revoke_modal.py", "_render_list", "update",
+                   "Writes the shown/total counts and _message(), which is fixed copy "
+                   "around a load failure reason passed through scrub_for_display."),
+    AllowlistEntry("screens/_ca_revoke_modal.py", "_render_rows", "update",
+                   "Writes only the fixed column names; row values are scrubbed in _cells."),
+
     # db_scan_roots.py — the scan-roots editor is an interactive config screen,
     # not part of any demo-recording flow. _render_roots' flagged updates write
     # only a root count + static guidance; the operator's own typed paths go

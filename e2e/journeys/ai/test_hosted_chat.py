@@ -164,7 +164,8 @@ async def test_tool_round_runs_the_tool_and_answers_the_service(tui, seed, fake_
         assert await _ended(t, fake_cloud) == "completed"
 
         assert shown == ["Let me check the logs.The errors point to upstream timeout."]
-        assert ("tool", "Tool result tc_abc123 (ok)\n50 lines tailed") in bubbles(t)
+        # The row names the tool the call ran.
+        assert ("tool", "tail_log (ok)\n50 lines tailed") in bubbles(t)
         assert "Tokens: 5,042" in stats(t)
         # The outcome went back to the service on the conversation the
         # stream announced.
@@ -328,7 +329,7 @@ async def test_markup_in_streamed_content_is_shown_literally(tui, seed, fake_clo
         assert replies(t) == [streamed]
         rows = [text for kind, text in bubbles(t) if kind == "tool"]
         assert rows == [
-            "Tool result tc-markup (denied)\n[red]declined[/red] by [b]you[/b] [/]",
+            "remember_server_finding (denied)\n[red]declined[/red] by [b]you[/b] [/]",
             f"⊘ Skipped tool {odd_tool} — Tool {odd_tool!r} is not available in this CLI build.",
         ]
         await wait_for_literal_toast(t, "tool_round_limit: [b]stop[/b] here [/]")

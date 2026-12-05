@@ -157,7 +157,14 @@ async def wait_for_shown_toast(t: Any, text: str, *, severity: Optional[str] = N
 
 
 def plain(widget: Any) -> str:
-    """The text a Static shows, without its styling."""
+    """The text a Static shows, without its styling.
+
+    A folded tool result gives all its text, folded or not.
+    """
+    from servonaut.widgets.chat_tool_result import FoldedToolResult
+
+    if isinstance(widget, FoldedToolResult):
+        return widget.text
     rendered = widget.render()
     return getattr(rendered, "plain", None) or str(rendered)
 

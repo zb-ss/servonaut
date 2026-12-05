@@ -103,17 +103,18 @@ def certificate_line(entry: Mapping[str, Any]) -> str:
     else:
         logins = entry.get("logins") or entry.get("principals") or ()
         shown = ", ".join(terminal_safe(login) for login in logins) or "none"
-        parts = [f"#{entry.get('serial')}", _holder(entry), f"logins: {shown}"]
-    parts.append(f"valid until {_when(entry.get('valid_before'))}")
+        parts = [f"#{entry.get('serial')}", holder_label(entry), f"logins: {shown}"]
+    parts.append(f"valid until {when_label(entry.get('valid_before'))}")
     state = entry.get("state")
     if state == REVOKED:
-        parts.append(f"revoked {_when(entry.get('revoked_at'))}")
+        parts.append(f"revoked {when_label(entry.get('revoked_at'))}")
     elif state == EXPIRED:
         parts.append("expired")
     return "  ".join(parts)
 
 
-def _holder(entry: Mapping[str, Any]) -> str:
+def holder_label(entry: Mapping[str, Any]) -> str:
+    """Who holds *entry*'s certificate: the member, else the best identifier it carries."""
     if entry.get("member"):
         return terminal_safe(entry["member"])
     if entry.get("user_id") is not None:
@@ -140,7 +141,8 @@ def _parse(value: object) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def _when(value: object) -> str:
+def when_label(value: object) -> str:
+    """An issued-log timestamp as ``YYYY-MM-DD HH:MM UTC``; other text is kept."""
     parsed = _parse(value)
     if parsed is None:
         return terminal_safe(value) if value else "unknown"

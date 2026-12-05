@@ -4,7 +4,9 @@ When the hosted model wants a tool run on the user's machine, the chat
 panel sizes the prompt by the tool's guard level:
 
 * read-only tools run at once (see the hosted-chat journeys);
-* standard tools wait for a yes/no;
+* standard tools wait for a yes/no, unless the user chose "Allow all for
+  this chat": then the chat's later yes/no tools run unasked (never one
+  that starts, stops, reboots or powers a server), until a new chat;
 * dangerous tools (running commands, deploys) need ``RUN`` typed out, and
   only an account with the dangerous-tools entitlement is asked at all.
   Without it they are refused before any prompt.
@@ -32,6 +34,7 @@ from e2e.harness import fleet
 from e2e.harness.memory_seed import seed_posix_os
 from e2e.harness.ai_chat import (
     audit_rows,
+    bubbles,
     open_chat,
     plain,
     seed_hosted,
@@ -39,7 +42,7 @@ from e2e.harness.ai_chat import (
     wait_for_reply,
     web_1_server,
 )
-from e2e.harness.fake_cloud.chat_script import ChatTurn, token, tool_call, usage
+from e2e.harness.fake_cloud.chat_script import ChatTurn, token, tool_call, tool_result, usage
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -127,6 +130,63 @@ async def test_standard_tool_waits_for_yes_or_no(tui, seed, fake_cloud, journey)
         assert declined["status"] == "denied" and declined["result"] == "User declined."
         [row] = _audit(seed, "tc-note-2")
         assert row["allowed"] is False and row["reason"] == "user_declined"
+
+
+async def test_allow_all_for_this_chat_runs_its_later_yes_no_tools(tui, seed, fake_cloud, journey):
+    _seed(seed, fake_cloud, journey)
+    second = {**NOTE, "title": "Swap in use"}
+    third = {**NOTE, "title": "Backups late"}
+    fake_cloud.ai.script(
+        _turn("tc-note-1", "remember_server_finding", NOTE, "standard"),
+        ChatTurn.of(
+            token("On it."),
+            tool_call("tc-note-2", "remember_server_finding", second, guard_level="standard"),
+            tool_result("tc-note-2", "Saved."),
+            token(" Done."),
+            usage(),
+        ),
+        _turn("tc-reboot", "aws_reboot_instance", {"instance_id": "i-0abc"}, "standard"),
+        _turn("tc-note-3", "remember_server_finding", third, "standard"),
+    )
+    async with tui() as t:
+        await open_chat(t)
+        await send(t, "Remember that the disk is nearly full")
+        prompt = await t.wait_for_screen("ToolConfirmModal")
+        await t.wait_until(lambda: prompt.query("#btn_tool_allow_all"), desc="Allow all offered")
+        await t.click("#btn_tool_allow_all")
+        await wait_for_reply(t)
+        assert (await _posted(t, fake_cloud, "tc-note-1"))["status"] == "ok"
+        [row] = _audit(seed, "tc-note-1")
+        assert row["allowed"] is True and row["approval"] == "allow_all_for_chat"
+
+        # The same chat: the next yes/no tool runs without a prompt, and its
+        # row says why.
+        await send(t, "Also note the swap")
+        await wait_for_reply(t)
+        assert (await _posted(t, fake_cloud, "tc-note-2"))["status"] == "ok"
+        assert t.screen_name() != "ToolConfirmModal"
+        [row] = _audit(seed, "tc-note-2")
+        assert row["allowed"] is True and row["approval"] == "allowed_for_chat"
+        assert (
+            "tool",
+            "remember_server_finding (ok) allowed for this chat\nSaved.",
+        ) in bubbles(t)
+
+        # Rebooting a server still asks, and without the button.
+        await send(t, "Reboot it")
+        prompt = await t.wait_for_screen("ToolConfirmModal")
+        assert not prompt.query("#btn_tool_allow_all")
+        await t.press("n")
+        await wait_for_reply(t)
+        assert (await _posted(t, fake_cloud, "tc-reboot"))["status"] == "denied"
+
+        # A new chat asks again.
+        await t.click("#btn-chat-new")
+        await send(t, "Note the backups")
+        await t.wait_for_screen("ToolConfirmModal")
+        await t.press("n")
+        await wait_for_reply(t)
+        assert (await _posted(t, fake_cloud, "tc-note-3"))["status"] == "denied"
 
 
 async def test_dangerous_tool_needs_run_typed_out(tui, seed, fake_cloud, journey):
