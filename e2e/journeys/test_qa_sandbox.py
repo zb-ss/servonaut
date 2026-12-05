@@ -506,16 +506,25 @@ async def test_vault_capabilities_option_announces_only_known_features(qa_sandbo
 
 @pytest.mark.asyncio
 @pytest.mark.timeout(JOURNEY_TIMEOUT)
-async def test_identity_confirmation_option_waits_for_the_e_mailed_link(qa_sandbox):
+async def test_identity_confirmation_option_waits_for_the_e_mailed_link(qa_sandbox, journey):
     """--identity-confirmation email: a new vault identity waits until `confirm-identity`."""
+    from e2e.sandbox import owner
+
+    # --teams gives the sandbox's children a vault custody key (they have no OS
+    # keyring); it needs a short root for the member's agent socket.
+    qa_sandbox.root = journey.ctx.root / "qi"
+    if owner.teams_root_problem(qa_sandbox.root):
+        pytest.skip(f"the e2e root is too long for a --teams sandbox: {journey.ctx.root}")
     before = _files(qa_sandbox.person.base)
-    current = await qa_sandbox.up("--signed-in", "--identity-confirmation", "email")
+    current = await qa_sandbox.up("--signed-in", "--teams", "--identity-confirmation", "email")
     assert current["identity_confirmation"] == "email"
 
     early = await qa_sandbox.command("confirm-identity")
     assert early.returncode == 1 and "owner has no vault identity yet" in early.stderr, early.stderr
-    nobody = await qa_sandbox.command("confirm-identity", "--as", "member")
-    assert nobody.returncode == 1 and "no person called 'member'" in nobody.stderr, nobody.stderr
+    member = await qa_sandbox.command("confirm-identity", "--as", "member")
+    assert member.returncode == 1 and "member has no vault identity yet" in member.stderr, member.stderr
+    nobody = await qa_sandbox.command("confirm-identity", "--as", "someone")
+    assert nobody.returncode == 1 and "no person called 'someone'" in nobody.stderr, nobody.stderr
 
     code, text = await asyncio.to_thread(_on_terminal, qa_sandbox, ("run", "--", "vault", "setup"), _recovery_groups)
     assert code == 0, text
