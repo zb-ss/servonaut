@@ -9,13 +9,31 @@ from pathlib import Path
 from typing import List, Optional
 
 from servonaut.services.interfaces import SSHServiceInterface, SecretProviderInterface
-from servonaut.services.ssh_host_keys import HostKeyPolicy, ensure_known_hosts_file, identity_file_args, pinned_host_key_options
+from servonaut.services.ssh_host_keys import (
+    HostKeyPolicy, ensure_known_hosts_file, identity_file_args, pinned_alias_options, pinned_host_key_options,
+)
 from servonaut.services.vault.display import terminal_safe
 from servonaut.config.manager import ConfigManager
 from servonaut.utils.ssh_names import check_ssh_target
 from servonaut.utils.ssh_option_policy import raise_if_refused
 
 logger = logging.getLogger(__name__)
+
+# File names keys usually have; key discovery's fuzzy match looks only at these.
+_USUAL_KEY_FILE_NAMES = ('*.pem', 'id_*', '*_id_rsa', '*_rsa', 'aws_*')
+# How a private key file starts: PEM and OpenSSH armour, or PuTTY's format.
+_PRIVATE_KEY_HEAD = re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|PuTTY-User-Key-File-')
+_KEY_HEAD_BYTES = 128
+
+
+def _starts_like_private_key(path: Path) -> bool:
+    """Whether *path* starts like a private key file (reads its first bytes only)."""
+    try:
+        with open(path, 'rb') as handle:
+            head = handle.read(_KEY_HEAD_BYTES)
+    except OSError:
+        return False
+    return _PRIVATE_KEY_HEAD.search(head.lstrip()) is not None
 
 
 # Provider-supplied private keys land here. Kept under ``~/.servonaut/``
@@ -188,8 +206,10 @@ class SSHService(SSHServiceInterface):
                 logger.info("Discovered SSH key: %s", key_path_pem)
                 return str(key_path_pem)
 
-        # If no exact match, try fuzzy search
-        all_keys = self.list_available_keys()
+        # If no exact match, try fuzzy search among the usual key file names
+        # (not every key: a fuzzy name match must not start picking keys it
+        # never considered).
+        all_keys = self._keys_by_usual_name()
         for key_path in all_keys:
             key_filename = Path(key_path).stem.lower()
             if key_name.lower() in key_filename:
@@ -358,25 +378,37 @@ class SSHService(SSHServiceInterface):
         return str(target)
 
     def list_available_keys(self) -> List[str]:
-        """List SSH keys in ~/.ssh/ directory.
+        """List the private SSH keys in ~/.ssh/, whatever they are named.
+
+        A file counts when it starts like a private key (PEM, OpenSSH or
+        PuTTY), when a ``<name>.pub`` sits beside it, or when it has one of
+        the usual key file names. ``known_hosts``, ``config`` and public keys
+        are left out.
 
         Returns:
-            List of absolute paths to SSH key files.
+            Sorted absolute paths to SSH key files.
         """
-        if not self._ssh_dir.exists():
+        if not self._ssh_dir.is_dir():
             logger.debug("SSH directory does not exist: %s", self._ssh_dir)
             return []
+        key_files = set(self._keys_by_usual_name())
+        for entry in self._ssh_dir.iterdir():
+            if entry.name.endswith('.pub') or not entry.is_file():
+                continue
+            if entry.with_name(entry.name + '.pub').is_file() or _starts_like_private_key(entry):
+                key_files.add(str(entry))
+        return sorted(key_files)
 
-        key_files = []
-        # Look for common SSH key files
-        patterns = ['*.pem', 'id_*', '*_id_rsa', '*_rsa', 'aws_*']
-
-        for pattern in patterns:
+    def _keys_by_usual_name(self) -> List[str]:
+        """Files in ~/.ssh/ named like keys usually are (``*.pem``, ``id_*`` ...)."""
+        if not self._ssh_dir.is_dir():
+            return []
+        key_files = set()
+        for pattern in _USUAL_KEY_FILE_NAMES:
             for key_file in self._ssh_dir.glob(pattern):
                 if key_file.is_file() and not key_file.name.endswith('.pub'):
-                    key_files.append(str(key_file))
-
-        return sorted(list(set(key_files)))  # Remove duplicates and sort
+                    key_files.add(str(key_file))
+        return sorted(key_files)
 
     def list_public_keys(self) -> List[dict]:
         """List readable OpenSSH public keys in ``~/.ssh/*.pub``.
@@ -650,6 +682,8 @@ class SSHService(SSHServiceInterface):
         # first would silently defeat the verified binding pins below.
         if known_hosts_file:
             cmd = ['ssh', *pinned_host_key_options(known_hosts_file)]
+            # The pinned name, so a HostName override cannot move the lookup.
+            cmd.extend(pinned_alias_options(known_hosts_file, host, port))
         elif record_to_known_hosts:
             rec_path = Path(record_to_known_hosts)
             ensure_known_hosts_file(rec_path)
@@ -681,11 +715,11 @@ class SSHService(SSHServiceInterface):
             cmd.extend(['-p', str(port)])
 
         # Apply per-host extras (e.g. legacy algorithm negotiation).  A
-        # native lease pins the host name recorded in its verified binding;
-        # the ordinary cloud alias belongs to the configurable known-hosts
-        # policy and would make OpenSSH look up a name that is absent from the
-        # lease file.  Keep all other profile options, but never let one
-        # redirect the strict native lookup.
+        # native lease pins the host name recorded in its verified binding,
+        # and names it with its own HostKeyAlias above; the ordinary cloud
+        # alias, or a user's own, would look up a name the lease file does
+        # not hold.  Keep all other options (a HostName override included),
+        # but never let one redirect the strict native lookup.
         if extra_options:
             for opt in extra_options:
                 option_name = opt.split("=", 1)[0].strip().casefold() if opt else ""

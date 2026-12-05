@@ -1,9 +1,9 @@
-"""Console shows ssh's note about a saved host key as information, not as an error.
+"""Console leaves out ssh's note about a saved host key, and still shows its failures.
 
 On a first connection OpenSSH (``StrictHostKeyChecking=accept-new``) saves the
 server's host key and says "Warning: Permanently added ... to the list of known
-hosts." The command still runs, so the Run tab dims that line instead of
-printing it in the red used for ssh's failures.
+hosts." The command still runs, so the note says nothing the user has to act
+on; next to the command's output it would read like a problem.
 """
 from __future__ import annotations
 
@@ -67,21 +67,20 @@ def _is_red(strip: Strip) -> bool:
     return False
 
 
-def _is_dim(strip: Strip) -> bool:
-    return all(
-        segment.style is not None and segment.style.dim
-        for segment in strip if segment.text.strip()
-    )
+@pytest.mark.asyncio
+async def test_a_saved_host_key_note_is_left_out() -> None:
+    lines = await _lines_after(SAVED_KEY, stdout=b" 10:00:00 up 3 days, load average: 0.00\n")
+
+    assert not any("Permanently added" in strip.text for strip in lines)
+    assert any("up 3 days" in strip.text for strip in lines)
 
 
 @pytest.mark.asyncio
-async def test_a_saved_host_key_is_shown_dimmed_not_as_an_error() -> None:
-    lines = await _lines_after(SAVED_KEY, stdout=b" 10:00:00 up 3 days, load average: 0.00\n")
+async def test_a_failure_after_the_note_is_still_shown_in_red() -> None:
+    lines = await _lines_after(f"{SAVED_KEY}\n{REFUSED}", returncode=255)
 
-    notice = _line(lines, "Permanently added")
-    assert _is_dim(notice)
-    assert not _is_red(notice)
-    assert any("up 3 days" in strip.text for strip in lines)
+    assert not any("Permanently added" in strip.text for strip in lines)
+    assert _is_red(_line(lines, "Permission denied"))
 
 
 @pytest.mark.asyncio

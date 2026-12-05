@@ -3,7 +3,8 @@
 The CLI runs as a real child process and opens a real OpenSSH session to the
 loopback target with the custom server's user, port and key. Commands piped
 to it run on the server and their output comes back on stdout. Running a
-single command given after ``--`` is how most SSH front ends are scripted.
+single command given after ``--`` is how most SSH front ends are scripted,
+so ssh's note that it saved a new host key stays out of that output.
 A server that matches a connection rule is reached the way the TUI reaches
 it: through the rule's bastion, at its private address. A provider account
 that was never listed is read before a name counts as unique, but an API that
@@ -78,6 +79,9 @@ def test_a_command_after_a_double_dash_runs_on_the_server(journey, fake_cloud, s
     assert result.returncode == 0, result.describe()
     assert result.stdout.strip() == WEB_1.name
     assert sshd.target.commands() == ["hostname"]
+    # The first connection saves the host key without saying so in the
+    # output a script reads.
+    assert "Permanently added" not in result.stderr, result.describe()
 
 
 def test_a_connection_rule_routes_ssh_through_its_bastion(journey, fake_cloud, sshd, cli):
@@ -90,6 +94,8 @@ def test_a_connection_rule_routes_ssh_through_its_bastion(journey, fake_cloud, s
 
     assert result.returncode == 0, result.describe()
     assert result.stdout.strip() == APP_1.name
+    # Neither the bastion hop nor the target notes its saved host key.
+    assert "Permanently added" not in result.stderr, result.describe()
     # The private address, through the bastion the rule names.
     argv = journey.shims.calls("ssh")[0].argv
     assert jump_host(argv) == f"{fleet.BASTION_USER}@{BASTION_ALIAS}"

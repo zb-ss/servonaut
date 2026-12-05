@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 from servonaut.services.ssh_service import SSHService
 from servonaut.config.schema import AppConfig, SSHConfig
+from tests._key_fixtures import OPENSSH_HEADER, RSA_HEADER, openssh_armor
 
 
 class TestSSHService:
@@ -197,6 +198,35 @@ class TestListAvailableKeys(TestSSHService):
 
     def test_empty_dir(self, ssh_service):
         assert ssh_service.list_available_keys() == []
+
+    def test_finds_private_keys_by_content_whatever_their_name(self, ssh_service):
+        ssh_dir = ssh_service._ssh_dir
+        (ssh_dir / 'web1_deploy').write_text(
+            openssh_armor('b3BlbnNzaC1rZXktdjEAAAAA')
+        )
+        (ssh_dir / 'legacy-ops').write_text(RSA_HEADER + '\nMIIE\n')
+        (ssh_dir / 'putty-key').write_text('PuTTY-User-Key-File-3: ssh-ed25519\n')
+        (ssh_dir / 'known_hosts').write_text('web-1 ssh-ed25519 AAAAC3Nza\n')
+        (ssh_dir / 'config').write_text('Host web-1\n  User deploy\n')
+        (ssh_dir / 'authorized_keys').write_text('ssh-ed25519 AAAAC3Nza me@laptop\n')
+        (ssh_dir / 'notes.txt').write_text('-----BEGIN NOTES-----\n')
+        (ssh_dir / 'sockets').mkdir()
+
+        names = {Path(k).name for k in ssh_service.list_available_keys()}
+
+        assert names == {'web1_deploy', 'legacy-ops', 'putty-key'}
+
+    def test_a_file_beside_its_public_key_counts_as_a_key(self, ssh_service):
+        ssh_dir = ssh_service._ssh_dir
+        (ssh_dir / 'build-box').write_bytes(b'\x00 not readable as text')
+        (ssh_dir / 'build-box.pub').write_text('ssh-ed25519 AAAAC3Nza build\n')
+
+        assert [Path(k).name for k in ssh_service.list_available_keys()] == ['build-box']
+
+    def test_the_fuzzy_key_match_still_looks_only_at_usual_key_names(self, ssh_service):
+        (ssh_service._ssh_dir / 'mykey_backup').write_text(OPENSSH_HEADER + '\n')
+
+        assert ssh_service.discover_key('mykey') is None
 
     def test_no_ssh_dir(self, ssh_service):
         ssh_service._ssh_dir = Path('/nonexistent/.ssh')

@@ -1635,6 +1635,18 @@ async def test_memory_sync_setup_preserves_busy_state_across_modal_resume(tmp_pa
         assert "Active" in str(screen.query_one("#msync_status", Static).render())
 
 
+def _sync_now_enabled(screen) -> bool:
+    """Whether the setup screen shows an enabled Sync now button.
+
+    Each re-render replaces the status card, so for a moment the old button
+    may be gone before the new one has mounted: look, never ``query_one``.
+    """
+    return any(
+        not button.disabled
+        for button in screen.query("#msync_btn_sync_now").results(Button)
+    )
+
+
 @pytest.mark.asyncio
 async def test_memory_sync_setup_manual_sync_finishing_under_pushed_screen_recovers_on_resume(
     tmp_path,
@@ -1724,8 +1736,8 @@ async def test_memory_sync_setup_manual_sync_finishing_under_pushed_screen_recov
 
             await wait_until(
                 lambda: "Active" in str(screen.query_one("#msync_status", Static).render())
+                and _sync_now_enabled(screen)
             )
-            assert screen.query_one("#msync_btn_sync_now", Button).disabled is False
 
             # Opening a fresh MemorySyncSetupScreen during an in-progress sync still renders progress.
             app._memory_manual_sync_in_progress = True
@@ -1738,7 +1750,7 @@ async def test_memory_sync_setup_manual_sync_finishing_under_pushed_screen_recov
             app._memory_manual_sync_message = ""
             fresh.refresh_memory_sync_progress(None)
             await wait_until(
-                lambda: fresh.query_one("#msync_btn_sync_now", Button).disabled is False
+                lambda: _sync_now_enabled(fresh)
                 and "Active" in str(fresh.query_one("#msync_status", Static).render())
             )
 

@@ -56,8 +56,6 @@ def _output_after(t, echoed: str) -> list[str]:
     for line in lines[start + 1:]:
         if line.startswith(cs.EXIT_MARKS):
             break
-        if line.startswith("Warning: Permanently added"):
-            continue  # ssh's first-connection notice, shown once
         result.append(line)
     return result
 
@@ -71,6 +69,7 @@ async def test_run_commands_and_see_their_exit(tui, seed, journey, sshd):
         assert cs.tab_labels(t) == ["Run"]
         assert cs.prompt(t) == f"{WEB_1.name}:~ $"
 
+        # The first command's connection saves the host key without a note.
         line = await cs.run_and_wait(t, "pwd")
         assert EXIT_OK.match(line), line
         assert _output_after(t, f"{WEB_1.name}:~ $ pwd") == [f"/home/{WEB_1.username}"]

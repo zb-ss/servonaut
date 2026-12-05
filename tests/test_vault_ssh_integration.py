@@ -115,6 +115,7 @@ def test_native_command_uses_private_agent_with_a_public_identity_file() -> None
     assert "CertificateFile=/tmp/device-cert.pub" in command
     assert "UserKnownHostsFile=/tmp/known_hosts" in command
     assert "HostKeyAlias=aws:example:i-12345678" not in command
+    assert "HostKeyAlias=web-1.example.net" in command
     assert "StrictHostKeyChecking=yes" in command
 
 
@@ -140,3 +141,78 @@ def test_native_command_effectively_uses_only_verified_host_key_policy() -> None
     )
     assert effective["stricthostkeychecking"] == "true"
     assert effective["userknownhostsfile"] == "/tmp/known_hosts"
+
+
+@pytest.mark.real_ssh_process  # runs the real client only to evaluate its configuration
+def test_a_hostname_override_still_looks_up_the_pinned_name() -> None:
+    """A server dialled through a HostName override keeps its pinned host key.
+
+    The lease pins the host key under the address the binding names; the
+    server's own options send ssh to another address and carry the user's
+    HostKeyAlias. ssh must dial the override and look the key up under the
+    pinned name, never under the dialled address or the user's alias.
+    """
+    manager = MagicMock()
+    manager.get.return_value = AppConfig(ssh=SSHConfig())
+    command = SSHService(manager).build_ssh_command(
+        host="10.0.1.80",
+        port=2222,
+        username="deploy",
+        identity_agent="/tmp/agent.sock",
+        identity_file="/tmp/agent-key.pub",
+        known_hosts_file="/tmp/known_hosts",
+        extra_options=["HostName=127.0.0.1", "HostKeyAlias=10.0.1.80"],
+    )
+    probe = subprocess.run(
+        ["ssh", "-F", "/dev/null", "-G", *command[1:]],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    effective = dict(
+        line.split(" ", 1) for line in probe.stdout.splitlines() if " " in line
+    )
+    assert effective["hostname"] == "127.0.0.1"
+    assert effective["hostkeyalias"] == "[10.0.1.80]:2222"
+    assert effective["userknownhostsfile"] == "/tmp/known_hosts"
+    assert effective["stricthostkeychecking"] == "true"
+
+
+@pytest.mark.real_ssh_process  # runs the real client only to evaluate its configuration
+def test_a_team_ca_connection_checks_the_host_certificate_against_the_host_name(tmp_path) -> None:
+    """A host CA's trust file gets no alias.
+
+    ssh checks a host certificate's principals against HostKeyAlias when one
+    is set; the team CA signs the host name, never ``[host]:port``, so an
+    alias would refuse every enrolled server on another port. ssh's own
+    lookup name matches the ``@cert-authority`` line.
+    """
+    known_hosts = tmp_path / "team.known_hosts"
+    known_hosts.write_text(
+        "@cert-authority [127.0.0.1]:2222 ssh-ed25519 AAAA\n",
+        encoding="ascii",
+    )
+    manager = MagicMock()
+    manager.get.return_value = AppConfig(ssh=SSHConfig())
+    command = SSHService(manager).build_ssh_command(
+        host="127.0.0.1",
+        port=2222,
+        username="deploy",
+        identity_agent="/tmp/agent.sock",
+        identity_file="/tmp/agent-key.pub",
+        certificate_file="/tmp/agent-key-cert.pub",
+        known_hosts_file=str(known_hosts),
+        extra_options=["HostKeyAlias=server-1"],
+    )
+    probe = subprocess.run(
+        ["ssh", "-F", "/dev/null", "-G", *command[1:]],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    effective = dict(
+        line.split(" ", 1) for line in probe.stdout.splitlines() if " " in line
+    )
+    assert "hostkeyalias" not in effective
+    assert effective["userknownhostsfile"] == str(known_hosts)
+    assert effective["stricthostkeychecking"] == "true"

@@ -12,6 +12,7 @@ from __future__ import annotations
 _TAIL = "PRIVATE " + "KEY-----"
 OPENSSH_HEADER = "-----BEGIN OPENSSH " + _TAIL
 OPENSSH_FOOTER = "-----END OPENSSH " + _TAIL
+RSA_HEADER = "-----BEGIN RSA " + _TAIL
 
 
 def openssh_armor(body: str = "FAKEKEYBODY") -> str:

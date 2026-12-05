@@ -72,7 +72,7 @@ from servonaut.utils.markup import literal, single_line_text
 from servonaut.utils.output_filter import is_shell_noise
 from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_names import SSHRefusal
-from servonaut.utils.ssh_utils import is_known_hosts_notice, is_ssh_login_refusal
+from servonaut.utils.ssh_utils import is_ssh_login_refusal
 from servonaut.widgets.console_tab import PAUSE_MARK, ConsoleTab
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -1226,7 +1226,7 @@ class ConsoleScreen(WorkspaceScreen):
             shown += 1
         for line in diagnostics.splitlines():
             if line.strip():
-                pane.write_line(line, kind="muted" if is_known_hosts_notice(line) else "error")
+                pane.write_line(line, kind="error")
                 shown += 1
         if is_ssh_login_refusal(diagnostics):
             self._login_refused = True

@@ -17,6 +17,7 @@ from typing import Any, Mapping, Optional
 from servonaut.services.connection_service import server_connection
 from servonaut.services.ssh_host_keys import (
     HOST_KEY_CHECKING_ACCEPT_NEW,
+    address_alias_value,
     HostKeyPolicy,
     HostKeyTarget,
     detect_host_key_problem,
@@ -85,8 +86,13 @@ async def visit_for_host_key(
             proxy_args=conn.get("proxy_args"),
             port=port,
             remote_command="true",
-            # Nobody can answer a prompt here.
-            extra_options=["BatchMode=yes", *(conn.get("extra_options") or [])],
+            # Nobody can answer a prompt here. The key is recorded under the
+            # name it is read back by, also when a HostName option dials
+            # another address; an alias the server already has (a cloud
+            # instance's, the user's own) comes first and wins.
+            extra_options=[
+                "BatchMode=yes", *(conn.get("extra_options") or []), address_alias_value(host, port),
+            ],
             record_to_known_hosts=known_hosts_path,
         )
     except SSHRefusal as exc:
