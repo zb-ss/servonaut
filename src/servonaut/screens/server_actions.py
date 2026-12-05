@@ -1693,9 +1693,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         provider = field("provider", "AWS")
         facts: list[str] = []
         if self._instance.get("is_shared") is True:
-            provider = field("provider", "Team")
+            team = field("team_name", "")
+            provider = field("provider", f"Team {team}".rstrip())
             state = Content.styled("N/A (shared by the team)", "dim")
-            facts = [field("team_name", "-")]
+            # The provider label ("Team <name>") usually names the team already.
+            facts = [team] if team and team not in provider else []
             identity.append(line("Team", field("team_name", "-")))
             network.extend([
                 line("Host", public_ip),
