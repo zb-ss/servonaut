@@ -535,6 +535,9 @@ def _read_import_key(path: Path) -> Optional[bytearray]:
         _wipe(raw)
 
 
+_RECOVERY_GROUP_TRIES = 3
+
+
 def _confirm_recovery_key(recovery_key: str) -> bool:
     """Display a generated recovery key once and prove the user recorded it."""
     if not sys.stdin.isatty():
@@ -552,13 +555,21 @@ def _confirm_recovery_key(recovery_key: str) -> bool:
     print("Record this recovery key offline. It will not be shown again:", file=sys.stderr)
     print(recovery_key, file=sys.stderr)
     try:
-        return (
-            getpass.getpass(f"Re-enter recovery group {first + 1}: ", stream=sys.stderr).strip().upper() == groups[first].upper()
-            and getpass.getpass(f"Re-enter recovery group {second + 1}: ", stream=sys.stderr).strip().upper() == groups[second].upper()
-        )
+        return all(_ask_recovery_group(number + 1, groups[number]) for number in (first, second))
     finally:
         # The immutable input cannot be zeroed, but is never logged or written.
         pass
+
+
+def _ask_recovery_group(number: int, expected: str) -> bool:
+    """Ask for one recovery group, telling the user when it does not match."""
+    for attempt in range(_RECOVERY_GROUP_TRIES):
+        entered = getpass.getpass(f"Re-enter recovery group {number}: ", stream=sys.stderr).strip().upper()
+        if entered == expected.upper():
+            return True
+        if attempt + 1 < _RECOVERY_GROUP_TRIES:
+            print(f"Group {number} does not match. Check what you wrote down and try again.", file=sys.stderr)
+    return False
 
 
 def _confirm_sas(sas: str) -> bool:

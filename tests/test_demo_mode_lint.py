@@ -120,6 +120,9 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/vault.py", "_sync_facts", "update",
                    "The facts are built by the per-view fact builders, which pass every record "
                    "value through scrub_text (demo redaction and terminal-safe text)."),
+    AllowlistEntry("screens/vault.py", "_show_mismatch", "update",
+                   "Writes fixed product copy naming recovery-group numbers, never the key or "
+                   "anything the user typed."),
     AllowlistEntry("screens/vault.py", "_show_device_step", "update",
                    "Writes the fixed product copy 'Next: Approve device', without record data."),
     AllowlistEntry("screens/vault.py", "_identity_summary", "update",

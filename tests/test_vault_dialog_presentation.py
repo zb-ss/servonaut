@@ -561,6 +561,12 @@ async def test_empty_secret_and_unmatched_recovery_keep_original_results(kind: s
         await _push(app, modal, results)
         await pilot.pause()
         assert await pilot.click(modal.query_one("#" + case.confirm, Button))
+        if kind == "recovery":
+            # An unmatched proof keeps the dialog open; only Cancel ends it.
+            notice = modal.query_one("#vault_recovery_mismatch")
+            await wait_until(lambda: notice.display)
+            assert results == [] and app.screen is modal
+            assert await pilot.click(modal.query_one("#vault_recovery_cancel", Button))
         await wait_until(lambda: len(results) == 1)
         assert results == ([None] if kind == "secret" else [False])
 

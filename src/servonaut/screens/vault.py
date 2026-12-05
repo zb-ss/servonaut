@@ -273,7 +273,7 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
                 Static(markup_literal(_grouped_key(self._recovery_key)), id="vault_recovery_key"),
                 Static("Groups are counted from the left; the first group is group 1.", id="vault_recovery_hint"),
             ),
-            status=Vertical(*fields),
+            status=Vertical(self._mismatch_notice(), *fields),
             # The hint says how to leave, so it sits beside the buttons: the
             # body scrolls and would hide it on a short terminal.
             actions=DialogActions(
@@ -283,6 +283,13 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
             ),
             size="large", id="vault_recovery_confirm_modal",
         )
+
+    @staticmethod
+    def _mismatch_notice() -> Static:
+        """Hidden until a re-entered group does not match."""
+        notice = Static("", id="vault_recovery_mismatch", markup=False)
+        notice.display = False
+        return notice
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Enter moves to the next re-entry field; in the last one it confirms."""
@@ -301,11 +308,28 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         if event.button.id != "vault_recovery_confirm" or len(self._checks) != 2:
             self.dismiss(False)
             return
-        valid = all(
-            self.query_one(f"#vault_recovery_group_{index}", Input).value.strip().upper() == self._groups[index].upper()
-            for index in self._checks
-        )
-        self.dismiss(valid)
+        wrong = [
+            index for index in self._checks
+            if self.query_one(f"#vault_recovery_group_{index}", Input).value.strip().upper() != self._groups[index].upper()
+        ]
+        if wrong:
+            self._show_mismatch(wrong)
+            return
+        self.dismiss(True)
+
+    def _show_mismatch(self, wrong: list[int]) -> None:
+        """Keep the key on screen and point at each group that does not match."""
+        numbers = [index + 1 for index in wrong]
+        if len(numbers) == 1:
+            message = f"Group {numbers[0]} does not match. Check what you wrote down and try again."
+        else:
+            message = f"Groups {' and '.join(str(number) for number in numbers)} do not match. Check what you wrote down and try again."
+        notice = self.query_one("#vault_recovery_mismatch", Static)
+        notice.update(message)
+        notice.display = True
+        for index in wrong:
+            self.query_one(f"#vault_recovery_group_{index}", Input).value = ""
+        self.query_one(f"#vault_recovery_group_{wrong[0]}", Input).focus()
 
 
 class VaultSasConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
