@@ -28,6 +28,7 @@ from textual.geometry import Region
 from e2e.harness import fleet
 from e2e.harness.fake_cloud.wire import expected
 from e2e.harness.session_seed import seed_session
+from servonaut.widgets.action_button import label_words
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -309,7 +310,7 @@ async def test_servers_leave_for_the_team_only_when_the_owner_confirms(tui, seed
         await t.wait_until(lambda: t.focused_id() == "share_confirm_list", desc="list focused")
         await t.press("space")
         share = t.on_screen("#share_confirm_share")
-        await t.wait_until(lambda: str(share.label) == "Share 1 server", desc="one server ticked")
+        await t.wait_until(lambda: label_words(share) == "Share 1 server", desc="one server ticked")
         await _press(t, "#share_confirm_share")
         await t.wait_for_toast(
             rf"^Share all: Shared 1, left out {len(offered) - 1}, skipped 1 already shared\.$"

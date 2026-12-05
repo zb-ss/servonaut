@@ -21,6 +21,7 @@ from e2e.harness import aws, fleet
 from e2e.harness.fake_providers import hetzner as fake_hetzner
 from e2e.harness.fake_providers import ovh as fake_ovh
 from e2e.journeys.tui.ovh_ui import plain, press, select_row
+from servonaut.widgets.action_button import label_words
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -475,7 +476,8 @@ async def test_account_tables_stay_readable_on_a_narrow_terminal(tui, seed, prov
                     lambda: button.region.area and screen.contains_region(button.region),
                     desc=f"{provider} {action} button fully on screen",
                 )
-                await t.wait_for_text(str(button.label))
+                # The words, whole; on a narrow panel the key cap may wrap below them.
+                await t.wait_for_text(label_words(button))
 
 
 async def test_the_accounts_table_is_brought_into_view_after_a_short_scroll(
