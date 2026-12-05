@@ -175,13 +175,15 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
     def on_mount(self) -> None:
         self._setup_table()
         self._load_audit_log()
-        self.query_one("#ip_ban_empty_hint", Static).display = not (
-            self.app.ip_ban_service.get_configs()
-        )
+        configs = self.app.ip_ban_service.get_configs()
+        self.query_one("#ip_ban_empty_hint", Static).display = not configs
+        selector = self.query_one("#ban_config_selector", Select)
+        if len(configs) == 1:
+            selector.value = configs[0].name
         if self._prefill_ip:
             self.query_one("#ip_input", Input).focus()
         else:
-            self.query_one("#ban_config_selector", Select).focus()
+            selector.focus()
 
     def _demo_config_name(self, name: str) -> str:
         """Ban configurations are named by the operator (often after the

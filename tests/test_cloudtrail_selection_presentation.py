@@ -137,3 +137,38 @@ async def test_native_filter_exclusion_clears_inspector_and_selection(
         assert screen._selected_event is None
         assert detail.render().plain == "Select an event to view details."
         app.cloudtrail_service.lookup_page.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_typing_in_an_open_event_picker_selects_the_matching_event() -> None:
+    names = ["AuthorizeSecurityGroupIngress", "DescribeInstances", "StartInstances", "StopInstances"]
+    events = [
+        {
+            "event_time": f"2026-01-01 00:00:0{4 - index}", "event_name": name,
+            "username": "operator", "source_ip": "198.51.100.1",
+            "resource_type": "AWS::EC2::Instance", "resource_name": "web-1",
+            "region": "eu-west-2", "error_code": "", "raw_event": name,
+        }
+        for index, name in enumerate(names)
+    ]
+    app = _SecurityHost(True)
+    app.cloudtrail_service.lookup_page.return_value = LookupPage(events=events, next_token=None)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = CloudTrailBrowserScreen()
+        await app.push_screen(screen)
+        await pilot.pause()
+        screen.query_one("#ct_btn_fetch").scroll_visible(animate=False, immediate=True)
+        await pilot.pause()
+        await _click(pilot, "#ct_btn_fetch")
+        table = screen.query_one("#cloudtrail_table", DataTable)
+        await wait_until(lambda: table.row_count == 4)
+        picker = screen.query_one("#ct_select_event_name", Select)
+        picker.scroll_visible(animate=False, immediate=True)
+        await pilot.pause()
+        picker.focus()
+        await pilot.press("enter")
+        await wait_until(lambda: picker.expanded)
+        await pilot.press("S", "t", "o", "p", "enter")
+        await wait_until(lambda: not picker.expanded)
+        await wait_until(lambda: picker.value == "StopInstances")
+        await wait_until(lambda: table.row_count == 1)

@@ -207,6 +207,9 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         # active button exists. Re-assert the highlight once everything settled.
         if self._active_id is not None:
             self.call_after_refresh(self._set_nav_active, self._active_id)
+        # Opened on a named panel: start in its form rather than the search box.
+        if self._initial_panel is not None and self._initial_panel == self._active_id:
+            self._focus_first_field(self._initial_panel, keep_user_focus=True)
         self.query_one("#settings-search-empty").display = False
         self.query_one("#settings-search-clear").display = False
 
@@ -355,10 +358,16 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._request_switch(target_id)
 
     def show_panel(self, panel_id: str) -> None:
-        """Switch to *panel_id* as a nav click would, unsaved-changes prompt included."""
-        self._request_switch(panel_id)
+        """Open *panel_id* from elsewhere in the app and focus its first field.
 
-    def _request_switch(self, target_id: str) -> None:
+        The unsaved-changes prompt applies as it does to a nav click.
+        """
+        if panel_id == self._active_id:
+            self._focus_first_field(panel_id)
+        else:
+            self._request_switch(panel_id, focus_field=True)
+
+    def _request_switch(self, target_id: str, *, focus_field: bool = False) -> None:
         """Switch to *target_id*, guarding unsaved changes in the current panel.
 
         Validity is checked against the static spec catalog, not ``_panels`` —
@@ -370,19 +379,49 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         if current is not None and current.has_unsaved_changes():
             self.app.push_screen(
                 DiscardChangesModal(current.TITLE),
-                lambda discard: self._after_guard(discard, current, target_id),
+                lambda discard: self._after_guard(discard, current, target_id, focus_field),
             )
             return
-        self._switch_to(target_id)
+        self._switch_and_focus(target_id, focus_field)
 
     def _after_guard(
-        self, discard: bool, current: SettingsPanel, target_id: str
+        self, discard: bool, current: SettingsPanel, target_id: str, focus_field: bool
     ) -> None:
         """Resume a guarded switch once the discard modal resolves."""
         if not discard:
             return
         current.discard()
+        self._switch_and_focus(target_id, focus_field)
+
+    def _switch_and_focus(self, target_id: str, focus_field: bool) -> None:
         self._switch_to(target_id)
+        if focus_field:
+            self._focus_first_field(target_id)
+
+    def _focus_first_field(self, panel_id: str, *, keep_user_focus: bool = False) -> None:
+        """Focus the first field of *panel_id* once its form has been laid out.
+
+        With *keep_user_focus*, a focus or search the user started meanwhile stays.
+        """
+        panel = self._panels.get(panel_id)
+        if panel is not None:
+            panel.call_after_refresh(self._focus_panel_field, panel, keep_user_focus)
+
+    def _focus_panel_field(self, panel: SettingsPanel, keep_user_focus: bool) -> None:
+        # The screen may have been left again before the form was laid out.
+        search = next(iter(self.query("#settings-search").results(Input)), None)
+        if search is None or self.is_being_dismantled() or panel.PANEL_ID != self._active_id:
+            return
+        if keep_user_focus:
+            if self.focused not in (None, search) or search.value:
+                return
+        if self.focused is not None and panel in self.focused.ancestors:
+            return
+        for body in panel.query(".panel-body"):
+            field = next((widget for widget in self.focus_chain if body in widget.ancestors), None)
+            if field is not None:
+                field.focus()
+                return
 
     def _switch_to(self, target_id: str) -> None:
         """Hide the current panel, show *target_id*, update nav highlight.

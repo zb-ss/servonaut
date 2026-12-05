@@ -19,6 +19,7 @@ from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import (
     Button, Checkbox, Footer, Input, Label, OptionList, Select, Static,
 )
@@ -853,7 +854,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 )
             self._say(msg)
             if self._creatable_vaults:
-                create_btn.focus()
+                self._focus_loaded(create_btn)
             return
         self._vault_choices = choices
         self._show_options("#vault_bind_vault", choices, "vault_id")
@@ -875,7 +876,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             elif self._keys_for != chosen_id:
                 await self._load_keys(chosen_id)
         else:
-            select.focus()
+            self._focus_loaded(select)
 
     async def _load_keys(self, vault_id: str, *, select_item_id: str | None = None) -> None:
         self._keys_load_seq += 1
@@ -922,7 +923,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             if can_import:
                 import_btn.disabled = False
                 import_btn.variant = "primary"
-                import_btn.focus()
+                self._focus_loaded(import_btn)
             return
         self._say("")
         self._key_choices = choices
@@ -949,7 +950,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 self._show_match(f"Chose “{match.name}”: it is named like {named_like}.")
             elif len(choices) == 1:
                 select.value = choices[0]["item_id"]
-        select.focus()
+        self._focus_loaded(select)
 
     async def _create_vault_inline(self) -> None:
         if not self._creatable_vaults or not self._can_create_vaults():
@@ -1041,6 +1042,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 box.add_class("-hidden")
             fetch.set_class(not self._can_fetch_host_key, "-hidden")
             self._show_trusted(self._no_trusted_keys_text(failure))
+            if self._can_fetch_host_key:
+                self.call_after_refresh(self._reveal_fetch_host_key, fetch)
             return
         fetch.add_class("-hidden")
         self._trusted_keys = list(keys)
@@ -1052,6 +1055,47 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         if box is not None:
             box.disabled = False
             box.remove_class("-hidden")
+
+    def _reveal_fetch_host_key(self, fetch: Button) -> None:
+        """Scroll the offered button into the dialog body, keeping the focused field in view.
+
+        Left alone while a search is being typed.
+        """
+        focused = self.focused
+        if focused is not None and focused.id in {box.lstrip("#") for box in self._SEARCH_BOX.values()}:
+            return
+        # Laid out by now: scroll at once, or a later scroll the user starts
+        # would be undone when a deferred one finally runs.
+        fetch.scroll_visible(animate=False, immediate=True)
+        if focused is not None and focused is not fetch:
+            focused.scroll_visible(animate=False, immediate=True)
+
+    def _offered_fetch_host_key(self) -> Button | None:
+        """The Fetch host key button, when the dialog offers it for missing keys."""
+        for fetch in self.query("#vault_bind_fetch_host_key").results(Button):
+            if not self._trusted_keys and not fetch.has_class("-hidden"):
+                return fetch
+        return None
+
+    def _focus_loaded(self, widget: Widget) -> None:
+        """Focus the control a finished load leads to, keeping an offered Fetch host key in view.
+
+        Focus alone centres the control and can push Fetch out of view, and
+        which of the two loads finishes last varies: so with Fetch offered,
+        both are scrolled into view once the layout has settled.
+        """
+        fetch = self._offered_fetch_host_key()
+        if fetch is None:
+            widget.focus()
+            return
+        widget.focus(scroll_visible=False)
+        self.call_after_refresh(self._reveal_fetch_host_key, fetch)
+
+    def _offer_fetch_host_key(self) -> None:
+        """Put the focus on Fetch host key, when the dialog offers it for missing keys."""
+        fetch = self._offered_fetch_host_key()
+        if fetch is not None:
+            fetch.focus()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         # A redraw that restores the same vault is not a new choice.
@@ -1104,6 +1148,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             host_keys = [*(self._trusted_keys if use_trusted else []), *typed]
         if not self._team and not host_keys:
             self._say(self._missing_host_keys_text())
+            self._offer_fetch_host_key()
             return
         self.dismiss({
             "team": self._team or "",

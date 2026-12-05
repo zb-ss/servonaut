@@ -136,7 +136,14 @@ def _factory(
 
 async def _screen(app: ServonautApp, pilot: Pilot) -> WorkspaceScreen:
     await wait_until(lambda: isinstance(app.screen, SettingsScreen))
-    return app.screen
+    screen = app.screen
+    # These hosts open a named panel, which starts in its form; the reflow
+    # cases start from the search box.
+    await wait_until(
+        lambda: app.focused is not None and screen._current_panel() in app.focused.ancestors,
+    )
+    screen.action_focus_search()
+    return screen
 
 
 async def _ready(screen: WorkspaceScreen) -> None:

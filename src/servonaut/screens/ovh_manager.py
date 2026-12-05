@@ -128,6 +128,8 @@ _POWER_TEXT = {
 class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     """OVHcloud instance manager — list + lifecycle toolbar."""
 
+    # The default would be the scroll container; arrows and row actions need the table.
+    AUTO_FOCUS = "#ovh_mgr_table"
     CHAT_REFLOW = True
     # Container padding and scrollbar plus the leading table columns and the
     # first toolbar buttons beside the chat column (as the Hetzner manager).
