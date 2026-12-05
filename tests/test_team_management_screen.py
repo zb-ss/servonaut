@@ -940,6 +940,31 @@ class TestTeamManagementMemberWriteErrors:
             ), notes
 
     @pytest.mark.asyncio
+    async def test_invite_402_billing_link_follows_the_configured_site(self, monkeypatch):
+        monkeypatch.setenv("SERVONAUT_SITE_URL", "https://staging.example.test")
+        auth = _make_auth_service(authenticated=True)
+        team_svc = _make_team_service()
+        team_svc.invite_member = AsyncMock(side_effect=APIError(
+            code="payment_required",
+            message="This team's current subscription does not include team invitations.",
+            status=402,
+        ))
+        app = _WrapperApp(auth_service=auth, team_service=team_svc)
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.pause()
+            screen = app.screen
+            screen._current_team_slug = "eng"
+            screen._current_team_role = "owner"
+            notes = _capture_notifications(screen)
+            await screen._do_invite_member("eng", "x@example.com", "member")
+            await pilot.pause()
+            assert any(
+                "Manage your subscription at https://staging.example.test/account/billing." in msg
+                for _sev, msg in notes
+            ), notes
+
+    @pytest.mark.asyncio
     async def test_invite_402_non_owner_caller_sees_ask_owner(self):
         auth = _make_auth_service(authenticated=True)
         team_svc = _make_team_service()
@@ -2235,3 +2260,16 @@ class TestTeamManagementButtonKeys:
             assert app.focused is field
             assert field.value == "ab"
             assert any("Close the open form" in message for _, message in notes), notes
+
+
+@pytest.mark.asyncio
+async def test_opening_teams_rechecks_the_plan_and_teams(monkeypatch) -> None:
+    """A team joined or a plan changed elsewhere since the last check shows without a restart."""
+    recheck = AsyncMock(return_value=False)
+    monkeypatch.setattr("servonaut.screens.team_management.refresh_account", recheck)
+    app = _WrapperApp(auth_service=_make_auth_service(), team_service=_make_team_service(_SAMPLE_TEAMS))
+
+    async with app.run_test() as pilot:
+        await wait_until(lambda: recheck.await_count == 1)
+        recheck.assert_awaited_once_with(app, manual=False)
+        await pilot.pause()

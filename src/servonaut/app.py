@@ -22,6 +22,7 @@ from textual import events
 from textual.screen import ModalScreen
 
 from servonaut.runtime import DistributionKind, RuntimeLayout, detect_runtime
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.apt_runtime import (
     APT_RESTART_EXIT_CODE, AptBuildIdentity, AptChange, AptRuntimeMonitor, AptUpgradeState,
     apt_runtime_poll_seconds,
@@ -1256,8 +1257,7 @@ class ServonautApp(App):
             )
         elif result.state is RelayState.NO_ENTITLEMENT:
             self.notify(
-                "MCP relay disabled by your plan. Upgrade at "
-                "https://servonaut.dev/pricing",
+                f"MCP relay disabled by your plan. Upgrade at {PRICING_URL}",
                 severity="warning", timeout=6,
             )
         elif result.state is RelayState.NOT_CONFIGURED:

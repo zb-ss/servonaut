@@ -1424,3 +1424,16 @@ async def test_x_opens_the_delete_confirm_and_deletes_nothing_before_it() -> Non
         await pilot.press("escape")
         await wait_until(lambda: app.screen is screen)
         assert service.delete_calls == []
+
+
+@pytest.mark.asyncio
+async def test_opening_vault_rechecks_the_plan_and_teams(monkeypatch) -> None:
+    """A plan or team changed elsewhere since the last check shows without a restart."""
+    recheck = AsyncMock(return_value=False)
+    monkeypatch.setattr("servonaut.screens.vault.refresh_account", recheck)
+    app = _VaultHost(_VaultStatusService(remote_identity={}))
+
+    async with app.run_test() as pilot:
+        await wait_until(lambda: recheck.await_count == 1)
+        recheck.assert_awaited_once_with(app, manual=False)
+        await pilot.pause()

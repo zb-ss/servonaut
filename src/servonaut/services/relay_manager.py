@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.relay_control import (
     DEFAULT_CONTROL_TIMEOUT_SECONDS,
     _complete_owned_cleanup,
@@ -252,7 +253,7 @@ class RelayManager:
         if not _mcp_connections_allowed(auth):
             return StartResult(
                 RelayState.NO_ENTITLEMENT,
-                "Relay disabled by your plan. Upgrade at https://servonaut.dev/pricing.",
+                f"Relay disabled by your plan. Upgrade at {PRICING_URL}.",
             )
 
         cfg = self._config_manager.get().relay

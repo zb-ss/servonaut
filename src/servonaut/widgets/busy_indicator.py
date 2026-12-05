@@ -35,8 +35,16 @@ class BusyIndicator(Static):
     # Quick work shows only the message; slower work also shows how long it took.
     _ELAPSED_AFTER_SECONDS = 3.0
 
-    def __init__(self, *, id: Optional[str] = None, classes: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        *,
+        id: Optional[str] = None,
+        classes: Optional[str] = None,
+        show_elapsed: bool = True,
+    ) -> None:
+        """*show_elapsed* off: for a message that already says how long is left."""
         super().__init__("", id=id, classes=classes)
+        self._show_elapsed = show_elapsed
         self._message = ""
         self._started_at = 0.0
         self._frame = 0
@@ -93,6 +101,6 @@ class BusyIndicator(Static):
             return
         text = Text(f"{self._FRAMES[self._frame]} {self.scrub_for_display(self._message)}")
         elapsed = self._clock() - self._started_at
-        if elapsed >= self._ELAPSED_AFTER_SECONDS:
+        if self._show_elapsed and elapsed >= self._ELAPSED_AFTER_SECONDS:
             text.append(f"  {int(elapsed)}s", style="dim")
         self.update(text)

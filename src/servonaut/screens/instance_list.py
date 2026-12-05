@@ -74,6 +74,11 @@ def _is_aws_row(instance: dict) -> bool:
     return is_aws_row(instance)
 
 
+def _sentence(text: str) -> str:
+    """*text* without its closing full stop: provider errors often end in one."""
+    return text.rstrip().rstrip(".")
+
+
 class FleetSearchInput(Input):
     """The fleet search box, which keeps the fleet shortcuts in the footer.
 
@@ -1064,7 +1069,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         message = f"Hetzner refresh incomplete. {fetch_error}"
                     else:
                         message = (
-                            f"Hetzner refresh failed: {fetch_error}. "
+                            f"Hetzner refresh failed: {_sentence(fetch_error)}. "
                             "Showing cached instances."
                         )
                     self.app.notify(message, severity="warning", markup=False)
@@ -1115,7 +1120,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         if getattr(aws, "last_fetch_partial", False) is True:
                             message = f"AWS refresh incomplete. {fetch_error}"
                         else:
-                            message = f"AWS refresh failed: {fetch_error}."
+                            message = f"AWS refresh failed: {_sentence(fetch_error)}."
                             if new_instances:
                                 message += " Showing cached instances."
                         self.app.notify(message, severity="warning", markup=False)
@@ -1164,7 +1169,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     def _ovh_refresh_warning(self, fetch_error: str) -> str:
         """Wording for an OVH refresh that failed in full or in part."""
         if getattr(self.app.provider_inventory("ovh"), "last_fetch_partial", False) is not True:
-            return f"OVH refresh failed: {fetch_error}. Showing cached instances."
+            return f"OVH refresh failed: {_sentence(fetch_error)}. Showing cached instances."
         if self.app.demo_mode:
             # The details name Public Cloud project ids.
             return (

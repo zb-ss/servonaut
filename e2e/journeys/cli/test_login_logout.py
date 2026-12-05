@@ -33,7 +33,7 @@ def test_login_quota_and_logout(journey, fake_cloud, cli):
     assert login.returncode == 0, login.describe()
     assert f"{fake_cloud.url}/device" in login.stdout
     assert USER_CODE in login.stdout
-    assert "Signed in successfully (plan: solo)" in login.stdout
+    assert "Signed in successfully (plan: Solo)" in login.stdout
     assert journey.shims.calls("browser") == []
 
     auth_file = _auth_file(sandbox)

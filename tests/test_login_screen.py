@@ -94,6 +94,35 @@ async def _click_ready_login(pilot: Pilot) -> None:
         await click_action(pilot, "#btn_login")
 
 
+_FLOW = {
+    "device_code": "dev-code-abc",
+    "user_code": "ABCD-1234",
+    "verification_uri": "https://servonaut.dev/activate",
+    "verification_uri_complete": "https://servonaut.dev/activate?user_code=ABCD-1234",
+    "interval": 5,
+    "expires_in": 600,
+}
+
+
+async def _pending_poll(*args, **kwargs):
+    """Authorization stays pending, as it does while the browser step runs."""
+    await asyncio.Event().wait()
+
+
+def _browser_here(monkeypatch, *, window: bool, starts: bool = True) -> list[str]:
+    """Whether a browser window can show here, and whether one starts; the pages opened."""
+    import webbrowser
+
+    opened: list[str] = []
+    monkeypatch.setattr("servonaut.screens.login.browser_window_available", lambda: window)
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: opened.append(url) or starts)
+    return opened
+
+
+def _plain(screen: LoginScreen, selector: str) -> str:
+    return screen.query_one(selector, Static).render().plain
+
+
 def _make_auth_service(*, authenticated: bool = False, plan: str = "free") -> MagicMock:
     """Return a mock AuthService."""
     svc = MagicMock()
@@ -241,33 +270,189 @@ class TestLoginScreenDeviceFlow:
             assert app.screen.query_one("#device_flow_container").display is False
 
     @pytest.mark.asyncio
-    async def test_device_flow_shows_code_and_url(self):
+    async def test_device_flow_shows_code_and_url(self, monkeypatch):
+        """Without a browser window here, the address leads and the code is there to type."""
+        opened = _browser_here(monkeypatch, window=False)
         auth = _make_auth_service(authenticated=False)
-        # Make poll_for_token never return (simulate pending) so we can
-        # inspect the intermediate UI state before polling completes.
-        import asyncio
-
-        async def _slow_poll(device_code, interval=5, *, client_kind):
-            await asyncio.sleep(60)  # effectively never returns in test
-            return False
-
-        auth.poll_for_token = _slow_poll
+        auth.poll_for_token = AsyncMock(side_effect=_pending_poll)
         app = _WrapperApp(auth_service=auth)
 
         async with app.run_test(headless=True) as pilot:
             await pilot.pause()
             await click_action(pilot, "#btn_login")
-            # Give worker a moment to call start_device_flow and update the UI
-            await pilot.pause()
-            await pilot.pause()
+            await wait_until(lambda: auth.poll_for_token.await_count == 1)
+            screen = app.screen
 
-            url_widget = app.screen.query_one("#device_url", Static)
-            code_widget = app.screen.query_one("#device_code", Static)
+            assert opened == []
+            assert _plain(screen, "#device_lead") == (
+                "Could not open a browser on this computer. "
+                "Open https://servonaut.dev/activate on any device and type the code."
+            )
+            assert _plain(screen, "#device_code") == "Code: ABCD-1234"
+            assert screen.query_one("#device_code").display is True
+            assert screen.query_one("#btn_copy_code").display is True
+            # Nothing would open, so neither the button nor its key is offered.
+            assert screen.query_one("#btn_open_browser").display is False
+            await pilot.press("b")
+            await pilot.pause()
+            assert opened == []
 
-            assert url_widget.display is True
-            assert code_widget.display is True
-            assert "servonaut.dev" in str(url_widget.content)
-            assert "ABCD-1234" in str(code_widget.content)
+
+class TestLoginScreenOpensTheBrowser:
+    """Login opens the browser on the page with the code filled in, and waits as long as the code lasts."""
+
+    @pytest.mark.asyncio
+    async def test_login_opens_the_page_with_the_code_filled_in(self, monkeypatch):
+        opened = _browser_here(monkeypatch, window=True)
+        auth = _make_auth_service(authenticated=False)
+        auth.start_device_flow = AsyncMock(return_value=dict(_FLOW))
+        auth.poll_for_token = AsyncMock(side_effect=_pending_poll)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.press("l")
+            await wait_until(lambda: auth.poll_for_token.await_count == 1)
+            screen = app.screen
+
+            assert opened == [_FLOW["verification_uri_complete"]]
+            assert _plain(screen, "#device_lead") == (
+                "Your browser opened servonaut.dev with this code already filled in. "
+                "Sign in or create your account there, then approve this sign-in."
+            )
+            assert _plain(screen, "#device_url") == (
+                "On another device? Open https://servonaut.dev/activate there and type the code."
+            )
+            assert screen.query_one("#btn_open_browser").display is True
+            assert auth.poll_for_token.await_args.kwargs["max_wait_seconds"] == 600
+
+    @pytest.mark.asyncio
+    async def test_a_browser_that_does_not_start_is_said_plainly(self, monkeypatch):
+        opened = _browser_here(monkeypatch, window=True, starts=False)
+        auth = _make_auth_service(authenticated=False)
+        auth.start_device_flow = AsyncMock(return_value=dict(_FLOW))
+        auth.poll_for_token = AsyncMock(side_effect=_pending_poll)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await pilot.press("l")
+            await wait_until(lambda: auth.poll_for_token.await_count == 1)
+
+            assert opened == [_FLOW["verification_uri_complete"]]
+            assert _plain(app.screen, "#device_lead").startswith("Could not open a browser on this computer.")
+            assert app.screen.query_one("#btn_open_browser").display is False
+
+    @pytest.mark.asyncio
+    async def test_b_opens_the_page_again(self, monkeypatch):
+        opened = _browser_here(monkeypatch, window=True)
+        auth = _make_auth_service(authenticated=False)
+        auth.start_device_flow = AsyncMock(return_value=dict(_FLOW))
+        auth.poll_for_token = AsyncMock(side_effect=_pending_poll)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True, notifications=True) as pilot:
+            await pilot.pause()
+            await pilot.press("l")
+            await wait_until(lambda: auth.poll_for_token.await_count == 1)
+            await pilot.press("b")
+            await wait_until(lambda: len(opened) == 2)
+
+            assert opened == [_FLOW["verification_uri_complete"]] * 2
+            assert "Opened the sign-in page in your browser." in [n.message for n in app._notifications]
+
+    @pytest.mark.asyncio
+    async def test_y_copies_the_code(self, monkeypatch):
+        from servonaut.utils.platform_utils import CopyOutcome
+
+        _browser_here(monkeypatch, window=False)
+        copied: list[str] = []
+        monkeypatch.setattr(
+            "servonaut.screens.login.copy_text",
+            lambda app, text: copied.append(text) or CopyOutcome.COPIED,
+        )
+        auth = _make_auth_service(authenticated=False)
+        auth.poll_for_token = AsyncMock(side_effect=_pending_poll)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True, notifications=True) as pilot:
+            await pilot.pause()
+            await pilot.press("l")
+            await wait_until(lambda: auth.poll_for_token.await_count == 1)
+            await pilot.press("y")
+            await wait_until(lambda: copied == ["ABCD-1234"])
+            await wait_until(lambda: "Code copied." in [n.message for n in app._notifications])
+
+    @pytest.mark.asyncio
+    async def test_the_code_counts_down(self, monkeypatch):
+        from servonaut.widgets.busy_indicator import BusyIndicator
+
+        _browser_here(monkeypatch, window=False)
+        auth = _make_auth_service(authenticated=False)
+        auth.start_device_flow = AsyncMock(return_value=dict(_FLOW))
+        auth.poll_for_token = AsyncMock(side_effect=_pending_poll)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            now = [1000.0]
+            screen._clock = lambda: now[0]
+            await pilot.press("l")
+            await wait_until(lambda: auth.poll_for_token.await_count == 1)
+            busy = screen.query_one("#account_authorization_busy", BusyIndicator)
+            assert busy.message == "Waiting for approval. The code is valid for 10:00 more."
+
+            now[0] += 61
+            screen._show_time_left()
+            assert busy.message == "Waiting for approval. The code is valid for 8:59 more."
+
+    @pytest.mark.asyncio
+    async def test_cancel_stops_waiting_for_approval(self, monkeypatch):
+        """An approval in the browser after Cancel must not sign anyone in."""
+        _browser_here(monkeypatch, window=False)
+        cancelled = asyncio.Event()
+
+        async def poll(*args, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        auth = _make_auth_service(authenticated=False)
+        auth.poll_for_token = AsyncMock(side_effect=poll)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            await pilot.press("l")
+            await wait_until(lambda: auth.poll_for_token.await_count == 1)
+            await pilot.press("c")
+            await wait_until(cancelled.is_set)
+
+            assert not screen._polling and screen._countdown is None
+            assert screen.query_one("#logged_out_container").display is True
+            assert screen.query_one("#device_flow_container").display is False
+
+    @pytest.mark.asyncio
+    async def test_a_flow_without_a_code_is_refused(self, monkeypatch):
+        _browser_here(monkeypatch, window=True)
+        auth = _make_auth_service(authenticated=False)
+        auth.start_device_flow = AsyncMock(return_value={
+            "device_code": "dev-code-abc", "verification_uri": "https://servonaut.dev/activate",
+        })
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True, notifications=True) as pilot:
+            await pilot.pause()
+            await pilot.press("l")
+            await wait_until(lambda: app.screen.query_one("#logged_out_container").display)
+            await wait_until(lambda: any(
+                n.message == "Login failed: the server did not send a sign-in code." for n in app._notifications
+            ))
+            auth.poll_for_token.assert_not_awaited()
 
 
 class TestLoginScreenClientKind:
@@ -291,8 +476,9 @@ class TestLoginScreenClientKind:
                 await pilot.pause()
 
         auth.start_device_flow.assert_awaited_once_with(client_kind=expected)
+        # The flow gives no lifetime, so the wait is the 5 minutes RFC 8628 servers use.
         auth.poll_for_token.assert_awaited_once_with(
-            "dev-code-abc", interval=5, client_kind=expected
+            "dev-code-abc", interval=5, max_wait_seconds=300, client_kind=expected
         )
 
 
@@ -307,7 +493,7 @@ class TestLoginScreenAuthSuccess:
         auth = _make_auth_service(authenticated=False)
 
         # After poll succeeds, mark as authenticated so _show_logged_in_state works
-        async def _poll_and_authenticate(device_code, interval=5, *, client_kind):
+        async def _poll_and_authenticate(device_code, interval=5, max_wait_seconds=120, *, client_kind):
             auth.is_authenticated = True
             auth._get_cached_entitlements.return_value = {
                 "email": "user@example.com",
@@ -403,7 +589,7 @@ class TestLoginTriggersRelayHook:
     async def test_hook_called_exactly_once_on_success(self):
         auth = _make_auth_service(authenticated=False)
 
-        async def _poll_and_authenticate(device_code, interval=5, *, client_kind):
+        async def _poll_and_authenticate(device_code, interval=5, max_wait_seconds=120, *, client_kind):
             auth.is_authenticated = True
             auth._get_cached_entitlements.return_value = {
                 "email": "user@example.com",
@@ -438,13 +624,15 @@ class TestLoginTriggersRelayHook:
                 await _click_ready_login(pilot)
                 await wait_until(lambda: (
                     auth.poll_for_token.await_count == 1 and not screen._polling
-                    and any(call.args and call.args[0] == "Authorization failed or timed out."
+                    and any(call.args and call.args[0] == (
+                        "Sign-in was not completed: it was denied, or the code expired. "
+                        "Log in again for a new code.")
                             and call.kwargs.get("severity") == "warning"
                             for call in notify.call_args_list)
                 ))
                 auth.start_device_flow.assert_awaited_once_with(client_kind="tui")
                 auth.poll_for_token.assert_awaited_once_with(
-                    "dev-code-abc", interval=5, client_kind="tui",
+                    "dev-code-abc", interval=5, max_wait_seconds=300, client_kind="tui",
                 )
                 assert auth.is_authenticated is False
                 assert app.screen is screen
@@ -517,3 +705,86 @@ class TestLoginScreenButtonKeys:
             await pilot.pause()
             assert not isinstance(app.screen, ConfirmActionScreen)
             assert app.screen.query_one("#btn_login", Button).display is True
+
+
+# ---------------------------------------------------------------------------
+# A plan or team changed elsewhere shows without a restart
+# ---------------------------------------------------------------------------
+
+
+def _signed_in_free_account(*, checked_ago: float) -> MagicMock:
+    """A Free session last checked *checked_ago* seconds ago; the next read says Solo."""
+    from servonaut.services.plan_coverage import PlanCoverage
+
+    auth = _make_auth_service(authenticated=True, plan="free")
+    auth.validate_token = AsyncMock(return_value=True)
+    auth.entitlements_fetched_at = time.time() - checked_ago
+    auth.plan_coverage = PlanCoverage(own_plan="free")
+    auth.cached_teams = []
+    auth.has_feature = MagicMock(return_value=False)
+    auth.get_plan_features = MagicMock(return_value={})
+
+    async def read_solo():
+        auth.plan = "solo"
+        auth.plan_coverage = PlanCoverage(own_plan="solo")
+        auth.entitlements_fetched_at = time.time()
+        return {"plan": "solo"}
+
+    auth.fetch_entitlements = AsyncMock(side_effect=read_solo)
+    auth.list_teams_or_none = AsyncMock(return_value=[])
+    return auth
+
+
+class TestLoginScreenAccountRefresh:
+    @pytest.mark.asyncio
+    async def test_opening_account_reads_a_plan_bought_elsewhere(self):
+        auth = _signed_in_free_account(checked_ago=600)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True, notifications=True) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            await wait_until(lambda: auth.fetch_entitlements.await_count == 1)
+            await wait_until(lambda: "Solo" in _plain(screen, "#plan_info"))
+            await wait_until(lambda: "Your plan is now Solo." in [n.message for n in app._notifications])
+            auth.list_teams_or_none.assert_awaited_once_with(force_refresh=True)
+
+    @pytest.mark.asyncio
+    async def test_opening_account_within_a_minute_of_the_last_check_reads_nothing(self):
+        auth = _signed_in_free_account(checked_ago=5)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            await wait_until(lambda: auth.validate_token.await_count == 1)
+            for _ in range(3):
+                await pilot.pause()
+            auth.fetch_entitlements.assert_not_awaited()
+            assert "Free" in _plain(app.screen, "#plan_info")
+
+    @pytest.mark.asyncio
+    async def test_r_reads_the_plan_and_teams_now(self):
+        auth = _signed_in_free_account(checked_ago=5)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True, notifications=True) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            await wait_until(lambda: auth.validate_token.await_count == 1)
+            assert screen.query_one("#btn_refresh_account", Button).display is True
+            await pilot.press("r")
+            await wait_until(lambda: auth.fetch_entitlements.await_count == 1)
+            await wait_until(lambda: "Solo" in _plain(screen, "#plan_info"))
+            await wait_until(lambda: not screen.query_one("#btn_refresh_account", Button).disabled)
+
+    @pytest.mark.asyncio
+    async def test_refresh_is_not_offered_when_signed_out(self):
+        auth = _make_auth_service(authenticated=False)
+        app = _WrapperApp(auth_service=auth)
+
+        async with app.run_test(headless=True) as pilot:
+            await pilot.pause()
+            assert app.screen.query_one("#btn_refresh_account", Button).display is False
+            await pilot.press("r")
+            await pilot.pause()
+            auth.fetch_entitlements.assert_not_awaited()
