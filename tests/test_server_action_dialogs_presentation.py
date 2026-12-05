@@ -658,7 +658,17 @@ async def test_fetch_host_key_is_brought_into_view_when_it_is_offered(size: tupl
         await wait_until(lambda: not fetch.has_class("-hidden"))
         body = modal.query_one(DialogBody)
         await wait_until(lambda: fetch.region.height > 0)
-        await wait_until(lambda: body.scrollable_content_region.contains_region(fetch.region))
+        try:
+            await wait_until(lambda: body.scrollable_content_region.contains_region(fetch.region))
+        except asyncio.TimeoutError:
+            focused = modal.focused
+            pytest.fail(
+                "Fetch host key is out of view: "
+                f"fetch={fetch.region} view={body.scrollable_content_region} "
+                f"scroll_y={body.scroll_y}/{body.max_scroll_y} "
+                f"focused={getattr(focused, 'id', None)} at {getattr(focused, 'region', None)} "
+                f"busy={modal._busy.is_busy} trusted={modal._trusted_keys!r}"
+            )
 
 
 @pytest.mark.asyncio
