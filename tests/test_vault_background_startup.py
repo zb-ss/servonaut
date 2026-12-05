@@ -129,4 +129,4 @@ async def test_after_a_successful_vault_refresh_discovery_resumes_polling(monkey
     assert app.vault_available is True
     assert app.vault_update_required is False
     service.discover.assert_awaited_once()
-    poll.assert_awaited_once_with(service, discovered=True)
+    poll.assert_awaited_once_with(service, discovered=True, on_results=app._announce_vault_grants)
