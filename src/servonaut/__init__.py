@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Servonaut — Interactive TUI for managing AWS EC2 SSH connections."""
-__version__ = '2.36.1'
+__version__ = '2.37.0rc1'
 
 
 def get_version() -> str:
