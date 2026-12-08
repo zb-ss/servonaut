@@ -232,10 +232,11 @@ async def _fetch_lease(
     try:
         lease = await vault_runtime.resolve_ssh(instance)
     except Exception as exc:  # noqa: BLE001 - every failure fails closed
-        from servonaut.services.vault.errors import vault_failure_reason
+        from servonaut.services.ssh_ref_resolver import native_failure_message
 
+        # Leases serve the TUI, the CLI, the MCP server and the relay alike.
         raise VaultCredentialError(
-            f"The configured Vault SSH credential could not be used ({vault_failure_reason(exc)})."
+            native_failure_message(exc, instance, surface="any", vault_advice=False)
         ) from exc
     if lease is None:
         if native:

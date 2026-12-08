@@ -839,7 +839,7 @@ async def test_inspector_key_badges_and_vault_settings_keywords(tmp_path) -> Non
         app.hetzner_service = None
         app.auth_service = None
         app.team_service = None
-        app.vault_command_service = None
+        app.vault_command_service = SimpleNamespace(is_unlocked=True, close=lambda: None)
         app.config_sync_service = None
         app.memory_sync_service = None
         app.bw_ssh_config_service = None
@@ -865,6 +865,19 @@ async def test_inspector_key_badges_and_vault_settings_keywords(tmp_path) -> Non
         assert screen._inspector_key_badge(own_twin_ca).plain == "● SSH CA (via team)"
         assert screen._inspector_key_badge(own_twin_vault).plain == "● team key ready"
         assert screen._inspector_key_badge(own_twin_local).plain == "○ Shared · local key"
+        # Without an unlocked Vault identity on this computer none of them is ready to use.
+        app.vault_command_service = SimpleNamespace(is_unlocked=False, close=lambda: None)
+        assert screen._inspector_key_badge(shared_ca).plain == "○ SSH CA · needs Vault setup"
+        assert screen._inspector_key_badge(shared_vault).plain == "○ team key · needs Vault setup"
+        assert screen._inspector_key_badge(shared_local).plain == "○ Shared · local key"
+        assert screen._inspector_key_badge(own_ca).plain == "○ SSH CA · needs Vault setup"
+        assert screen._inspector_key_badge(own_vault).plain == "○ vault key · needs Vault setup"
+        assert screen._inspector_key_badge(own_twin_ca).plain == "○ SSH CA (via team) · needs Vault setup"
+        assert screen._inspector_key_badge(own_twin_vault).plain == "○ team key · needs Vault setup"
+        assert screen._inspector_key_badge(own_twin_local).plain == "○ Shared · local key"
+        app.vault_command_service = None
+        assert screen._inspector_key_badge(shared_vault).plain == "○ team key · needs Vault setup"
+        app.vault_command_service = SimpleNamespace(is_unlocked=True, close=lambda: None)
         # Private IP or name collision without matching id/public_ip is never treated as a twin.
         assert screen._matching_team_row(own_private_collision) is None
         assert screen._has_team_twin(own_private_collision) is False

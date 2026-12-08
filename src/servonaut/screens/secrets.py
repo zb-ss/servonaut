@@ -33,7 +33,7 @@ from textual.widgets import Button, Footer, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._browser import open_browser_url
-from servonaut.services.plan_labels import PRICING_URL
+from servonaut.services.plan_labels import PRICING_URL, site_url
 from servonaut.services.secrets_status import (
     SecretsStatusSummary,
     compute_secrets_status,
@@ -52,7 +52,6 @@ logger = logging.getLogger(__name__)
 # Aligns with the "no hardcoded user-facing values" principle — these
 # are app-level pointers, not per-render strings.
 _DOCS_URL = "https://servonaut.dev/docs/secrets-management"
-_TEAM_SETTINGS_URL_TEMPLATE = "https://servonaut.dev/account/teams/{slug}/secrets"
 
 
 class SecretsScreen(WorkspaceScreen):
@@ -715,7 +714,7 @@ class SecretsScreen(WorkspaceScreen):
                 severity="warning",
             )
             return
-        url = _TEAM_SETTINGS_URL_TEMPLATE.format(slug=slug)
+        url = f"{site_url()}/account/teams/{slug}/secrets"
         open_browser_url(
             self.notify,
             url,

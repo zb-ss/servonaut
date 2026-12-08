@@ -21,6 +21,8 @@ from textual.widgets import Button, DataTable, Footer, Input, Select, SelectionL
 from textual.widgets.selection_list import Selection
 
 from servonaut.utils.markup import cell, with_bold_values
+from servonaut.services.plan_labels import billing_url
+from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, connection_instance, real_fleet_rows, refuse_unresolved
@@ -50,7 +52,7 @@ from servonaut.services.team_sharing import (
     shared_custom_servers,
 )
 from servonaut.services.team_service import ALREADY_SHARED, FAILED, SHARED, ShareResult
-from servonaut.services.vault.display import markup_literal, terminal_safe
+from servonaut.services.vault.display import markup_literal, role_label, terminal_safe
 from servonaut.services.team_rules_view import (
     TITLE as AGENT_RULES_TITLE,
     agent_rules_lines,
@@ -557,6 +559,13 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         self._hide_no_auth_notice()
         self.run_worker(self._load_teams(), exclusive=True, name="load_teams")
+        # A plan or team changed elsewhere since the last check shows now.
+        self.run_worker(
+            refresh_account(self.app, manual=False),
+            group="account_refresh",
+            exclusive=True,
+            exit_on_error=False,
+        )
 
     def on_descendant_focus(self, event: events.DescendantFocus) -> None:
         """Reveal focused document controls above the fixed return row."""
@@ -1056,7 +1065,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             name = self.app.redaction_service.redact_name(name)
         text = Text.assemble((f"Team: {name}", "bold"), f"\n{self._team_seat_line}")
         if self._has_team_detail:
-            role = terminal_safe(self._current_team_role or "unknown")
+            role = role_label(self._current_team_role) or "Unknown"
             text.append(
                 f"\nYour role: {role}   Members: {len(self._members)}   "
                 f"Shared servers: {len(self._shared_servers)}   Config versions: {len(self._team_configs)}"
@@ -1305,7 +1314,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if exc.status == 402:
             if self._can_manage_admins():
                 # Owner sees the direct billing CTA.
-                hint = "Manage your subscription at https://servonaut.dev/account/billing."
+                hint = f"Manage your subscription at {billing_url()}."
             else:
                 hint = "Ask the team owner to renew the Teams subscription."
             self.notify(f"{exc.message} {hint}", severity="warning", timeout=12, markup=False)
@@ -1431,7 +1440,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 owned_count += 1
             table.add_row(
                 cell(terminal_safe(_s(team.get("name", "")))),
-                cell(terminal_safe(role)),
+                cell(role_label(role)),
                 cell(terminal_safe(team.get("member_count", ""))),
                 key=slug,
             )
@@ -1457,7 +1466,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         for member in members:
             table.add_row(
                 cell(terminal_safe(_s(self._member_display_email(member)))),
-                cell(terminal_safe(member.get("role", ""))),
+                cell(role_label(member.get("role", ""))),
                 self._format_status(member),
             )
 

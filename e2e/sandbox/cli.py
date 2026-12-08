@@ -24,6 +24,7 @@ examples:
   python -m e2e.sandbox run -- servonaut hetzner list
   python -m e2e.sandbox accept-invite member@example.com   # up --teams
   python -m e2e.sandbox run --as member -- login           # up --teams
+  python -m e2e.sandbox confirm-identity --as member       # up --identity-confirmation email
   python -m e2e.sandbox mcp-call list_instances
   python -m e2e.sandbox desktop
   python -m e2e.sandbox down
@@ -80,6 +81,10 @@ def _parser() -> argparse.ArgumentParser:
                          "a comma-separated list of " + ", ".join(VAULT_CAPABILITIES) + ", or 'all', "
                          "or 'none' (an empty list); without it, like an older service with no "
                          "capabilities field")
+    up.add_argument("--identity-confirmation", choices=("auto", "email"), default="auto",
+                    help="how a new vault identity is confirmed: auto (at once, the default) or "
+                         "email (it waits, as on the real service, until `confirm-identity`: "
+                         "the person opening the e-mailed link)")
     up.add_argument("--api-delay", type=_api_delay, default=0.0, metavar="SECONDS",
                     help="answer every Servonaut API request after SECONDS (up to 30), "
                          "to see what the app shows while it waits")
@@ -119,6 +124,13 @@ def _parser() -> argparse.ArgumentParser:
     accept.add_argument("email", help="the address the invitation was sent to")
     accept.add_argument("--as", dest="as_person", default="member", metavar="PERSON",
                         help="who accepts it (default: %(default)s)")
+
+    confirm = commands.add_parser(
+        "confirm-identity",
+        help="open the e-mailed link that confirms a vault identity (up --identity-confirmation email)",
+    )
+    confirm.add_argument("--as", dest="as_person", default="owner", metavar="PERSON",
+                         help="whose identity: owner or member (default: %(default)s)")
 
     mcp_call = commands.add_parser("mcp-call", help="call one tool of the real MCP server")
     mcp_call.add_argument("tool")
@@ -188,7 +200,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         team_server_as=args.team_server_as, bitwarden=args.bitwarden,
                         vault_capabilities=args.vault_capabilities,
                         vault_custody_off=args.vault_custody_off,
-                        passphrase_custody_off=args.passphrase_custody_off)
+                        passphrase_custody_off=args.passphrase_custody_off,
+                        identity_confirmation=args.identity_confirmation)
 
     from e2e.sandbox import client
 
@@ -199,6 +212,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return client.run(args.args, as_person=args.as_person)
         if args.command == "accept-invite":
             return client.accept_invite(args.email, as_person=args.as_person)
+        if args.command == "confirm-identity":
+            return client.confirm_identity(as_person=args.as_person)
         if args.command == "mcp-call":
             return client.mcp_call(args.tool, args.arguments, timeout=args.timeout)
         if args.command == "mcp":

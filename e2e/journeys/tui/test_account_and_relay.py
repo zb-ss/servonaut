@@ -80,13 +80,17 @@ async def _sign_in(t) -> None:
     await t.wait_for_toast("Logged in successfully!")
 
 
-async def test_login_starts_the_relay_and_unlocks_account_features(tui, seed, fake_cloud):
+async def test_login_starts_the_relay_and_unlocks_account_features(tui, seed, fake_cloud, journey):
     _seed(seed, fake_cloud, signed_in=False)
     async with tui() as t:
         assert not t.nav_reachable("nav_teams")
         await t.nav("nav_login")
         await t.wait_for_screen("LoginScreen")
         await _sign_in(t)
+        # Login sent the browser to the page with the code already filled in.
+        [opened] = [call.argv for call in journey.shims.calls("browser")]
+        assert len(opened) == 1 and opened[0].startswith("https://"), opened
+        assert opened[0].endswith(f"/device?user_code={USER_CODE}"), opened
         [device] = fake_cloud.requests("/api/oauth/device")
         assert device["body"]["client_kind"] == "tui"
         assert device["user_agent"].startswith("servonaut-tui/")
@@ -167,7 +171,7 @@ async def test_stale_token_is_refreshed_and_the_request_retried(tui, seed, fake_
         await t.nav("nav_teams")
         await t.wait_for_screen("TeamManagementScreen")
         rows = await t.wait_until(lambda: t.table_rows("#teams_table"), desc="teams listed")
-        assert rows == [["Ops", "owner", "2"]]
+        assert rows == [["Ops", "Owner", "2"]]
 
         # A start-up request still in flight (the team's server list) can
         # meet the stale token before the Teams screen asks, or both can.

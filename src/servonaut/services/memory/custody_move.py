@@ -79,7 +79,7 @@ _MSG_VAULT_LOCKED = "Unlock your vault on this device first, then try again. Not
 # Vault screen; the move runs from Memory Sync and the CLI.
 _MSG_CONFIRM_IDENTITY = (
     "Confirm your vault identity first: open the link we e-mailed you. If the link "
-    "expired, choose Confirm identity on the Vault screen or run "
+    "expired, choose Send a new link on the Vault screen or run "
     "servonaut vault identity confirm to get a new one. Nothing was changed."
 )
 _MSG_UPSELL = "Memory Sync is not part of your plan. Nothing was changed."

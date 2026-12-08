@@ -414,6 +414,13 @@ class AuthService(AuthServiceInterface):
         return None
 
     @property
+    def account_email(self) -> str:
+        """The signed-in account's e-mail address, or "" when signed out or unknown."""
+        if not self.is_authenticated or not self._token:
+            return ""
+        return self._token.email or ""
+
+    @property
     def user_id(self) -> Optional[int]:
         """Return the authenticated user's numeric ID, or None if not logged in.
 
@@ -569,6 +576,13 @@ class AuthService(AuthServiceInterface):
             if isinstance(slug, str) and slug:
                 return slug
         return None
+
+    @property
+    def entitlements_fetched_at(self) -> float:
+        """When the plan was last read from the server (epoch seconds; 0 when never)."""
+        if self._token is None:
+            return 0.0
+        return float(self._token.entitlements_fetched_at or 0.0)
 
     @property
     def cached_teams(self) -> List[dict]:

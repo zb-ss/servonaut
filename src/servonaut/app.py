@@ -22,6 +22,7 @@ from textual import events
 from textual.screen import ModalScreen
 
 from servonaut.runtime import DistributionKind, RuntimeLayout, detect_runtime
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.apt_runtime import (
     APT_RESTART_EXIT_CODE, AptBuildIdentity, AptChange, AptRuntimeMonitor, AptUpgradeState,
     apt_runtime_poll_seconds,
@@ -1256,8 +1257,7 @@ class ServonautApp(App):
             )
         elif result.state is RelayState.NO_ENTITLEMENT:
             self.notify(
-                "MCP relay disabled by your plan. Upgrade at "
-                "https://servonaut.dev/pricing",
+                f"MCP relay disabled by your plan. Upgrade at {PRICING_URL}",
                 severity="warning", timeout=6,
             )
         elif result.state is RelayState.NOT_CONFIGURED:
@@ -1488,6 +1488,14 @@ class ServonautApp(App):
         if self.vault_update_required:
             self._start_vault_background()
 
+    def _announce_vault_grants(self, results: Any) -> None:
+        """Say who this app's automatic grants just gave vault access to."""
+        from servonaut.screens.vault import scrub_for_demo
+        from servonaut.services.vault.display import granted_access_lines
+
+        for line in granted_access_lines(results):
+            self.notify(scrub_for_demo(self, line), title="Access granted", timeout=10, markup=False)
+
     async def _run_vault_background(self) -> None:
         """Discover native Vault support and process verified grant hints."""
         from httpx import TransportError
@@ -1511,7 +1519,7 @@ class ServonautApp(App):
             # signed-in startup.
             if not service.unlock_existing_identity():
                 return
-            await poll_vault(service, discovered=True)
+            await poll_vault(service, discovered=True, on_results=self._announce_vault_grants)
         except ClientUpdateRequiredError as exc:
             self.vault_update_required = True
             self.vault_available = False

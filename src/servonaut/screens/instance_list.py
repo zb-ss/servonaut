@@ -74,6 +74,11 @@ def _is_aws_row(instance: dict) -> bool:
     return is_aws_row(instance)
 
 
+def _sentence(text: str) -> str:
+    """*text* without its closing full stop: provider errors often end in one."""
+    return text.rstrip().rstrip(".")
+
+
 class FleetSearchInput(Input):
     """The fleet search box, which keeps the fleet shortcuts in the footer.
 
@@ -1064,7 +1069,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         message = f"Hetzner refresh incomplete. {fetch_error}"
                     else:
                         message = (
-                            f"Hetzner refresh failed: {fetch_error}. "
+                            f"Hetzner refresh failed: {_sentence(fetch_error)}. "
                             "Showing cached instances."
                         )
                     self.app.notify(message, severity="warning", markup=False)
@@ -1115,7 +1120,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         if getattr(aws, "last_fetch_partial", False) is True:
                             message = f"AWS refresh incomplete. {fetch_error}"
                         else:
-                            message = f"AWS refresh failed: {fetch_error}."
+                            message = f"AWS refresh failed: {_sentence(fetch_error)}."
                             if new_instances:
                                 message += " Showing cached instances."
                         self.app.notify(message, severity="warning", markup=False)
@@ -1164,7 +1169,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     def _ovh_refresh_warning(self, fetch_error: str) -> str:
         """Wording for an OVH refresh that failed in full or in part."""
         if getattr(self.app.provider_inventory("ovh"), "last_fetch_partial", False) is not True:
-            return f"OVH refresh failed: {fetch_error}. Showing cached instances."
+            return f"OVH refresh failed: {_sentence(fetch_error)}. Showing cached instances."
         if self.app.demo_mode:
             # The details name Public Cloud project ids.
             return (
@@ -1709,29 +1714,44 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 return row
         return None
 
+    def _vault_identity_ready(self) -> bool:
+        """Whether this computer's Servonaut Vault identity is unlocked (keys and certificates need it)."""
+        return getattr(getattr(self.app, "vault_command_service", None), "is_unlocked", False) is True
+
+    def _vault_key_badge(self, label: str) -> Content:
+        """The badge for a key or certificate that needs this computer's Vault identity.
+
+        Ready only while the identity is unlocked; otherwise it says what is missing.
+        """
+        if self._vault_identity_ready():
+            return literal(f"● {label} ready", "$text-success")
+        return literal(f"○ {label} · needs Vault setup", "dim")
+
     def _inspector_key_badge(self, instance: dict) -> Optional[Content]:
         binding = instance.get("credential_binding")
         if instance.get("is_shared") is True:
             if (instance.get("ssh_ca") or {}).get("enrolled"):
-                return literal("● SSH CA ready", "$text-success")
+                return self._vault_key_badge("SSH CA")
             if isinstance(binding, Mapping) and binding.get("source") == "servonaut_vault":
-                return literal("● team key ready", "$text-success")
+                return self._vault_key_badge("team key")
             return literal("○ Shared · local key", "dim")
         if (instance.get("ssh_ca") or {}).get("enrolled"):
-            return literal("● SSH CA ready", "$text-success")
+            return self._vault_key_badge("SSH CA")
         real_id = str(real_instance_id(self.app, instance.get("id")) or instance.get("id") or "")
         personal_bound = getattr(self.app, "_personal_vault_bound_ids", ())
         if (
             isinstance(binding, Mapping) and binding.get("source") == "servonaut_vault"
         ) or (real_id and real_id in personal_bound):
-            return literal("● vault key ready", "$text-success")
+            return self._vault_key_badge("vault key")
         twin = self._matching_team_row(instance)
         if twin is not None:
             if (twin.get("ssh_ca") or {}).get("enrolled"):
-                return literal("● SSH CA (via team)", "$text-success")
+                if self._vault_identity_ready():
+                    return literal("● SSH CA (via team)", "$text-success")
+                return literal("○ SSH CA (via team) · needs Vault setup", "dim")
             twin_binding = twin.get("credential_binding")
             if isinstance(twin_binding, Mapping) and twin_binding.get("source") == "servonaut_vault":
-                return literal("● team key ready", "$text-success")
+                return self._vault_key_badge("team key")
             return literal("○ Shared · local key", "dim")
         return None
 
@@ -2262,9 +2282,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             scrub_for_display,
         )
         from servonaut.services.ssh_credentials import lost_team_key_hint
-        from servonaut.services.ssh_ref_resolver import SshRefResolver, resolve_target, team_key_hint
-        from servonaut.services.vault.errors import vault_failure_reason
-
+        from servonaut.services.ssh_ref_resolver import (
+            SshRefResolver, native_failure_message, resolve_target, team_key_hint,
+        )
         try:
             rows = team_rows(self.app)
             own_row = instance.get("is_shared") is not True
@@ -2303,7 +2323,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     "SSH credential resolution failed: %s", type(exc).__name__
                 )
                 self.app.notify(
-                    f"The configured SSH credential could not be used ({vault_failure_reason(exc)}).",
+                    scrub_for_display(self.app, native_failure_message(
+                        exc, instance, rows, lead="The configured SSH credential could not be used",
+                        vault_advice=False,
+                    )),
                     severity="error",
                     markup=False,
                 )
@@ -2384,7 +2407,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
 
             if resolved is None:
-                hint = team_key_hint(target, rows, vault_runtime)
+                hint = team_key_hint(target, rows, vault_runtime, surface="tui")
                 if hint:
                     self.app.notify(scrub_for_display(self.app, hint), severity="warning", markup=False)
                     return

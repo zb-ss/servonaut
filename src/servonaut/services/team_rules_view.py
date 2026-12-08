@@ -137,7 +137,7 @@ def agent_rules_lines(view: Mapping[str, Any]) -> List[str]:
         " · ".join(f"{role.title()}: {level}" for role, level in levels.items()),
     ]
     if view["your_role"]:
-        lines.append(f"Your role: {view['your_role']} ({view['your_level']})")
+        lines.append(f"Your role: {str(view['your_role']).title()} ({view['your_level']})")
     if view["servers"]:
         lines.append("Per server:")
         lines.extend(

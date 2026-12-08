@@ -519,11 +519,12 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         self._default_item_id = default_item_id
         # A team's first key for a server the user also lists as their own: its
         # host keys are found, and fetched, through the own row, which is where
-        # connecting to it records them. A team key that replaces another keeps
-        # the pins it already has.
+        # connecting to it records them. A team-only server has no own row: its
+        # host keys are found and fetched under the team row itself. A team key
+        # that replaces another keeps the pins it already has.
         binding = instance.get("credential_binding")
-        rebinding = isinstance(binding, Mapping) and binding.get("source") == _VAULT_SOURCE
-        self._own = own_instance if self._team and not rebinding else None
+        self._rebinding = bool(self._team) and isinstance(binding, Mapping) and binding.get("source") == _VAULT_SOURCE
+        self._own = own_instance if self._team and not self._rebinding else None
         self._trusted_keys: list[str] = []
         # What is on screen, kept raw so a demo-mode toggle can redraw it.
         self._vault_choices: list[dict[str, str]] = []
@@ -610,7 +611,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
     @property
     def _shows_host_keys(self) -> bool:
         """Whether the dialog lists the host keys this machine trusts (and can fetch them)."""
-        return not self._team or self._own is not None
+        return not self._rebinding
 
     def _suggested_login(self) -> str:
         """The login SSH would use for this server today, so a binding keeps it."""
@@ -641,9 +642,13 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             return self._login
         return value
 
+    def _team_label(self) -> str:
+        """The team's display name; its slug only when the row carries no name."""
+        return str(self._instance.get("team_name") or self._team or "")
+
     def _scope_text(self) -> str:
         if self._team:
-            return f"Shared server in team {self._team}: everyone in the team uses this key."
+            return f"Shared server in team {self._team_label()}: everyone in the team uses this key."
         return "Your server: the key is used only by you."
 
     def action_cancel(self) -> None:
@@ -839,7 +844,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             self.query_one("#vault_bind_key_actions", Horizontal).add_class("-hidden")
             if self._team:
                 msg = (
-                    f"Team {self._team} has no vault you can read yet: "
+                    f"Team {self._team_label()} has no vault you can read yet: "
                     + ("use Create vault below." if self._creatable_vaults else "an owner or admin must create it first.")
                 )
             else:
@@ -1075,16 +1080,28 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
     def _focus_loaded(self, widget: Widget) -> None:
         """Focus the control a finished load leads to, keeping an offered Fetch host key in view.
 
-        Focus alone centres the control and can push Fetch out of view, and
-        which of the two loads finishes last varies: so with Fetch offered,
-        both are scrolled into view once the layout has settled.
+        Textual's own focus scroll centres the control a frame later. Which
+        load finishes last varies, and that centring could land after the
+        host keys arrived and push Fetch out of view again. So the control is
+        focused without it and scrolled here, after the layout has settled:
+        together with Fetch when Fetch is offered by then.
         """
         fetch = self._offered_fetch_host_key()
-        if fetch is None:
-            widget.focus()
-            return
         widget.focus(scroll_visible=False)
-        self.call_after_refresh(self._reveal_fetch_host_key, fetch)
+        if fetch is not None:
+            self.call_after_refresh(self._reveal_fetch_host_key, fetch)
+        else:
+            self.call_after_refresh(self._scroll_loaded_into_view, widget)
+
+    def _scroll_loaded_into_view(self, widget: Widget) -> None:
+        """Bring a control focused after a load into view, with Fetch host key if it was offered meanwhile."""
+        if self.focused is not widget:
+            return  # the user moved on
+        fetch = self._offered_fetch_host_key()
+        if fetch is not None:
+            self.call_after_refresh(self._reveal_fetch_host_key, fetch)
+            return
+        widget.scroll_visible(animate=False, immediate=True)
 
     def _offer_fetch_host_key(self) -> None:
         """Put the focus on Fetch host key, when the dialog offers it for missing keys."""
@@ -1676,9 +1693,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         provider = field("provider", "AWS")
         facts: list[str] = []
         if self._instance.get("is_shared") is True:
-            provider = field("provider", "Team")
+            team = field("team_name", "")
+            provider = field("provider", f"Team {team}".rstrip())
             state = Content.styled("N/A (shared by the team)", "dim")
-            facts = [field("team_name", "-")]
+            # The provider label ("Team <name>") usually names the team already.
+            facts = [team] if team and team not in provider else []
             identity.append(line("Team", field("team_name", "-")))
             network.extend([
                 line("Host", public_ip),
@@ -2669,10 +2688,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             instance, resolved = await resolve_target(resolver, instance, team_rows(self.app))
         except Exception as exc:  # Configured native credentials fail closed.
             logger.warning("Native Vault SSH resolution failed: %s", type(exc).__name__)
-            from servonaut.services.vault.errors import vault_failure_reason
+            from servonaut.services.ssh_ref_resolver import native_failure_message
 
             self.app.notify(
-                f"The configured Vault SSH credential could not be used ({vault_failure_reason(exc)}). Open Vault to unlock or approve this device.",
+                scrub_for_display(self.app, native_failure_message(exc, own, team_rows(self.app))),
                 severity="error",
                 markup=False,
             )
@@ -2692,6 +2711,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if resolved is None:
             hint = team_key_hint(
                 instance, team_rows(self.app), getattr(self.app, "vault_command_service", None),
+                surface="tui",
             )
             self.app.notify(
                 hint or "No SSH key configured for this instance. Press u to bind a Vault key or open Local SSH keys.",
@@ -3944,10 +3964,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         try:
             resolved = await resolver.resolve(instance)
         except Exception as exc:  # Configured native credentials fail closed.
-            from servonaut.services.vault.errors import vault_failure_reason
+            from servonaut.services.ssh_ref_resolver import native_failure_message
 
             self.app.notify(
-                f"The configured Vault SSH credential could not be used ({vault_failure_reason(exc)}).",
+                scrub_for_display(self.app, native_failure_message(exc, instance, team_rows(self.app), vault_advice=False)),
                 severity="error",
                 markup=False,
             )

@@ -55,6 +55,25 @@ async def test_elapsed_time_appears_only_once_the_work_is_slow():
 
 
 @pytest.mark.asyncio
+async def test_a_message_that_counts_down_shows_no_elapsed_time():
+    now = [100.0]
+
+    class _CountdownHost(App):
+        def compose(self) -> ComposeResult:
+            yield BusyIndicator(id="busy", show_elapsed=False)
+
+    app = _CountdownHost()
+    async with app.run_test() as pilot:
+        busy = app.query_one(BusyIndicator)
+        busy._clock = lambda: now[0]
+        busy.start("The code is valid for 4:48 more.")
+        await pilot.pause()
+        now[0] += 12.4
+        busy._tick()
+        assert _text(busy).rstrip().endswith("4:48 more.")
+
+
+@pytest.mark.asyncio
 async def test_message_is_plain_text_not_markup():
     app = _Host()
     async with app.run_test() as pilot:

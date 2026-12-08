@@ -22,6 +22,7 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, LoadingIndicator, Static
 
 from servonaut.screens._binding_guard import check_action_passthrough
+from servonaut.services.plan_labels import PRICING_URL, billing_url
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.formatting import format_utc_timestamp
 from servonaut.utils.markup import literal
@@ -687,9 +688,9 @@ class _MemorySyncContentMixin:
 
             self.app.switch_screen(LoginScreen(return_to="memory_sync"))
         elif bid == "msync_btn_billing":
-            self._open_url("https://servonaut.dev/billing")
+            self._open_url(billing_url())
         elif bid == "msync_btn_compare":
-            self._open_url("https://servonaut.dev/pricing")
+            self._open_url(PRICING_URL)
         elif bid == "msync_btn_learn":
             self._open_url("https://servonaut.dev/docs/memory-sync")
         elif bid == "msync_btn_setup":

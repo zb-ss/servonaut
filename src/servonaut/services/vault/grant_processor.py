@@ -19,6 +19,35 @@ from .team_vault_client import (
 Approval = Callable[[Mapping[str, Any], str, bool], bool | Awaitable[bool]]
 
 
+def describe_run(result: dict[str, Any], vault: Mapping[str, Any]) -> dict[str, Any]:
+    """Add what people need to read a grant run: the vault, who got access, and where everyone stands.
+
+    ``vault`` names the vault and its team; ``granted_members`` holds the
+    roster entries of the members this run granted; ``access_counts`` counts
+    the roster's statuses once this run's grants are applied.
+    """
+    accepted = {
+        int(entry["recipient_user_id"]) for entry in result.get("accepted") or []
+        if isinstance(entry, Mapping) and isinstance(entry.get("recipient_user_id"), int)
+    }
+    roster = [entry for entry in vault.get("roster") or [] if isinstance(entry, Mapping)]
+    counts: dict[str, int] = {}
+    for entry in roster:
+        status = "granted" if entry.get("user_id") in accepted else str(entry.get("status") or "unknown")
+        counts[status] = counts.get(status, 0) + 1
+    team = vault.get("team") if isinstance(vault.get("team"), Mapping) else {}
+    result["vault"] = {
+        "vault_id": vault.get("vault_id"), "kind": vault.get("kind"), "name": vault.get("name"),
+        "team_name": team.get("name") or team.get("slug"),
+    }
+    result["granted_members"] = [
+        {key: entry.get(key) for key in ("user_id", "display_name", "name", "email")}
+        for entry in roster if entry.get("user_id") in accepted
+    ]
+    result["access_counts"] = counts
+    return result
+
+
 class GrantProcessor:
     """Prepare grants without prompting or hiding any recipient decision.
 
@@ -81,12 +110,12 @@ class GrantProcessor:
                 self._grant(vault, version, version_key, vault_key, recipient, fingerprint, identity)
             )
         if not grants:
-            return {"accepted": [], "skipped": [], "pending_confirmation": pending}
+            return describe_run({"accepted": [], "skipped": [], "pending_confirmation": pending}, vault)
         result = await self._vaults._signed(
             "POST", f"/api/v1/vaults/{vault['vault_id']}/grants", {"version": version, "grants": grants}
         )
         result["pending_confirmation"] = pending
-        return result
+        return describe_run(result, vault)
 
     async def _approve(
         self, vault: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, identity: Any

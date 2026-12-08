@@ -287,6 +287,32 @@ def test_failed_hetzner_refresh_is_reported_as_cached_rows():
     assert screen._instances == [AWS_ROW, HETZNER_ROW]
 
 
+@pytest.mark.parametrize(
+    "name, service, expected",
+    [
+        ("background_refresh", "aws_service",
+         "AWS refresh failed: Unable to connect to the API."),
+        ("hetzner_refresh", "hetzner_service",
+         "Hetzner refresh failed: Unable to connect to the API. "
+         "Showing cached instances."),
+        ("ovh_refresh", "ovh_service",
+         "OVH refresh failed: Unable to connect to the API. "
+         "Showing cached instances."),
+    ],
+)
+def test_a_failed_refresh_ends_with_one_full_stop(name, service, expected):
+    """Provider errors often end in a full stop of their own: the toast adds none."""
+    app = _app(aws_fresh=True)
+    provider = getattr(app, service)
+    provider.last_fetch_error = "Unable to connect to the API."
+    provider.last_fetch_partial = False
+    screen, _ = _screen(app)
+
+    calls = _finish_provider_refresh(screen, app, name, [])
+
+    assert [c.args[0] for c in calls] == [expected]
+
+
 def test_successful_hetzner_refresh_reports_the_count():
     app = _app(aws_fresh=True)
     app.hetzner_service.last_fetch_error = None

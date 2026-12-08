@@ -11,6 +11,7 @@ import contextlib
 import logging
 import math
 import secrets
+import time
 from pathlib import Path
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, Optional
@@ -31,6 +32,7 @@ from textual.timer import Timer
 from textual.worker import Worker
 
 from servonaut.utils.markup import cell, literal
+from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
@@ -42,7 +44,8 @@ from servonaut.services.api_client import ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import (
-    VAULT_KEY_ROTATED_FIRST, grant_summary, markup_literal, member_approval_lines, ssh_rotation_failure,
+    VAULT_KEY_ROTATED_FIRST, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    ssh_rotation_failure,
     strip_terminal_controls, terminal_safe,
 )
 from servonaut.services.vault.errors import (
@@ -271,7 +274,7 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
                 Static(markup_literal(_grouped_key(self._recovery_key)), id="vault_recovery_key"),
                 Static("Groups are counted from the left; the first group is group 1.", id="vault_recovery_hint"),
             ),
-            status=Vertical(*fields),
+            status=Vertical(self._mismatch_notice(), *fields),
             # The hint says how to leave, so it sits beside the buttons: the
             # body scrolls and would hide it on a short terminal.
             actions=DialogActions(
@@ -281,6 +284,13 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
             ),
             size="large", id="vault_recovery_confirm_modal",
         )
+
+    @staticmethod
+    def _mismatch_notice() -> Static:
+        """Hidden until a re-entered group does not match."""
+        notice = Static("", id="vault_recovery_mismatch", markup=False)
+        notice.display = False
+        return notice
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Enter moves to the next re-entry field; in the last one it confirms."""
@@ -299,11 +309,28 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         if event.button.id != "vault_recovery_confirm" or len(self._checks) != 2:
             self.dismiss(False)
             return
-        valid = all(
-            self.query_one(f"#vault_recovery_group_{index}", Input).value.strip().upper() == self._groups[index].upper()
-            for index in self._checks
-        )
-        self.dismiss(valid)
+        wrong = [
+            index for index in self._checks
+            if self.query_one(f"#vault_recovery_group_{index}", Input).value.strip().upper() != self._groups[index].upper()
+        ]
+        if wrong:
+            self._show_mismatch(wrong)
+            return
+        self.dismiss(True)
+
+    def _show_mismatch(self, wrong: list[int]) -> None:
+        """Keep the key on screen and point at each group that does not match."""
+        numbers = [index + 1 for index in wrong]
+        if len(numbers) == 1:
+            message = f"Group {numbers[0]} does not match. Check what you wrote down and try again."
+        else:
+            message = f"Groups {' and '.join(str(number) for number in numbers)} do not match. Check what you wrote down and try again."
+        notice = self.query_one("#vault_recovery_mismatch", Static)
+        notice.update(message)
+        notice.display = True
+        for index in wrong:
+            self.query_one(f"#vault_recovery_group_{index}", Input).value = ""
+        self.query_one(f"#vault_recovery_group_{wrong[0]}", Input).focus()
 
 
 class VaultSasConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
@@ -606,7 +633,7 @@ class VaultSharedServerPicker(Vertical):
             return
         if not choices:
             select.prompt = "No teams"
-            self._say("No teams yet: create or join one from Team management.")
+            self._say("No teams yet. Create one in Team management, or accept an invitation from a team owner or admin.")
             return
         self._team_choices = choices
         select.prompt = "Choose a team"
@@ -1242,7 +1269,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         Binding("x", "press_button('vault_delete_key')", "Delete key", show=False),
         Binding("u", "press_button('vault_auto_bind')", "Auto-bind keys", show=False),
         Binding("b", "press_button('vault_bind_key')", "Bind to server", show=False),
-        Binding("f", "press_button('vault_confirm_identity')", "Confirm identity", show=False),
+        Binding("f", "press_button('vault_confirm_identity')", "Send a new link", show=False),
         Binding("y", "press_button('vault_approve')", "Approve device", show=False),
         Binding("o", "press_button('vault_resolve_exposure')", "Resolve exposure", show=False),
         Binding("t", "press_button('vault_rotate_exposure')", "Rotate exposed key", show=False),
@@ -1253,11 +1280,14 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     ]
 
     _READY_ACTIONS = (
-        "vault_confirm_identity", "vault_create", "vault_vaults", "vault_items", "vault_reveal", "vault_exposures", "vault_resolve_exposure",
+        "vault_create", "vault_vaults", "vault_items", "vault_reveal", "vault_exposures", "vault_resolve_exposure",
         "vault_rotate_exposure", "vault_devices", "vault_approve", "vault_recovery_rotate",
         "vault_reset", "vault_import", "vault_auto_bind", "vault_bind_key", "vault_roster", "vault_grants", "vault_rotate",
         "vault_rename_key", "vault_delete_key", "vault_delete_keys",
     )
+
+    # Footer keys that open vault records: offered only once the identity is ready.
+    _READY_KEYS = frozenset({"vaults", "items", "reveal", "exposures", "devices", "roster", "grants"})
 
     def __init__(self) -> None:
         super().__init__()
@@ -1296,6 +1326,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._view_counts: dict[str, int] = {}
         # The view this screen reopens once the vault is ready (the last one used).
         self._restore_view: Optional[str] = None
+        # While the identity waits for its e-mailed link: when it was last checked, the
+        # one-second tick that keeps "Last checked" current, and the identity shown.
+        self._link_checked_at: Optional[float] = None
+        self._link_timer: Optional[Timer] = None
+        self._link_checking = False
+        self._link_fingerprint = ""
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -1339,6 +1375,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                                         yield ActionButton("Setup", "s", id="vault_setup")
                                         yield ActionButton("Add device", "a", id="vault_add_device")
                                         yield ActionButton("Recover", "k", id="vault_recover")
+                                    # While the identity waits for its e-mailed link.
+                                    with ActionRow(classes="vault_group_buttons"):
+                                        yield ActionButton("I opened it: check now", "r", short="Check now", id="vault_check_link")
+                                        yield ActionButton("Send a new link", "f", short="New link", id="vault_confirm_identity")
                                 with Vertical(id="vault_keys_group", classes="vault_action_group"):
                                     yield Static("Keys and items", classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
@@ -1355,7 +1395,6 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                                 with Vertical(id="vault_identity_group", classes="vault_action_group"):
                                     yield Static("Identity and access", classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
-                                        yield ActionButton("Confirm identity", "f", short="Confirm ID", id="vault_confirm_identity")
                                         yield ActionButton("Approve device", "y", short="Approve", id="vault_approve")
                                     with ActionRow(classes="vault_group_buttons"):
                                         yield ActionButton("Process grants", "g", id="vault_grants")
@@ -1385,10 +1424,19 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._sync_compact_buttons()
         self._sync_inspector()
         self._set_identity_state("loading")
+        # Coming back to the terminal is a good moment to look for an opened link.
+        self.watch(self.app, "app_focus", self._on_terminal_focus, init=False)
         service = self._service()
         if callable(getattr(service, "drain_device_pending_events", None)):
             self.run_worker(self._drain_pending_device_events(), group="vault-events", exclusive=True)
         self.run_worker(self._load(), group="vault", exclusive=True)
+        # A plan or team changed elsewhere since the last check shows now.
+        self.run_worker(
+            refresh_account(self.app, manual=False),
+            group="account_refresh",
+            exclusive=True,
+            exit_on_error=False,
+        )
 
     def on_resize(self) -> None:
         """Update the short-terminal action area."""
@@ -1597,7 +1645,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one("#vault_table", DataTable)
         table.clear(columns=True); table.add_columns("Name", "Platform", "Status", "Device ID")
         for row in self._devices:
-            table.add_row(cell(self.scrub_text(row.get("name") or "")), cell(self.scrub_text(row.get("platform") or "")), cell(self.scrub_text(row.get("status") or "")), cell(self.scrub_text(row.get("device_id") or "")))
+            table.add_row(cell(self.scrub_text(row.get("name") or "")), cell(self.scrub_text(row.get("platform") or "")), cell(self.scrub_text(device_status_label(row.get("status")))), cell(self.scrub_text(row.get("device_id") or "")))
 
     def _render_roster(self) -> None:
         self._records_heading("Members", len(self._roster), scoped=True)
@@ -1605,7 +1653,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         table.clear(columns=True); table.add_columns("Member", "Role", "Status", "Fingerprint")
         for member in self._roster:
             identity = member.get("identity") if isinstance(member.get("identity"), Mapping) else {}
-            table.add_row(cell(self.scrub_text(member.get("display_name") or member.get("user_id") or "")), cell(self.scrub_text(member.get("role") or "")), cell(self.scrub_text(member.get("status") or "")), cell(self.scrub_text(identity.get("fingerprint") or "")))
+            table.add_row(cell(self.scrub_text(member.get("display_name") or member.get("user_id") or "")), cell(self.scrub_text(role_label(member.get("role")))), cell(self.scrub_text(member_status_label(member.get("status")))), cell(self.scrub_text(identity.get("fingerprint") or "")))
 
     def _records_heading(self, label: str, count: int, *, scoped: bool = False) -> None:
         """Frame the current native table without changing its rows or selection."""
@@ -1848,12 +1896,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         text = self.scrub_text(value) if value not in (None, "") else "-"
         return Content.assemble((f"{label}: ", "$text-muted"), (text, style) if style else text)
 
-    def _title_fact(self, value: object, status: object = None) -> Content:
+    def _title_fact(self, value: object, status: object = None, status_label: object = None) -> Content:
         name = self.scrub_text(value or "Unnamed")
         if not status:
             return Content.styled(name, "bold")
         style = "$text-warning" if status == "pending" else "$text-muted"
-        return Content.assemble((name, "bold"), "  ", (self.scrub_text(status), style))
+        return Content.assemble((name, "bold"), "  ", (self.scrub_text(status_label or status), style))
 
     def _vault_facts(self, row: Mapping[str, Any]) -> list[Content]:
         counts = row.get("counts") if isinstance(row.get("counts"), Mapping) else {}
@@ -1882,7 +1930,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _device_facts(self, row: Mapping[str, Any]) -> list[Content]:
         return [
-            self._title_fact(row.get("name"), row.get("status")),
+            self._title_fact(row.get("name"), row.get("status"), device_status_label(row.get("status"))),
             self._fact("Platform", row.get("platform")),
             self._fact("Device ID", row.get("device_id")),
         ]
@@ -1890,8 +1938,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _member_facts(self, row: Mapping[str, Any]) -> list[Content]:
         identity = row.get("identity") if isinstance(row.get("identity"), Mapping) else {}
         return [
-            self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status")),
-            self._fact("Role", row.get("role")),
+            self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status"), member_status_label(row.get("status"))),
+            self._fact("Role", role_label(row.get("role"))),
             self._fact("Fingerprint", identity.get("fingerprint")),
         ]
 
@@ -1920,6 +1968,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             "custody_unavailable": ("Identity locked", None),
             "unverified": ("Identity not verified", None),
             "update_required": ("Update required", None),
+            "confirming": ("Waiting for e-mail", "vault_check_link"),
             "ready": ("Identity available", None),
         }.get(state, ("Identity not verified", None))
         self._identity_summary(label, action)
@@ -1936,12 +1985,25 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             needs_device = idle and state in _NEEDS_THIS_DEVICE
             self.query_one("#vault_recover", Button).disabled = not needs_device
             self.query_one("#vault_add_device", Button).disabled = not needs_device
+            waiting = idle and state == "confirming"
+            self.query_one("#vault_check_link", Button).disabled = not waiting
+            self.query_one("#vault_confirm_identity", Button).disabled = not waiting
             self.query_one("#vault_refresh", Button).disabled = not idle
         except NoMatches:
             return  # the screen is closing
+        self._sync_link_watch()
         self._sync_presentation_state()
         # Keys follow the buttons: one whose button is disabled leaves the footer.
         self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        """Leave a record key out of the footer, and inert, until the identity is ready.
+
+        Needing an update is the exception: those keys stay and say so.
+        """
+        if action in self._READY_KEYS and self._identity_state not in ("ready", "update_required"):
+            return False
+        return super().check_action(action, parameters)
 
     def _sync_presentation_state(self) -> None:
         """Show the existing allowed controls without changing their guards."""
@@ -1996,6 +2058,114 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if not isinstance(remote_identity, Mapping):
             return "first_user"
         return "custody_missing" if status.get("custody_missing") is True else "remote_identity"
+
+    # -- an identity waiting for its e-mailed link -------------------------------
+
+    def _wait_for_link(self, status: Mapping[str, Any]) -> None:
+        """Show the e-mail step in words and look for the opened link by itself."""
+        fingerprint = status.get("fingerprint") or status.get("local_identity")
+        self._link_fingerprint = fingerprint if isinstance(fingerprint, str) else ""
+        self._link_checked_at = time.monotonic()
+        self._set_identity_state("confirming")
+        self._render_link_wait()
+
+    def _link_check_seconds(self) -> float:
+        """How often the screen asks whether the link was opened (``vault`` config)."""
+        manager = getattr(self.app, "config_manager", None)
+        try:
+            return float(manager.get().vault.identity_confirmation_check_seconds)
+        except (AttributeError, TypeError, ValueError):
+            return 30.0
+
+    def _account_email(self) -> str:
+        auth = getattr(self.app, "auth_service", None)
+        email = getattr(auth, "account_email", "")
+        return email if isinstance(email, str) else ""
+
+    def _render_link_wait(self) -> None:
+        if self._identity_state != "confirming":
+            return
+        email = self._account_email()
+        sent = f"We e-mailed a link to {email}." if email else "We e-mailed you a link."
+        seconds = self._link_check_seconds()
+        every = f"{seconds:g} seconds" if seconds != 1 else "second"
+        fingerprint = self._link_fingerprint
+        if len(fingerprint) > 20:
+            fingerprint = f"{fingerprint[:8]}…{fingerprint[-8:]}"
+        self._status("\n".join((
+            "Check your e-mail.",
+            f"{sent} Open it to confirm this computer's vault identity.",
+            f"Servonaut checks again by itself every {every} and when you come back to it. "
+            f"{self._link_checked_text()}",
+            "No e-mail? Look in spam, or send a new link. After a recent two-factor sign-in, "
+            "Send a new link confirms at once instead.",
+            f"Identity fingerprint {fingerprint or 'unknown'}",
+            "Vault actions open once your identity is confirmed.",
+        )))
+
+    def _link_checked_text(self) -> str:
+        if self._link_checking:
+            return "Checking…"
+        if self._link_checked_at is None:
+            return ""
+        age = int(time.monotonic() - self._link_checked_at)
+        if age < 5:
+            return "Last checked just now."
+        if age < 60:
+            return f"Last checked {age} s ago."
+        return f"Last checked {age // 60} min ago."
+
+    def _sync_link_watch(self) -> None:
+        """Run the one-second tick only while the identity waits for its link."""
+        waiting = self._identity_state == "confirming"
+        if waiting and self._link_timer is None:
+            self._link_timer = self.set_interval(1.0, self._tick_link_wait)
+        elif not waiting and self._link_timer is not None:
+            self._link_timer.stop()
+            self._link_timer = None
+
+    def _tick_link_wait(self) -> None:
+        if self._identity_state != "confirming":
+            return
+        checked = self._link_checked_at
+        if checked is None or time.monotonic() - checked >= self._link_check_seconds():
+            self._check_link_now()
+        self._render_link_wait()
+
+    def _on_terminal_focus(self, focused: bool) -> None:
+        if focused:
+            self._check_link_now()
+
+    def on_screen_resume(self) -> None:
+        self._check_link_now()
+
+    def _check_link_now(self) -> None:
+        """Ask once whether the link was opened, unless other vault work runs or a dialog is open."""
+        if self._identity_state != "confirming" or self._busy_work or self.app.screen is not self:
+            return
+        if self._link_checking:
+            return
+        self._link_checking = True
+        self.run_worker(self._check_link(), group="vault-link", exclusive=True)
+
+    async def _check_link(self) -> None:
+        status = None
+        try:
+            service = self._service()
+            if service is not None:
+                status = await _invoke(service, "status")
+        except Exception as exc:  # a failed check is retried on the next tick
+            logger.debug("Vault identity confirmation check failed: %s", type(exc).__name__)
+        finally:
+            self._link_checking = False
+            self._link_checked_at = time.monotonic()
+        if self._identity_state != "confirming" or self._busy_work:
+            return
+        if isinstance(status, Mapping) and onboarding.identity_step(status) is not onboarding.CONFIRM_IDENTITY:
+            self.app.notify("Your vault identity is confirmed.", markup=False)
+            self.run_worker(self._load(), group="vault", exclusive=True)
+            return
+        self._render_link_wait()
 
     async def _drain_pending_device_events(self) -> None:
         service = self._service()
@@ -2063,6 +2233,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._set_identity_state("unverified")
             self._status("Vault identity state could not be verified. Review account and local vault custody before continuing.")
             return
+        if onboarding.identity_step(status) is onboarding.CONFIRM_IDENTITY:
+            self._resume_after_update_refusal()
+            self._wait_for_link(status)
+            return
         try:
             vaults = await _invoke(service, "list_vaults")
         except ClientUpdateRequiredError as exc:
@@ -2087,10 +2261,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             )
             if step.code != "ready":
                 line += f" · {step.message}"
-            label = {
-                "confirm_identity": "Confirmation needed",
-                "reset_identity": "Recovery needed",
-            }.get(step.code, "Identity available")
+            label = {"reset_identity": "Recovery needed"}.get(step.code, "Identity available")
             self._identity_summary(label, step.action)
         self._status(line)
         self._table_mode = "vaults"
@@ -2142,6 +2313,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             "vault_refresh": self.action_refresh,
             "vault_vaults": self.action_vaults,
             "vault_setup": self.action_setup,
+            "vault_check_link": self.action_refresh,
             "vault_confirm_identity": self.action_confirm_identity,
             "vault_create": self.action_create,
             "vault_items": self.action_items,
@@ -2234,7 +2406,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         await self._load()
 
     def action_confirm_identity(self) -> None:
-        if not self._allows_identity_action("ready"):
+        if not self._allows_identity_action("confirming"):
             return
         self.run_worker(self._confirm_identity(), group="vault", exclusive=True)
 
@@ -2251,10 +2423,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         confirmation = result.get("confirmation") if isinstance(result, Mapping) else None
         state = confirmation.get("state") if isinstance(confirmation, Mapping) else None
         if state == "email_sent":
-            self._status(
-                "We e-mailed you a new confirmation link. Open it, then choose Refresh. "
-                "To confirm here instead, sign in again with two-factor and choose Confirm identity."
+            self.app.notify(
+                "We e-mailed you a new link. Open it: Servonaut notices by itself.", markup=False,
             )
+            self._link_checked_at = time.monotonic()
+            self._render_link_wait()
             return
         self.app.notify("Your vault identity is confirmed.", markup=False)
         await self._load()

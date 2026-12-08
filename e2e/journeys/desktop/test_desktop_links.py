@@ -301,12 +301,16 @@ async def test_selecting_an_address_copies_it_to_the_clipboard(desktop, seed, br
 _SIGN_IN_PENDING_POLLS = 120
 
 
-async def test_the_sign_in_address_opens_in_the_browser(desktop, seed, fake_cloud, browser):
+async def test_the_sign_in_address_opens_in_the_browser(desktop, seed, fake_cloud, browser, monkeypatch):
     from e2e.harness.desktop import click_widget, nav
     from e2e.harness.fake_cloud.state import USER_CODE
 
     _seed_fleet(seed)
     fake_cloud.configure(token_outcomes=["pending"] * _SIGN_IN_PENDING_POLLS)
+    # A desktop with a browser window, whatever the runner's DISPLAY says.
+    monkeypatch.setattr("servonaut.screens.login.browser_window_available", lambda: True)
+    address = f"{fake_cloud.url}/device"
+    filled_in = f"{address}?user_code={USER_CODE}"
     async with desktop.in_process() as app, desktop.browser() as session:
         page = await open_session(session, app)
         await nav(page, app, "nav_login")
@@ -315,7 +319,8 @@ async def test_the_sign_in_address_opens_in_the_browser(desktop, seed, fake_clou
         await app.tui.wait_until(
             lambda: f"Code: {USER_CODE}" in app.tui.rendered_text(), desc="the code shown"
         )
-        address = f"{fake_cloud.url}/device"
+        # Login opens the sign-in page with the code filled in at once.
+        await app.tui.wait_until(lambda: browser.settled() == [filled_in], desc="the sign-in page opened")
         await page.wait_for_text(address)
 
         column, row = _cell_of_text(app, address, 3)
@@ -325,7 +330,7 @@ async def test_the_sign_in_address_opens_in_the_browser(desktop, seed, fake_clou
         await input_fence(page, app)
 
         assert _links_sent(page) == [address]
-        assert browser.settled() == [address]
+        assert browser.settled() == [filled_in, address]
         assert page.errors() == []
 
 

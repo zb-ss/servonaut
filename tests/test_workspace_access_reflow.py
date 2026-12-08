@@ -27,7 +27,7 @@ from tests._workspace_reflow_conformance import (
 )
 from tests.test_ca_screen_pickers import _PickerService, _team_settled
 from tests.test_fleet_workspace_layout import _LayoutHost
-from tests.test_login_screen import _click_ready_login
+from tests.test_login_screen import _browser_here, _click_ready_login
 from tests.test_workspace_pilot import _click
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
@@ -197,7 +197,7 @@ TARGETS = {
     "unavailable": ("#no_httpx_notice", "#btn_back"),
     "out": ("#btn_login", "#btn_back"),
     "in": ("#account_info", "#plan_info", "#btn_logout", "#btn_logout_local", "#btn_back"),
-    "flow": ("#device_url", "#device_code", "#device_status", "#btn_cancel_login"),
+    "flow": ("#device_lead", "#device_code", "#btn_copy_code", "#btn_cancel_login"),
     "ca": ("#ca_team", "#ca_server", "#ca_break_glass", "#ca_refresh", "#ca_audit",
            "#ca_enroll", "#ca_krl", "#ca_break_glass_scan"),
 }
@@ -402,6 +402,32 @@ async def test_login_original_initial_focus_not_guessed(state: str) -> None:
             await wait_until(lambda: screen._device_code is not None)
         await pilot.pause()
         assert (app.focused.id if app.focused else None) == ORIGINAL_LOGIN_FOCUS[state]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("navigation_visible", [True, False])
+async def test_the_sign_in_card_brings_its_buttons_into_view(monkeypatch, navigation_visible: bool) -> None:
+    """In a short terminal the card's buttons scroll into view, the code still above them.
+
+    Login is pressed from the top of the page: the card then starts out of view.
+    """
+    _browser_here(monkeypatch, window=True)
+    app = _AccessHost(navigation_visible, state="out")
+    # Opened by hand at this width, as on the way to Account with the mouse.
+    app.workspace_state.navigation_choice_class = "narrow"
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = LoginScreen()
+        await app.push_screen(screen)
+        app.auth_service.gates["poll_for_token"] = asyncio.Event()
+        container = screen.query_one("#login_container")
+        await wait_until(lambda: screen.query_one("#logged_out_container").display)
+        await pilot.pause()
+        assert container.scroll_y == 0
+        await pilot.press("l")
+        await wait_until(lambda: screen.query_one("#btn_open_browser").display)
+        actions = screen.query_one("#device_actions")
+        await wait_until(lambda: container.can_view_entire(actions))
+        assert container.can_view_entire(screen.query_one("#device_code"))
 
 
 @pytest.mark.asyncio

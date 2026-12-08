@@ -142,8 +142,8 @@ class PaymentRequiredError(APIError):
           "error": "payment_required",
           "message": "Secrets management requires a Solo or Teams subscription.",
           "required_tier": "solo",
-          "upgrade_url": "https://servonaut.dev/pricing",
-          "doc_url": "https://servonaut.dev/docs/secrets-management"
+          "upgrade_url": "<site>/pricing",
+          "doc_url": "<site>/docs/secrets-management"
         }
 
     ``upgrade_url`` / ``doc_url`` / ``required_tier`` are surfaced via

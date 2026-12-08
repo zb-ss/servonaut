@@ -58,6 +58,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, Label, Static, TextArea
 
 from servonaut.services.memory.provider import instance_provider
+from servonaut.services.plan_labels import PRICING_URL
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.link_button import LinkButton
 from servonaut.utils.demo_display import connection_instance, display_text
@@ -1730,7 +1731,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 return
             if choice == "subscribe":
                 try:
-                    webbrowser.open("https://servonaut.dev/pricing")
+                    webbrowser.open(PRICING_URL)
                 except Exception:  # noqa: BLE001
                     pass
             elif choice in ("add_api_key", "ollama"):
@@ -2104,10 +2105,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
         elif button_id == "btn-pinned-resubscribe":
             # B1 — open pricing in the user's default browser.
             try:
-                webbrowser.open("https://servonaut.dev/pricing")
+                webbrowser.open(PRICING_URL)
             except Exception:  # noqa: BLE001
                 self.app.notify(
-                    "Open https://servonaut.dev/pricing to resubscribe.",
+                    f"Open {PRICING_URL} to resubscribe.",
                     severity="warning",
                     markup=False,
                 )

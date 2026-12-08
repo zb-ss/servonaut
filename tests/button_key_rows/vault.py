@@ -21,6 +21,7 @@ ROWS = [
     KeyRow(_SCREEN, "vault_delete_key", "x"),
     KeyRow(_SCREEN, "vault_auto_bind", "u"),
     KeyRow(_SCREEN, "vault_bind_key", "b"),
+    KeyRow(_SCREEN, "vault_check_link", "r", action="refresh"),
     KeyRow(_SCREEN, "vault_confirm_identity", "f"),
     KeyRow(_SCREEN, "vault_approve", "y"),
     KeyRow(_SCREEN, "vault_resolve_exposure", "o"),

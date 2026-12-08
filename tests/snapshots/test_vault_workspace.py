@@ -5,7 +5,7 @@ import pytest
 
 from servonaut.screens.vault import VaultScreen
 from tests._async_bounds import wait_until
-from tests.test_vault_screen import _StyledVaultHost
+from tests.test_vault_screen import _OnboardingService, _StyledVaultHost, _WaitingHost
 from tests.test_vault_workspace_views import _Service
 
 def _ready(screen: VaultScreen) -> bool:
@@ -30,6 +30,24 @@ def test_vault_views(screen_snapshot, size, view) -> None:
                 await wait_until(lambda: screen._table_mode == "items" and not screen._busy_work)
             loader()
             await wait_until(lambda: screen._table_mode == view and not screen._busy_work)
+        await pilot.pause()
+
+    screen_snapshot(app, size, scene)
+
+
+class _StyledWaitingHost(_WaitingHost):
+    CSS_PATH = _StyledVaultHost.CSS_PATH
+
+
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)], ids=["160x50", "100x30"])
+def test_vault_waiting_for_the_e_mailed_link(screen_snapshot, size) -> None:
+    """A new identity waits for its e-mailed link: the card, its two actions and no record keys."""
+    app = _StyledWaitingHost(_OnboardingService(trust="pending_confirmation"))
+
+    async def scene(pilot) -> None:
+        screen = app.screen
+        await wait_until(lambda: isinstance(screen, VaultScreen) and screen._identity_state == "confirming"
+                         and not screen._busy_work)
         await pilot.pause()
 
     screen_snapshot(app, size, scene)

@@ -48,6 +48,32 @@ def test_sections_preserve_provider_values_and_credentials(extra, identity_value
     assert "SSH credential: Automatic resolution" in network
 
 
+@pytest.mark.parametrize("extra, shown", [
+    ({"provider": "Team Example team", "team_name": "Example team"}, "Team Example team"),
+    # A row without a provider label still names the team, once.
+    ({"team_name": "Example team"}, "Team Example team"),
+    # A label that does not name the team keeps the team beside it.
+    ({"provider": "Shared", "team_name": "Example team"}, "Shared · Example team"),
+    ({"provider": "Team", "team_name": ""}, "Team"),
+])
+def test_a_shared_server_header_names_its_team_once(extra, shown) -> None:
+    row = dict(
+        id="server-1", name="server-1", state="shared", is_shared=True,
+        public_ip="server-1.example.com", login_user="deploy", **extra,
+    )
+    app = SimpleNamespace(
+        demo_mode=False, redaction_service=None,
+        connection_service=SimpleNamespace(resolve_profile=lambda row: None),
+    )
+    screen = ServerActionsScreen(row)
+    with (
+        patch.object(ServerActionsScreen, "app", new_callable=PropertyMock, return_value=app),
+        patch.object(screen, "_sharing_teams", return_value=[]),
+    ):
+        context = screen._server_info_sections()[0].plain
+    assert context == f"server-1  ● N/A (shared by the team) · {shown}"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 async def test_overview_has_no_inline_files_region_and_keeps_scroll(size, monkeypatch) -> None:
