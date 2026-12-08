@@ -330,6 +330,8 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         self._drawn_app_check: tuple[Optional[UpdateCheckResult], Optional[str], Optional[str]] | None = None
         self._showing_check_failure = False
         self._checking_apt: bool = False
+        self._fields_were_loading = True
+        self._refocus_after_lock: Optional[Button] = None
 
     # ------------------------------------------------------------------
     # Composition
@@ -439,6 +441,8 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         self.query_one("#updates_status_command", Static).display = False
         self.query_one("#updates_channel_apt_summary", Static).display = False
         if self._status is None:
+            # Its links follow from a status that has not been read yet.
+            self.query_one("#updates_status_links", Horizontal).display = False
             self.query_one("#updates_channel_radio", RadioSet).disabled = True
             self.query_one("#save_updates", Button).disabled = True
         if hasattr(self.app, "_update_in_progress"):
@@ -1170,12 +1174,17 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         note.update("")
         note.display = False
 
+    def fields_loading(self) -> bool:
+        # Every action, the channel choice and Save wait for the status (and an APT check).
+        return self._status is None or self._checking_apt
+
     def _sync_action_busy(self) -> None:
         if not self._is_live():
             return
         updating = bool(getattr(self.app, "_update_in_progress", False))
         checking = self._check_baseline is not None or bool(self._status and self._status.checking)
         locked = updating or self._busy or self._checking_apt or self._status is None
+        focused = self.screen.focused
         for selector in (
             "#updates_btn_check",
             "#updates_btn_postpone",
@@ -1186,11 +1195,18 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             "#updates_link_download",
         ):
             try:
-                self.query_one(selector, Button).disabled = locked or (
-                    selector == "#updates_btn_check" and checking
-                )
+                button = self.query_one(selector, Button)
             except NoMatches:
-                pass
+                continue
+            button.disabled = locked or (selector == "#updates_btn_check" and checking)
+            if button is focused and button.disabled:
+                # Disabling the focused action drops focus; it returns when the lock lifts.
+                self._refocus_after_lock = button
+        self._restore_locked_focus()
+        loading = self.fields_loading()
+        if self._fields_were_loading and not loading:
+            self.post_message(self.FieldsReady(self))
+        self._fields_were_loading = loading
         if self._busy:
             return
         busy = self.query_one("#updates_busy", BusyIndicator)
@@ -1204,6 +1220,15 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             busy.start("Checking for updates…")
         elif busy.is_active:
             busy.stop()
+
+    def _restore_locked_focus(self) -> None:
+        """Focus the action a busy lock took focus from, unless the user focused something else."""
+        button = self._refocus_after_lock
+        if button is None or button.disabled:
+            return
+        self._refocus_after_lock = None
+        if self.screen.focused is None and button.focusable:
+            button.focus()
 
     def _notify_update_presented(self, version: str) -> None:
         """Record that *version* was shown to the user once per rendered version."""

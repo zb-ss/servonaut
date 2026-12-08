@@ -19,7 +19,7 @@ restores the laziness the registry's factories were already written for.
 from __future__ import annotations
 
 import logging
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from rich.markup import escape
 from textual import events
@@ -165,6 +165,11 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         self._initial_panel: Optional[str] = (
             initial_panel if initial_panel in self._spec_of else None
         )
+        # A first-field focus that found every field still disabled: the
+        # panel, what had focus then, and the request's keep_user_focus.
+        # Finished when the panel's fields are ready, unless focus moved or a
+        # search started meanwhile.
+        self._focus_when_ready: Optional[Tuple[SettingsPanel, Optional[Widget], bool]] = None
 
     # ------------------------------------------------------------------
     # Composition
@@ -417,11 +422,33 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
         if self.focused is not None and panel in self.focused.ancestors:
             return
+        # Reading (DOM) order, not the focus chain's: that order follows where the
+        # last layout put each widget, which lags a panel refitting itself to the
+        # terminal's width, so the first field would depend on timing.
+        focusable = set(self.focus_chain)
         for body in panel.query(".panel-body"):
-            field = next((widget for widget in self.focus_chain if body in widget.ancestors), None)
+            field = next((widget for widget in body.query("*") if widget in focusable), None)
             if field is not None:
                 field.focus()
                 return
+        if panel.fields_loading():
+            self._focus_when_ready = (panel, self.focused, keep_user_focus)
+
+    def on_settings_panel_fields_ready(self, event: SettingsPanel.FieldsReady) -> None:
+        """Finish a first-field focus that had to wait for the panel to load."""
+        pending = self._focus_when_ready
+        if pending is None or pending[0] is not event.panel:
+            return
+        self._focus_when_ready = None
+        event.panel.call_after_refresh(self._focus_field_when_ready, *pending)
+
+    def _focus_field_when_ready(
+        self, panel: SettingsPanel, focused_then: Optional[Widget], keep_user_focus: bool
+    ) -> None:
+        # A focus the user moved, or a search they typed, while the panel loaded stays.
+        search = next(iter(self.query("#settings-search").results(Input)), None)
+        if self.focused is focused_then and not (search is not None and search.value):
+            self._focus_panel_field(panel, keep_user_focus)
 
     def _switch_to(self, target_id: str) -> None:
         """Hide the current panel, show *target_id*, update nav highlight.
