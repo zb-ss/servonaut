@@ -62,6 +62,13 @@ class SettingsPanel(Vertical):
     # fields name one method; a KeyValueEditor field names a (key, value) pair.
     DEMO_REDACTED_FIELDS: Dict[str, Any] = {}
 
+    class FieldsReady(Message):
+        """The panel's fields, disabled while it loaded, can now take focus."""
+
+        def __init__(self, panel: "SettingsPanel") -> None:
+            super().__init__()
+            self.panel = panel
+
     def __init__(self) -> None:
         super().__init__(id=f"panel_{self.PANEL_ID}", classes="settings-panel")
         # Snapshot of last-saved widget values, used by the default is_dirty().
@@ -107,6 +114,15 @@ class SettingsPanel(Vertical):
     def form_rows(self) -> ComposeResult:
         """Yield the panel-specific form rows. Subclasses MUST override."""
         return iter(())
+
+    def fields_loading(self) -> bool:
+        """Whether every field is still disabled while the panel loads.
+
+        A panel that disables its fields until a background read finishes
+        overrides this and posts :class:`FieldsReady` when they are enabled,
+        so opening Settings on it still starts in its first field.
+        """
+        return False
 
     def on_mount(self) -> None:
         """Populate widgets from config and snapshot for dirty calculation."""
