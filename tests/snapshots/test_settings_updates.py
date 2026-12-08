@@ -143,6 +143,13 @@ def _seed_state(home: Path, monkeypatch: pytest.MonkeyPatch, scenario: str) -> R
     return _pipx_runtime(home)
 
 
+def _first_field(screen: Any) -> Any:
+    """The open panel's first field in reading order that can take focus, if any."""
+    body = screen._current_panel().query_one(".panel-body", VerticalScroll)
+    focusable = set(screen.focus_chain)
+    return next((widget for widget in body.query("*") if widget in focusable), None)
+
+
 def _geometry_check(size: str, scenario: str) -> Any:
     def check(pilot: Any) -> None:
         panel = pilot.app.screen._current_panel()
@@ -256,6 +263,13 @@ def test_settings_updates_panel(
             and not screen._current_panel()._settling
             and not screen._current_panel()._checking_apt,
             f"the updates panel ({scenario}) to settle",
+        )
+        # Opening Settings here focuses the panel's first field once its status
+        # loads; a panel without one leaves focus in the search box.
+        await _harness.wait_until(
+            pilot,
+            lambda: (field := _first_field(screen)) is None or screen.focused is field,
+            f"the updates panel ({scenario}) to focus its first field",
         )
         await pilot.pause()
         _harness.freeze_cursors(pilot.app)
