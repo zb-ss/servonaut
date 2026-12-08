@@ -85,7 +85,10 @@ e2e = [
     "asyncssh==2.24.0",
     "build>=1.2,<2",
     "hatchling>=1.26,<2",
-    "pipx>=1.17,<2",
+    # Below 1.19.3, which refuses a shared pip older than 26.2.2 unless a
+    # local pip wheel is offered; the journeys run offline with the pip that
+    # ensurepip bundles.
+    "pipx>=1.17,<1.19.3",
 ]
 # Upper-bounded on purpose, and on the SDK maintainers' own advice to
 # library publishers. The 2.x SDK replaced the low-level Server's decorator

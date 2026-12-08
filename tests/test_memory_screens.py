@@ -21,7 +21,7 @@ from textual.widgets import Button, Input, Select, Static, Switch
 
 from servonaut.styles import CSS_FILES
 
-from tests._async_bounds import wait_for_screen_ready, wait_until
+from tests._async_bounds import wait_for_click_target, wait_for_screen_ready, wait_until
 from tests._native_actions import click_action
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
@@ -810,7 +810,9 @@ class TestMemoryDriftNavigationBridges:
             )
             assert diff_screen.check_action("open_server", ()) is True
             assert diff_screen.check_action("open_memory", ()) is True
-            await pilot.click("#drift-diff-open-memory")
+            # Mounted is not laid out: a click before layout lands at the screen's corner.
+            button = await wait_for_click_target(app, "#drift-diff-open-memory", center=True)
+            assert await pilot.click(button, offset=(button.region.width // 2, button.region.height // 2))
             await wait_until(lambda: isinstance(app.screen, MemoryScreen))
             assert not any(isinstance(s, DriftDiffScreen) for s in app.screen_stack)
             await pilot.press("escape")
