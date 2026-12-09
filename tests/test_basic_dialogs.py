@@ -61,6 +61,23 @@ def make_dialog(kind: str, *, long: bool = False) -> tuple[ModalScreen, str, str
     return LabelInputModal("Rename snapshot"), "label_input", "btn_label_save"
 
 
+def is_exposed(app: App, widget: Static | Input | Button) -> bool:
+    """Every cell of *widget* is painted by it; a scroll may still be in flight."""
+    from textual.errors import NoWidget
+
+    region = widget.region
+    if not region:
+        return False
+    try:
+        return all(
+            app.get_widget_at(x, y)[0] is widget
+            for y in range(region.y, region.bottom)
+            for x in range(region.x, region.right)
+        )
+    except NoWidget:
+        return False
+
+
 def assert_exposed(app: App, screen: ModalScreen, widget: Static | Input | Button) -> None:
     """Check both layout containment and the widget painted at its integer cells."""
     assert screen.query_one(DialogFrame).content_region.contains_region(widget.region)
