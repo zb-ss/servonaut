@@ -293,6 +293,16 @@ async def test_delete_can_be_cancelled_without_removing_the_key() -> None:
         assert _row(screen, 0)[0] == "old"
 
 
+async def _press_confirm(app) -> None:
+    """Press Confirm once the typed phrase has enabled it.
+
+    The dialog enables the button on Input.Changed, a message that can land
+    more than one frame after the value is set on a loaded machine.
+    """
+    button = app.screen.query_one("#btn_confirm", Button)
+    await wait_until(lambda: not button.disabled)
+    button.press()
+
 @pytest.mark.asyncio
 async def test_delete_confirms_and_passes_every_server_for_the_service_to_filter() -> None:
     service = _Service()
@@ -303,8 +313,7 @@ async def test_delete_confirms_and_passes_every_server_for_the_service_to_filter
         screen.query_one("#vault_delete_key", Button).press()
         await wait_until(lambda: _confirm_open(app))
         app.screen.query_one("#confirm_input", Input).value = "DELETE"
-        await pilot.pause()
-        app.screen.query_one("#btn_confirm", Button).press()
+        await _press_confirm(app)
 
         await wait_until(lambda: service.delete_calls)
         await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 0)
@@ -322,8 +331,7 @@ async def test_delete_still_names_servers_when_the_key_became_used_meanwhile() -
         screen.action_delete_key()
         await wait_until(lambda: _confirm_open(app))
         app.screen.query_one("#confirm_input", Input).value = "DELETE"
-        await pilot.pause()
-        app.screen.query_one("#btn_confirm", Button).press()
+        await _press_confirm(app)
 
         await wait_until(lambda: any("web-1" in message and "still used by" in message for message, _options in app.notes))
         notice = next(message for message, _options in app.notes if "web-1" in message)
@@ -449,8 +457,7 @@ async def test_unchecked_confirmation_explicitly_passes_acknowledgement_to_the_s
         screen.action_delete_key()
         await wait_until(lambda: _confirm_open(app))
         app.screen.query_one("#confirm_input", Input).value = "DELETE UNCHECKED"
-        await pilot.pause()
-        app.screen.query_one("#btn_confirm", Button).press()
+        await _press_confirm(app)
         await wait_until(lambda: service.delete_ssh_key.await_count == 1)
         service.delete_ssh_key.assert_awaited_once_with(
             vault_id=VAULT, item_id="k1", servers=[], allow_unchecked=True, unchecked_targets=[["aws", "", "i-1"]],

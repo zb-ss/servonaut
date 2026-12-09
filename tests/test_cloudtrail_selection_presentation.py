@@ -31,7 +31,17 @@ async def _choose(pilot: Pilot, select: Select, *, first: bool) -> None:
         await pilot.press("down")
     await pilot.press("enter")
     await wait_until(lambda: not select.expanded)
+    await wait_until(lambda: _filters_applied(select.screen))
     await pilot.pause()
+
+
+def _filters_applied(screen: CloudTrailBrowserScreen) -> bool:
+    """The list shows the pickers' current values.
+
+    A picker's Changed message bubbles up to the screen before the list is
+    narrowed, which can take longer than one frame on a loaded machine.
+    """
+    return screen._filter_values() == screen._applied_filters
 
 
 def _visible_detail(app: _SecurityHost, detail: Static, reader: VerticalScroll) -> str:
@@ -131,7 +141,7 @@ async def test_native_filter_exclusion_clears_inspector_and_selection(
         # for this event; a typed value (added to the picker) still can be.
         user_picker.set_options([("operator", "operator"), ("other", "other")])
         user_picker.value = "other"
-        await pilot.pause()
+        await wait_until(lambda: _filters_applied(screen))
         assert user_picker.value == "other"
         assert table.row_count == 0 and screen._visible == []
         assert screen._selected_event is None

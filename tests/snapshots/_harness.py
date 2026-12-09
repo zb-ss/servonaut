@@ -488,6 +488,13 @@ def freeze_cursors(app: Any) -> None:
         for widget in screen.query("Input, TextArea"):
             if isinstance(widget, (Input, TextArea)):
                 widget.cursor_blink = False
+            if isinstance(widget, TextArea):
+                # A TextArea caches its lines under a key that leaves out
+                # cursor_blink: a line drawn while the cursor had blinked off
+                # would come back without the now steady cursor. A style
+                # update empties that cache.
+                widget.notify_style_update()
+                widget.refresh()
 
 
 # ---------------------------------------------------------------------------
