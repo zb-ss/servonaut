@@ -381,9 +381,10 @@ def test_the_unsigned_app_outlasts_the_wait_for_the_signing_approval(workflow: s
     retention = int(re.search(r"\n          retention-days: (\d+)\n", handoff).group(1))
     # A week covers the release train: a Monday candidate approved by Thursday.
     assert retention >= 7
-    # Nothing waits between signing and publishing, so the image goes at once.
+    # Publishing needs both architectures' images, and one sign job can wait
+    # for a runner days after the other, so the first image must last as long.
     image = _step(_job(workflow, "sign"), "Hand the disk image to the publish job")
-    assert "retention-days: 1\n" in image
+    assert int(re.search(r"\n          retention-days: (\d+)\n", image).group(1)) >= retention
     guide = (_REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     assert f"within {retention} days" in guide
 
@@ -395,7 +396,7 @@ def test_a_dry_run_hands_no_disk_image_on(workflow: str) -> None:
     assert "        if: env.DRY_RUN != 'true'\n" in handoff
     assert "name: desktop-preview-macos-dmg-${{ matrix.target }}\n" in handoff
     assert "path: ${{ steps.dmg.outputs.dmg-path }}\n" in handoff
-    assert "retention-days: 1\n" in handoff
+    assert "retention-days: 7\n" in handoff
     # Every other upload holds reports and screenshots, or the unsigned app.
     uploads = re.findall(
         r"      - name: ([^\n]+)\n(?:        [^\n]*\n)*?        uses: actions/upload-artifact@",
