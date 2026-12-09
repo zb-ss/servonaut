@@ -17,6 +17,8 @@ from servonaut.config.schema import AppConfig
 from servonaut.screens.cloudtrail_browser import _TYPE_A_VALUE, CloudTrailBrowserScreen
 from servonaut.services.cloudtrail_service import LookupPage
 from servonaut.services.redaction_service import RedactionService
+from servonaut.widgets.planned_table import PlannedTable
+from tests._async_bounds import wait_until
 
 EVENTS = [
     {"event_time": "2026-01-01 00:00:03", "event_name": "AssumeRole", "username": "",
@@ -210,6 +212,9 @@ async def test_one_pick_rerenders_the_table_once_and_stays_on_page_one() -> None
     async with _harness().run_test(headless=True) as pilot:
         screen = _screen(pilot.app)
         await _load(pilot, screen)
+        # The table redraws once it knows its width; count only the pick's redraw.
+        table = pilot.app.query_one("#cloudtrail_table", PlannedTable)
+        await wait_until(lambda: table._planned_width > 0 and not table._plan_pending)
         calls = []
         original = screen._populate_table
         screen._populate_table = lambda *a, **k: (calls.append(1), original(*a, **k))[1]
