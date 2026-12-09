@@ -206,15 +206,15 @@ KOKORO_TTS_SPEC: Final[VoiceModelSpec] = VoiceModelSpec(
         VoiceModelAsset(
             filename=f"{KOKORO_MODEL_ID}.tar.bz2",
             url=KOKORO_ARCHIVE_URL,
-            expected_size=132_303_094,
-            expected_sha256="4c3052abaa60943a341f193888cf6abd68787dae6ab8ae5c925a706caa247e4e",
+            expected_size=132_353_410,
+            expected_sha256="72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653",
             is_archive=True,
         ),
     ),
     required_files=KOKORO_REQUIRED_FILES,
     model_dir=kokoro_model_dir,
     # Measured size of the extracted tree.
-    total_disk_bytes=189_455_587,
+    total_disk_bytes=189_881_734,
 )
 
 # Streaming ASR: one repository per latency variant, each pinned to a

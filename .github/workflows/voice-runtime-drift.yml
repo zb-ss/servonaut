@@ -6,6 +6,9 @@ name: Voice runtime drift check
 # confirm the pinned uv lists the pinned Python for every target, and hold the
 # pins to the supply-chain cooldown in voice-runtime.json.
 #
+# The model-pins job installs every pinned voice model through the app's own
+# downloader, so a model file replaced upstream is caught within a week.
+#
 # The worker job then provisions the runtime the desktop app would install on
 # each target - the pinned uv, the pinned Python, the target's hash-locked
 # voice lock and the product wheel without its dependencies - and requires the
@@ -288,3 +291,25 @@ jobs:
           if [ -n "${BASE_TEMP}" ] && [ -d "${BASE_TEMP}" ]; then
             rm -rf "${BASE_TEMP}"
           fi
+
+  model-pins:
+    name: pinned voice models still match
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # Upstream can replace a pinned model file under the same URL. Install
+      # every model the app can install through the app's own downloader and
+      # require its pinned sizes and SHA-256 digests; each model is deleted
+      # before the next one is fetched.
+      - name: Install every pinned voice model with the app's downloader
+        env:
+          WORK_DIR: ${{ runner.temp }}
+        run: >-
+          env -u PYTHONPATH -u PIP_CONFIG_FILE
+          python -m scripts.desktop_shell.voice_model_pins --work-dir "${WORK_DIR}"

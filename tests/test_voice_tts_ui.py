@@ -607,7 +607,7 @@ class TestTtsHelpers:
 
     def test_model_note_reports_disk_use_or_download_cost(self):
         assert "on disk" in tts_model_note(
-            True, on_disk=189_455_587, download_hint="unused"
+            True, on_disk=189_881_734, download_hint="unused"
         )
         assert tts_model_note(
             False, on_disk=0, download_hint="~126 MB download"

@@ -250,6 +250,21 @@ def test_voice_runtime_drift_check_runs_when_its_inputs_change() -> None:
         assert f"- '{path}'" in paths, path
 
 
+def test_voice_runtime_drift_check_installs_every_pinned_model_weekly() -> None:
+    content = _DRIFT_WORKFLOW_PATH.read_text(encoding="utf-8")
+    job = content.split("\n  model-pins:\n", 1)[1]
+
+    assert re.search(r"\n    timeout-minutes: \d+\n", job)
+    assert "persist-credentials: false" in job
+    assert "-m scripts.desktop_shell.voice_model_pins" in job
+    assert "env -u PYTHONPATH" in job
+    assert "secrets." not in job
+    # The pins and the code that serves them re-run the check on a pull request.
+    paths = content.split("  pull_request:\n", 1)[1].split("\n  workflow_dispatch", 1)[0]
+    for path in ("scripts/desktop_shell/voice_*.py", "src/servonaut/services/voice_*.py"):
+        assert f"- '{path}'" in paths, path
+
+
 def test_voice_runtime_drift_check_uses_a_hash_locked_pip_and_a_read_only_token() -> None:
     content = _DRIFT_WORKFLOW_PATH.read_text(encoding="utf-8")
 
