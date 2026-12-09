@@ -24,7 +24,7 @@ from servonaut.widgets.instance_table import InstanceTable
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.sidebar_section import SidebarSection
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
-from tests._async_bounds import wait_until
+from tests._async_bounds import wait_for_click_target, wait_until
 from tests._native_actions import (
     enter_navigation,
     leave_navigation,
@@ -99,6 +99,10 @@ def _assert_controls_clickable(app: ServonautApp) -> None:
 async def _click(pilot: Pilot, selector: str) -> None:
     button = pilot.app.screen.query_one(selector, Button)
     await wait_until(lambda: not button.has_class("-active"))
+    # Pilot.click aims at the button's region when it is called. A screen that
+    # was just pushed can be mounted before its first layout, and the click
+    # would then land at the screen's top-left corner instead.
+    await wait_for_click_target(pilot.app, button)
     assert await pilot.click(selector)
 
 
