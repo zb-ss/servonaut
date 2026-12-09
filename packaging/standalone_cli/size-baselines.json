@@ -24,7 +24,7 @@
         "symlink_count": 0
       },
       "rationale": "Initial reviewed standalone CLI qualification baseline for linux-x64-ubuntu-22.04 with 15% headroom.",
-      "requirements_lock_sha256": "8ff8757dc1dd75b168d32389837a64ff385222fa036cd57e734882bfb7f5ed3a",
+      "requirements_lock_sha256": "6b7a8c93d8efed549f56d8d5cea74b133c1390172f3e3b382b9cee1faa6eab56",
       "schema_version": 1,
       "source_date_epoch": 1795224267,
       "target": "linux-x64-ubuntu-22.04",
@@ -64,7 +64,7 @@
         "symlink_count": 4
       },
       "rationale": "Initial reviewed standalone CLI qualification baseline for macos-arm64 with 15% headroom.",
-      "requirements_lock_sha256": "3a2d25c164b01e45420b87313040bfa7f792b7ade17bec6ec3baeee58a6e75b4",
+      "requirements_lock_sha256": "47a79d8ca35ec00c10b15bbd9d1b9a96f5ea87908db9766894785ff81a09815f",
       "schema_version": 1,
       "source_date_epoch": 1795224267,
       "target": "macos-arm64",
@@ -104,7 +104,7 @@
         "symlink_count": 4
       },
       "rationale": "Initial reviewed standalone CLI qualification baseline for macos-x64 with 15% headroom.",
-      "requirements_lock_sha256": "629d61b75fd9fec266bf248d63a0401477c22a90801d887cf27b314b2292794b",
+      "requirements_lock_sha256": "6d0d974db8f493efbcfe01f49f1f1819002f8ae340825aaf1ce55a2bc3e9dcc1",
       "schema_version": 1,
       "source_date_epoch": 1795224267,
       "target": "macos-x64",
@@ -144,7 +144,7 @@
         "symlink_count": 0
       },
       "rationale": "Initial reviewed standalone CLI qualification baseline for windows-x64 with 15% headroom.",
-      "requirements_lock_sha256": "bc7015081922254fd3e368959049e9d98377a5e79dbf65fdcc18d287154d835c",
+      "requirements_lock_sha256": "62ca75de83374b8eb78de4e26c745132fc097967dfa408c952c9e3b7950e715d",
       "schema_version": 1,
       "source_date_epoch": 1795224267,
       "target": "windows-x64",
