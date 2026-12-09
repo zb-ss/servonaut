@@ -994,13 +994,15 @@ jobs:
 
       # Only a real run hands the disk image on, for the publish job to check,
       # attest and upload. Its digest travels separately, as a job output.
+      # Publishing waits for both architectures, and one can wait days longer
+      # than the other for a runner, so the image is kept as long as the app.
       - name: Hand the disk image to the publish job
         if: env.DRY_RUN != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-preview-macos-dmg-${{ matrix.target }}
           path: ${{ steps.dmg.outputs.dmg-path }}
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
           # A re-run of this run replaces the image an earlier attempt handed over.
           overwrite: true
