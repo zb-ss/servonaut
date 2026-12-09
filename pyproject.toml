@@ -130,7 +130,9 @@ hetzner = ["hcloud>=2.0"]
 # handoff both use it directly: neither sounddevice nor faster-whisper
 # declares it (it arrives transitively via onnxruntime), so relying on
 # that would break the import the day the chain changes.
-voice = ["faster-whisper>=1.0", "sounddevice>=0.4", "numpy>=1.24"]
+# av stays below 19: faster-whisper 1.2 opens audio files with an av.open
+# keyword that PyAV 19 removed (it still works for in-memory arrays).
+voice = ["faster-whisper>=1.0", "av<19", "sounddevice>=0.4", "numpy>=1.24"]
 # Streaming voice input (words appear while you speak). A separate extra
 # because it is a different engine with its own runtime, not an add-on to
 # the batch one — installing both is supported but rarely wanted.
@@ -156,6 +158,7 @@ all = [
     # explicitly still fails loudly. Drop the marker once onnxruntime ships
     # cp315 wheels.
     "faster-whisper>=1.0; python_version < '3.15'",
+    "av<19; python_version < '3.15'",
     "sounddevice>=0.4",
     "numpy>=1.24",
     "sherpa-onnx>=1.13.3",
