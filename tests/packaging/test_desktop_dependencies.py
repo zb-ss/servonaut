@@ -60,7 +60,7 @@ _DIRECT_REQUIREMENTS = {
     "hcloud>=2.0",
     "textual-serve==1.1.3",
     "pywebview==6.2.1",
-    "aiohttp==3.14.3",
+    "aiohttp==3.14.5",
     "aiohttp-jinja2>=1.6",
     'PyGObject==3.48.2 ; sys_platform == "linux"',
     'pycairo>=1.26.0 ; sys_platform == "linux"',
@@ -167,7 +167,7 @@ def test_desktop_target_locks_are_exact_hashes_and_pinned() -> None:
         assert versions["textual"] == "8.2.8"
         assert versions["textual-serve"] == "1.1.3"
         assert versions["pywebview"] == "6.2.1"
-        assert versions["aiohttp"] == "3.14.3"
+        assert versions["aiohttp"] == "3.14.5"
         assert versions["pyinstaller"] == "6.22.3"
         assert versions["pyinstaller-hooks-contrib"] == "2026.7"
         assert versions["cyclonedx-bom"] == "7.3.1"
