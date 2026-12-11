@@ -154,11 +154,11 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner Load Balancers")
+        yield WorkspaceControls("Hetzner load balancers")
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_load_balancers_workspace", classes="workspace-content provider-inspect"):
-                yield Static("Hetzner Load Balancers", classes="screen-title")
+                yield Static("Hetzner load balancers", classes="screen-title")
                 yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label="Project",
                                     id="hetzner_load_balancers_project", always_show=True)
                 yield ActionRow(

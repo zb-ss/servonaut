@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import re
 import urllib.parse
-from typing import Callable, Union
+from typing import TYPE_CHECKING, Callable, Union
 
 from rich.text import Text
-from textual.content import Content
-from textual.style import Style as TextualStyle
+
+if TYPE_CHECKING:
+    from textual.content import Content
 
 
 def escape_markup(text: str) -> str:
@@ -56,6 +57,8 @@ def literal(text: str, style: str = "") -> Content:
     the app that sits beside styles is built as content, not as markup.
     Control characters are shown as visible placeholders (see ``inert_text``).
     """
+    from textual.content import Content
+
     text = inert_text(text)
     return Content.styled(text, style) if style else Content(text)
 
@@ -86,6 +89,8 @@ def web_link(url: str, style: str = "") -> Content:
     content = literal(url, style)
     if not is_web_url(url):
         return content
+    from textual.style import Style as TextualStyle
+
     return content.stylize(TextualStyle(link=url))
 
 
@@ -110,7 +115,11 @@ def scrub(value: Union[str, Content], scrubber: Callable[[str], str]) -> Union[s
     if isinstance(value, str):
         return scrubber(value)
     cleaned = scrubber(value.plain)
-    return value if cleaned == value.plain else Content(cleaned)
+    if cleaned == value.plain:
+        return value
+    from textual.content import Content
+
+    return Content(cleaned)
 
 
 def with_bold_values(template: str, *values: object) -> Content:
@@ -119,6 +128,8 @@ def with_bold_values(template: str, *values: object) -> Content:
     The template is fixed text written in the app; the values may come from
     outside it, so none of them is ever read as markup.
     """
+    from textual.content import Content
+
     parts = template.split("{}")
     if len(parts) != len(values) + 1:
         raise ValueError("template and values do not match")

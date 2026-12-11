@@ -4,7 +4,15 @@ from dataclasses import replace
 
 import pytest
 
-from e2e.harness.hetzner_robot import BAD_LOGIN, EMPTY, PRIMARY, SHARED_NUMBER, STAGING, seed_robot_projects
+from e2e.harness.hetzner_robot import (
+    BAD_LOGIN,
+    EMPTY,
+    PRIMARY,
+    SHARED_NUMBER,
+    STAGED_NUMBER,
+    STAGING,
+    seed_robot_projects,
+)
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -131,7 +139,7 @@ async def test_robot_settings_test_connection_hides_existing_login(tui, seed, pr
             await t.wait_until(hold.entered.is_set, desc="first Robot account loading")
             await t.wait_for_text("Loading Robot inventory…")
             await _pick_next_account(t, STAGING)
-            text = await t.wait_for_text("192.0.2.154")
+            text = await t.wait_for_text("192.0.2.154", str(STAGED_NUMBER), screen_only=True)
             assert "192.0.2.151" not in text
         finally:
             hold.release.set()

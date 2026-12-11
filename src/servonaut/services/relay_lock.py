@@ -15,6 +15,7 @@ crashed holder does not wedge the lock file.
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import math
@@ -97,6 +98,19 @@ def try_lock_exclusive(fd: int) -> bool:
         return True
     except (BlockingIOError, OSError):
         return False
+
+
+def try_posix_record_lock(fd: int) -> bool:
+    """Lock the whole file for this process. Return False on contention."""
+    import fcntl
+
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EAGAIN):
+            raise
+        return False
+    return True
 
 
 def unlock(fd: int) -> None:

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Iterator, Optional, Union
 from weakref import WeakValueDictionary
 
-from servonaut.services.relay_lock import try_lock_exclusive, unlock
+from servonaut.services.relay_lock import try_lock_exclusive, try_posix_record_lock, unlock
 
 logger = logging.getLogger(__name__)
 
@@ -59,18 +59,6 @@ def _record_mutex(path: Path) -> LockType:
             lock = threading.Lock()
             _RECORD_MUTEXES[path] = lock
         return lock
-
-
-def _try_record_lock(fd: int) -> bool:
-    import fcntl
-
-    try:
-        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as exc:
-        if exc.errno not in (errno.EACCES, errno.EAGAIN):
-            raise
-        return False
-    return True
 
 
 class FileLockTimeout(OSError):
@@ -151,7 +139,7 @@ class FileLock:
         if self._record_mutex is None:
             return try_lock_exclusive(fd)
         try:
-            return _try_record_lock(fd)
+            return try_posix_record_lock(fd)
         except OSError as exc:
             if not self._allow_process_only or exc.errno not in _UNSUPPORTED_RECORD_LOCK_ERRORS:
                 raise

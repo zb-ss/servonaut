@@ -40,6 +40,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 import time
 import warnings
@@ -51,7 +52,6 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import partial
 from pathlib import Path
-from sqlite3 import Row
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Dict, List, NoReturn, Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -202,7 +202,7 @@ class _GroupedServerCreate:
     summary: dict
     statuses: list[int]
     journal: GroupedLaunchJournal
-    receipt: Row
+    receipt: sqlite3.Row
     intent: str
     accepted_server_id: int | None = None
     accepted_action_id: int | None = None
@@ -2041,7 +2041,7 @@ class HetznerService(
         value = json.dumps(fields, separators=(',', ':'), sort_keys=True).encode()
         return hmac.digest(token.encode(), value, 'sha256').hex()
 
-    def _image_submission_intent(self, receipt: Row, *fields: Any) -> str:
+    def _image_submission_intent(self, receipt: sqlite3.Row, *fields: Any) -> str:
         if receipt['origin'] is None:
             return self._image_recovery_digest(*fields)
         value = json.dumps(fields, separators=(',', ':'), sort_keys=True).encode()
@@ -2108,7 +2108,7 @@ class HetznerService(
     def _prepare_image_recovery(
         self, journal: ImageRecoveryJournal, operation: str, *, server_id: int | None = None,
         image_id: int | None = None, name: str | None = None, marker: str | None = None,
-    ) -> Row:
+    ) -> sqlite3.Row:
         self._validate_operation_marker(marker)
         if (
             operation == 'create' and type(server_id) is int and server_id > 0
@@ -2191,7 +2191,7 @@ class HetznerService(
     def _find_rebuild_receipt(
         self, journal: ImageRecoveryJournal, server_id: int, *, image_id: int | None,
         marker: str | None, action_id: int | None = None,
-    ) -> Row:
+    ) -> sqlite3.Row:
         receipt = self._journal_call(
             journal.find, 'rebuild', str(server_id), marker=marker, image_id=image_id, action_id=action_id,
         )
@@ -2223,7 +2223,7 @@ class HetznerService(
             return self._perform_claimed_rebuild(client, server, image, journal, receipt, was_rejected)
 
     def _perform_claimed_rebuild(
-        self, client: Any, server: Any, image: BoundImage, journal: ImageRecoveryJournal, receipt: Row,
+        self, client: Any, server: Any, image: BoundImage, journal: ImageRecoveryJournal, receipt: sqlite3.Row,
         was_rejected: Callable[[int | str], bool],
     ) -> dict:
         from hcloud import APIException
@@ -2264,7 +2264,7 @@ class HetznerService(
             action_id=result['action_id'], marker=result['marker'],
         )
 
-    def _read_rebuild_status(self, journal: ImageRecoveryJournal, receipt: Row) -> dict:
+    def _read_rebuild_status(self, journal: ImageRecoveryJournal, receipt: sqlite3.Row) -> dict:
         from hcloud import APIException
         from requests.exceptions import RequestException
 
@@ -2725,7 +2725,7 @@ class HetznerService(
         return f"Hetzner action failed ({code})." if code else "Hetzner action failed."
 
     def _submit_recoverable_image(
-        self, journal: ImageRecoveryJournal, receipt: Row, intent: str,
+        self, journal: ImageRecoveryJournal, receipt: sqlite3.Row, intent: str,
         preflight: Callable[[], Callable[[], dict]], read: Callable[..., dict], *, unknown: dict,
         was_rejected: Callable[[int | str], bool],
     ) -> dict:
@@ -2770,7 +2770,7 @@ class HetznerService(
         return result
 
     def _image_submission_client(
-        self, journal: ImageRecoveryJournal, receipt: Row,
+        self, journal: ImageRecoveryJournal, receipt: sqlite3.Row,
     ) -> tuple[Client, Callable[[int | str], bool]]:
         status = None
 
@@ -2797,13 +2797,13 @@ class HetznerService(
         )
         return client, _rejected
 
-    def _retire_unaccepted_submission(self, journal: ImageRecoveryJournal, receipt: Row) -> None:
+    def _retire_unaccepted_submission(self, journal: ImageRecoveryJournal, receipt: sqlite3.Row) -> None:
         """Release only a conclusively unaccepted claim, preserving its receipt."""
         self._journal_call(journal.remember, receipt, {
             'status': 'failed', 'accepted': False, '_resource_missing': True,
         }, from_submission=True)
 
-    def _record_image_response_ids(self, journal: ImageRecoveryJournal, receipt: Row, response: Any) -> None:
+    def _record_image_response_ids(self, journal: ImageRecoveryJournal, receipt: sqlite3.Row, response: Any) -> None:
         try:
             payload = response.json()
         except ValueError:
@@ -2833,7 +2833,7 @@ class HetznerService(
             self._journal_call(journal.remember, receipt, {'status': 'pending', **ids}, from_submission=True)
 
     @staticmethod
-    def _submission_action_matches(receipt: Row, resource_id: Any, action: dict) -> bool:
+    def _submission_action_matches(receipt: sqlite3.Row, resource_id: Any, action: dict) -> bool:
         snapshot = receipt['operation'] == 'create'
         command = 'create_image' if snapshot else 'create_server'
         if action.get('command') != command or not _valid_provider_id(action.get('id')):
@@ -2859,7 +2859,7 @@ class HetznerService(
             observed.add(kind)
         return True
 
-    def _decoded_submission_parts(self, receipt: Row, resource: Any, action: Any) -> tuple[Any, Any, bool]:
+    def _decoded_submission_parts(self, receipt: sqlite3.Row, resource: Any, action: Any) -> tuple[Any, Any, bool]:
         resource_id = getattr(resource, 'id', None)
         valid_resource = resource if _valid_provider_id(resource_id) else None
         if action is None:
@@ -2937,7 +2937,7 @@ class HetznerService(
 
         return APIException, RequestException, HetznerError, KeyError, TypeError, AttributeError, ValueError
 
-    def _prove_image_recovery_receipt(self, receipt: Row, read: Callable[..., dict]) -> int:
+    def _prove_image_recovery_receipt(self, receipt: sqlite3.Row, read: Callable[..., dict]) -> int:
         snapshot = receipt['operation'] == 'create'
         field, resource = ('image_id', 'image') if snapshot else ('server_id', 'server')
         source = {} if snapshot else {'image_id': receipt['image_id']}
@@ -2955,7 +2955,7 @@ class HetznerService(
             raise error from None
         return resource_id
 
-    def _remember_image_recovery_read(self, journal: ImageRecoveryJournal, receipt: Row, result: dict) -> dict:
+    def _remember_image_recovery_read(self, journal: ImageRecoveryJournal, receipt: sqlite3.Row, result: dict) -> dict:
         if receipt['operation'] == 'clone' and result['image_id'] is None:
             result['image_id'] = receipt['image_id']
         if result['action_id'] is None:

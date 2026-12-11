@@ -73,7 +73,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
                 yield ActionRow(
                     ActionButton("Refresh", "f5", id="btn_boxes_refresh"),
                     ActionButton("Inspect", id="btn_boxes_inspect", disabled=True),
-                    ActionButton("New Box", short="New", id="btn_boxes_create", disabled=True),
+                    ActionButton("New box", short="New", id="btn_boxes_create", disabled=True),
                     ActionButton("Actions", id="btn_boxes_actions", disabled=True),
                     ActionButton("Snapshots", short="Snaps", id="btn_boxes_snapshots", disabled=True),
                     ActionButton("Subaccounts", short="Users", id="btn_boxes_subaccounts", disabled=True),

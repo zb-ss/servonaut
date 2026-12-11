@@ -528,6 +528,9 @@ class Sidebar(Widget):
 
     def refresh_hetzner_navigation(self) -> None:
         """Show the Hetzner routes available from the current settings."""
+        section = next(iter(self.query("#section_hetzner")), None)
+        if section is None:
+            return
         visibility = {
             nav_id: is_nav_route_visible(self.app, nav_id)
             for nav_id in (
@@ -535,9 +538,10 @@ class Sidebar(Widget):
                 "nav_hetzner_s3", "nav_hetzner_robot",
             )
         }
-        for nav_id, visible in visibility.items():
-            self.query_one(f"#{nav_id}", Button).display = visible
-        self.query_one("#section_hetzner", SidebarSection).display = any(visibility.values())
+        for button in section.query(Button):
+            if button.id in visibility:
+                button.display = visibility[button.id]
+        section.display = any(visibility.values())
         self.call_after_refresh(self._sync_navigation_focusable)
 
     def refresh_auth_gates(self) -> None:

@@ -216,10 +216,11 @@ async def test_timeout_keeps_one_durable_claim_across_renamed_rotated_login(seed
 
 @pytest.mark.parametrize("scope_format", ["stable", "label_bound"])
 async def test_rotated_robot_acknowledgement_proves_target_and_preserves_original_receipt(
-    seed, providers, monkeypatch, tmp_path, scope_format,
+    seed, providers, monkeypatch, journey, scope_format,
 ):
     config = seed_robot_projects(seed, providers).hetzner_robot
-    config = replace(config, audit_path=str(tmp_path / "robot.audit.jsonl"))
+    audit_path = journey.directory / "robot.audit.jsonl"
+    config = replace(config, audit_path=str(audit_path))
     state = providers.robot_accounts.get(PRIMARY)
     original = HetznerRobotService(config)
     prepared = await original.prepare_reset(SHARED_NUMBER, "hardware")
@@ -288,7 +289,7 @@ async def test_rotated_robot_acknowledgement_proves_target_and_preserves_origina
             await acknowledge(review["confirmation_target"])
     assert await rotated.list_pending_resets() == [receipt]
 
-    rotated._config.audit_path = str(tmp_path)
+    rotated._config.audit_path = str(journey.directory)
     with pytest.raises(RobotError, match="durably audit"):
         await acknowledge(review["confirmation_target"])
     assert await rotated.list_pending_resets() == [receipt]
@@ -307,7 +308,7 @@ async def test_rotated_robot_acknowledgement_proves_target_and_preserves_origina
     with pytest.raises(RobotError, match="no longer eligible"):
         await acknowledge(review["confirmation_target"])
     assert state.resets == [(SHARED_NUMBER, "hw")]
-    rows = [json.loads(line) for line in (tmp_path / "robot.audit.jsonl").read_text().splitlines()]
+    rows = [json.loads(line) for line in audit_path.read_text().splitlines()]
     (event,) = [row for row in rows if row.get("action") == "hetzner_acknowledgement_requested"]
     refusals = [row for row in rows if row.get("action") == "hetzner_acknowledgement_refused"]
     assert refusals

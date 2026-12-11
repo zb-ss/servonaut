@@ -21,6 +21,7 @@ from servonaut.services.hetzner_robot_api import RobotError, RobotRateLimited
 from servonaut.services.hetzner_robot_service import HetznerRobotService, reset_confirmation
 from servonaut.services.redaction_service import RedactionService
 from servonaut.utils.markup import literal, single_line_text
+from servonaut.widgets.redrawn_table import RedrawnTable
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
@@ -92,7 +93,7 @@ class HetznerRobotScreen(WorkspaceScreen):
                     yield Select(
                         options, allow_blank=not options, prompt="Select a Robot account", id="robot_account",
                     )
-                    yield DataTable(id="robot_table", cursor_type="row", zebra_stripes=True)
+                    yield RedrawnTable(id="robot_table", cursor_type="row", zebra_stripes=True)
                     with Horizontal(classes="robot-actions"):
                         yield Button("Refresh", id="robot_refresh")
                         yield Button("Details", id="robot_show", disabled=True)

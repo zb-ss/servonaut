@@ -233,11 +233,11 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner Disposable Cleanup")
+        yield WorkspaceControls("Hetzner disposable cleanup")
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_cleanup_workspace", classes="workspace-content"):
-                yield Static("Hetzner Disposable Cleanup", classes="screen-title")
+                yield Static("Hetzner disposable cleanup", classes="screen-title")
                 yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label="Project",
                                     id="hetzner_cleanup_project", always_show=True)
                 yield ActionRow(

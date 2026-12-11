@@ -6,8 +6,8 @@ import hmac
 import inspect
 import json
 import re
+import sqlite3
 from pathlib import Path
-from sqlite3 import Row
 from time import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
@@ -59,11 +59,11 @@ def launch_journal(
 class GroupedLaunchJournal(ImageRecoveryJournal):
     """Retain reviewed group IDs and deterministic preparations across processes."""
 
-    def is_original_credential(self, receipt: Row) -> bool:
+    def is_original_credential(self, receipt: sqlite3.Row) -> bool:
         # A transferred resource can prove access to itself, not to its former project.
         return receipt["origin"] == self._credential
 
-    def prepare_launch(self, target: str, name: str, group_id: int, intent: str) -> Row:
+    def prepare_launch(self, target: str, name: str, group_id: int, intent: str) -> sqlite3.Row:
         with self._connect(create=True) as db:
             assert db is not None
             scope = self._allow_write(db)
@@ -97,7 +97,7 @@ class GroupedLaunchJournal(ImageRecoveryJournal):
             assert row is not None
             return row
 
-    def find_launch(self, target: str, marker: str | None) -> tuple[Row, int] | None:
+    def find_launch(self, target: str, marker: str | None) -> tuple[sqlite3.Row, int] | None:
         if marker is not None and (not isinstance(marker, str) or not _MARKER_RE.fullmatch(marker)):
             raise ImageRecoveryError("The grouped launch marker is malformed.")
         with self._connect() as db:
@@ -121,7 +121,7 @@ class GroupedLaunchJournal(ImageRecoveryJournal):
                 raise ImageRecoveryError("The stored grouped launch target could not be verified.")
             return receipt, row["group_id"]
 
-    def settle_verified_launch(self, receipt: Row, server_id: int, group_id: int) -> None:
+    def settle_verified_launch(self, receipt: sqlite3.Row, server_id: int, group_id: int) -> None:
         """Settle only the receipt whose immutable resource and membership were verified."""
         with self._connect() as db:
             if db is None:

@@ -266,11 +266,11 @@ class HetznerFirewallsScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner Firewalls")
+        yield WorkspaceControls("Hetzner firewalls")
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_firewalls_workspace", classes="workspace-content provider-inspect"):
-                yield Static("Hetzner Firewalls", classes="screen-title")
+                yield Static("Hetzner firewalls", classes="screen-title")
                 yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label="Project",
                                     id="hetzner_firewalls_project", always_show=True)
                 yield ActionRow(
