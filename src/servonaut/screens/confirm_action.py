@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import List, Union
 
 from textual.app import ComposeResult
@@ -36,6 +37,8 @@ class ConfirmActionScreen(ModalScreen[bool]):
 
     BINDINGS = [
         Binding("escape", "action_cancel", "Cancel", show=True),
+        Binding("ctrl+e", "toggle_preview_demo", "Demo mode", priority=True),
+        Binding("ctrl+shift+d", "toggle_preview_demo", "Demo mode", show=False, priority=True),
     ]
 
     def __init__(
@@ -46,6 +49,8 @@ class ConfirmActionScreen(ModalScreen[bool]):
         confirm_text: str,
         action_label: str,
         severity: str = "danger",
+        *,
+        description_on_demo_toggle: Callable[[], Content] | None = None,
     ) -> None:
         """Initialize the confirmation modal.
 
@@ -59,6 +64,7 @@ class ConfirmActionScreen(ModalScreen[bool]):
             confirm_text: Exact text the user must type to enable confirm button.
             action_label: Label for the confirm button.
             severity: "danger" (red) or "warning" (amber).
+            description_on_demo_toggle: Rebuilds sensitive preview text after a demo toggle.
         """
         super().__init__(classes="dialog-screen")
         self._title = title
@@ -67,6 +73,7 @@ class ConfirmActionScreen(ModalScreen[bool]):
         self._confirm_text = confirm_text
         self._action_label = action_label
         self._severity = severity
+        self._description_on_demo_toggle = description_on_demo_toggle
 
     def compose(self) -> ComposeResult:
         """Compose the confirmation modal UI."""
@@ -133,7 +140,26 @@ class ConfirmActionScreen(ModalScreen[bool]):
 
     def on_mount(self) -> None:
         """Auto-focus the input field on mount."""
-        self.query_one("#confirm_input", Input).focus()
+        inputs = self.query("#confirm_input")
+        if inputs:
+            inputs.first(Input).focus()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "toggle_preview_demo":
+            return self._description_on_demo_toggle is not None
+        return super().check_action(action, parameters)
+
+    def action_toggle_preview_demo(self) -> None:
+        toggle = getattr(self.app, "action_toggle_demo", None)
+        if self._description_on_demo_toggle is not None and callable(toggle):
+            toggle()
+
+    def refresh_after_demo_toggle(self) -> None:
+        if self._description_on_demo_toggle is not None:
+            self._description = self._description_on_demo_toggle()
+            descriptions = self.query("#modal_description")
+            if descriptions:
+                descriptions.first(Static).update(self._description)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         """Enable/disable confirm button based on exact text match."""

@@ -262,7 +262,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
         if inventory(self.app, "hetzner") is None:
             self._set_status(
                 "[$text-error]Hetzner Cloud is not configured. "
-                "Visit Settings → Hetzner Cloud first.[/$text-error]"
+                "Visit Settings → Hetzner first.[/$text-error]"
             )
             return
         self._set_status("[dim]Loading keys…[/dim]")

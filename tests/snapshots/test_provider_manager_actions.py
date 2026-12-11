@@ -49,9 +49,17 @@ OVH = Manager(
 HETZNER = Manager(
     "nav_hetzner_manage", "HetznerManagerScreen", "hetzner_mgr", "hetzner_mgr_table",
     len(_harness.HETZNER_ROWS),
-    (("refresh", "f5", "action_refresh"), ("new", "n", "action_new"), ("open", "o", "action_open"),
+    (("refresh", "f5", "action_refresh"), ("new", "n", "action_new"),
+     ("images", "i", "action_images"), ("networks", "w", "action_networks"),
+     ("placement", "g", "action_placement_groups"),
+     ("boxes", "x", "action_storage_boxes"), ("volumes", "v", "action_volumes"),
+     ("disposable_cleanup", "u", "action_disposable_cleanup"), ("firewalls", "f", "action_firewalls"),
+     ("load_balancers", "l", "action_load_balancers"),
+     ("dns", "z", "action_dns"),
+     ("floating_ips", None, "action_floating_ips"),
+     ("open", "o", "action_open"),
      ("power_on", "s", "action_power_on"), ("shutdown", "t", "action_shutdown"),
-     ("power_off", None, "action_power_off"), ("reboot", "b", "action_reboot"),
+     ("power_off", "p", "action_power_off"), ("reboot", "b", "action_reboot"),
      ("delete", "d", "action_delete")),
     "power_on", ("open", "shutdown", "reboot"), "delete",
     {0: frozenset({"open", "shutdown", "power_off", "reboot", "delete"})},
@@ -203,9 +211,10 @@ async def test_no_action_is_clipped_across_a_width_sweep(manager: Manager, chat:
                 continue
             rail = screen.query_one(".provider-manager-rail")
             for row in screen.query(ActionRow):
+                container = row.parent if row.id == "hetzner_mgr_workspaces" else rail
                 for button in row.query(ActionButton):
                     assert row.region.contains_region(button.region), (width, button.id)
-                    assert rail.region.contains_region(button.region), (width, button.id)
+                    assert container.region.contains_region(button.region), (width, button.id)
                     assert button.content_size.width >= button.label.cell_length, (width, button.id)
             danger = screen.query(".provider-manager-danger ActionButton").first()
             danger.scroll_visible(animate=False, immediate=True)
@@ -440,7 +449,7 @@ async def test_rail_stays_inside_the_panel_at_mid_heights(manager: Manager, heig
     async with app.run_test(size=(161, height)) as pilot:
         screen = await _open(app, pilot, manager)
         # The height class is applied on a later tick under load; wait for it.
-        expected = "-tall" if height >= 45 or manager is not HETZNER else "-short"
+        expected = "-tall" if height >= 48 or manager is not HETZNER else "-short"
         await _harness.wait_until(pilot, lambda: screen.has_class(expected), "the height class")
         await pilot.pause()
         container = screen.query_one(f"#{manager.prefix}_container")
@@ -449,3 +458,35 @@ async def test_rail_stays_inside_the_panel_at_mid_heights(manager: Manager, heig
             assert container.region.contains_region(button.region), (
                 button.id, button.region, container.region, container.max_scroll_y,
             )
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(100, 27), (80, 24)])
+async def test_short_hetzner_toolbar_keeps_palette_keys_and_delete_reachable(size, monkeypatch):
+    from servonaut.screens.hetzner_manager import HetznerManagerScreen
+
+    called = []
+    for name in ("storage_boxes", "disposable_cleanup", "delete"):
+        monkeypatch.setattr(HetznerManagerScreen, "action_" + name, lambda self, key=name: called.append(key))
+    app = _harness.SnapshotApp()
+    async with app.run_test(size=size) as pilot:
+        screen = await _open(app, pilot, HETZNER)
+        toolbar = screen.query_one("#hetzner_mgr_workspaces", ActionRow)
+        assert len(list(toolbar.query(ActionButton))) == len(screen._WORKSPACES)
+        commands = {cmd.title: cmd for cmd in app.get_system_commands(screen)}
+        for spec, _ in screen._WORKSPACES:
+            assert "Open Hetzner " + spec.text in commands
+
+        commands["Open Hetzner Storage Boxes"].callback()
+        commands["Open Hetzner Disposable cleanup"].callback()
+        screen.query_one("#hetzner_mgr_table", DataTable).focus()
+        await pilot.press("x", "u")
+        await pilot.pause()
+        assert called == ["storage_boxes", "disposable_cleanup", "storage_boxes", "disposable_cleanup"]
+
+        container = screen.query_one("#hetzner_mgr_container")
+        delete = screen.query_one("#btn_hetzner_mgr_delete", ActionButton)
+        delete.scroll_visible(animate=False, immediate=True)
+        await pilot.pause()
+        assert container.region.contains_region(delete.region)
+        await pilot.click("#btn_hetzner_mgr_delete")
+        assert called[-1] == "delete"

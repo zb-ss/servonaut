@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import math
+import os
 from dataclasses import dataclass, field
+from secrets import token_bytes
 from typing import Any, List, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 CONFIG_VERSION = 8
+_RECOVERY_ALIAS_KEY = token_bytes(32)
 
 # Known :class:`SecretProviderInterface` implementations the CLI
 # recognises. Any value outside this set, however received (server
@@ -442,6 +446,8 @@ class HetznerAccount:
             project's servers. Empty inherits the provider default.
         default_username: SSH username. Empty inherits the provider default.
         object_storage: S3 credentials for this project's object storage.
+        recovery_project_id: Local identity of this configured project for
+            paid-operation recovery across credential changes.
     """
 
     label: str = ""
@@ -450,6 +456,13 @@ class HetznerAccount:
     default_local_ssh_key: str = ""
     default_username: str = ""
     object_storage: ObjectStorageConfig = field(default_factory=ObjectStorageConfig)
+    recovery_project_id: str | None = ""
+
+    @property
+    def recovery_scope_id(self) -> str:
+        if getattr(self, "_recovery_identity_unverified", False):
+            return ""
+        return self.recovery_project_id or ""
 
     def __repr__(self) -> str:
         """Redact the API token so the account never leaks into a log line."""
@@ -653,6 +666,8 @@ class RelayConfig:
 
 # Defaults of the ``ssh.bw_*`` config keys (Bitwarden SSH key and ref timings).
 DEFAULT_BW_REF_MEMO_TTL_SECONDS = 60.0
+DEFAULT_MUTATION_CONFIRM_TTL_SECONDS = 300
+DEFAULT_HETZNER_ACTION_REQUEST_TIMEOUT_SECONDS = 15.0
 DEFAULT_BW_FAILED_REF_LOOKUP_MEMO_SECONDS = 15.0
 DEFAULT_BW_REF_LOOKUP_TIMEOUT_SECONDS = 5.0
 DEFAULT_BW_KEY_FILE_TTL_SECONDS = 600.0
@@ -1185,6 +1200,11 @@ class HetznerConfig:
             — is rejected. This avoids the footgun where Hetzner
             spawns a server with a random root password the user
             never sees, leaving a billed unreachable box.
+        image_request_timeout_seconds: Timeout for an individual Hetzner action request.
+        image_action_wait_seconds: Maximum time to watch a submitted action.
+        image_action_poll_interval_seconds: Pause between action status reads.
+        recovery_project_id: Local identity of the primary project for
+            paid-operation recovery across credential changes.
     """
     enabled: bool = False
     api_token: str = ""  # supports $ENV_VAR and file:/path/to/token
@@ -1215,11 +1235,60 @@ class HetznerConfig:
     audit_path: str = "~/.servonaut/hetzner_audit.jsonl"
     cost_alert_threshold: float = 0.0
     require_ssh_keys_on_create: bool = True
+    image_request_timeout_seconds: float = 15.0
+    image_action_wait_seconds: float = 30.0
+    image_action_poll_interval_seconds: float = 1.0
+    storage_box_request_timeout_seconds: float = 15.0
     object_storage: ObjectStorageConfig = field(default_factory=ObjectStorageConfig)
     # The token above is the primary project; empty ``label`` shows as
     # "hetzner". Extra projects carry their own tokens.
     label: str = ""
     accounts: List[HetznerAccount] = field(default_factory=list)
+    recovery_project_id: str | None = ""
+    recovery_retired_projects: dict[str, str | None] = field(default_factory=dict)
+
+    @property
+    def recovery_scope_id(self) -> str:
+        if getattr(self, "_recovery_identity_unverified", False):
+            return ""
+        return self.recovery_project_id or ""
+
+    @property
+    def recovery_alias_project_ids(self) -> tuple[str, ...]:
+        return getattr(self, "_recovery_alias_project_ids", ())
+
+    def observe_recovery_aliases(self, aliases: tuple[str, ...], credential: str) -> None:
+        """Bind alias equivalence to the credential observed during registry rebuild."""
+        self._recovery_alias_project_ids = aliases
+        self._recovery_alias_credential_proof = hmac.digest(
+            _RECOVERY_ALIAS_KEY, credential.encode("utf-8"), "sha256"
+        )
+
+    def recovery_aliases_match_credential(self, credential: str) -> bool:
+        if not self.recovery_alias_project_ids:
+            return True
+        proof = hmac.digest(_RECOVERY_ALIAS_KEY, credential.encode("utf-8"), "sha256")
+        return hmac.compare_digest(self._recovery_alias_credential_proof, proof)
+
+    def image_action_wait_budget(self) -> tuple[float, float]:
+        """Return the bounded status watch and poll interval in seconds."""
+        wait_default = type(self).image_action_wait_seconds
+        poll_default = type(self).image_action_poll_interval_seconds
+        return (
+            _usable_seconds(self.image_action_wait_seconds, wait_default) or wait_default,
+            _usable_seconds(
+                self.image_action_poll_interval_seconds, poll_default,
+            ) or poll_default,
+        )
+
+    def image_request_timeout(self) -> float:
+        """Return a finite, positive timeout for individual action requests."""
+        default = type(self).image_request_timeout_seconds
+        return _usable_seconds(self.image_request_timeout_seconds, default) or default
+
+    def storage_box_request_timeout(self) -> float:
+        default = type(self).storage_box_request_timeout_seconds
+        return _usable_seconds(self.storage_box_request_timeout_seconds, default) or default
 
     def __repr__(self) -> str:
         """Custom repr that redacts the API token to prevent log leaks.
@@ -1247,6 +1316,30 @@ class HetznerConfig:
             f"label={self.label!r}, accounts={self.accounts!r}, "
             f"object_storage={self.object_storage!r})"
         )
+
+
+@dataclass
+class HetznerRobotAccount:
+    """Dedicated-server web-service login for one optional Robot account."""
+
+    label: str = ""
+    username: str = field(default="", repr=False)
+    password: str = field(default="", repr=False)
+    default_local_ssh_key: str = ""
+    default_username: str = ""
+
+
+@dataclass
+class HetznerRobotConfig(HetznerRobotAccount):
+    """Opt-in Robot login, independent of the Hetzner Cloud project."""
+
+    enabled: bool = False
+    accounts: List[HetznerRobotAccount] = field(default_factory=list)
+    cache_path: str = "~/.servonaut/hetzner_robot_cache.json"
+    cache_ttl_seconds: int = 300
+    audit_path: str = "~/.servonaut/hetzner_robot_audit.jsonl"
+    request_timeout_seconds: float = 15.0
+    reset_review_ttl_seconds: float = 300.0
 
 
 # Server-level staleness threshold: the fleet/instances "Stale" badge flips
@@ -1304,6 +1397,16 @@ def _usable_seconds(value: Any, default: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return default
     return float(value) if math.isfinite(value) and value >= 0 else default
+
+
+def mutation_confirm_ttl_seconds() -> float:
+    """Seconds allowed for a newly issued local mutation confirmation."""
+    default = DEFAULT_MUTATION_CONFIRM_TTL_SECONDS
+    try:
+        configured = float(os.environ.get("SERVONAUT_MUTATION_CONFIRM_TTL_SECONDS", default))
+    except ValueError:
+        return default
+    return _usable_seconds(configured, default) or default
 
 # User-editable prompt for the optional client-side enhancement path.
 DEFAULT_MEMORY_AI_ENHANCEMENT_PROMPT = (
@@ -2046,6 +2149,7 @@ class AppConfig:
     relay: RelayConfig = field(default_factory=RelayConfig)
     ovh: OVHConfig = field(default_factory=OVHConfig)
     hetzner: HetznerConfig = field(default_factory=HetznerConfig)
+    hetzner_robot: HetznerRobotConfig = field(default_factory=HetznerRobotConfig)
     aws: AWSConfig = field(default_factory=AWSConfig)
     gcp: GCPConfig = field(default_factory=GCPConfig)
     azure: AzureConfig = field(default_factory=AzureConfig)

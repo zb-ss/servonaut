@@ -5074,16 +5074,19 @@ class ChatPanel(ButtonKeysMixin, Widget):
                     "tool_call args was a non-JSON string for tool=%s call=%s",
                     data.get("tool"), data.get("tool_call_id"),
                 )
-        # DEBUG-level dump so re-running with --debug shows what the wire
-        # actually delivered, without leaking content in normal logs.
-        logger.debug(
-            "tool_call raw args type=%s value=%r → parsed=%r",
-            type(raw_args).__name__, raw_args, parsed_args,
-        )
+        tool = str(data.get("tool") or "")
+        if tool == "hetzner_create_server":
+            # The hosted bridge rejects local confirmation arguments.
+            logger.debug("Hetzner server creation argument count=%d", len(parsed_args))
+        else:
+            logger.debug(
+                "tool_call raw args type=%s value=%r → parsed=%r",
+                type(raw_args).__name__, raw_args, parsed_args,
+            )
 
         call = ToolCall(
             tool_call_id=str(data.get("tool_call_id") or ""),
-            tool=str(data.get("tool") or ""),
+            tool=tool,
             args=parsed_args,
             guard_level=str(data.get("guard_level") or "standard"),  # type: ignore[arg-type]
             # As sent ("" when absent) so audit rows don't record our default.

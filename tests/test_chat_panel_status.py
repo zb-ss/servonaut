@@ -598,3 +598,17 @@ def test_streamed_tool_call_records_guard_label_as_sent(sent, expected):
 
     call = bridge.handle_tool_call.call_args.args[0]
     assert call.server_guard_level == expected
+
+
+def test_streamed_hetzner_create_redacts_local_confirmation_in_debug_logs(caplog):
+    panel, bridge = _tool_call_panel()
+    arguments = {"name": "web-1", "confirm": "fixture-local-review"}
+    with caplog.at_level("DEBUG", logger="servonaut.widgets.chat_panel"):
+        asyncio.run(panel._handle_streamed_tool_call({
+            "tool_call_id": "tc-create", "tool": "hetzner_create_server", "args": arguments,
+        }))
+
+    assert "Hetzner server creation argument count=2" in caplog.text
+    assert "fixture-local-review" not in caplog.text
+    call = bridge.handle_tool_call.await_args.args[0]
+    assert call.args == arguments

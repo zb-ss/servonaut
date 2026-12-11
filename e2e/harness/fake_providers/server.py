@@ -21,16 +21,26 @@ import json
 import re
 import socket
 import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
 from aiohttp import web
 
 from e2e.harness.fake_cloud.log import RequestLog, redact
-from e2e.harness.fake_providers import hetzner, ovh
+from e2e.harness.fake_providers import hetzner, hetzner_robot, hetzner_storage_boxes, ovh
 from e2e.harness.fake_providers.accounts import ACCOUNT
 
 _START_TIMEOUT_SECONDS = 15
+_RESPONSE_HOLD_TIMEOUT_SECONDS = 10
+
+
+@dataclass(frozen=True)
+class AcceptedResponseHold:
+    """Pause a successful provider response after its mutation and request log."""
+
+    accepted: threading.Event = field(default_factory=threading.Event)
+    release: threading.Event = field(default_factory=threading.Event)
 
 
 class FakeProviders:
@@ -38,11 +48,15 @@ class FakeProviders:
 
     def __init__(self) -> None:
         self.hetzner_projects = hetzner.HetznerProjects()
+        self.storage_box_projects = hetzner_storage_boxes.BoxProjects(self.hetzner_projects)
+        self.robot_accounts = hetzner_robot.RobotAccounts()
         self.ovh_accounts = ovh.OvhAccounts()
         # The primary accounts, which single-account journeys seed directly.
         self.hetzner = self.hetzner_projects.primary
         self.ovh = self.ovh_accounts.primary
         self._log = RequestLog()
+        self._hold_lock = threading.Lock()
+        self._post_response_holds: dict[tuple[str, str, str], AcceptedResponseHold] = {}
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._ready = threading.Event()
@@ -63,9 +77,17 @@ class FakeProviders:
         return f"{self.url}{hetzner.PREFIX}"
 
     @property
+    def hetzner_storage_box_url(self) -> str:
+        return f"{self.url}{hetzner_storage_boxes.PREFIX}"
+
+    @property
     def ovh_url(self) -> str:
         """Base URL in the form python-ovh's endpoint table holds (``ovh-eu``)."""
         return f"{self.url}{ovh.PREFIX}"
+
+    @property
+    def robot_url(self) -> str:
+        return f"{self.url}{hetzner_robot.PREFIX}"
 
     def ovh_endpoint_url(self, endpoint: str) -> str:
         """Base URL of the python-ovh endpoint name *endpoint* (``ovh-ca``, ...)."""
@@ -101,8 +123,21 @@ class FakeProviders:
     def reset(self) -> None:
         """Back to one empty account per provider; forget logged requests."""
         self.hetzner_projects.reset()
+        self.storage_box_projects.reset()
+        self.robot_accounts.reset()
         self.ovh_accounts.reset()
         self._log.clear()
+        with self._hold_lock:
+            self._post_response_holds.clear()
+
+    def hold_next_accepted_post(
+        self, provider: str, *, account: str, path: str,
+    ) -> AcceptedResponseHold:
+        """Hold the next successful POST to the exact provider, account and API path."""
+        hold = AcceptedResponseHold()
+        with self._hold_lock:
+            self._post_response_holds[provider, account, path] = hold
+        return hold
 
     def requests(
         self,
@@ -161,6 +196,8 @@ class FakeProviders:
     def _build_app(self) -> web.Application:
         app = web.Application(middlewares=[self._log_middleware])
         hetzner.add_routes(app, self.hetzner_projects)
+        hetzner_storage_boxes.add_routes(app, self.storage_box_projects)
+        hetzner_robot.add_routes(app, self.robot_accounts)
         ovh.add_routes(app, self.ovh_accounts)
         return app
 
@@ -169,6 +206,10 @@ class FakeProviders:
         """``(provider, OVH endpoint name, API path)`` of a request path."""
         if path == hetzner.PREFIX or path.startswith(hetzner.PREFIX + "/"):
             return "hetzner", None, path[len(hetzner.PREFIX):] or "/"
+        if path == hetzner_storage_boxes.PREFIX or path.startswith(hetzner_storage_boxes.PREFIX + "/"):
+            return "hetzner-storage", None, path[len(hetzner_storage_boxes.PREFIX):] or "/"
+        if path == hetzner_robot.PREFIX or path.startswith(hetzner_robot.PREFIX + "/"):
+            return hetzner_robot.PROVIDER, None, path[len(hetzner_robot.PREFIX):] or "/"
         ovh_path = ovh.split_path(path)
         if ovh_path is not None:
             return "ovh", *ovh_path
@@ -176,14 +217,17 @@ class FakeProviders:
 
     @web.middleware
     async def _log_middleware(self, request: web.Request, handler: Any) -> web.StreamResponse:
+        provider, endpoint, api_path = self._classify(request.path)
         body: Any = None
         if request.can_read_body:
             raw = await request.read()
-            try:
-                body = redact(json.loads(raw)) if raw else None
-            except ValueError:
-                body = f"<{len(raw)} bytes>"
-        provider, endpoint, api_path = self._classify(request.path)
+            if provider == hetzner_robot.PROVIDER:
+                body = {"type": raw[-2:].decode("ascii")} if raw in (b"type=hw", b"type=sw") else f"<{len(raw)} bytes>"
+            else:
+                try:
+                    body = redact(json.loads(raw)) if raw else None
+                except ValueError:
+                    body = f"<{len(raw)} bytes>"
         try:
             response = await handler(request)
         except web.HTTPNotFound:
@@ -192,11 +236,12 @@ class FakeProviders:
             response = web.json_response(
                 {"error": "method not provided by FakeProviders"}, status=405
             )
+        account = request.get(ACCOUNT)
         self._log.add(
             {
                 "provider": provider,
                 "endpoint": endpoint,
-                "account": request.get(ACCOUNT),
+                "account": account,
                 "method": request.method,
                 "path": request.path,
                 "api_path": api_path,
@@ -206,7 +251,16 @@ class FakeProviders:
                 "status": response.status,
             }
         )
+        if request.method == "POST" and account is not None and 200 <= response.status < 300:
+            await self._wait_before_replying(provider, account, api_path)
         return response
+
+    async def _wait_before_replying(self, provider: str, account: str, path: str) -> None:
+        with self._hold_lock:
+            hold = self._post_response_holds.pop((provider, account, path), None)
+        if hold is not None:
+            hold.accepted.set()
+            await asyncio.to_thread(hold.release.wait, _RESPONSE_HOLD_TIMEOUT_SECONDS)
 
     def _serve(self) -> None:
         loop = asyncio.new_event_loop()

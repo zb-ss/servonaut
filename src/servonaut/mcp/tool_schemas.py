@@ -9,6 +9,7 @@ Per-tool shape::
     {
         "description": "One-line summary the LLM / agent sees.",
         "schema":      {"type": "object", "properties": {...}, "required": [...]},
+        "annotations": {"readOnlyHint": True},  # optional MCP tool hints
         "chat_exposed": True | False,   # whether the built-in chat's LLM
                                         # should see this tool
         "required_service": "ovh" | None,  # skip registration if service
@@ -21,6 +22,11 @@ method name == tool name. Dispatchers look up ``getattr(tools, name)``.
 from __future__ import annotations
 
 from typing import Any, Dict
+
+from servonaut.services.hetzner_floating_ip_api import FLOATING_IP_OPERATIONS
+from servonaut.mcp.hetzner_storage_boxes import BOX_MCP_OPERATIONS
+from servonaut.services.hetzner_storage_box_api import PLAN_FIELDS, SUBACCOUNT_ACCESS_FIELDS
+from servonaut.utils.hetzner_volumes import VOLUME_OPERATIONS
 
 
 def _account(description: str) -> Dict[str, Any]:
@@ -40,6 +46,98 @@ _HETZNER_ACCOUNT = (
 _HETZNER_LIST_ACCOUNT = (
     "Hetzner project (account label) to list; omit to list every project."
 )
+_IMAGE_ID = {"type": "integer", "minimum": 1, "description": "Project image ID."}
+_SERVER_ID = {"type": "integer", "minimum": 1, "description": "Project server ID."}
+_ACTION_ID = {"type": "integer", "minimum": 1, "description": "Provider action ID from receipt."}
+_ACTION_MARKER = {"type": "string", "description": "Recovery marker from the preview or receipt."}
+_IMAGE_DESCRIPTION = {"type": "string", "description": "Image description."}
+_IMAGE_LABELS = {
+    "type": "object",
+    "additionalProperties": {"type": "string"},
+    "description": "Complete replacement of user labels. Omit to preserve current labels.",
+}
+_CLONE_NAME = {"type": "string", "description": "Name of the new server."}
+_VOLUME_ID = {"type": "integer", "minimum": 1, "description": "Project volume ID."}
+_VOLUME_NAME = {"type": "string", "description": "Volume name."}
+_VOLUME_SIZE = {"type": "integer", "minimum": 1, "description": "Total billed allocation in GB."}
+
+
+def _hetzner_project_tool(
+    description: str, fields: dict[str, Any], required: list[str], *, readonly: bool = False,
+) -> dict[str, Any]:
+    properties = {**fields, "account": _account(_HETZNER_ACCOUNT)}
+    if not readonly:
+        properties["confirm"] = {
+            "type": "string",
+            "description": (
+                "Omit for a preview. Review the project and action with the user, then "
+                "pass the single-use token with the same arguments."
+            ),
+        }
+        description += " Requires dangerous guard mode and a separate user confirmation."
+    return {
+        "description": description,
+        "schema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": readonly},
+        "chat_exposed": False,
+        "required_service": "hetzner",
+    }
+
+
+_NETWORK_ID = {"type": "integer", "minimum": 1, "description": "Network ID in this project."}
+_NETWORK_RANGE = {"type": "string", "description": "IPv4 CIDR range."}
+_NETWORK_GATEWAY = {"type": "string", "description": "Private IPv4 gateway."}
+_NETWORK_SERVER = {
+    "anyOf": [{"type": "integer", "minimum": 1}, {"type": "string", "minLength": 1}],
+    "description": "Exact server name or numeric ID in this project.",
+}
+_LOAD_BALANCER_ID = {"type": "integer", "minimum": 1, "description": "Load balancer ID in this project."}
+_LOAD_BALANCER_SERVER_ID = {"type": "integer", "minimum": 1, "description": "Server ID in this project."}
+_LOAD_BALANCER_PORT = {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Existing listener port."}
+_LOAD_BALANCER_SERVICE = {
+    "type": "object",
+    "description": "Listener fields with optional HTTP settings and health_check. HTTPS uses existing certificate IDs.",
+    "properties": {
+        "protocol": {"type": "string", "enum": ["tcp", "http", "https"]},
+        "listen_port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "destination_port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "proxyprotocol": {"type": "boolean"},
+        "http": {"type": "object"},
+        "health_check": {"type": "object"},
+    },
+    "additionalProperties": False,
+}
+
+
+def _network_tool(
+    description: str, *, write: bool = False, optional: tuple[str, ...] = (), **fields: Any,
+) -> dict[str, Any]:
+    properties = {**fields, "account": _account(_HETZNER_ACCOUNT)}
+    if write:
+        properties["confirm"] = {
+            "type": "string",
+            "description": "Omit for a preview. Review it with the user, then return its single-use "
+                           "token with the same arguments.",
+        }
+        description += " Requires dangerous guard mode and separate user confirmation."
+    required = [field for field in fields if field not in optional]
+    return {
+        "description": description,
+        "schema": {
+            "type": "object", "properties": properties, "required": required,
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": not write},
+        "chat_exposed": False,
+        "required_service": "hetzner",
+    }
+
+
 _OVH_ACCOUNT = "OVH account label to act in; omit for the default account."
 _STORAGE_ACCOUNT = (
     "Account label of the provider whose object storage to use; omit for "
@@ -77,6 +175,159 @@ _LIST_ACCOUNT = (
     "Only this account's servers: an account label, or 'custom' for the "
     "custom servers."
 )
+_FIREWALL_ID = {"type": "integer", "minimum": 1, "description": "Firewall ID in the project."}
+_FIREWALL_RULES = {
+    "type": "array",
+    "description": "Complete inbound and outbound rule set. An empty list clears all rules.",
+    "items": {
+        "type": "object",
+        "properties": {
+            "direction": {"type": "string", "enum": ["in", "out"]},
+            "protocol": {"type": "string", "enum": ["tcp", "udp", "icmp", "esp", "gre"]},
+            "port": {"type": ["string", "null"], "description": "TCP or UDP port, range, or 'any'."},
+            "source_ips": {"type": "array", "items": {"type": "string"}, "description": "Inbound CIDRs."},
+            "destination_ips": {"type": "array", "items": {"type": "string"}, "description": "Outbound CIDRs."},
+            "description": {"type": ["string", "null"]},
+        },
+        "required": ["direction", "protocol"],
+        "additionalProperties": False,
+    },
+}
+_FIREWALL_RESOURCE = {
+    "description": "One direct server assignment or one label selector in the project.",
+    "oneOf": [
+        {
+            "type": "object",
+            "properties": {
+                "type": {"const": "server"},
+                "server_id": {"type": "integer", "minimum": 1},
+            },
+            "required": ["type", "server_id"],
+            "additionalProperties": False,
+        },
+        {
+            "type": "object",
+            "properties": {
+                "type": {"const": "label_selector"},
+                "selector": {"type": "string"},
+            },
+            "required": ["type", "selector"],
+            "additionalProperties": False,
+        },
+    ],
+}
+
+
+_FLOATING_IP_ID = {"type": "integer", "minimum": 1, "description": "Floating IP ID in the selected project."}
+_FLOATING_IP_SERVER = {"type": "integer", "minimum": 1, "description": "Server ID in the selected project."}
+
+
+def _floating_ip_tool(description: str, fields: dict[str, Any], *, readonly: bool = False) -> dict[str, Any]:
+    properties = {**fields, "account": _account(_HETZNER_ACCOUNT)}
+    if not readonly:
+        properties["confirm"] = {
+            "type": "string",
+            "description": "Omit for a preview. After user approval, repeat with its single-use token.",
+        }
+        description += " Requires dangerous guard mode and separate user confirmation."
+    return {
+        "description": description,
+        "schema": {
+            "type": "object", "properties": properties,
+            "required": [name for name in fields if name != "marker"], "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": readonly},
+        "chat_exposed": False,
+        "required_service": "hetzner",
+    }
+
+
+
+def _hetzner_firewall_tool(
+    description: str, fields: dict[str, Any], *, readonly: bool = False, require_one: bool = False,
+) -> dict[str, Any]:
+    properties = {**fields, "account": _account(_HETZNER_ACCOUNT)}
+    if not readonly:
+        properties["confirm"] = {
+            "type": "string",
+            "description": "Omit to preview. After user approval, pass its single-use token and identical arguments.",
+        }
+        description += " Requires dangerous guard mode and separate user confirmation."
+    required = {"oneOf": [{"required": [name]} for name in fields]} if require_one else {"required": list(fields)}
+    return {
+        "description": description,
+        "schema": {
+            "type": "object",
+            "properties": properties,
+            **required,
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": readonly},
+        "chat_exposed": False,
+        "required_service": "hetzner",
+    }
+
+
+_PLACEMENT_GROUP_ID = {
+    "type": "integer", "minimum": 1, "description": "Placement group ID in the selected project.",
+}
+_PLACEMENT_SERVER = {
+    "anyOf": [{"type": "integer", "minimum": 1}, {"type": "string", "minLength": 1}],
+    "description": "Server name or ID in the selected Hetzner project.",
+}
+
+
+def _placement_tool(
+    description: str, *, write: bool = False, optional: Dict[str, Any] | None = None,
+    **fields: Dict[str, Any],
+) -> Dict[str, Any]:
+    properties = {**fields, **(optional or {}), "account": _account(_HETZNER_ACCOUNT)}
+    if write:
+        description += " Dangerous mode. Review the first response with the user and repeat with its confirmation token."
+        properties["confirm"] = {
+            "type": "string", "description": "Single-use confirmation token from the preview. Omit to preview.",
+        }
+    return {
+        "description": description,
+        "schema": {
+            "type": "object", "properties": properties, "required": list(fields), "additionalProperties": False,
+        },
+        "chat_exposed": False,
+        "required_service": "hetzner",
+    }
+
+
+_BOX_ID = {"type": "integer", "minimum": 1}
+_BOX_ACTION_ARGUMENTS = {
+    "type": "object",
+    "properties": {
+        **{key: _BOX_ID for key in ("box_id", "type_id", "snapshot_id", "subaccount_id")},
+        **{key: {"type": "string"} for key in ("name", "description", "home_directory")},
+        "delete": {"type": "boolean"},
+        "access_settings": {"type": "object", "additionalProperties": False, "properties": {
+            key: {"type": "boolean"} for key in sorted(SUBACCOUNT_ACCESS_FIELDS | {"zfs_enabled"})
+        }},
+        "schedule": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": False, "properties": {
+            key: {"type": ["integer", "null"]} for key in PLAN_FIELDS
+        }}]},
+    },
+    "required": ["box_id"],
+    "additionalProperties": False,
+}
+
+
+_DNS_ZONE = {"description": "Zone ID or exact name.", "anyOf": [{"type": "integer", "minimum": 1}, {"type": "string"}]}
+
+
+def _project_tool_schema(description: str, properties: dict, *, readonly: bool = True) -> dict:
+    result = {
+        "description": description, "required_service": "hetzner", "chat_exposed": False,
+        "schema": {"type": "object", "properties": {**properties, "account": _account(_HETZNER_ACCOUNT)},
+                   "required": [key for key in properties if key != "confirm"], "additionalProperties": False},
+    }
+    if readonly:
+        result["annotations"] = {"readOnlyHint": True}
+    return result
 
 
 TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
@@ -301,6 +552,131 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "chat_exposed": True,
         "required_service": "hetzner",
     },
+    "hetzner_list_networks": _network_tool("List private networks in a single Hetzner project."),
+    "hetzner_get_network": _network_tool(
+        "Inspect a project's network range, subnets, routes, and members.", network_id=_NETWORK_ID,
+    ),
+    "hetzner_get_network_action_status": _network_tool(
+        "Check a submitted network action using the complete receipt and the original project connection.",
+        receipt={
+            "type": "object",
+            "description": "Unedited JSON receipt from the network write or a previous status check.",
+            "properties": {
+                "account": {"type": "string", "minLength": 1},
+                "verification": {"type": "string", "minLength": 1},
+            },
+            "required": ["account", "verification"],
+        },
+    ),
+    "hetzner_create_network": _network_tool(
+        "Create a private network.", write=True, name={"type": "string"}, ip_range=_NETWORK_RANGE,
+    ),
+    "hetzner_add_network_subnet": _network_tool(
+        "Add a cloud subnet to a network.", write=True, network_id=_NETWORK_ID, ip_range=_NETWORK_RANGE,
+        network_zone={"type": "string", "description": "Hetzner network zone."},
+    ),
+    "hetzner_remove_network_subnet": _network_tool(
+        "Remove an unoccupied subnet.", write=True, network_id=_NETWORK_ID, ip_range=_NETWORK_RANGE,
+    ),
+    "hetzner_add_network_route": _network_tool(
+        "Add a route to a network.", write=True, network_id=_NETWORK_ID, destination=_NETWORK_RANGE,
+        gateway=_NETWORK_GATEWAY,
+    ),
+    "hetzner_remove_network_route": _network_tool(
+        "Remove a route from a network.", write=True, network_id=_NETWORK_ID, destination=_NETWORK_RANGE,
+        gateway=_NETWORK_GATEWAY,
+    ),
+    "hetzner_attach_network": _network_tool(
+        "Attach a server in the same project to a private network. Specify an IP or a subnet "
+        "for automatic assignment, or omit both for Hetzner's default selection.",
+        write=True, optional=("ip", "ip_range"),
+        network_id=_NETWORK_ID, server=_NETWORK_SERVER,
+        ip={"type": "string", "description": "Requested private IPv4. Mutually exclusive with ip_range."},
+        ip_range={"type": "string", "description": "Subnet CIDR for automatic IP selection. Mutually exclusive with ip."},
+    ),
+    "hetzner_detach_network": _network_tool(
+        "Detach a server in the same project from a private network.", write=True,
+        network_id=_NETWORK_ID, server=_NETWORK_SERVER,
+    ),
+    "hetzner_delete_network": _network_tool(
+        "Delete a private network after reviewing its affected members.", write=True, network_id=_NETWORK_ID,
+    ),
+    "hetzner_list_placement_groups": _placement_tool("List placement groups in one Hetzner project."),
+    "hetzner_get_placement_group": _placement_tool(
+        "Inspect a placement group and its member servers.", group_id=_PLACEMENT_GROUP_ID,
+    ),
+    "hetzner_get_placement_group_action_status": _placement_tool(
+        "Check a submitted placement group action without another mutation.",
+        receipt={"type": "object", "description": "Complete receipt from the submitted placement group action."},
+    ),
+    "hetzner_get_grouped_server_create_status": _placement_tool(
+        "Check a grouped server launch in its original project without another submission.",
+        name={"type": "string", "minLength": 1, "description": "Server name used on the original launch."},
+        optional={"marker": {"type": "string", "minLength": 1, "description": "Original launch recovery marker."}},
+    ),
+    "hetzner_create_placement_group": _placement_tool(
+        "Create a Hetzner spread placement group.", write=True,
+        name={"type": "string", "minLength": 1, "description": "Name of the new group."},
+    ),
+    "hetzner_add_server_to_placement_group": _placement_tool(
+        "Add a stopped server to a spread placement group.", write=True,
+        group_id=_PLACEMENT_GROUP_ID, server=_PLACEMENT_SERVER,
+    ),
+    "hetzner_remove_server_from_placement_group": _placement_tool(
+        "Remove the specified server from its placement group.", write=True,
+        group_id=_PLACEMENT_GROUP_ID, server=_PLACEMENT_SERVER,
+    ),
+    "hetzner_delete_placement_group": _placement_tool(
+        "Delete an empty placement group.", write=True, group_id=_PLACEMENT_GROUP_ID,
+    ),
+    "hetzner_list_load_balancers": _network_tool("List Cloud load balancers in one project."),
+    "hetzner_get_load_balancer": _network_tool(
+        "Inspect listeners, target health, and private networks.", load_balancer_id=_LOAD_BALANCER_ID,
+    ),
+    "hetzner_list_load_balancer_types": _network_tool("List this project's load balancer types and regional prices."),
+    "hetzner_list_load_balancer_certificates": _network_tool("List existing HTTPS certificates in this project."),
+    "hetzner_list_pending_load_balancer_actions": _network_tool("List pending and unknown load balancer operations."),
+    "hetzner_get_load_balancer_action_status": _network_tool(
+        "Reconcile a load balancer operation and observe target health without another write.", optional=("marker",),
+        operation={"type": "string", "enum": ["create", "delete", "add_service", "update_service", "delete_service",
+                                                  "add_target", "remove_target", "attach_network", "detach_network"]},
+        target={"anyOf": [{"type": "integer", "minimum": 1}, {"type": "string", "minLength": 1}],
+                "description": "Load balancer name for create, ID for other operations."},
+        marker={"type": "string", "minLength": 1, "description": "Recovery marker from the review or pending list."},
+    ),
+    "hetzner_create_load_balancer": _network_tool(
+        "Create a load balancer after reviewing its location and price.", write=True,
+        name={"type": "string"}, load_balancer_type={"type": "string"}, location={"type": "string"},
+    ),
+    "hetzner_delete_load_balancer": _network_tool(
+        "Delete a load balancer and its listeners.", write=True, load_balancer_id=_LOAD_BALANCER_ID,
+    ),
+    "hetzner_add_load_balancer_service": _network_tool(
+        "Add a listener to a load balancer.", write=True, load_balancer_id=_LOAD_BALANCER_ID,
+        service={**_LOAD_BALANCER_SERVICE, "required": ["protocol", "listen_port", "destination_port"]},
+    ),
+    "hetzner_update_load_balancer_service": _network_tool(
+        "Edit a listener or its health check.", write=True, load_balancer_id=_LOAD_BALANCER_ID,
+        listen_port=_LOAD_BALANCER_PORT, service=_LOAD_BALANCER_SERVICE,
+    ),
+    "hetzner_delete_load_balancer_service": _network_tool(
+        "Delete a listener.", write=True, load_balancer_id=_LOAD_BALANCER_ID, listen_port=_LOAD_BALANCER_PORT,
+    ),
+    "hetzner_add_load_balancer_target": _network_tool(
+        "Add a server target, optionally over a shared private network.", write=True, optional=("use_private_ip",),
+        load_balancer_id=_LOAD_BALANCER_ID, server_id=_LOAD_BALANCER_SERVER_ID, use_private_ip={"type": "boolean"},
+    ),
+    "hetzner_remove_load_balancer_target": _network_tool(
+        "Remove a server target.", write=True, load_balancer_id=_LOAD_BALANCER_ID, server_id=_LOAD_BALANCER_SERVER_ID,
+    ),
+    "hetzner_attach_load_balancer_network": _network_tool(
+        "Attach a private network to a load balancer.", write=True, optional=("ip",),
+        load_balancer_id=_LOAD_BALANCER_ID, network_id=_NETWORK_ID, ip={"type": "string"},
+    ),
+    "hetzner_detach_load_balancer_network": _network_tool(
+        "Detach a private network from a load balancer.", write=True,
+        load_balancer_id=_LOAD_BALANCER_ID, network_id=_NETWORK_ID,
+    ),
     "hetzner_list_ssh_keys": {
         "description": (
             "List SSH keys registered with Hetzner Cloud. Use the names "
@@ -310,6 +686,303 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "chat_exposed": True,
         "required_service": "hetzner",
     },
+    "hetzner_preview_disposable_cleanup": {
+        "description": "Read a project's disposable cleanup candidates and skip reasons. This tool cannot authorize deletion.",
+        "schema": {
+            "type": "object",
+            "properties": {"account": _account(_HETZNER_ACCOUNT)},
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+        "chat_exposed": False,
+        "required_service": "hetzner",
+    },
+    "hetzner_list_dns_zones": _project_tool_schema("List DNS zones in one Hetzner project.", {}),
+    "hetzner_get_dns_zone": _project_tool_schema("Inspect a primary or secondary DNS zone.", {"zone": _DNS_ZONE}),
+    "hetzner_list_dns_rrsets": _project_tool_schema("List a zone's record sets, values, comments and effective TTLs.", {"zone": _DNS_ZONE}),
+    "hetzner_get_dns_rrset": _project_tool_schema("Read one DNS record set by relative name and record type.", {
+        "zone": _DNS_ZONE, "name": {"type": "string", "description": "Relative name or @ for the zone apex."},
+        "record_type": {"type": "string"},
+    }),
+    "hetzner_list_pending_dns_actions": _project_tool_schema("List unresolved DNS receipts in one project.", {}),
+    "hetzner_get_dns_action_status": _project_tool_schema("Reconcile an existing DNS receipt through read-only checks.", {"receipt": {"type": "object"}}),
+    "hetzner_apply_dns_action": _project_tool_schema(
+        "Review a primary-zone or record-set change. Show the complete diff to the operator before echoing the single-use confirmation token.",
+        {
+            "operation": {"type": "string", "enum": [
+                "create_zone", "set_zone_ttl", "protect_zone", "delete_zone", "create_rrset", "set_records",
+                "add_record", "edit_record", "remove_record", "set_rrset_ttl", "protect_rrset", "delete_rrset",
+            ]},
+            "arguments": {"type": "object", "description": (
+                "Use name and optional ttl to create a zone. Existing resources use zone, and record sets also use "
+                "relative name and record_type. Create/replace uses records (array of value and optional comment). "
+                "Add/edit takes record, edit also takes old_value, remove takes value. TTL takes ttl (null for RRSet inheritance). "
+                "Protection takes Boolean delete (zone) or change (record set)."
+            )},
+            "confirm": {"type": "string", "description": "Single-use token from the reviewed action."},
+        }, readonly=False,
+    ),
+    "hetzner_list_storage_boxes": _project_tool_schema("List Storage Boxes in one Hetzner project.", {}),
+    "hetzner_get_storage_box": _project_tool_schema("Read capacity, usage and access settings for a Storage Box.", {"box_id": _BOX_ID}),
+    "hetzner_list_storage_box_types": _project_tool_schema("Read available Storage Box types and regional pricing.", {}),
+    "hetzner_list_storage_box_snapshots": _project_tool_schema("List snapshots of the selected Storage Box.", {"box_id": _BOX_ID}),
+    "hetzner_list_storage_box_subaccounts": _project_tool_schema("List subaccounts of the selected Storage Box.", {"box_id": _BOX_ID}),
+    "hetzner_list_pending_storage_box_actions": _project_tool_schema("List unresolved local MCP Storage Box receipts.", {}),
+    "hetzner_get_storage_box_action_status": _project_tool_schema("Check an existing Storage Box receipt without repeating its action.", {
+        "operation": {"type": "string", "enum": list(BOX_MCP_OPERATIONS)},
+        "target": {"description": "Storage Box ID from the receipt.", "anyOf": [_BOX_ID, {"type": "string"}]},
+        "marker": {"type": "string", "description": "Exact reference from the same project's receipt."},
+    }),
+    "hetzner_apply_storage_box_action": _project_tool_schema(
+        "Review an exact Storage Box change. Show pricing or destructive impact to the operator before using the single-use confirmation token.",
+        {
+            "operation": {"type": "string", "enum": list(BOX_MCP_OPERATIONS)},
+            "arguments": _BOX_ACTION_ARGUMENTS,
+            "confirm": {"type": "string", "description": "Single-use confirmation token from the current review."},
+        }, readonly=False,
+    ),
+    "hetzner_list_images": {
+        "description": "List snapshots and backups in one Hetzner Cloud project.",
+        "schema": {
+            "type": "object",
+            "properties": {"account": _account(_HETZNER_ACCOUNT)},
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+        "chat_exposed": False,
+        "required_service": "hetzner",
+    },
+    "hetzner_get_image": {
+        "description": (
+            "Read a Hetzner Cloud snapshot or backup by numeric image ID, "
+            "including architecture, status, image and disk sizes, user labels, "
+            "source server and deletion protection."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "image_id": {"type": "integer", "minimum": 1, "description": "Image ID."},
+                "account": _account(_HETZNER_ACCOUNT),
+            },
+            "required": ["image_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+        "chat_exposed": False,
+        "required_service": "hetzner",
+    },
+    "hetzner_create_snapshot": _hetzner_project_tool(
+        "Create a billed snapshot of the server disk. Attached volumes are excluded. "
+        "Keep the preview marker for read-only status checks if submission is interrupted.",
+        {"server_id": _SERVER_ID, "description": _IMAGE_DESCRIPTION, "labels": _IMAGE_LABELS},
+        ["server_id", "description"],
+    ),
+    "hetzner_update_image": _hetzner_project_tool(
+        "Edit the description, user labels, or both on one snapshot or backup.",
+        {"image_id": _IMAGE_ID, "description": _IMAGE_DESCRIPTION, "labels": _IMAGE_LABELS},
+        ["image_id"],
+    ),
+    "hetzner_set_image_protection": _hetzner_project_tool(
+        "Enable or disable deletion protection on an eligible image.",
+        {"image_id": _IMAGE_ID, "delete_protected": {"type": "boolean"}},
+        ["image_id", "delete_protected"],
+    ),
+    "hetzner_delete_image": _hetzner_project_tool(
+        "Permanently delete an eligible image.",
+        {"image_id": _IMAGE_ID}, ["image_id"],
+    ),
+    "hetzner_convert_backup": _hetzner_project_tool(
+        "Convert an eligible backup to a separately billed snapshot.",
+        {"image_id": _IMAGE_ID}, ["image_id"],
+    ),
+    "hetzner_clone_snapshot": _hetzner_project_tool(
+        "Launch a new billed server from a compatible snapshot or backup. "
+        "Keep the preview marker for read-only status checks if submission is interrupted.",
+        {
+            "image_id": _IMAGE_ID, "name": _CLONE_NAME,
+            "server_type": {"type": "string"}, "location": {"type": "string"},
+            "ssh_keys": {
+                "type": "array", "items": {"type": "string"},
+                "description": "Key names or IDs. Omit to use the project's default. "
+                               "Pass an empty array to request no keys.",
+            },
+            "allow_no_ssh_keys": {
+                "type": "boolean",
+                "description": "Permit a launch without injected keys.",
+            },
+        },
+        ["image_id", "name"],
+    ),
+    "hetzner_rebuild_server": _hetzner_project_tool(
+        "Replace an existing server's primary disk with the selected snapshot or backup in the same "
+        "Hetzner project. Hetzner powers off the server and discards the current disk contents. "
+        "Attached volume data stays outside the restore. Review both project-qualified targets.",
+        {"server_id": _SERVER_ID, "image_id": _IMAGE_ID},
+        ["server_id", "image_id"],
+    ),
+    "hetzner_get_rebuild_status": _hetzner_project_tool(
+        "Read a saved rebuild receipt for the exact target server and project. "
+        "An action is only linked if Servonaut saved it from the submission response.",
+        {"server_id": _SERVER_ID, "image_id": _IMAGE_ID, "action_id": _ACTION_ID, "marker": _ACTION_MARKER},
+        ["server_id"], readonly=True,
+    ),
+    "hetzner_get_snapshot_status": _hetzner_project_tool(
+        "Check snapshot creation in the same project using its source server ID. "
+        "If available, pass the action ID, image ID, or recovery marker. "
+        "Otherwise look up the submission on this device. If a marker only identifies an observed candidate, "
+        "the status still describes the unresolved submission.",
+        {
+            "server_id": _SERVER_ID, "action_id": _ACTION_ID,
+            "image_id": _IMAGE_ID, "marker": _ACTION_MARKER,
+        },
+        ["server_id"], readonly=True,
+    ),
+    "hetzner_get_clone_status": _hetzner_project_tool(
+        "Check a clone in the same project using the exact new server name. "
+        "If available, pass the action ID, new server ID, or recovery marker. "
+        "Otherwise look up the submission on this device. The source image ID narrows the lookup. "
+        "A candidate found through its marker is reported as an observation while the submission remains unresolved.",
+        {
+            "name": _CLONE_NAME, "action_id": _ACTION_ID, "server_id": _SERVER_ID,
+            "image_id": _IMAGE_ID, "marker": _ACTION_MARKER,
+        },
+        ["name"], readonly=True,
+    ),
+    "hetzner_get_image_action_status": _hetzner_project_tool(
+        "Read the status of an image action for the supplied project image.",
+        {"image_id": _IMAGE_ID, "action_id": _ACTION_ID},
+        ["image_id", "action_id"], readonly=True,
+    ),
+    "hetzner_list_volumes": _hetzner_project_tool(
+        "List block volumes, their locations, attachments, and deletion protection in one project.",
+        {}, [], readonly=True,
+    ),
+    "hetzner_get_volume": _hetzner_project_tool(
+        "Inspect a block volume by its ID in the selected project.",
+        {"volume_id": _VOLUME_ID}, ["volume_id"], readonly=True,
+    ),
+    "hetzner_list_pending_volume_actions": _hetzner_project_tool(
+        "List unresolved volume submissions from this device in the selected project.",
+        {}, [], readonly=True,
+    ),
+    "hetzner_get_volume_action_status": _hetzner_project_tool(
+        "Check a submitted volume action in the original project.",
+        {
+            "operation": {"type": "string", "enum": list(VOLUME_OPERATIONS)},
+            "target": {"type": "string", "description": "Volume name for create, decimal ID for other actions."},
+            "marker": _ACTION_MARKER,
+        },
+        ["operation", "target"], readonly=True,
+    ),
+    "hetzner_create_volume": _hetzner_project_tool(
+        "Allocate billed block storage in a location. Preview the allocation and estimated cost.",
+        {"name": _VOLUME_NAME, "size": _VOLUME_SIZE,
+         "location": {"type": "string", "description": "Hetzner location code."}},
+        ["name", "size", "location"],
+    ),
+    "hetzner_attach_volume": _hetzner_project_tool(
+        "Attach a detached volume to a server in the same location without formatting the volume.",
+        {"volume_id": _VOLUME_ID, "server_id": _SERVER_ID}, ["volume_id", "server_id"],
+    ),
+    "hetzner_detach_volume": _hetzner_project_tool(
+        "Disconnect a volume from its assignee. Unmount the filesystem in the guest first.",
+        {"volume_id": _VOLUME_ID}, ["volume_id"],
+    ),
+    "hetzner_grow_volume": _hetzner_project_tool(
+        "Increase the billed allocation. The guest filesystem must be grown separately.",
+        {"volume_id": _VOLUME_ID, "size": _VOLUME_SIZE}, ["volume_id", "size"],
+    ),
+    "hetzner_rename_volume": _hetzner_project_tool(
+        "Change the name of a block volume.",
+        {"volume_id": _VOLUME_ID, "name": _VOLUME_NAME}, ["volume_id", "name"],
+    ),
+    "hetzner_set_volume_protection": _hetzner_project_tool(
+        "Enable or remove deletion protection for a block volume.",
+        {"volume_id": _VOLUME_ID, "delete": {"type": "boolean", "description": "Enable deletion protection."}},
+        ["volume_id", "delete"],
+    ),
+    "hetzner_delete_volume": _hetzner_project_tool(
+        "Permanently delete a detached, unprotected volume and its data.",
+        {"volume_id": _VOLUME_ID}, ["volume_id"],
+    ),
+    "hetzner_list_floating_ips": _floating_ip_tool(
+        "List Floating IPs, their family, zone and assignments in one project.", {}, readonly=True,
+    ),
+    "hetzner_get_floating_ip": _floating_ip_tool(
+        "Read a Floating IP and its current assignment.", {"floating_ip_id": _FLOATING_IP_ID}, readonly=True,
+    ),
+    "hetzner_list_pending_floating_ip_actions": _floating_ip_tool(
+        "List unresolved submissions and unfinished moves on this device in one project.", {}, readonly=True,
+    ),
+    "hetzner_get_floating_ip_action_status": _floating_ip_tool(
+        "Check a submitted Floating IP action in the original project.",
+        {
+            "operation": {"type": "string", "enum": list(FLOATING_IP_OPERATIONS)},
+            "target": {"type": "string", "description": "Allocation name for allocate, decimal ID otherwise."},
+            "marker": {"type": "string", "description": "Recovery marker from the preview or receipt."},
+        },
+        readonly=True,
+    ),
+    "hetzner_allocate_floating_ip": _floating_ip_tool(
+        "Allocate a billed, unassigned Floating IP at its home location.",
+        {
+            "name": {"type": "string"},
+            "family": {"type": "string", "enum": ["ipv4", "ipv6"]},
+            "home_location": {"type": "string"},
+        },
+    ),
+    "hetzner_assign_floating_ip": _floating_ip_tool(
+        "Assign an unassigned Floating IP to a server in its zone with a matching Primary IP.",
+        {"floating_ip_id": _FLOATING_IP_ID, "server_id": _FLOATING_IP_SERVER},
+    ),
+    "hetzner_unassign_floating_ip": _floating_ip_tool(
+        "Unassign a Floating IP from its server.", {"floating_ip_id": _FLOATING_IP_ID},
+    ),
+    "hetzner_move_floating_ip": _floating_ip_tool(
+        "Review both endpoints and unassign the source. Verify completion before separately reviewing assignment.",
+        {"floating_ip_id": _FLOATING_IP_ID, "server_id": _FLOATING_IP_SERVER},
+    ),
+    "hetzner_set_floating_ip_protection": _floating_ip_tool(
+        "Enable or remove Floating IP deletion protection.",
+        {"floating_ip_id": _FLOATING_IP_ID, "delete": {"type": "boolean"}},
+    ),
+    "hetzner_release_floating_ip": _floating_ip_tool(
+        "Release an unassigned and unprotected Floating IP.", {"floating_ip_id": _FLOATING_IP_ID},
+    ),
+    "hetzner_list_firewalls": _hetzner_firewall_tool(
+        "List firewalls in one project, including rules and assignments.", {}, readonly=True,
+    ),
+    "hetzner_get_firewall": _hetzner_firewall_tool(
+        "Read one firewall, its complete rule set, and its direct and selector-based assignments.",
+        {"firewall_id": _FIREWALL_ID}, readonly=True,
+    ),
+    "hetzner_get_firewall_action_status": _hetzner_firewall_tool(
+        "Refresh a previous firewall receipt or recover a local deletion claim using its exact firewall ID.",
+        {
+            "receipt": {"type": "object", "description": "Complete unedited receipt from the firewall write."},
+            "firewall_id": _FIREWALL_ID,
+        },
+        readonly=True, require_one=True,
+    ),
+    "hetzner_create_firewall": _hetzner_firewall_tool(
+        "Create a firewall with the reviewed rules and no assignments.",
+        {"name": {"type": "string"}, "rules": _FIREWALL_RULES},
+    ),
+    "hetzner_set_firewall_rules": _hetzner_firewall_tool(
+        "Replace the whole rule set after reviewing its full before and after state and affected servers.",
+        {"firewall_id": _FIREWALL_ID, "rules": _FIREWALL_RULES},
+    ),
+    "hetzner_apply_firewall": _hetzner_firewall_tool(
+        "Apply a firewall to a server or a label selector after reviewing affected servers.",
+        {"firewall_id": _FIREWALL_ID, "resource": _FIREWALL_RESOURCE},
+    ),
+    "hetzner_remove_firewall": _hetzner_firewall_tool(
+        "Remove a direct server assignment or a label-selector assignment from a firewall.",
+        {"firewall_id": _FIREWALL_ID, "resource": _FIREWALL_RESOURCE},
+    ),
+    "hetzner_delete_firewall": _hetzner_firewall_tool(
+        "Delete an unused firewall.", {"firewall_id": _FIREWALL_ID},
+    ),
     "hetzner_delete_ssh_key": {
         "description": (
             "Delete an SSH key from the Hetzner Cloud project's registry "
@@ -373,8 +1046,9 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "discoverable by other tools (run_command, check_status) on "
             "the next listing cycle. Costs money — only enabled in "
             "dangerous guard mode. "
-            "Summarise type/image/location and confirm with the user "
-            "before calling."
+            "Summarise type, image, location and any placement group, and confirm with the user "
+            "before calling. When placement_group_id is supplied, the first call returns "
+            "the exact launch review. Repeat with its single-use confirm token after approval."
         ),
         "schema": {
             "type": "object",
@@ -422,6 +1096,11 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
                         "Poll until the server reaches 'running' before "
                         "returning (default true)."
                     ),
+                },
+                "placement_group_id": _PLACEMENT_GROUP_ID,
+                "confirm": {
+                    "type": "string",
+                    "description": "Single-use confirmation from the preview for a grouped server launch.",
                 },
                 "account": _account(_HETZNER_ACCOUNT),
             },
@@ -2983,12 +3662,69 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
 }
 
 
+_ROBOT_ACCOUNT = {"type": "string", "description": "Configured Hetzner Robot account label."}
+_ROBOT_NUMBER = {"type": "integer", "minimum": 1, "description": "Robot server number."}
+_ROBOT_MARKER = {"type": "string", "description": "Recovery marker from a Robot reset review or receipt."}
+_ROBOT_RESET = {
+    "marker": _ROBOT_MARKER,
+    "confirmation": {"type": "string", "description": "Exact account/server/method phrase from the reviewed target."},
+}
+
+
+def _robot_schema(description: str, *, server: bool = False, optional: tuple = (), **fields: dict) -> dict:
+    properties = {"account": _ROBOT_ACCOUNT}
+    if server:
+        properties["server_number"] = _ROBOT_NUMBER
+    properties.update(fields)
+    return {
+        "description": description,
+        "schema": {
+            "type": "object",
+            "properties": properties,
+            "required": [name for name in properties if name not in optional],
+            "additionalProperties": False,
+        },
+        "required_service": "hetzner-robot",
+        "chat_exposed": False,
+    }
+
+
+TOOL_SCHEMAS.update({
+    "hetzner_robot_list_servers": _robot_schema("List dedicated servers in one Robot account."),
+    "hetzner_robot_get_server": _robot_schema(
+        "Show one Robot dedicated server, including IPs and separate provisioning and runtime states.", server=True,
+    ),
+    "hetzner_robot_get_reset_methods": _robot_schema(
+        "Show which reset methods Robot offers for this dedicated server.", server=True,
+    ),
+    "hetzner_robot_get_reset_status": _robot_schema(
+        "Read a local Robot reset receipt. Acceptance does not prove the server restarted.",
+        server=True, marker=_ROBOT_MARKER, optional=("marker",),
+    ),
+    "hetzner_robot_list_pending_resets": _robot_schema("Read local Robot resets with unresolved outcomes."),
+    "hetzner_robot_review_reset": _robot_schema(
+        "Review a specific software or hardware reset without submitting it. Show this review to the user.",
+        server=True, method={"type": "string", "enum": ["software", "hardware"]},
+    ),
+    "hetzner_robot_reset_software": _robot_schema(
+        "Restart a dedicated server after explicit user confirmation. Requires the active local review and dangerous guard.",
+        server=True, **_ROBOT_RESET,
+    ),
+    "hetzner_robot_reset_hardware": _robot_schema(
+        "Interrupt power to a dedicated server after explicit user confirmation. Unsaved data can be lost. "
+        "Requires the active local review and dangerous guard.",
+        server=True, **_ROBOT_RESET,
+    ),
+})
+
+
 def mcp_tool_list(
     have_ovh: bool = True,
     have_hetzner: bool = True,
     have_ip_ban: bool = True,
     have_memory: bool = True,
     have_aws: bool = True,
+    have_hetzner_robot: bool = True,
 ) -> list:
     """Build the list of ``mcp.types.Tool`` objects for the MCP server.
 
@@ -3009,6 +3745,7 @@ def mcp_tool_list(
     gates = {
         'ovh': have_ovh,
         'hetzner': have_hetzner,
+        'hetzner-robot': have_hetzner_robot,
         'ip_ban': have_ip_ban,
         'memory': have_memory,
         'aws': have_aws,
@@ -3022,6 +3759,7 @@ def mcp_tool_list(
             name=name,
             description=spec["description"],
             inputSchema=spec["schema"],
+            annotations=spec.get("annotations"),
         ))
     return out
 

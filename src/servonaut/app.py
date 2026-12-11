@@ -662,7 +662,7 @@ class ServonautApp(App):
         if aws is not None:
             fleet.extend(aws.get_cached_instances())
         fleet.extend(self.custom_server_service.list_as_instances())
-        for provider in ("ovh", "hetzner"):
+        for provider in ("ovh", "hetzner", "hetzner-robot"):
             inventory = self.provider_inventory(provider)
             if inventory is not None:
                 fleet.extend(inventory.get_cached_instances())
@@ -731,7 +731,11 @@ class ServonautApp(App):
         or accounts, so every surface (screens, chat tools, relay) moves to
         the new accounts together instead of some keeping stale services.
         """
+        had_robot = self.accounts.fleet("hetzner-robot") is not None
         self.accounts.rebuild(self.config_manager.get())
+        robot = self.accounts.fleet("hetzner-robot")
+        if had_robot or robot is not None:
+            self.replace_instances("hetzner-robot", robot.get_cached_instances() if robot else [])
         self._bind_provider_aliases()
         self._register_demo_account_labels()
         tools = getattr(self, "servonaut_tools", None)
@@ -3592,6 +3596,8 @@ class ServonautApp(App):
         ("OVH SSH keys", "nav_ovh_ssh_keys", "SSH keys on OVH cloud projects"),
         ("OVH object storage", "nav_ovh_s3", "OVH Object Storage buckets"),
         ("Hetzner manage", "nav_hetzner_manage", "Create, start, stop, reboot and delete Hetzner servers"),
+        ("Hetzner networks", "nav_hetzner_networks", "Manage private networks, subnets, routes and server attachments"),
+        ("Hetzner Robot", "nav_hetzner_robot", "Inspect Robot dedicated servers and review resets"),
         ("Hetzner SSH keys", "nav_hetzner_ssh_keys", "Hetzner project SSH keys"),
         ("Hetzner object storage", "nav_hetzner_s3", "Hetzner Object Storage buckets"),
         ("Account", "nav_login", "Sign in to your Servonaut account"),
@@ -3645,6 +3651,10 @@ class ServonautApp(App):
             )
 
         if not isinstance(screen, ModalScreen) and not self._navigation_hold_reason():
+            from servonaut.screens.hetzner_manager import HetznerManagerScreen
+
+            if isinstance(screen, HetznerManagerScreen):
+                yield from screen.project_workspace_commands()
             for spec in PANELS:
                 kw = ", ".join(spec.keywords[:5])
                 desc = f"{spec.group} — {kw}" if kw else spec.group
@@ -4299,20 +4309,34 @@ class ServonautApp(App):
                 return
             from servonaut.screens.bug_report import BugReportScreen
             self.push_screen(BugReportScreen())
+        elif target_id == "nav_hetzner_robot":
+            from servonaut.screens.hetzner_robot import HetznerRobotScreen
+
+            self.switch_screen(HetznerRobotScreen())
         elif target_id == "nav_hetzner_manage":
             if not self.provider_available("hetzner"):
                 self.notify(
-                    "Hetzner is not configured. Visit Settings → Hetzner Cloud "
+                    "Hetzner is not configured. Visit Settings → Hetzner "
                     "to set up a token.",
                     severity="warning", markup=False,
                 )
                 return
             from servonaut.screens.hetzner_manager import HetznerManagerScreen
             self.switch_screen(HetznerManagerScreen())
+        elif target_id == "nav_hetzner_networks":
+            if not self.provider_available("hetzner"):
+                self.notify(
+                    "Hetzner is not configured. Visit Settings → Hetzner "
+                    "to set up a token.",
+                    severity="warning", markup=False,
+                )
+                return
+            from servonaut.screens.hetzner_networks import HetznerNetworksScreen
+            self.switch_screen(HetznerNetworksScreen())
         elif target_id == "nav_hetzner_ssh_keys":
             if not self.provider_available("hetzner"):
                 self.notify(
-                    "Hetzner is not configured. Visit Settings → Hetzner Cloud "
+                    "Hetzner is not configured. Visit Settings → Hetzner "
                     "to set up a token.",
                     severity="warning", markup=False,
                 )

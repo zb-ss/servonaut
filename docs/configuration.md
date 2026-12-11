@@ -108,6 +108,12 @@ projects or OVH accounts — whose servers join the fleet as `label/name`:
 Every field, the label rules and how servers are referenced are described in
 [Multiple accounts per provider](multiple-accounts.md).
 
+Changing Hetzner project recovery identities requires a configuration
+filesystem that supports cross-process record locks. This includes adding
+or removing projects and restoring a backup that changes their recovery
+identities. Ordinary settings can still be saved when record locks are
+unavailable.
+
 ### Switching AWS off
 
 AWS is on by default. If you don't use AWS, switch it off in **Settings → AWS**
@@ -753,6 +759,8 @@ These environment variables configure service endpoints and local runtime behavi
 | `SERVONAUT_PYPI_URL` | `https://pypi.org/pypi/servonaut/json` | PyPI JSON document read by the update check (pip and pipx installs) |
 | `SERVONAUT_RELEASE_MANIFEST_URL` | `https://releases.servonaut.dev/manifest/stable.json`, or `…/manifest/preview.json` for preview builds | Release manifest read by the update check of packaged builds, such as the desktop app. It must still be signed by a release key built into Servonaut |
 | `SERVONAUT_HETZNER_API_URL` | `https://api.hetzner.cloud/v1` | Hetzner Cloud API base URL, version path included |
+| `SERVONAUT_CONFIG_LOCK_WAIT_SECONDS` | `1` | Maximum wait to acquire the local configuration lock, from 0 to 30 seconds. Invalid values use the default |
+| `SERVONAUT_CONFIG_LOCK_POLL_SECONDS` | `0.05` | Time between local configuration lock attempts, from 0.01 to 1 second. Invalid values use the default |
 | `SERVONAUT_IP_API_URL` | `http://ip-api.com` | Base URL for IP geolocation lookups (CloudWatch IP info, `enrich_ips`) |
 | `SERVONAUT_ABUSEIPDB_URL` | `https://api.abuseipdb.com/api/v2` | Base URL for AbuseIPDB reputation lookups |
 | `SERVONAUT_STYLE_CACHE_SIZE` | `4096` | Maximum parsed stylesheet sources retained in the process cache to speed startup and theme changes. Set before launching the app; `0` disables this cache. Smaller values reduce retained memory but may require more parsing. An invalid value disables the cache without preventing startup |

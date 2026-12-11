@@ -38,7 +38,9 @@ from typing import Optional
 
 import pytest
 
+from e2e.harness import hetzner_firewalls
 from e2e.harness.bootstrap import REPO_ROOT, Sandbox
+from e2e.harness.load_balancer_fleet import BALANCER_NAME, EMPTY, PRIMARY, PRIMARY_BALANCER, SECOND, SECOND_BALANCER, UNAVAILABLE
 from e2e.sandbox import client, state
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_sshd]
@@ -336,12 +338,48 @@ async def test_multi_account_scenario_names_every_account(qa_sandbox):
     assert listed.returncode == 0, listed.stderr
     assert "staging/web-1" in listed.stdout and "hetzner/web-1" in listed.stdout
 
+    listed = await qa_sandbox.command(
+        "run", "--", "hetzner", "firewalls", "list", "--account", hetzner_firewalls.STAGING, "--json",
+    )
+    assert listed.returncode == 0, listed.stderr
+    firewalls = json.loads(listed.stdout)["firewalls"]
+    assert {row["id"] for row in firewalls} == {hetzner_firewalls.SHARED_FIREWALL_ID, hetzner_firewalls.UNUSED_FIREWALL_ID}
+    edge = next(row for row in firewalls if row["id"] == hetzner_firewalls.SHARED_FIREWALL_ID)
+    assert edge["effective_server_ids"] == [
+        hetzner_firewalls.STAGING_DIRECT_SERVER_ID, hetzner_firewalls.STAGING_SELECTED_SERVER_ID,
+    ]
+    assert any(row["type"] == "label_selector" for row in edge["assignments"])
+
     # The shared name is refused with the references to use instead.
     ambiguous = await qa_sandbox.command("run", "--", "ssh", "web-1", "--", "true")
     assert ambiguous.returncode != 0 and "prod/web-1" in ambiguous.stdout + ambiguous.stderr
     reached = await qa_sandbox.command("run", "--", "ssh", "custom/web-1", "--", "hostname")
     assert reached.returncode == 0 and reached.stdout.strip() == "web-1", reached.stderr
 
+    await qa_sandbox.down()
+    qa_sandbox.assert_gone(before)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(JOURNEY_TIMEOUT)
+@pytest.mark.parametrize("scenario", [state.SINGLE, state.MULTI_ACCOUNT])
+async def test_sandbox_load_balancers_are_seeded_for_the_configured_projects(qa_sandbox, scenario: str) -> None:
+    before = _files(qa_sandbox.person.base)
+    await qa_sandbox.up("--scenario", scenario)
+    projects = [(PRIMARY, PRIMARY_BALANCER)]
+    if scenario == state.MULTI_ACCOUNT:
+        projects.append((SECOND, SECOND_BALANCER))
+    for account, identifier in projects:
+        listed = await qa_sandbox.command("run", "--", "hetzner", "load-balancers", "list", "--account", account, "--json")
+        assert listed.returncode == 0, listed.stderr
+        assert (identifier, BALANCER_NAME, account) in {
+            (resource["id"], resource["name"], resource["account"]) for resource in json.loads(listed.stdout)
+        }
+    if scenario == state.MULTI_ACCOUNT:
+        empty = await qa_sandbox.command("run", "--", "hetzner", "load-balancers", "list", "--account", EMPTY, "--json")
+        assert empty.returncode == 0 and json.loads(empty.stdout) == []
+        failed = await qa_sandbox.command("run", "--", "hetzner", "load-balancers", "list", "--account", UNAVAILABLE, "--json")
+        assert failed.returncode == 1 and "Error:" in failed.stderr
     await qa_sandbox.down()
     qa_sandbox.assert_gone(before)
 

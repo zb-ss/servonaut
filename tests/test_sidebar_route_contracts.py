@@ -20,7 +20,7 @@ COMPUTE_ROUTES = {
         "nav_ovh_manage", "nav_ovh_dns", "nav_ovh_ips", "nav_ovh_storage",
         "nav_ovh_billing", "nav_ovh_ssh_keys",
     },
-    "hetzner": {"nav_hetzner_manage", "nav_hetzner_ssh_keys"},
+    "hetzner": {"nav_hetzner_manage", "nav_hetzner_networks", "nav_hetzner_ssh_keys"},
 }
 AWS_ROUTES = {"nav_aws_manage", "nav_cloudwatch", "nav_ip_ban", "nav_cloudtrail"}
 

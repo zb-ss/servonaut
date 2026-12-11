@@ -7,6 +7,8 @@ invokes the right handler.
 from __future__ import annotations
 
 import asyncio
+import json
+from inspect import signature
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -200,6 +202,88 @@ def test_dispatch_routes_to_correct_method(tool_name, expected_method, mock_retu
     # Result status is ok and content matches
     assert result.status == "ok"
     assert result.result == mock_return
+
+
+def _hosted_hetzner_create(bridge, args, *, via_relay):
+    if via_relay:
+        from servonaut.services.relay_tool_executor import RelayAIToolExecutor
+
+        return run(RelayAIToolExecutor(bridge).execute({
+            "tool": "hetzner_create_server", "tool_call_id": "tc-create",
+            "conversation_id": "conv-1", "guard_level": "dangerous", "args": args,
+        }))
+    return run(bridge.handle_tool_call(ToolCall(
+        tool="hetzner_create_server", tool_call_id="tc-create",
+        conversation_id="conv-1", guard_level="dangerous", args=args,
+    )))
+
+
+@pytest.mark.parametrize("via_relay", [False, True], ids=["chat", "relay"])
+@pytest.mark.parametrize("extra", [
+    {"placement_group_id": 42},
+    {"placement_group_id": None},
+    {"confirm": "local-review-only"},
+    {"confirm": ""},
+    {"disposable": True},
+    {"disposable": False},
+    {"delete_after": "1h"},
+    {"backup": True},
+    {"description": "unrecognized metadata"},
+    {"unrecognized_option": 42},
+    {"description": "fixture secret", "confirm": "fixture confirmation"},
+])
+def test_hosted_hetzner_create_rejects_unavailable_arguments_before_dispatch(via_relay, extra):
+    bridge, tools = _make_bridge_with_tools({"hetzner_create_server": "created"})
+
+    result = _hosted_hetzner_create(bridge, {"name": "web-1", **extra}, via_relay=via_relay)
+
+    names = sorted(extra)
+    argument_names = ", ".join(json.dumps(name) for name in names)
+    assert result.status == "error"
+    assert result.error == (
+        f"Arguments {argument_names} are unavailable for hosted Hetzner server creation."
+    )
+    assert not result.skipped
+    bridge._confirm.assert_not_awaited()
+    bridge._executors.execute.assert_not_awaited()
+    tools.hetzner_create_server.assert_not_awaited()
+    assert bridge._audit.log.call_args.args[1] == {"unsupported_arguments": names}
+    assert bridge._audit.log.call_args.args[4] == "hosted_arguments_unavailable"
+    for value in extra.values():
+        if isinstance(value, str) and value:
+            assert value not in result.error
+            assert value not in repr(bridge._audit.log.call_args)
+
+
+@pytest.mark.parametrize("via_relay", [False, True], ids=["chat", "relay"])
+def test_hosted_hetzner_create_dispatches_documented_legacy_arguments(via_relay):
+    bridge, tools = _make_bridge_with_tools({"hetzner_create_server": "created"})
+    args = {
+        "name": "web-1", "server_type": "cx23", "image": "ubuntu-22.04", "location": "fsn1",
+        "ssh_keys": ["deploy"], "wait_until_running": False, "account": "staging",
+    }
+
+    result = _hosted_hetzner_create(bridge, {**args, "ttl_seconds": 60}, via_relay=via_relay)
+
+    assert result.status == "ok" and result.result == "created"
+    bridge._confirm.assert_awaited_once()
+    tools.hetzner_create_server.assert_awaited_once_with(**args)
+
+
+@pytest.mark.parametrize("via_relay", [False, True], ids=["chat", "relay"])
+def test_hosted_hetzner_create_does_not_drop_a_supported_project_selector(via_relay):
+    bridge, tools = _make_bridge_with_tools({"hetzner_create_server": "created"})
+    tools.hetzner_create_server.__signature__ = signature(lambda name: None)
+
+    result = _hosted_hetzner_create(
+        bridge, {"name": "web-1", "account": "staging"}, via_relay=via_relay,
+    )
+
+    assert result.status == "error"
+    assert result.error.startswith('Arguments "account" are unavailable')
+    assert bridge._audit.log.call_args.args[1] == {"unsupported_arguments": ["account"]}
+    bridge._executors.execute.assert_not_awaited()
+    tools.hetzner_create_server.assert_not_awaited()
 
 
 def test_every_tool_the_chat_catalog_may_send_has_a_route():

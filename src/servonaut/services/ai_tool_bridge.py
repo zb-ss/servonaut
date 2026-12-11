@@ -35,7 +35,7 @@ import math
 import re
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     Any,
     Awaitable,
@@ -225,6 +225,15 @@ _RELAY_TOOL_TO_TYPE: Dict[str, CommandType] = {
     "provision": CommandType.PROVISION_APPLY,
     "security_scan": CommandType.SECURITY_SCAN,
 }
+
+# The companion's server-create contract is independent of local MCP.
+# ttl_seconds is hosted turn metadata used by the confirmation deadline.
+# Other unfamiliar fields could change what is provisioned or paid for.
+_HOSTED_HETZNER_CREATE_ARGUMENTS = frozenset({
+    "name", "server_type", "image", "location", "ssh_keys",
+    "wait_until_running", "account", "ttl_seconds",
+})
+
 
 # Readonly tools that don't need the relay — they query the CLI's own
 # AWS / config surface directly via :class:`ServonautTools`. The server-
@@ -880,6 +889,11 @@ class AIToolBridge(_FloorDangerousMixin):
         lands. ``handle_tool_call`` itself does NOT post; we keep the
         two phases separate so tests can verify each in isolation.
         """
+        if call.tool == "hetzner_create_server" and isinstance(call.args, dict):
+            unsupported = call.args.keys() - _HOSTED_HETZNER_CREATE_ARGUMENTS
+            if unsupported:
+                return self._refuse_hosted_create_arguments(call, sorted(unsupported))
+
         # 0. Resolve the level the call runs at: normalise, then apply
         # the client mirror floor and the dangerous name-pattern floor.
         # Each escalation writes its own audit row.
@@ -1521,14 +1535,15 @@ class AIToolBridge(_FloorDangerousMixin):
                 ),
             )
 
-        # The argument shape is authored server-side (the catalog the
-        # model sees) and can run ahead of the installed CLI: a knob the
-        # server knows about that this version's handler does not. Drop
-        # the unknown keys and say so in the result, instead of failing a
-        # call whose supported arguments were perfectly serviceable.
-        accepted_args, dropped_args = _split_supported_args(
-            handler, self._resolve_target_args(call.args),
-        )
+        # The hosted catalog can run ahead of the CLI. Stock server create
+        # must keep the exact provisioning intent, including the project.
+        handler_args = self._resolve_target_args(call.args)
+        is_hosted_create = call.tool == "hetzner_create_server"
+        if is_hosted_create:
+            handler_args.pop("ttl_seconds", None)
+        accepted_args, dropped_args = _split_supported_args(handler, handler_args)
+        if is_hosted_create and dropped_args:
+            return self._refuse_hosted_create_arguments(call, dropped_args)
         if dropped_args:
             logger.warning(
                 "Local tool %r: ignoring unsupported argument(s) %s",
@@ -1793,6 +1808,19 @@ class AIToolBridge(_FloorDangerousMixin):
     # ------------------------------------------------------------------
     # Result builders that ALSO write the audit row (single-shot).
     # ------------------------------------------------------------------
+
+    def _refuse_hosted_create_arguments(
+        self, call: ToolCall, unsupported: list[str],
+    ) -> ToolResult:
+        # Values can include a local confirmation secret.
+        names = ", ".join(json.dumps(name) for name in unsupported)
+        return self._error_with_audit(
+            replace(call, args={"unsupported_arguments": unsupported}),
+            reason="hosted_arguments_unavailable",
+            error_message=(
+                f"Arguments {names} are unavailable for hosted Hetzner server creation."
+            ),
+        )
 
     def _timeout_with_audit(
         self,

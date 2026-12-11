@@ -204,7 +204,9 @@ The sidebar groups screens by purpose, with Settings docked at the bottom. Provi
 
 ## AI agents (MCP)
 
-Servonaut includes an MCP server with 97 tools. Some appear only when the matching provider is configured. Install it into a coding agent once:
+Servonaut includes a local MCP server for inventory, diagnostics and server
+operations. Provider tools appear when the matching provider is configured.
+Install it into a coding agent once:
 
 ```bash
 servonaut --mcp-install claude     # or: cursor, windsurf, opencode, vscode, codex, agy, gemini, all

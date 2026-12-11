@@ -53,8 +53,15 @@ def test_ovh_gate_drops_only_ovh_tools():
 
 def test_hetzner_gate_drops_only_hetzner_tools():
     off = _names(have_hetzner=False)
-    assert not any(n.startswith("hetzner_") for n in off)
+    assert not any(n.startswith("hetzner_") and not n.startswith("hetzner_robot_") for n in off)
     assert "list_instances" in off and "ovh_billing" in off
+
+
+def test_robot_gate_is_independent_of_hetzner_cloud():
+    off = _names(have_hetzner_robot=False)
+    assert "hetzner_list_servers" in off
+    assert not any(n.startswith("hetzner_robot_") for n in off)
+    assert "hetzner_robot_list_servers" in _names(have_hetzner=False)
 
 
 def test_ip_ban_gate_drops_only_ip_ban_tools():

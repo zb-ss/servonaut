@@ -212,6 +212,7 @@ async def test_hetzner_manager_lists_a_server_created_from_it() -> None:
     from servonaut.config.schema import AppConfig
     from servonaut.screens.confirm_action import ConfirmActionScreen
     from servonaut.screens.hetzner_create import HetznerCreateScreen
+    from servonaut.services.hetzner_service import HetznerServerLaunchReview
 
     app = ManagerHost()
     app.config_manager = MagicMock()
@@ -230,6 +231,7 @@ async def test_hetzner_manager_lists_a_server_created_from_it() -> None:
     svc.list_images = AsyncMock(return_value=[{"name": "debian-12", "architecture": "x86"}])
     svc.list_locations = AsyncMock(return_value=[{"name": "fsn1"}])
     svc.list_ssh_keys = AsyncMock(return_value=[{"id": 1, "name": "deploy", "fingerprint": "f"}])
+    svc.get_server_launch_review = AsyncMock(return_value=HetznerServerLaunchReview((1, 1, 1), (None, None), None, None))
 
     async def create_server(**_kwargs):
         svc.fetch_instances_cached.return_value = after

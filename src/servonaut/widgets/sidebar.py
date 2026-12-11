@@ -63,6 +63,10 @@ _SCREEN_TO_NAV: dict[str, str] = {
     "ObjectStorageScreen": "nav_aws_s3",
     "OVHManagerScreen": "nav_ovh_manage",
     "HetznerManagerScreen": "nav_hetzner_manage",
+    "HetznerImagesScreen": "nav_hetzner_manage",
+    "HetznerNetworksScreen": "nav_hetzner_networks",
+    "HetznerFloatingIPsScreen": "nav_hetzner_manage",
+    "HetznerRobotScreen": "nav_hetzner_robot",
     "HetznerSSHKeysScreen": "nav_hetzner_ssh_keys",
     "LoginScreen": "nav_login",
     "TeamManagementScreen": "nav_teams",
@@ -137,6 +141,9 @@ def is_nav_route_visible(app, target_id: str) -> bool:
         return getattr(app, "ovh_object_storage_service", None) is not None
     if target_id.startswith("nav_ovh"):
         return _provider_available(app, "ovh")
+    if target_id == "nav_hetzner_robot":
+        configured = getattr(getattr(app, "accounts", None), "configured_accounts", None)
+        return bool(callable(configured) and configured("hetzner-robot"))
     if target_id == "nav_hetzner_s3":
         return getattr(app, "hetzner_object_storage_service", None) is not None
     if target_id.startswith("nav_hetzner"):
@@ -304,6 +311,10 @@ class Sidebar(Widget):
                 "Hetzner",
                 self._nav("Manage", "nav_hetzner_manage",
                           tooltip="Per-provider manager: create, start/stop, reboot, delete Hetzner servers"),
+                self._nav("Networks", "nav_hetzner_networks",
+                          tooltip="Manage Hetzner Cloud private networks and server attachments"),
+                self._nav("Robot servers", "nav_hetzner_robot",
+                          tooltip="Inspect Robot dedicated servers and review resets"),
                 self._nav("SSH keys", "nav_hetzner_ssh_keys",
                           tooltip="Manage Hetzner project SSH keys (the registry the create wizard injects from)"),
                 self._nav("Object storage", "nav_hetzner_s3",
@@ -485,21 +496,7 @@ class Sidebar(Widget):
             if not ovh_s3:
                 self._hide_button("nav_ovh_s3")
 
-        hetzner_compute = _provider_available(self.app, "hetzner")
-        hetzner_s3 = (
-            getattr(self.app, "hetzner_object_storage_service", None) is not None
-        )
-        if not (hetzner_compute or hetzner_s3):
-            self._hide_section("section_hetzner")
-        else:
-            if not hetzner_compute:
-                for nav_id in (
-                    "nav_hetzner_manage",
-                    "nav_hetzner_ssh_keys",
-                ):
-                    self._hide_button(nav_id)
-            if not hetzner_s3:
-                self._hide_button("nav_hetzner_s3")
+        self.refresh_hetzner_navigation()
 
         # AWS — visible unless switched off in Settings → AWS; its S3 button
         # is gated independently.
@@ -528,6 +525,20 @@ class Sidebar(Widget):
             indicator.state = getattr(self.app, "relay_state", None)
         except NoMatches:
             pass
+
+    def refresh_hetzner_navigation(self) -> None:
+        """Show the Hetzner routes available from the current settings."""
+        visibility = {
+            nav_id: is_nav_route_visible(self.app, nav_id)
+            for nav_id in (
+                "nav_hetzner_manage", "nav_hetzner_networks", "nav_hetzner_ssh_keys",
+                "nav_hetzner_s3", "nav_hetzner_robot",
+            )
+        }
+        for nav_id, visible in visibility.items():
+            self.query_one(f"#{nav_id}", Button).display = visible
+        self.query_one("#section_hetzner", SidebarSection).display = any(visibility.values())
+        self.call_after_refresh(self._sync_navigation_focusable)
 
     def refresh_auth_gates(self) -> None:
         """Re-apply auth/entitlement gating (Team section and Vault/CA items)."""

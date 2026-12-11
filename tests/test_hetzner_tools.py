@@ -1,4 +1,4 @@
-"""Tests for the 6 Hetzner-specific MCP tool implementations.
+"""Tests for the Hetzner-specific MCP tool implementations.
 
 Each tool is exercised at minimum on:
 
@@ -21,7 +21,11 @@ import pytest
 
 from servonaut.config.schema import AppConfig, MCPConfig
 from servonaut.mcp.guards import CommandGuard, GuardLevel
+from servonaut.mcp.server import _dispatch_tool
+from servonaut.mcp.tool_schemas import chat_tool_names, mcp_tool_list
 from servonaut.mcp.tools import ServonautTools
+from servonaut.services.hetzner_service import HetznerImageNotFoundError
+from tests._account_fixtures import audit_rows, build_registry, make_tools
 
 
 def _run(coro):
@@ -91,6 +95,152 @@ SAMPLE_HETZNER_INSTANCE = {
     "created_at": "2026-05-09T01:00:00",
     "labels": {},
 }
+
+
+# ---------------------------------------------------------------------------
+# Tools: hetzner_list_images / hetzner_get_image
+# ---------------------------------------------------------------------------
+
+class TestHetznerImages:
+    def test_schemas_are_readonly_and_service_gated(self):
+        from servonaut.services.ai_tool_bridge import _LOCAL_TOOL_HANDLERS
+        from servonaut.services.relay_listener import probe_tool_allowed
+
+        names = {"hetzner_list_images", "hetzner_get_image"}
+        schemas = {tool.name: tool for tool in mcp_tool_list() if tool.name in names}
+        assert set(schemas) == names
+        assert all(tool.annotations.readOnlyHint for tool in schemas.values())
+        detail = schemas["hetzner_get_image"].inputSchema
+        assert detail["required"] == ["image_id"]
+        assert detail["properties"]["image_id"]["type"] == "integer"
+        assert detail["properties"]["image_id"]["minimum"] == 1
+        assert names.isdisjoint(tool.name for tool in mcp_tool_list(have_hetzner=False))
+        assert names.isdisjoint(chat_tool_names())
+        assert names.isdisjoint(_LOCAL_TOOL_HANDLERS)
+        assert not any(probe_tool_allowed(name) for name in names)
+
+    def test_readonly_dispatch_uses_named_project_and_audits_reads(self, monkeypatch):
+        registry, services = build_registry(
+            monkeypatch, hetzner={"hetzner": [], "staging": []},
+        )
+        tools = make_tools(registry, guard_level=GuardLevel.READONLY)
+        primary = services[("hetzner", "hetzner")]
+        extra = services[("hetzner", "staging")]
+        image = {
+            "id": 201,
+            "type": "backup",
+            "description": "Before upgrade",
+            "architecture": "arm",
+            "status": "available",
+            "image_size": 2.5,
+            "disk_size": 20,
+            "labels": {"purpose": "release\nready", "servonaut-snapshot-request": "recovery-marker"},
+            "source_server_id": 7,
+            "source_server_name": None,
+            "delete_protected": True,
+        }
+        extra.returns.update(list_server_images=[image], get_server_image=image)
+        primary.returns["list_server_images"] = [{**image, "id": 101}]
+
+        listing = _run(_dispatch_tool(tools, "hetzner_list_images", {"account": "staging"}))
+        detail = _run(_dispatch_tool(
+            tools, "hetzner_get_image", {"image_id": 201, "account": "staging"},
+        ))
+        assert "201" in listing[0].text and "101" not in listing[0].text
+        assert "Size (GB): 2.5" in detail[0].text
+        assert "Disk size (GB): 20" in detail[0].text
+        assert "Labels: purpose=release\\nready" in detail[0].text
+        assert "recovery-marker" not in detail[0].text
+        assert "Source server: Unknown" in detail[0].text
+        assert "Delete protected: Yes" in detail[0].text
+        assert not primary.calls
+        assert extra.called("list_server_images") == [()]
+        assert extra.called("get_server_image") == [(201,)]
+        assert audit_rows(tools) == [
+            ("hetzner_list_images", {"account": "staging"}, True, ""),
+            ("hetzner_get_image", {"image_id": 201, "account": "staging"}, True, ""),
+        ]
+
+    @pytest.mark.parametrize(("labels", "expected"), [(None, "Unknown"), ({}, "None")])
+    def test_readonly_detail_distinguishes_missing_labels_from_empty(self, labels, expected):
+        service = MagicMock()
+        service.get_server_image = AsyncMock(return_value={
+            "id": 201, "type": "backup", "description": "Before upgrade", "architecture": "x86",
+            "status": "available", "image_size": 2.5, "disk_size": None,
+            "source_server_id": None, "source_server_name": None, "delete_protected": False,
+            "labels": labels,
+        })
+        tools = _make_tools(guard_level=GuardLevel.READONLY, hetzner_service=service)
+        detail = _run(tools.hetzner_get_image(201))
+        assert f"Labels: {expected}" in detail
+        assert "Disk size (GB): Unknown" in detail
+
+    @pytest.mark.parametrize(("account", "unusable", "message"), [
+        ("missing", {"staging"}, "No Hetzner account named"),
+        ("staging", {"staging"}, "staging' is not available"),
+        ("", {"hetzner"}, "primary Hetzner account 'hetzner' is not available"),
+    ])
+    def test_missing_and_unavailable_projects_never_query_another(
+        self, monkeypatch, account, unusable, message,
+    ):
+        registry, services = build_registry(
+            monkeypatch, hetzner={"hetzner": [], "staging": []}, unusable=unusable,
+        )
+        tools = make_tools(registry, guard_level=GuardLevel.READONLY)
+        result = _run(tools.hetzner_list_images(account=account))
+        assert message in result
+        assert all(not service.calls for service in services.values())
+
+    def test_distinguishes_empty_missing_and_provider_failure(self):
+        service = MagicMock()
+        service.list_server_images = AsyncMock(side_effect=[[], RuntimeError("unreachable")])
+        service.get_server_image = AsyncMock(side_effect=HetznerImageNotFoundError(404))
+        tools = _make_tools(guard_level=GuardLevel.READONLY, hetzner_service=service)
+
+        assert _run(tools.hetzner_list_images()) == (
+            "Hetzner project hetzner\nNo Hetzner snapshots or backups in project."
+        )
+        assert "image 404 not found" in _run(tools.hetzner_get_image(404))
+        assert "Error reading Hetzner images: unreachable" == _run(tools.hetzner_list_images())
+        assert [(row[2], row[3]) for row in audit_rows(tools)] == [
+            (True, ""), (False, "image_not_found"), (False, "api_error"),
+        ]
+
+    def test_default_images_use_the_registry_even_with_a_different_cached_default(self, monkeypatch):
+        registry, services = build_registry(monkeypatch, hetzner={"Main-Archive": [], "Remote-Archive": []})
+        primary = services[("hetzner", "Main-Archive")]
+        primary.returns["list_server_images"] = []
+        tools = make_tools(registry, guard_level=GuardLevel.READONLY)
+        stale = MagicMock()
+        stale.list_server_images = AsyncMock(return_value=[])
+        tools._hetzner_service = stale
+
+        listing = _run(tools.hetzner_list_images())
+        assert listing.startswith("Hetzner project Main-Archive\n")
+        assert primary.called("list_server_images") == [()]
+        assert not stale.mock_calls
+        assert audit_rows(tools) == [("hetzner_list_images", {"account": "Main-Archive"}, True, "")]
+
+    @pytest.mark.parametrize("image_id", [False, 0, "1", None])
+    def test_invalid_id_is_refused_before_the_provider_call(self, image_id):
+        service = MagicMock()
+        service.get_server_image = AsyncMock()
+        tools = _make_tools(guard_level=GuardLevel.READONLY, hetzner_service=service)
+        assert "positive integer" in _run(tools.hetzner_get_image(image_id))
+        service.get_server_image.assert_not_called()
+
+    @pytest.mark.parametrize(("name", "args"), [
+        ("hetzner_list_images", ()),
+        ("hetzner_get_image", (201,)),
+    ])
+    def test_handler_honors_guard_refusals(self, name, args):
+        service = MagicMock()
+        tools = _make_tools(hetzner_service=service)
+        tools._guard.check_tool = MagicMock(return_value=(False, "test refusal"))
+        assert _run(getattr(tools, name)(*args)) == "Blocked: test refusal"
+        tools._guard.check_tool.assert_called_once_with(name)
+        assert audit_rows(tools)[0][1]["account"] == "hetzner"
+        assert not service.mock_calls
 
 
 # ---------------------------------------------------------------------------

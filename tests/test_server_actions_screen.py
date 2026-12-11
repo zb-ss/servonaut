@@ -745,6 +745,19 @@ class TestSshConnectResolverChain:
             for notification in app._notifications
         )
 
+    def test_robot_local_key_connect_skips_connection_rule_bastion(self):
+        app = _make_connect_app()
+        instance = _make_instance("hetzner-robot-v2-0123456789abcdef0123-123", "hetzner-robot", "192.0.2.10")
+        instance.update(is_hetzner_robot=True, username="deploy")
+        screen = _make_connect_screen(instance, app)
+        with (
+            patch(self._P_RESOLVE, new_callable=AsyncMock, return_value=_LOCAL_RESOLVED),
+            patch.object(screen, "_bastion_hop", new_callable=AsyncMock) as bastion,
+        ):
+            self._run_flow(screen)
+        bastion.assert_not_awaited()
+        app.terminal_service.launch_ssh_in_terminal.assert_called_once()
+
     def test_no_match_notifies_user(self):
         """When resolver returns None, user gets a warning and terminal is not launched."""
         app = _make_connect_app()

@@ -250,6 +250,28 @@ def test_quick_ssh_from_the_fleet_uses_the_vault_key(lease):
     app.terminal_service.launch_ssh_in_terminal.assert_called_once()
 
 
+def test_quick_ssh_to_a_shared_row_uses_the_vault_bastion(lease) -> None:
+    from servonaut.screens.instance_list import InstanceListScreen
+    from servonaut.services.ssh_ref_resolver import ResolvedSshRef
+
+    screen = object.__new__(InstanceListScreen)
+    app = _app(lease, instances=[], team_service=None, bw_ssh_config_service=None)
+    app.terminal_service.launch_ssh_in_terminal.return_value = True
+    shared = {"id": "team-web", "name": "web-1", "is_shared": True, "provider": "shared"}
+    profile = SimpleNamespace(bastion_host="bastion-1")
+    conn = {"host": "192.0.2.10", "username": "deploy", "profile": profile}
+    local = ResolvedSshRef(source="local", local_key_path="/keys/web-1")
+
+    with _with_app(screen, app), patch.object(screen, "_maybe_show_memory_prompt"), \
+            patch.object(screen, "_maybe_pull_annotations"), \
+            patch("servonaut.services.ssh_ref_resolver.resolve_target", AsyncMock(return_value=(shared, local))), \
+            patch("servonaut.services.ssh_credentials.bastion_lease", AsyncMock(return_value=lease)):
+        asyncio.run(screen._launch_ssh(shared, shared, conn))
+
+    app.connection_service.get_proxy_args.assert_called_once_with(profile, hop=lease)
+    app.terminal_service.launch_ssh_in_terminal.assert_called_once()
+
+
 def test_the_app_hands_the_vault_to_every_ssh_service():
     from servonaut.app import ServonautApp
 

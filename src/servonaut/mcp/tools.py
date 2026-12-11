@@ -16,10 +16,16 @@ from collections import deque
 from pathlib import PurePosixPath
 from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
 
-from servonaut.config.accounts import PROVIDER_TITLES, primary_label
-from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig
+from servonaut.config.accounts import HETZNER_ROBOT, PROVIDER_TITLES, primary_label
+from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig, mutation_confirm_ttl_seconds
 from servonaut.mcp.audit import note_call_host
 from servonaut.mcp.guards import log_path_problem
+from servonaut.mcp.hetzner_audit import ConfirmationDenied, audit_ids
+from servonaut.mcp.hetzner_placement_groups import HetznerPlacementTools
+from servonaut.mcp.hetzner_load_balancers import HetznerLoadBalancerTools
+from servonaut.mcp.hetzner_dns import HetznerDNSTools
+from servonaut.mcp.hetzner_storage_boxes import HetznerStorageBoxTools
+from servonaut.mcp.hetzner_robot import RobotTools
 from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.mcp.db_staging import (
     DEFAULT_MAX_TOKENS as DEFAULT_STAGING_MAX_TOKENS,
@@ -43,6 +49,13 @@ from servonaut.services.accounts.registry import UnknownAccountError
 from servonaut.services.bw_key_notice import BW_KEY_UNAVAILABLE, bw_key_notice, bw_key_reason
 from servonaut.services.api_client import ClientUpdateRequiredError, find_client_update_required
 from servonaut.services.client_identity import format_update_required_message, get_client_identity
+from servonaut.services.hetzner_image_actions import (
+    PreparedImageAction,
+    image_action_receipt,
+    prepare_image_action,
+    validate_positive_id,
+    validate_reconciliation,
+)
 from servonaut.services.memory.notes import has_notes, strip_comments
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.memory.store import RecordLockTimeout
@@ -70,6 +83,11 @@ from servonaut.services.team_rules import (
     guard_for_target_from,
 )
 from servonaut.services.vault.display import terminal_safe
+from servonaut.utils.hetzner_network_actions import (
+    network_action_receipt,
+    network_receipt_project,
+    prepare_network_request,
+)
 from servonaut.utils.instance_resolver import (
     CUSTOM_QUALIFIER,
     AmbiguousInstanceError,
@@ -94,6 +112,13 @@ from servonaut.services.ssh_host_keys import (
     detect_host_key_problem,
 )
 from servonaut.utils.code_load import code_load_failure, code_load_failure_message
+from servonaut.utils.hetzner_firewall_actions import (
+    FIREWALL_ACTION_ERRORS, firewall_receipt, firewall_receipt_account, firewall_review,
+)
+from servonaut.utils.hetzner_floating_ip_actions import (
+    FLOATING_IP_ERRORS, floating_ip_receipt, floating_ip_review,
+)
+from servonaut.utils.hetzner_volumes import canonical_volume_json, volume_receipt, volume_review
 from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_option_policy import SSHOptionRefused
 
@@ -196,8 +221,6 @@ _AWS_NEVER_DESTRUCTIVE = frozenset({
     "delete_file_system",       # EFS
     "delete_table",             # DynamoDB
 })
-# A destructive confirmation token is single-use and expires after this long.
-_AWS_CONFIRM_TTL_SECONDS = 300
 _AWS_SERVICE_RE = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
 _AWS_OPERATION_RE = re.compile(r"^[a-z][a-z0-9_]{1,127}$")
 # aws_call's ``account`` is a 12-digit account id or an account label.
@@ -324,7 +347,7 @@ def _ovh_cloud_project_id(instance: Dict) -> str:
 _MODULE_NAME_RE = re.compile(r'^[a-z][a-z0-9_]{0,30}$')
 
 
-class ServonautTools:
+class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNSTools, HetznerStorageBoxTools, RobotTools):
     """Implements all MCP tools using Servonaut services."""
 
     def __init__(self, config_manager, aws_service, custom_server_service,
@@ -373,6 +396,7 @@ class ServonautTools:
         self._ovh_billing_service = ovh_billing_service
         self._ovh_cloud_service = ovh_cloud_service
         self._hetzner_service = hetzner_service
+        self._placement_confirm_staging: dict[str, tuple[float, str, Any, dict]] = {}
         self._cloudtrail_service = cloudtrail_service
         self._cloudwatch_service = cloudwatch_service
         self._ip_ban_service = ip_ban_service
@@ -456,6 +480,17 @@ class ServonautTools:
         # token -> {signature, expires_at}. The op cannot execute until a second
         # call echoes a token whose signature matches the exact call.
         self._aws_confirm_staging: Dict[str, Dict[str, Any]] = {}
+        self._hetzner_image_confirm_staging: dict[
+            str, tuple[float, str, Any, PreparedImageAction]
+        ] = {}
+        self._network_confirm_staging: dict[
+            str, tuple[float, str, Any, dict[str, Any], dict[str, Any]]
+        ] = {}
+        self._firewall_confirm_staging: dict[str, tuple[float, str, Any, str]] = {}
+        self._floating_ip_confirm_staging: dict[str, tuple[float, str, Any, str]] = {}
+        self._hetzner_volume_confirm_staging: dict[str, tuple[float, str, Any, str]] = {}
+        self._dns_reviews: dict[str, tuple[float, Any, str, str]] = {}
+        self._box_reviews: dict[str, tuple[float, Any, str, str]] = {}
 
     @property
     def team_policy(self):
@@ -754,7 +789,10 @@ class ServonautTools:
     def _provider_inventories(self) -> Dict[str, Any]:
         """Each provider's inventory: every account when a registry is bound."""
         if self._accounts is not None:
-            return {p: self._accounts.fleet(p) for p in ('aws', 'ovh', 'hetzner')}
+            providers = ('aws', 'ovh', 'hetzner')
+            if self.has_hetzner_robot:
+                providers = (*providers, HETZNER_ROBOT)
+            return {provider: self._accounts.fleet(provider) for provider in providers}
         return {
             'aws': self._aws_service,
             'ovh': self._ovh_service,
@@ -1176,10 +1214,10 @@ class ServonautTools:
                     terminal_safe(problem) for problem in problems
                 )
         inventories = self._provider_inventories()
-        for provider, label in (("aws", "AWS"), ("ovh", "OVH"), ("hetzner", "Hetzner")):
+        for provider, service in inventories.items():
+            label = PROVIDER_TITLES[provider]
             if only_provider is not None and provider != only_provider:
                 continue
-            service = inventories.get(provider)
             fetch_error = getattr(service, "last_fetch_error", None)
             if getattr(service, "last_fetch_partial", False) is True and fetch_error:
                 # Only the named sources are stale; the other rows are fresh.
@@ -3929,6 +3967,188 @@ class ServonautTools:
         self._audit.log('hetzner_list_server_types', args, result, True)
         return result
 
+    async def hetzner_list_networks(self, account: str = "") -> str:
+        return await self._read_hetzner_network("hetzner_list_networks", "list_networks", account, {})
+
+    async def hetzner_get_network(self, network_id: int, account: str = "") -> str:
+        return await self._read_hetzner_network(
+            "hetzner_get_network", "get_network", account, {"network_id": network_id},
+        )
+
+    async def hetzner_get_network_action_status(self, receipt: dict, account: str = "") -> str:
+        return await self._read_hetzner_network(
+            "hetzner_get_network_action_status", "get_network_action_status", account, {"receipt": receipt},
+        )
+
+    async def hetzner_create_network(
+        self, name: str, ip_range: str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_network(
+            "hetzner_create_network", "create", account, confirm, {"name": name, "ip_range": ip_range},
+        )
+
+    async def hetzner_add_network_subnet(
+        self, network_id: int, ip_range: str, network_zone: str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_network(
+            "hetzner_add_network_subnet", "add_subnet", account, confirm,
+            {"network_id": network_id, "ip_range": ip_range, "network_zone": network_zone},
+        )
+
+    async def hetzner_remove_network_subnet(
+        self, network_id: int, ip_range: str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_network(
+            "hetzner_remove_network_subnet", "delete_subnet", account, confirm,
+            {"network_id": network_id, "ip_range": ip_range},
+        )
+
+    async def hetzner_add_network_route(
+        self, network_id: int, destination: str, gateway: str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_network(
+            "hetzner_add_network_route", "add_route", account, confirm,
+            {"network_id": network_id, "destination": destination, "gateway": gateway},
+        )
+
+    async def hetzner_remove_network_route(
+        self, network_id: int, destination: str, gateway: str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_network(
+            "hetzner_remove_network_route", "delete_route", account, confirm,
+            {"network_id": network_id, "destination": destination, "gateway": gateway},
+        )
+
+    async def hetzner_attach_network(
+        self, network_id: int, server: int | str, ip: str | None = None,
+        account: str = "", confirm: str = "", *, ip_range: str | None = None,
+    ) -> str:
+        return await self._write_hetzner_network(
+            "hetzner_attach_network", "attach", account, confirm,
+            {"network_id": network_id, "server": server, "ip": ip, "ip_range": ip_range},
+        )
+
+    async def hetzner_detach_network(
+        self, network_id: int, server: int | str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_network(
+            "hetzner_detach_network", "detach", account, confirm,
+            {"network_id": network_id, "server": server},
+        )
+
+    async def hetzner_delete_network(self, network_id: int, account: str = "", confirm: str = "") -> str:
+        return await self._write_hetzner_network(
+            "hetzner_delete_network", "delete", account, confirm, {"network_id": network_id},
+        )
+
+    def _hetzner_network_project(self, account: str) -> tuple[str, Any]:
+        if self._accounts is not None and self._accounts.configured_accounts("hetzner"):
+            ref = self._accounts.account("hetzner", account or None)
+            return ref.label, self._accounts.service("hetzner", ref.label)
+        service = self._account_service("hetzner", account, self._hetzner_service)
+        return primary_label("hetzner", self._config_manager.get()), service
+
+    def _network_audit_args(self, account: str, arguments: dict) -> dict:
+        return self._with_account(audit_ids(arguments, "network_id"), self._hetzner_audit_account(account))
+
+    async def _read_hetzner_network(self, tool: str, method: str, account: str, arguments: dict) -> str:
+        audit = self._network_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            if not isinstance(account, str) or (account and not account.strip()):
+                raise ValueError("Account must be a project label.")
+            if "receipt" in arguments:
+                account = network_receipt_project(arguments["receipt"], account or None)
+            refusal = self._hetzner_refusal(tool, audit, account)
+            if refusal:
+                return refusal
+            project, service = self._hetzner_network_project(account)
+            audit["account"] = project
+            result = await getattr(service, method)(**arguments)
+        except UnknownAccountError as exc:
+            return self._account_refused(tool, audit, exc)
+        except Exception as exc:
+            self._audit.log(tool, audit, "", False, "hetzner_network_read_error")
+            return f"Error: {terminal_safe(str(exc))}"
+        if isinstance(result, list):
+            self._audit.log(tool, audit, f"{len(result)} networks", True)
+            return json.dumps([{**row, "account": project} for row in result])
+        return self._network_result(tool, audit, project, result)
+
+    async def _write_hetzner_network(
+        self, tool: str, operation: str, account: str, confirm: str, supplied: dict,
+    ) -> str:
+        audit = self._network_audit_args(account, supplied)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            if not isinstance(confirm, str):
+                raise ValueError("Confirm must be the token from the network preview.")
+            if not isinstance(account, str) or (account and not account.strip()):
+                raise ValueError("Account must be a project label.")
+            staged = self._take_network_confirmation(confirm) if confirm else None
+            refusal = self._hetzner_refusal(tool, audit, account)
+            if refusal:
+                return refusal
+            project, service = self._hetzner_network_project(account)
+            audit["account"] = project
+            signature = json.dumps([tool, project, supplied], sort_keys=True)
+            if staged is None:
+                preview, arguments = await prepare_network_request(service, operation, supplied)
+                return self._stage_network_confirmation(tool, audit, service, signature, preview, arguments)
+            _, expected, previous_service, preview, arguments = staged
+            if expected != signature or previous_service is not service:
+                raise ConfirmationDenied("The project, tool, or arguments changed. Request a fresh preview.")
+            result = await service.apply_network_action(operation, expected=preview, **arguments)
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, audit, exc)
+        except ConfirmationDenied as exc:
+            self._audit.log(tool, audit, "", False, "confirm_denied")
+            return f"Error: {terminal_safe(str(exc))}"
+        except ValueError as exc:
+            self._audit.log(tool, audit, "", False, "validation")
+            return f"Error: {terminal_safe(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, audit, "", False, "hetzner_network_write_error")
+            return f"Error: {terminal_safe(str(exc))}"
+        return self._network_result(tool, audit, project, result)
+
+    def _stage_network_confirmation(
+        self, tool: str, audit: dict, service: Any, signature: str, preview: dict, arguments: dict,
+        *, resource: str = "",
+    ) -> str:
+        now = time.monotonic()
+        self._network_confirm_staging = {
+            token: staged for token, staged in self._network_confirm_staging.items() if staged[0] > now
+        }
+        token = secrets.token_urlsafe(18)
+        self._network_confirm_staging[token] = (
+            now + mutation_confirm_ttl_seconds(), signature, service, preview, arguments,
+        )
+        project = audit["account"]
+        self._audit.log(tool, audit, "", False, "confirmation_required")
+        return json.dumps({
+            **preview, "target": f"{project}/{resource}{preview['target']}", "account": project,
+            "status": "confirmation_required", "confirm": token,
+            "next_step": "Review the preview with the user, then pass the token with the same arguments.",
+        })
+
+    def _take_network_confirmation(self, token: str) -> tuple[float, str, Any, dict, dict]:
+        staged = self._network_confirm_staging.pop(token, None)
+        if staged is None or staged[0] <= time.monotonic():
+            raise ConfirmationDenied("Confirmation token is unknown, expired, or already used.")
+        return staged
+
+    def _network_result(self, tool: str, audit: dict, project: str, result: dict) -> str:
+        status = result.get("status", "success")
+        self._audit.log(tool, audit, status, status not in {"failed", "unknown"})
+        return json.dumps(network_action_receipt(project, result))
+
     async def hetzner_list_ssh_keys(self, account: str = "") -> str:
         """List SSH keys registered on the Hetzner Cloud project."""
         args = self._with_account({}, account)
@@ -3971,6 +4191,548 @@ class ServonautTools:
         result = '\n'.join(lines)
         self._audit.log('hetzner_list_ssh_keys', args, result, True)
         return result
+
+    async def hetzner_preview_disposable_cleanup(self, account: str = "") -> str:
+        """Read cleanup candidates without creating a local confirmation."""
+        from servonaut.services.hetzner_service import HetznerError
+
+        tool = 'hetzner_preview_disposable_cleanup'
+        args = self._with_account({}, self._hetzner_audit_account(account))
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, args, '', False, reason)
+            return f"Blocked: {reason}"
+        if not isinstance(account, str) or (account and not account.strip()):
+            self._audit.log(tool, args, '', False, 'validation')
+            return 'Error: account must be a project label.'
+        refusal = self._hetzner_refusal(tool, args, account)
+        if refusal:
+            return refusal
+        try:
+            service = self._account_service('hetzner', account, self._hetzner_service)
+            result = await service.preview_disposable_cleanup()
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, args, exc)
+        except (HetznerError, AccountUnavailableError):
+            self._audit.log(tool, args, '', False, 'cleanup_preview_unavailable')
+            return 'Error: Disposable cleanup preview could not verify the selected project.'
+        self._audit.log(tool, args, f"{len(result['candidates'])} cleanup candidates", True)
+        return json.dumps(result)
+
+    async def hetzner_list_images(self, account: str = "") -> str:
+        """List snapshots and backups in the selected project."""
+        return await self._read_hetzner_images('hetzner_list_images', account, {})
+
+    async def hetzner_get_image(self, image_id: int, account: str = "") -> str:
+        """Read one snapshot or backup in the selected project."""
+        return await self._read_hetzner_images(
+            'hetzner_get_image', account, {'image_id': image_id},
+        )
+
+    async def _read_hetzner_images(
+        self, tool: str, account: str, args: dict[str, Any],
+    ) -> str:
+        from servonaut.services.hetzner_service import (
+            HetznerImageNotFoundError,
+            HetznerNotConfiguredError,
+            HetznerSDKMissingError,
+        )
+        from servonaut.utils.hetzner_images import format_image, format_image_list
+        from servonaut.utils.markup import single_line_text
+
+        self._with_account(args, self._hetzner_audit_account(account))
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, args, '', False, reason)
+            return f"Blocked: {reason}"
+
+        detail = 'image_id' in args
+        image_id = args.get('image_id')
+        if detail and (type(image_id) is not int or image_id < 1):
+            self._audit.log(tool, args, '', False, 'validation: invalid image ID')
+            return "Error: image_id must be a positive integer."
+        if not isinstance(account, str) or (account and not account.strip()):
+            self._audit.log(tool, args, '', False, 'validation: invalid account label')
+            return "Error: account must be a project label."
+
+        refusal = self._hetzner_refusal(tool, args, account)
+        if refusal:
+            return refusal
+        try:
+            project, service = self._hetzner_project(account)
+            args['account'] = project
+            if detail:
+                result = format_image(await service.get_server_image(image_id))
+                summary = f"image {image_id}"
+            else:
+                images = await service.list_server_images()
+                result = format_image_list(images)
+                summary = f"{len(images)} images"
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, args, exc)
+        except HetznerImageNotFoundError as exc:
+            self._audit.log(tool, args, '', False, 'image_not_found')
+            return f"Error: {exc} in the selected Hetzner project."
+        except (HetznerNotConfiguredError, HetznerSDKMissingError) as exc:
+            self._audit.log(tool, args, '', False, 'hetzner_unavailable')
+            return f"Error: {single_line_text(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, args, '', False, 'api_error')
+            return f"Error reading Hetzner images: {single_line_text(str(exc))}"
+
+        self._audit.log(tool, args, summary, True)
+        return f"Hetzner project {single_line_text(project)}\n{result}"
+
+    async def hetzner_create_snapshot(
+        self, server_id: int, description: str, labels: dict[str, str] | None = None,
+        account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_image(
+            "hetzner_create_snapshot", "create", account, confirm,
+            dict(server_id=server_id, description=description, labels=labels),
+        )
+
+    async def hetzner_update_image(
+        self, image_id: int, description: str | None = None,
+        labels: dict[str, str] | None = None, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_image(
+            "hetzner_update_image", "update", account, confirm,
+            dict(image_id=image_id, description=description, labels=labels),
+        )
+
+    async def hetzner_set_image_protection(
+        self, image_id: int, delete_protected: bool, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_image(
+            "hetzner_set_image_protection", "protect", account, confirm,
+            dict(image_id=image_id, delete=delete_protected),
+        )
+
+    async def hetzner_delete_image(
+        self, image_id: int, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_image(
+            "hetzner_delete_image", "delete", account, confirm, dict(image_id=image_id),
+        )
+
+    async def hetzner_convert_backup(
+        self, image_id: int, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_image(
+            "hetzner_convert_backup", "convert", account, confirm, dict(image_id=image_id),
+        )
+
+    async def hetzner_clone_snapshot(
+        self, image_id: int, name: str, server_type: str | None = None,
+        location: str | None = None, ssh_keys: list[str] | None = None,
+        allow_no_ssh_keys: bool = False, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_image(
+            "hetzner_clone_snapshot", "clone", account, confirm,
+            dict(image_id=image_id, name=name, server_type=server_type, location=location,
+                 ssh_keys=ssh_keys, allow_no_ssh_keys=allow_no_ssh_keys),
+        )
+
+    async def hetzner_rebuild_server(self, server_id: int, image_id: int, account: str = "", confirm: str = "") -> str:
+        return await self._write_hetzner_image(
+            "hetzner_rebuild_server", "rebuild", account, confirm,
+            dict(server_id=server_id, image_id=image_id),
+        )
+
+    async def hetzner_get_rebuild_status(
+        self, server_id: int, action_id: int | None = None, image_id: int | None = None,
+        marker: str | None = None, account: str = "",
+    ) -> str:
+        return await self._get_hetzner_image_status(
+            "hetzner_get_rebuild_status", "get_rebuild_status", account,
+            dict(server_id=server_id, action_id=action_id, image_id=image_id, marker=marker),
+        )
+
+    async def hetzner_get_snapshot_status(
+        self, server_id: int, action_id: int | None = None, image_id: int | None = None,
+        marker: str | None = None, account: str = "",
+    ) -> str:
+        return await self._get_hetzner_image_status(
+            "hetzner_get_snapshot_status", "get_snapshot_status", account,
+            dict(server_id=server_id, action_id=action_id, image_id=image_id, marker=marker),
+        )
+
+    async def hetzner_get_clone_status(
+        self, name: str, action_id: int | None = None, server_id: int | None = None,
+        marker: str | None = None, image_id: int | None = None, account: str = "",
+    ) -> str:
+        return await self._get_hetzner_image_status(
+            "hetzner_get_clone_status", "get_clone_status", account,
+            dict(name=name, action_id=action_id, server_id=server_id, marker=marker,
+                 image_id=image_id),
+        )
+
+    async def hetzner_get_image_action_status(
+        self, image_id: int, action_id: int, account: str = "",
+    ) -> str:
+        return await self._get_hetzner_image_status(
+            "hetzner_get_image_action_status", "get_image_action_status", account,
+            dict(image_id=image_id, action_id=action_id),
+        )
+
+    def _hetzner_project(self, account: str) -> tuple[str, Any]:
+        if self._accounts is not None and self._accounts.configured_accounts("hetzner"):
+            ref = self._accounts.account("hetzner", account or None)
+            return ref.label, self._accounts.service("hetzner", ref.label)
+        service = self._account_service("hetzner", account, self._hetzner_service)
+        return primary_label("hetzner", self._config_manager.get()), service
+
+    def _hetzner_audit_account(self, account: str) -> str:
+        """Find the configured label for an audit before looking up a usable service."""
+        if not isinstance(account, str) or (account and not account.strip()):
+            return ""
+        wanted = account.strip().lower()
+        if self._accounts is not None:
+            configured = self._accounts.configured_accounts("hetzner")
+            for ref in configured:
+                matches = ref.key == wanted if wanted else ref.primary
+                if matches:
+                    return ref.label
+            if configured:
+                return ""
+        primary = primary_label("hetzner", self._config_manager.get())
+        return primary if not wanted or wanted == primary.lower() else ""
+
+    def _hetzner_audit_account_refused(self, tool: str, audit: dict, exc: UnknownAccountError) -> str:
+        # An unknown caller-supplied label is not safe audit content.
+        reason = "hetzner_unavailable" if isinstance(exc, AccountUnavailableError) else "validation: unknown account"
+        self._audit.log(tool, audit, "", False, reason)
+        return f"Error: {terminal_safe(str(exc))}"
+
+    def _image_action_audit_args(
+        self, account: str, arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._with_account(
+            audit_ids(arguments, "server_id", "image_id", "action_id"),
+            self._hetzner_audit_account(account),
+        )
+
+    async def _write_hetzner_image(
+        self, tool: str, operation: str, account: str, confirm: str, arguments: dict[str, Any],
+    ) -> str:
+        from servonaut.utils.markup import single_line_text
+
+        audit_args = self._image_action_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit_args, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            if not isinstance(confirm, str):
+                raise ValueError("Confirm must be a token from the action preview.")
+            if not isinstance(account, str) or (account and not account.strip()):
+                raise ValueError("Account must be a project label.")
+            refusal = self._hetzner_refusal(tool, audit_args, account)
+            if refusal:
+                return refusal
+            project, service = self._hetzner_project(account)
+            audit_args["account"] = project
+            signature = json.dumps([tool, project, arguments], sort_keys=True)
+            if not confirm:
+                prepared = await prepare_image_action(
+                    service, project, operation, json.loads(signature)[2],
+                )
+                return self._stage_hetzner_image_action(tool, audit_args, signature, service, prepared)
+            prepared = self._confirm_hetzner_image_action(confirm, signature, service)
+            receipt = await prepared.submit()
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, audit_args, exc)
+        except ConfirmationDenied as exc:
+            self._audit.log(tool, audit_args, "", False, "confirm_denied")
+            return f"Error: {single_line_text(str(exc))}"
+        except ValueError as exc:
+            self._audit.log(tool, audit_args, "", False, "validation")
+            return f"Error: {single_line_text(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, audit_args, "", False, "hetzner_image_error")
+            return f"Error: {single_line_text(str(exc))}"
+        return self._image_action_result(tool, audit_args, project, receipt)
+
+    def _stage_hetzner_image_action(
+        self, tool: str, audit_args: dict[str, Any], signature: str, service: Any,
+        prepared: PreparedImageAction,
+    ) -> str:
+        now = time.monotonic()
+        self._hetzner_image_confirm_staging = {
+            token: entry for token, entry in self._hetzner_image_confirm_staging.items()
+            if entry[0] > now
+        }
+        token = secrets.token_urlsafe(18)
+        self._hetzner_image_confirm_staging[token] = (
+            now + mutation_confirm_ttl_seconds(), signature, service, prepared,
+        )
+        self._audit.log(tool, audit_args, "", False, "confirmation_required")
+        next_step = "Confirm the shown action with the user, then pass the token with the same arguments."
+        if "marker" in prepared.preview:
+            next_step += " Keep the project, target, and marker for a read-only status check if interrupted."
+        return json.dumps({
+            **prepared.preview,
+            "status": "confirmation_required",
+            "confirm": token,
+            "next_step": next_step,
+        }, default=str)
+
+    def _confirm_hetzner_image_action(
+        self, confirm: str, signature: str, service: Any,
+    ) -> PreparedImageAction:
+        # Consume before any provider call so a concurrent or lost reply cannot replay it.
+        entry = self._hetzner_image_confirm_staging.pop(confirm, None)
+        if entry is None or entry[0] <= time.monotonic():
+            raise ConfirmationDenied("Confirmation token is unknown, expired, or already used.")
+        _, expected, selected_service, prepared = entry
+        if expected != signature or selected_service is not service:
+            raise ConfirmationDenied("The project or action changed. Request a fresh preview.")
+        return prepared
+
+    async def _get_hetzner_image_status(
+        self, tool: str, method: str, account: str, arguments: dict[str, Any],
+    ) -> str:
+        from servonaut.utils.markup import single_line_text
+
+        audit_args = self._image_action_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit_args, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            if not isinstance(account, str) or (account and not account.strip()):
+                raise ValueError("Account must be a project label.")
+            self._validate_image_status(method, arguments)
+            refusal = self._hetzner_refusal(tool, audit_args, account)
+            if refusal:
+                return refusal
+            project, service = self._hetzner_project(account)
+            audit_args["account"] = project
+            receipt = await getattr(service, method)(**arguments)
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, audit_args, exc)
+        except Exception as exc:
+            self._audit.log(tool, audit_args, "", False, "hetzner_image_status_error")
+            return f"Error: {single_line_text(str(exc))}"
+        return self._image_action_result(tool, audit_args, project, receipt)
+
+    @staticmethod
+    def _validate_image_status(method: str, arguments: dict[str, Any]) -> None:
+        if method == "get_image_action_status":
+            validate_positive_id(arguments["image_id"], "Image ID")
+            validate_positive_id(arguments["action_id"], "Action ID")
+            return
+        options = {key: arguments[key] for key in ("action_id", "image_id", "marker")}
+        if method in {"get_snapshot_status", "get_rebuild_status"}:
+            validate_positive_id(arguments["server_id"], "Server ID")
+        else:
+            options["server_id"] = arguments["server_id"]
+        validate_reconciliation(**options)
+
+    def _image_action_result(
+        self, tool: str, audit_args: dict[str, Any], project: str, receipt: dict[str, Any],
+    ) -> str:
+        status = receipt["status"]
+        self._audit.log(tool, audit_args, status, status not in {"failed", "unknown"})
+        return json.dumps(image_action_receipt(project, receipt), default=str)
+
+    async def hetzner_list_volumes(self, account: str = "") -> str:
+        """List block volumes in the selected project."""
+        return await self._read_hetzner_volume("list_volumes", account, {})
+
+    async def hetzner_get_volume(self, volume_id: int, account: str = "") -> str:
+        """Inspect a block volume by project ID."""
+        return await self._read_hetzner_volume("get_volume", account, {"volume_id": volume_id})
+
+    async def hetzner_list_pending_volume_actions(self, account: str = "") -> str:
+        """Find unresolved submissions in the selected project."""
+        return await self._read_hetzner_volume("list_pending_volume_actions", account, {})
+
+    async def hetzner_get_volume_action_status(
+        self, operation: str, target: str, marker: str | None = None, account: str = "",
+    ) -> str:
+        """Check a submitted action in the original project."""
+        return await self._read_hetzner_volume(
+            "get_volume_action_status", account, dict(operation=operation, target=target, marker=marker),
+        )
+
+    async def hetzner_create_volume(
+        self, name: str, size: int, location: str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_volume(
+            "hetzner_create_volume", "create", account, confirm, dict(name=name, size=size, location=location),
+        )
+
+    async def hetzner_attach_volume(
+        self, volume_id: int, server_id: int, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_volume(
+            "hetzner_attach_volume", "attach", account, confirm, dict(volume_id=volume_id, server_id=server_id),
+        )
+
+    async def hetzner_detach_volume(self, volume_id: int, account: str = "", confirm: str = "") -> str:
+        return await self._write_hetzner_volume(
+            "hetzner_detach_volume", "detach", account, confirm, dict(volume_id=volume_id),
+        )
+
+    async def hetzner_grow_volume(
+        self, volume_id: int, size: int, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_volume(
+            "hetzner_grow_volume", "grow", account, confirm, dict(volume_id=volume_id, size=size),
+        )
+
+    async def hetzner_rename_volume(
+        self, volume_id: int, name: str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_volume(
+            "hetzner_rename_volume", "rename", account, confirm, dict(volume_id=volume_id, name=name),
+        )
+
+    async def hetzner_set_volume_protection(
+        self, volume_id: int, delete: bool, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_volume(
+            "hetzner_set_volume_protection", "protect", account, confirm, dict(volume_id=volume_id, delete=delete),
+        )
+
+    async def hetzner_delete_volume(self, volume_id: int, account: str = "", confirm: str = "") -> str:
+        return await self._write_hetzner_volume(
+            "hetzner_delete_volume", "delete", account, confirm, dict(volume_id=volume_id),
+        )
+
+    async def _read_hetzner_volume(self, method: str, account: str, arguments: dict[str, Any]) -> str:
+        from servonaut.utils.markup import single_line_text
+
+        tool = f"hetzner_{method}"
+        audit_args = self._volume_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit_args, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            if "volume_id" in arguments:
+                validate_positive_id(arguments["volume_id"], "Volume ID")
+            self._validate_volume_account(account)
+            refusal = self._hetzner_refusal(tool, audit_args, account)
+            if refusal:
+                return refusal
+            project, service = self._hetzner_project(account)
+            audit_args["account"] = project
+            result = await getattr(service, method)(**arguments)
+        except UnknownAccountError as exc:
+            return self._account_refused(tool, audit_args, exc)
+        except ValueError as exc:
+            self._audit.log(tool, audit_args, "", False, "validation")
+            return f"Error: {single_line_text(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, audit_args, "", False, "hetzner_volume_read_error")
+            return f"Error: {single_line_text(str(exc))}"
+
+        field = {"list_volumes": "volumes", "get_volume": "volume", "list_pending_volume_actions": "actions"}
+        if method in field:
+            self._audit.log(tool, audit_args, "", True)
+            return json.dumps({"account": project, field[method]: result})
+        return self._hetzner_volume_receipt(tool, audit_args, project, result)
+
+    @staticmethod
+    def _validate_volume_account(account: str) -> None:
+        if not isinstance(account, str) or (account and not account.strip()):
+            raise ValueError("Account must be a project label.")
+
+    def _volume_audit_args(self, account: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self._with_account(audit_ids(arguments, "volume_id", "server_id"), self._hetzner_audit_account(account))
+
+    @staticmethod
+    def _volume_review_audit_args(operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        from servonaut.services.hetzner_volume_api import volume_arguments
+
+        reviewed = volume_arguments(operation, arguments)
+        audit = {key: reviewed[key] for key in ("name", "size", "delete") if key in reviewed}
+        location = reviewed.get("location")
+        if location and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", location):
+            audit["location"] = location
+        return audit
+
+    async def _write_hetzner_volume(
+        self, tool: str, operation: str, account: str, confirm: str, arguments: dict[str, Any],
+    ) -> str:
+        from servonaut.utils.markup import single_line_text
+
+        audit_args = self._volume_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit_args, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            entry = self._take_hetzner_volume_confirmation(confirm)
+            self._validate_volume_account(account)
+            refusal = self._hetzner_refusal(tool, audit_args, account)
+            if refusal:
+                return refusal
+            project, service = self._hetzner_project(account)
+            audit_args["account"] = project
+            signature = canonical_volume_json([operation, project, arguments])
+            if entry is None:
+                preview = await service.prepare_volume_action(operation, **arguments)
+                audit_args.update(self._volume_review_audit_args(operation, arguments))
+                return self._stage_hetzner_volume(tool, audit_args, signature, service, project, preview)
+            _, expected, selected_service, preview_json = entry
+            if expected != signature or selected_service is not service:
+                raise ConfirmationDenied("The project or action changed. Request a fresh preview.")
+            audit_args.update(self._volume_review_audit_args(operation, arguments))
+            result = await service.apply_volume_action(operation, expected=json.loads(preview_json), **arguments)
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, audit_args, exc)
+        except ConfirmationDenied as exc:
+            self._audit.log(tool, audit_args, "", False, "confirm_denied")
+            return f"Error: {single_line_text(str(exc))}"
+        except ValueError as exc:
+            self._audit.log(tool, audit_args, "", False, "validation")
+            return f"Error: {single_line_text(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, audit_args, "", False, "hetzner_volume_write_error")
+            return f"Error: {single_line_text(str(exc))}"
+        return self._hetzner_volume_receipt(tool, audit_args, project, result)
+
+    def _take_hetzner_volume_confirmation(self, confirm: str) -> tuple[float, str, Any, str] | None:
+        if not isinstance(confirm, str):
+            raise ValueError("Confirm must be a token from the action preview.")
+        if not confirm:
+            return None
+        # Remove it before resolving the project or awaiting any provider call.
+        entry = self._hetzner_volume_confirm_staging.pop(confirm, None)
+        if entry is None or entry[0] <= time.monotonic():
+            raise ConfirmationDenied("Confirmation token is unknown, expired, or already used.")
+        return entry
+
+    def _stage_hetzner_volume(
+        self, tool: str, audit_args: dict[str, Any], signature: str, service: Any,
+        project: str, preview: dict[str, Any],
+    ) -> str:
+        now = time.monotonic()
+        self._hetzner_volume_confirm_staging = {
+            token: entry for token, entry in self._hetzner_volume_confirm_staging.items() if entry[0] > now
+        }
+        token = secrets.token_urlsafe(18)
+        self._hetzner_volume_confirm_staging[token] = (
+            now + mutation_confirm_ttl_seconds(), signature, service, canonical_volume_json(preview),
+        )
+        self._audit.log(tool, audit_args, "", False, "confirmation_required")
+        return json.dumps({
+            **volume_review(project, preview),
+            "status": "confirmation_required",
+            "confirm": token,
+            "next_step": "Review the action with the user, then pass the token with the same arguments.",
+        })
+
+    def _hetzner_volume_receipt(
+        self, tool: str, audit_args: dict[str, Any], project: str, result: dict[str, Any],
+    ) -> str:
+        status = result["status"]
+        self._audit.log(tool, audit_args, status, status not in {"failed", "unknown", "not_sent"})
+        return json.dumps(volume_receipt(project, result))
 
     async def hetzner_create_ssh_key(
         self, name: str, public_key: str, account: str = "",
@@ -4052,6 +4814,371 @@ class ServonautTools:
         self._audit.log('hetzner_delete_ssh_key', payload, result, True)
         return result
 
+    async def hetzner_list_firewalls(self, account: str = "") -> str:
+        """List the rules and assignments of firewalls in one project."""
+        return await self._read_hetzner_firewall("list_firewalls", account, {})
+
+    async def hetzner_get_firewall(self, firewall_id: int, account: str = "") -> str:
+        """Read a firewall's rules, assignments, and effective server IDs."""
+        return await self._read_hetzner_firewall("get_firewall", account, {"firewall_id": firewall_id})
+
+    async def hetzner_get_firewall_action_status(
+        self, receipt: dict[str, Any] | None = None, account: str = "", firewall_id: int | None = None,
+    ) -> str:
+        """Read a receipt or recover a previously submitted deletion by exact ID."""
+        return await self._read_hetzner_firewall(
+            "get_firewall_action_status", account, {"receipt": receipt, "firewall_id": firewall_id},
+        )
+
+    async def hetzner_create_firewall(
+        self, name: str, rules: list[dict[str, Any]], account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_firewall(
+            "hetzner_create_firewall", "create", account, confirm, {"name": name, "rules": rules},
+        )
+
+    async def hetzner_set_firewall_rules(
+        self, firewall_id: int, rules: list[dict[str, Any]], account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_firewall(
+            "hetzner_set_firewall_rules", "set_rules", account, confirm,
+            {"firewall_id": firewall_id, "rules": rules},
+        )
+
+    async def hetzner_apply_firewall(
+        self, firewall_id: int, resource: dict[str, Any], account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_firewall(
+            "hetzner_apply_firewall", "apply", account, confirm, {"firewall_id": firewall_id, "resource": resource},
+        )
+
+    async def hetzner_remove_firewall(
+        self, firewall_id: int, resource: dict[str, Any], account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_firewall(
+            "hetzner_remove_firewall", "remove", account, confirm, {"firewall_id": firewall_id, "resource": resource},
+        )
+
+    async def hetzner_delete_firewall(self, firewall_id: int, account: str = "", confirm: str = "") -> str:
+        return await self._write_hetzner_firewall(
+            "hetzner_delete_firewall", "delete", account, confirm, {"firewall_id": firewall_id},
+        )
+
+    def _firewall_project(self, account: str) -> tuple[str, Any]:
+        if self._accounts is not None and self._accounts.configured_accounts("hetzner"):
+            ref = self._accounts.account("hetzner", account or None)
+            return ref.label, self._accounts.service("hetzner", ref.label)
+        service = self._account_service("hetzner", account, self._hetzner_service)
+        return primary_label("hetzner", self._config_manager.get()), service
+
+    @staticmethod
+    def _validate_firewall_account(account: str) -> None:
+        if not isinstance(account, str) or (account and not account.strip()):
+            raise ValueError("Account must be a project label.")
+
+    def _firewall_audit_args(self, account: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self._with_account(audit_ids(arguments, "firewall_id"), self._hetzner_audit_account(account))
+
+    async def _read_hetzner_firewall(self, method: str, account: str, arguments: dict[str, Any]) -> str:
+        from servonaut.utils.markup import single_line_text
+
+        tool = f"hetzner_{method}"
+        audit_args = self._firewall_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit_args, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            self._validate_firewall_account(account)
+            if method == "get_firewall_action_status":
+                arguments = {key: value for key, value in arguments.items() if value is not None}
+                if len(arguments) != 1:
+                    raise ValueError("Pass exactly one of receipt or firewall_id.")
+                if "receipt" in arguments:
+                    account = firewall_receipt_account(arguments["receipt"], account or None)
+            refusal = self._hetzner_refusal(tool, audit_args, account)
+            if refusal:
+                return refusal
+            project, service = self._firewall_project(account)
+            audit_args["account"] = project
+            lookup = (
+                "get_firewall_delete_status" if method == "get_firewall_action_status" and "firewall_id" in arguments
+                else method
+            )
+            result = await getattr(service, lookup)(**arguments)
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, audit_args, exc)
+        except ValueError as exc:
+            self._audit.log(tool, audit_args, "", False, "validation")
+            return f"Error: {single_line_text(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, audit_args, "", False, "hetzner_firewall_read_error")
+            return f"Error: {single_line_text(str(exc))}"
+        if method == "get_firewall_action_status":
+            return self._firewall_receipt(tool, audit_args, project, result)
+        field = "firewalls" if method == "list_firewalls" else "firewall"
+        self._audit.log(tool, audit_args, "", True)
+        return json.dumps({"account": project, field: result})
+
+    async def _write_hetzner_firewall(
+        self, tool: str, operation: str, account: str, confirm: str, arguments: dict[str, Any],
+    ) -> str:
+        from servonaut.utils.markup import single_line_text
+
+        audit_args = self._firewall_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit_args, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            entry = self._take_firewall_confirmation(confirm)
+            self._validate_firewall_account(account)
+            refusal = self._hetzner_refusal(tool, audit_args, account)
+            if refusal:
+                return refusal
+            project, service = self._firewall_project(account)
+            audit_args["account"] = project
+            signature = json.dumps([project, operation, arguments], sort_keys=True, allow_nan=False)
+            if entry is None:
+                preview = await service.prepare_firewall_action(operation, **arguments)
+                return self._stage_firewall_confirmation(tool, audit_args, signature, service, project, preview)
+            _, expected, staged_service, preview_json = entry
+            if expected != signature or staged_service is not service:
+                raise ConfirmationDenied("The project or action changed. Request a fresh preview.")
+            result = await service.apply_firewall_action(operation, expected=json.loads(preview_json), **arguments)
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, audit_args, exc)
+        except ConfirmationDenied as exc:
+            self._audit.log(tool, audit_args, "", False, "confirm_denied")
+            return f"Error: {single_line_text(str(exc))}"
+        except ValueError as exc:
+            self._audit.log(tool, audit_args, "", False, "validation")
+            return f"Error: {single_line_text(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, audit_args, "", False, "hetzner_firewall_write_error")
+            return f"Error: {single_line_text(str(exc))}"
+        return self._firewall_receipt(tool, audit_args, project, result)
+
+    def _take_firewall_confirmation(self, confirm: str) -> tuple[float, str, Any, str] | None:
+        if not isinstance(confirm, str):
+            raise ValueError("Confirm must be a token from the action preview.")
+        if not confirm:
+            return None
+        # Consume consent before project resolution or any provider request.
+        entry = self._firewall_confirm_staging.pop(confirm, None)
+        if entry is None or entry[0] <= time.monotonic():
+            raise ConfirmationDenied("Confirmation is unknown, expired, or already used.")
+        return entry
+
+    def _stage_firewall_confirmation(
+        self, tool: str, audit_args: dict[str, Any], signature: str, service: Any,
+        project: str, preview: dict[str, Any],
+    ) -> str:
+        now = time.monotonic()
+        self._firewall_confirm_staging = {
+            token: entry for token, entry in self._firewall_confirm_staging.items() if entry[0] > now
+        }
+        token = secrets.token_urlsafe(18)
+        self._firewall_confirm_staging[token] = (
+            now + mutation_confirm_ttl_seconds(), signature, service, json.dumps(preview, allow_nan=False),
+        )
+        self._audit.log(tool, audit_args, "", False, "confirmation_required")
+        return json.dumps({
+            **firewall_review(project, preview),
+            "status": "confirmation_required",
+            "confirm": token,
+            "next_step": "Review the shown changes with the user, then pass the token with the same arguments.",
+        })
+
+    def _firewall_receipt(
+        self, tool: str, audit_args: dict[str, Any], project: str, result: dict[str, Any],
+    ) -> str:
+        status = result["status"]
+        self._audit.log(tool, audit_args, status, status not in FIREWALL_ACTION_ERRORS)
+        return json.dumps(firewall_receipt(project, result))
+
+
+    async def hetzner_list_floating_ips(self, account: str = "") -> str:
+        return await self._read_hetzner_floating_ip("list_floating_ips", account, {})
+
+    async def hetzner_get_floating_ip(self, floating_ip_id: int, account: str = "") -> str:
+        return await self._read_hetzner_floating_ip("get_floating_ip", account, {"floating_ip_id": floating_ip_id})
+
+    async def hetzner_list_pending_floating_ip_actions(self, account: str = "") -> str:
+        return await self._read_hetzner_floating_ip("list_pending_floating_ip_actions", account, {})
+
+    async def hetzner_get_floating_ip_action_status(
+        self, operation: str, target: str, marker: str | None = None, account: str = "",
+    ) -> str:
+        return await self._read_hetzner_floating_ip(
+            "get_floating_ip_action_status", account, {"operation": operation, "target": target, "marker": marker},
+        )
+
+    async def hetzner_allocate_floating_ip(
+        self, name: str, family: str, home_location: str, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_floating_ip(
+            "hetzner_allocate_floating_ip", "allocate", account, confirm,
+            {"name": name, "family": family, "home_location": home_location},
+        )
+
+    async def hetzner_assign_floating_ip(
+        self, floating_ip_id: int, server_id: int, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_floating_ip(
+            "hetzner_assign_floating_ip", "assign", account, confirm,
+            {"floating_ip_id": floating_ip_id, "server_id": server_id},
+        )
+
+    async def hetzner_unassign_floating_ip(self, floating_ip_id: int, account: str = "", confirm: str = "") -> str:
+        return await self._write_hetzner_floating_ip(
+            "hetzner_unassign_floating_ip", "unassign", account, confirm, {"floating_ip_id": floating_ip_id},
+        )
+
+    async def hetzner_move_floating_ip(
+        self, floating_ip_id: int, server_id: int, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_floating_ip(
+            "hetzner_move_floating_ip", "move", account, confirm,
+            {"floating_ip_id": floating_ip_id, "server_id": server_id},
+        )
+
+    async def hetzner_set_floating_ip_protection(
+        self, floating_ip_id: int, delete: bool, account: str = "", confirm: str = "",
+    ) -> str:
+        return await self._write_hetzner_floating_ip(
+            "hetzner_set_floating_ip_protection", "protect", account, confirm,
+            {"floating_ip_id": floating_ip_id, "delete": delete},
+        )
+
+    async def hetzner_release_floating_ip(self, floating_ip_id: int, account: str = "", confirm: str = "") -> str:
+        return await self._write_hetzner_floating_ip(
+            "hetzner_release_floating_ip", "release", account, confirm, {"floating_ip_id": floating_ip_id},
+        )
+
+    def _floating_ip_project(self, account: str) -> tuple[str, Any]:
+        if self._accounts is not None and self._accounts.configured_accounts("hetzner"):
+            ref = self._accounts.account("hetzner", account or None)
+            return ref.label, self._accounts.service("hetzner", ref.label)
+        service = self._account_service("hetzner", account, self._hetzner_service)
+        return primary_label("hetzner", self._config_manager.get()), service
+
+    @staticmethod
+    def _validate_floating_ip_account(account: str) -> None:
+        if not isinstance(account, str) or (account and not account.strip()):
+            raise ValueError("Account must be a project label.")
+
+    def _floating_ip_audit_args(self, account: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self._with_account(audit_ids(arguments, "floating_ip_id", "server_id"),
+                                  self._hetzner_audit_account(account))
+
+    async def _read_hetzner_floating_ip(self, method: str, account: str, arguments: dict[str, Any]) -> str:
+        from servonaut.utils.markup import single_line_text
+
+        tool = f"hetzner_{method}"
+        audit_args = self._floating_ip_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit_args, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            self._validate_floating_ip_account(account)
+            refusal = self._hetzner_refusal(tool, audit_args, account)
+            if refusal:
+                return refusal
+            project, service = self._floating_ip_project(account)
+            audit_args["account"] = project
+            result = await getattr(service, method)(**arguments)
+        except UnknownAccountError as exc:
+            return self._account_refused(tool, audit_args, exc)
+        except ValueError as exc:
+            self._audit.log(tool, audit_args, "", False, "validation")
+            return f"Error: {single_line_text(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, audit_args, "", False, "hetzner_floating_ip_read_error")
+            return f"Error: {single_line_text(str(exc))}"
+        fields = {"list_floating_ips": "floating_ips", "get_floating_ip": "floating_ip",
+                  "list_pending_floating_ip_actions": "actions"}
+        if method in fields:
+            self._audit.log(tool, audit_args, "", True)
+            return json.dumps({"account": project, fields[method]: result})
+        return self._floating_ip_receipt(tool, audit_args, project, result)
+
+    async def _write_hetzner_floating_ip(
+        self, tool: str, operation: str, account: str, confirm: str, arguments: dict[str, Any],
+    ) -> str:
+        from servonaut.utils.markup import single_line_text
+
+        audit_args = self._floating_ip_audit_args(account, arguments)
+        allowed, reason = self._guard.check_tool(tool)
+        if not allowed:
+            self._audit.log(tool, audit_args, "", False, reason)
+            return f"Blocked: {reason}"
+        try:
+            entry = self._take_floating_ip_confirmation(confirm)
+            self._validate_floating_ip_account(account)
+            refusal = self._hetzner_refusal(tool, audit_args, account)
+            if refusal:
+                return refusal
+            project, service = self._floating_ip_project(account)
+            audit_args["account"] = project
+            signature = json.dumps([project, operation, arguments], sort_keys=True, allow_nan=False)
+            if entry is None:
+                preview = await service.prepare_floating_ip_action(operation, **arguments)
+                return self._stage_floating_ip_confirmation(tool, audit_args, signature, service, project, preview)
+            _, expected, staged_service, preview_json = entry
+            if expected != signature or staged_service is not service:
+                raise ConfirmationDenied("The project or Floating IP action changed. Request a fresh preview.")
+            result = await service.apply_floating_ip_action(operation, expected=json.loads(preview_json), **arguments)
+        except UnknownAccountError as exc:
+            return self._hetzner_audit_account_refused(tool, audit_args, exc)
+        except ConfirmationDenied as exc:
+            self._audit.log(tool, audit_args, "", False, "confirm_denied")
+            return f"Error: {single_line_text(str(exc))}"
+        except ValueError as exc:
+            self._audit.log(tool, audit_args, "", False, "validation")
+            return f"Error: {single_line_text(str(exc))}"
+        except Exception as exc:
+            self._audit.log(tool, audit_args, "", False, "hetzner_floating_ip_write_error")
+            return f"Error: {single_line_text(str(exc))}"
+        return self._floating_ip_receipt(tool, audit_args, project, result)
+
+    def _take_floating_ip_confirmation(self, confirm: str) -> tuple[float, str, Any, str] | None:
+        if not isinstance(confirm, str):
+            raise ValueError("Confirm must be a token from the action preview.")
+        if not confirm:
+            return None
+        entry = self._floating_ip_confirm_staging.pop(confirm, None)
+        if entry is None or entry[0] <= time.monotonic():
+            raise ConfirmationDenied("Confirmation is unknown, expired, or already used.")
+        return entry
+
+    def _stage_floating_ip_confirmation(
+        self, tool: str, audit_args: dict[str, Any], signature: str, service: Any, project: str, preview: dict[str, Any],
+    ) -> str:
+        now = time.monotonic()
+        self._floating_ip_confirm_staging = {
+            token: entry for token, entry in self._floating_ip_confirm_staging.items() if entry[0] > now
+        }
+        token = secrets.token_urlsafe(18)
+        self._floating_ip_confirm_staging[token] = (
+            now + mutation_confirm_ttl_seconds(), signature, service, json.dumps(preview, allow_nan=False),
+        )
+        self._audit.log(tool, audit_args, "", False, "confirmation_required")
+        return json.dumps({
+            **floating_ip_review(project, preview),
+            "status": "confirmation_required", "confirm": token,
+            "next_step": "Review the shown changes with the user, then pass the token with the same arguments.",
+        })
+
+    def _floating_ip_receipt(
+        self, tool: str, audit_args: dict[str, Any], project: str, result: dict[str, Any],
+    ) -> str:
+        status = result["status"]
+        self._audit.log(tool, audit_args, status, status not in FLOATING_IP_ERRORS)
+        return json.dumps(floating_ip_receipt(project, result))
+
+
     async def hetzner_create_server(
         self,
         name: str,
@@ -4061,8 +5188,16 @@ class ServonautTools:
         ssh_keys: Optional[List[str]] = None,
         wait_until_running: bool = True,
         account: str = "",
+        placement_group_id: int | None = None,
+        confirm: str = "",
     ) -> str:
         """Create a Hetzner Cloud server (auto-registers in the fleet)."""
+        if placement_group_id is not None or confirm != "":
+            return await self._create_grouped_server(account, confirm, {
+                'name': name, 'server_type': server_type, 'image': image,
+                'location': location, 'ssh_keys': ssh_keys,
+                'wait_until_running': wait_until_running, 'placement_group_id': placement_group_id,
+            })
         payload = self._with_account({
             'name': name, 'server_type': server_type, 'image': image,
             'location': location, 'ssh_keys': ssh_keys,
@@ -4104,6 +5239,9 @@ class ServonautTools:
             )
             return f"Error creating Hetzner server {name!r}: {exc}"
 
+        return self._hetzner_created_server_result(payload, instance)
+
+    def _hetzner_created_server_result(self, payload: dict, instance: dict) -> str:
         result = (
             f"Created Hetzner server {instance.get('name')!r} "
             f"(id={instance.get('id')}, type={instance.get('type')}, "
@@ -5023,8 +6161,10 @@ class ServonautTools:
                 if v["expires_at"] > now
             }
             token = secrets.token_urlsafe(18)
+            ttl = mutation_confirm_ttl_seconds()
+            window = f"{ttl / 60:g} minutes" if ttl % 60 == 0 else f"{ttl:g} seconds"
             self._aws_confirm_staging[token] = {
-                "signature": sig, "expires_at": now + _AWS_CONFIRM_TTL_SECONDS,
+                "signature": sig, "expires_at": now + ttl,
             }
             summary = (
                 "CONFIRMATION REQUIRED — destructive AWS operation (NOT executed)\n"
@@ -5035,8 +6175,7 @@ class ServonautTools:
                 "This runs a destructive operation against live AWS and cannot be "
                 "undone here. Confirm with the user first, then re-call aws_call "
                 "with the SAME service/operation/params/region/account and "
-                f'confirm="{token}" within {_AWS_CONFIRM_TTL_SECONDS // 60} '
-                "minutes to execute."
+                f'confirm="{token}" within {window} to execute.'
             )
             self._audit.log('aws_call', args, summary, False, 'confirmation_required')
             return summary

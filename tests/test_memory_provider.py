@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -28,6 +29,9 @@ AWS_INSTANCE = {"id": "i-0123456789abcdef0", "name": "web-1", "region": "eu-west
 OVH_INSTANCE = {"id": "ovh-1", "name": "web-2", "provider": "OVH"}
 HETZNER_INSTANCE = {"id": "123456", "name": "web-3", "provider": "hetzner"}
 CUSTOM_INSTANCE = {"id": "web-4", "name": "web-4", "provider": "custom", "is_custom": True}
+ROBOT_INSTANCE = {
+    "id": "hetzner-robot-v2-0123456789abcdef0123-123456", "name": "web-robot", "provider": "hetzner-robot",
+}
 
 
 class _OsProber(ModuleProberInterface):
@@ -56,6 +60,7 @@ class TestInstanceProvider:
         (OVH_INSTANCE, "ovh"),
         (HETZNER_INSTANCE, "hetzner"),
         (CUSTOM_INSTANCE, "custom"),
+        (ROBOT_INSTANCE, "hetzner-robot"),
         ({"id": "web-5", "provider": "DigitalOcean", "is_custom": True}, "digitalocean"),
         ({"id": "web-6", "is_custom": True}, "custom"),
     ])
@@ -72,6 +77,7 @@ class TestBuildFilesUnderRealProvider:
         (AWS_INSTANCE, "aws"),
         (OVH_INSTANCE, "ovh"),
         (HETZNER_INSTANCE, "hetzner"),
+        (ROBOT_INSTANCE, "hetzner-robot"),
     ])
     def test_build_writes_provider_dir_and_index(self, tmp_path, instance, slug):
         svc = _service(tmp_path)
@@ -135,6 +141,7 @@ class TestSyncUpsertProvider:
         (OVH_INSTANCE, "ovh"),
         (HETZNER_INSTANCE, "hetzner"),
         (CUSTOM_INSTANCE, "custom"),
+        (ROBOT_INSTANCE, "custom"),
         ({"id": "web-5", "provider": "DigitalOcean", "is_custom": True}, "custom"),
     ])
     @pytest.mark.asyncio
@@ -172,6 +179,8 @@ class TestIndexRowProvider:
         ({"instance_id": "custom-i-01234567", "provider": "custom"}, "custom"),
         ({"instance_id": "ovh-1", "provider": "OVH"}, "ovh"),
         ({"instance_id": "123456", "provider": "hetzner"}, "hetzner"),
+        ({"instance_id": ROBOT_INSTANCE["id"], "provider": "custom"}, "hetzner-robot"),
+        ({"instance_id": "custom-hetzner-robot-0123456789abcdef0123-123456", "provider": "custom"}, "custom"),
     ])
     def test_index_entry_provider(self, entry, expected):
         from servonaut.services.memory.provider import index_entry_provider
@@ -222,3 +231,27 @@ class TestSyncProviderIsStable:
         # No local row: derived from the id alone, same answer as with a row.
         assert svc._lookup_local_metadata("i-0fedcba9876543210") == ("i-0fedcba9876543210", "aws")
         assert svc._lookup_local_metadata("custom-web-9") == ("custom-web-9", "custom")
+        assert svc._lookup_local_metadata(ROBOT_INSTANCE["id"]) == (ROBOT_INSTANCE["id"], "hetzner-robot")
+
+    def test_legacy_server_metadata_keeps_robot_namespace_on_pull(self):
+        from servonaut.services.memory.provider import provider_for_sync_record
+
+        robot_id = ROBOT_INSTANCE["id"]
+        assert provider_for_sync_record(robot_id, "custom") == "hetzner-robot"
+        assert provider_for_sync_record(robot_id, "hetzner") == "hetzner-robot"
+        legacy_id = "hetzner-robot-0123456789abcdef0123-123456"
+        assert provider_for_sync_record(legacy_id, "custom") == "hetzner-robot"
+        assert provider_for_sync_record(HETZNER_INSTANCE["id"], "hetzner") == "hetzner"
+
+    @pytest.mark.asyncio
+    async def test_companion_round_trip_applies_robot_annotations_in_local_namespace(self):
+        svc, api = _sync_service([])
+        robot_id = ROBOT_INSTANCE["id"]
+        await svc.upsert_instance(ROBOT_INSTANCE)
+        assert api.post.call_args.kwargs["json"]["provider"] == "custom"
+        svc._retrieval_service = SimpleNamespace(get_module=AsyncMock(return_value=SimpleNamespace(
+            plaintext={"content": "Fixture note"}, probed_at=None, created_at=None,
+        )))
+        svc._apply_remote_annotations = MagicMock(return_value="updated")
+        assert await svc.pull_annotations(robot_id, provider="custom") == "updated"
+        svc._apply_remote_annotations.assert_called_once_with(robot_id, "hetzner-robot", "Fixture note", None)

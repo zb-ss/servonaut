@@ -54,7 +54,7 @@ _NAME_SUFFIXES = [
 # the app itself sets (``custom`` for a custom server without one) and the
 # aliases the memory store files servers under.
 _PUBLIC_PROVIDERS = frozenset({
-    "aws", "ec2", "amazon", "gcp", "azure", "hetzner", "ovh", "ovhcloud",
+    "aws", "ec2", "amazon", "gcp", "azure", "hetzner", "hetzner-robot", "ovh", "ovhcloud",
     "digitalocean", "custom",
 })
 # What any other provider label becomes. Only custom servers carry a label
@@ -663,6 +663,10 @@ class RedactionService:
             instance["account"] = self.redact_account_label(instance["account"])
         if instance.get("account_id"):
             instance["account_id"] = self.redact_account_id(str(instance["account_id"]))
+        if instance.get("is_hetzner_robot") and instance.get("robot_server_number") is not None:
+            number = self.redact_identifier(str(instance["robot_server_number"]))
+            instance["robot_server_number"] = number
+            instance["provider_id"] = number
         if instance.get("username"):
             instance["username"] = self.redact_username(instance["username"])
         # Hostnames in custom servers (may also be a plain IP)
