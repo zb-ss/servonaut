@@ -132,6 +132,11 @@ def _parser() -> argparse.ArgumentParser:
     confirm.add_argument("--as", dest="as_person", default="owner", metavar="PERSON",
                          help="whose identity: owner or member (default: %(default)s)")
 
+    robot_fault = commands.add_parser("robot-reset-fault", help="script the sandbox Robot fake's next reset response")
+    robot_fault.add_argument("account", help="seeded Robot account label")
+    robot_fault.add_argument("outcome", choices=("timeout", "rate_limited"))
+    robot_fault.add_argument("--retry-after", type=int, help="rate-limit delay in seconds")
+
     mcp_call = commands.add_parser("mcp-call", help="call one tool of the real MCP server")
     mcp_call.add_argument("tool")
     mcp_call.add_argument("arguments", nargs="?", default=None, help="JSON object")
@@ -214,6 +219,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return client.accept_invite(args.email, as_person=args.as_person)
         if args.command == "confirm-identity":
             return client.confirm_identity(as_person=args.as_person)
+        if args.command == "robot-reset-fault":
+            if args.retry_after is not None and (args.outcome != "rate_limited" or args.retry_after < 0):
+                raise client.ClientError("--retry-after requires a rate limit and a nonnegative delay")
+            return client.robot_reset_fault(args.account, args.outcome, args.retry_after)
         if args.command == "mcp-call":
             return client.mcp_call(args.tool, args.arguments, timeout=args.timeout)
         if args.command == "mcp":

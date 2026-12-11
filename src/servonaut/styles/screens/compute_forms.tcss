@@ -37,6 +37,10 @@ OVHCloudCreateScreen #cloud_create_container {
     background: transparent;
 }
 
+HetznerCreateScreen #hetzner_create_disposable {
+    margin-top: 1;
+}
+
 .compute-workflow .compute-identity-section {
     width: 34;
     margin-right: 1;

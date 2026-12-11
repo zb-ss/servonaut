@@ -24,6 +24,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Static
 
 from servonaut.config.accounts import (
+    HETZNER_ROBOT,
     PROVIDER_TITLES,
     PROVIDERS,
     account_problems,
@@ -65,7 +66,7 @@ class AccountRow:
 
 def provider_block(config: Any, provider: str) -> Any:
     """The provider's config block (the primary account)."""
-    return getattr(config, provider)
+    return getattr(config, provider.replace("-", "_"))
 
 
 def taken_labels(
@@ -77,7 +78,9 @@ def taken_labels(
     ``(provider, index)`` for an extra, so an account can keep its own label.
     """
     taken: Dict[str, str] = {}
-    for provider in PROVIDERS:
+    include_robot = config.hetzner_robot.enabled is True or (skip and skip[0] == HETZNER_ROBOT)
+    providers = (*PROVIDERS, HETZNER_ROBOT) if include_robot else PROVIDERS
+    for provider in providers:
         block = provider_block(config, provider)
         title = PROVIDER_TITLES[provider]
         if skip != (provider, None):
@@ -174,7 +177,7 @@ def shown_text(app: Any, config: Any, text: str) -> str:
     if redaction is None or not text:
         return text
     names: Dict[str, str] = {}
-    for provider in PROVIDERS:
+    for provider in (*PROVIDERS, HETZNER_ROBOT):
         block = provider_block(config, provider)
         primary = primary_label(provider, config)
         names[primary] = shown_label(app, primary)
@@ -375,7 +378,7 @@ def save_extra_accounts(app: Any, provider: str, accounts: List[Any]) -> None:
     """Write *accounts* as *provider*'s extra accounts (keeps everything else)."""
     config = app.config_manager.get()
     block = provider_block(config, provider)
-    app.config_manager.update(**{provider: replace(block, accounts=accounts)})
+    app.config_manager.update(**{provider.replace("-", "_"): replace(block, accounts=accounts)})
 
 
 # ---------------------------------------------------------------------------

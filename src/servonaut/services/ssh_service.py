@@ -130,7 +130,7 @@ class SSHService(SSHServiceInterface):
         """
         self._secret_provider = provider
 
-    def get_key_path(self, instance_id: str) -> Optional[str]:
+    def get_key_path(self, instance_id: str, *, account_default: Optional[str] = None) -> Optional[str]:
         """Get SSH key path for an instance. Falls back to default key.
 
         Args:
@@ -140,7 +140,7 @@ class SSHService(SSHServiceInterface):
             Path to SSH key file, or None if not configured.
         """
         config = self._config_manager.get()
-        return config.instance_keys.get(instance_id, config.default_key or None)
+        return config.instance_keys.get(instance_id, account_default or config.default_key or None)
 
     def set_key_path(self, instance_id: str, key_path: str) -> None:
         """Set SSH key path for a specific instance and save.

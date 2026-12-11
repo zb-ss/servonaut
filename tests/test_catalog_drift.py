@@ -11,8 +11,12 @@ from __future__ import annotations
 
 import json
 import pathlib
+from inspect import Parameter, iscoroutinefunction, signature
+
+import pytest
 
 from servonaut.mcp import tool_schemas
+from servonaut.mcp.tools import ServonautTools
 
 
 CATALOG_EXCLUDED_CLI_ONLY: frozenset[str] = frozenset({
@@ -23,18 +27,113 @@ CATALOG_EXCLUDED_CLI_ONLY: frozenset[str] = frozenset({
     "mcp_tool_call",
     "check_status",
     "get_server_info",
+    "hetzner_list_networks",
+    "hetzner_get_network",
+    "hetzner_get_network_action_status",
+    "hetzner_create_network",
+    "hetzner_add_network_subnet",
+    "hetzner_remove_network_subnet",
+    "hetzner_add_network_route",
+    "hetzner_remove_network_route",
+    "hetzner_attach_network",
+    "hetzner_detach_network",
+    "hetzner_delete_network",
+    "hetzner_rebuild_server",
+    "hetzner_get_rebuild_status",
+    "hetzner_preview_disposable_cleanup",
+    "hetzner_list_load_balancers",
+    "hetzner_get_load_balancer",
+    "hetzner_list_load_balancer_types",
+    "hetzner_list_load_balancer_certificates",
+    "hetzner_list_pending_load_balancer_actions",
+    "hetzner_get_load_balancer_action_status",
+    "hetzner_create_load_balancer",
+    "hetzner_delete_load_balancer",
+    "hetzner_add_load_balancer_service",
+    "hetzner_update_load_balancer_service",
+    "hetzner_delete_load_balancer_service",
+    "hetzner_add_load_balancer_target",
+    "hetzner_remove_load_balancer_target",
+    "hetzner_attach_load_balancer_network",
+    "hetzner_detach_load_balancer_network",
+    "hetzner_list_dns_zones", "hetzner_get_dns_zone", "hetzner_list_dns_rrsets", "hetzner_get_dns_rrset",
+    "hetzner_list_pending_dns_actions", "hetzner_get_dns_action_status", "hetzner_apply_dns_action",
+    "hetzner_list_storage_boxes", "hetzner_get_storage_box", "hetzner_list_storage_box_types",
+    "hetzner_list_storage_box_snapshots", "hetzner_list_storage_box_subaccounts",
+    "hetzner_list_pending_storage_box_actions", "hetzner_get_storage_box_action_status",
+    "hetzner_apply_storage_box_action",
 })
 
-# Tools that exist on the CLI (MCP + local chat dispatch) AHEAD of the server
+# Tools that exist on the CLI (local MCP and, where enabled, chat) ahead of the server
 # catalog — they run on the CLI's own SSH / boto3 / network surface, so they
 # can ship CLI-first. This set is INTENTIONALLY TEMPORARY (unlike
 # CATALOG_EXCLUDED_CLI_ONLY, which is permanently CLI-only): when a tool is
 # added to the server catalog, move it out of here and into the fixture in the
 # same change, keeping the gate honest both ways. Empty = fully converged.
 CATALOG_PENDING_SERVER: frozenset[str] = frozenset({
+    "hetzner_attach_volume",
+    "hetzner_clone_snapshot",
+    "hetzner_convert_backup",
+    "hetzner_create_snapshot",
+    "hetzner_create_volume",
+    "hetzner_delete_image",
+    "hetzner_delete_volume",
+    "hetzner_detach_volume",
+    "hetzner_get_clone_status",
+    "hetzner_get_image",
+    "hetzner_get_image_action_status",
+    "hetzner_get_snapshot_status",
+    "hetzner_get_volume",
+    "hetzner_get_volume_action_status",
+    "hetzner_grow_volume",
+    "hetzner_list_images",
+    "hetzner_list_pending_volume_actions",
+    "hetzner_list_volumes",
+    "hetzner_rename_volume",
+    "hetzner_set_image_protection",
+    "hetzner_set_volume_protection",
+    "hetzner_update_image",
+    "hetzner_apply_firewall",
+    "hetzner_create_firewall",
+    "hetzner_delete_firewall",
+    "hetzner_get_firewall",
+    "hetzner_get_firewall_action_status",
+    "hetzner_get_image",
+    "hetzner_list_firewalls",
+    "hetzner_list_images",
+    "hetzner_remove_firewall",
+    "hetzner_set_firewall_rules",
+    "hetzner_allocate_floating_ip",
+    "hetzner_assign_floating_ip",
+    "hetzner_get_floating_ip",
+    "hetzner_get_floating_ip_action_status",
+    "hetzner_get_image",
+    "hetzner_list_floating_ips",
+    "hetzner_list_images",
+    "hetzner_list_pending_floating_ip_actions",
+    "hetzner_move_floating_ip",
+    "hetzner_release_floating_ip",
+    "hetzner_set_floating_ip_protection",
+    "hetzner_unassign_floating_ip",
     "s3_get_bucket_policy",
     "s3_get_public_object_url",
     "s3_set_bucket_policy",
+    "hetzner_list_placement_groups",
+    "hetzner_get_placement_group",
+    "hetzner_get_placement_group_action_status",
+    "hetzner_get_grouped_server_create_status",
+    "hetzner_create_placement_group",
+    "hetzner_add_server_to_placement_group",
+    "hetzner_remove_server_from_placement_group",
+    "hetzner_delete_placement_group",
+    "hetzner_robot_list_servers",
+    "hetzner_robot_get_server",
+    "hetzner_robot_get_reset_methods",
+    "hetzner_robot_get_reset_status",
+    "hetzner_robot_list_pending_resets",
+    "hetzner_robot_review_reset",
+    "hetzner_robot_reset_software",
+    "hetzner_robot_reset_hardware",
 })
 
 # Retired locally while the published server catalog still advertises them.
@@ -97,7 +196,7 @@ def test_pending_removals_are_absent_locally_but_still_in_catalog():
 
 
 def test_cli_local_only_tools_not_in_catalog():
-    """The 7 CLI-local-only tools must NOT appear in the server catalog."""
+    """Local-only tools must not appear in the server catalog."""
     catalog = _server_catalog_names()
     in_catalog = CATALOG_EXCLUDED_CLI_ONLY & catalog
     assert not in_catalog, (
@@ -130,3 +229,26 @@ def test_probe_tool_arg_schemas_are_pinned():
         "Probe-tool ARG drift (coordinate with the server-side "
         f"catalog/playbooks before changing): {drift}"
     )
+
+
+@pytest.mark.parametrize("name", sorted(name for name in tool_schemas.TOOL_SCHEMAS if name.startswith("hetzner_")))
+def test_local_hetzner_schema_matches_handler(name):
+    """Local MCP forwards these properties as keyword arguments to the real handler."""
+    handler = getattr(ServonautTools, name)
+    assert iscoroutinefunction(handler)
+    arguments = {key: parameter for key, parameter in signature(handler).parameters.items() if key != "self"}
+    schema = tool_schemas.TOOL_SCHEMAS[name]["schema"]
+    properties = schema.get("properties", {})
+    assert set(arguments) == set(properties)
+    assert all(
+        parameter.kind in (Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+        for parameter in arguments.values()
+    )
+    assert {key for key, parameter in arguments.items() if parameter.default is Parameter.empty} == set(
+        schema.get("required", ()),
+    )
+    for key, property_schema in properties.items():
+        if "default" in property_schema:
+            expected = property_schema["default"]
+            default = arguments[key].default
+            assert type(default) is type(expected) and default == expected, key

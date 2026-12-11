@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Mapping
 
+from servonaut.utils.instance_resolver import is_robot_instance_id
+
 # EC2 instance id shape. Custom servers are always "custom-<name>", so an id
 # like this under a "custom" label can only be a legacy AWS index row.
 _AWS_INSTANCE_ID_RE = re.compile(r"^i-[0-9a-f]{8}(?:[0-9a-f]{9})?$")
@@ -25,6 +27,7 @@ _PROVIDER_SLUGS: Dict[str, str] = {
     "ovh": "ovh",
     "ovhcloud": "ovh",
     "hetzner": "hetzner",
+    "hetzner-robot": "hetzner-robot",
 }
 
 
@@ -62,6 +65,13 @@ def instance_provider(instance: Mapping[str, Any]) -> str:
     return "custom" if instance.get("is_custom") else "aws"
 
 
+def provider_for_sync_record(instance_id: str, provider: str) -> str:
+    """Recover the local Robot namespace through the companion's generic provider."""
+    if provider != SHARED_MEMORY_PROVIDER and is_robot_instance_id(instance_id):
+        return "hetzner-robot"
+    return provider
+
+
 def index_entry_provider(entry: Mapping[str, Any]) -> str:
     """Return the provider slug for a memory index row.
 
@@ -76,4 +86,4 @@ def index_entry_provider(entry: Mapping[str, Any]) -> str:
     instance_id = str(entry.get("instance_id") or entry.get("id") or "")
     if provider == "custom" and _AWS_INSTANCE_ID_RE.match(instance_id):
         return "aws"
-    return provider
+    return provider_for_sync_record(instance_id, provider)

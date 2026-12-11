@@ -3053,42 +3053,6 @@
       {
         "classification": {
           "collected": false,
-          "conditional": false,
-          "optional": true,
-          "origin_class": "hook-or-source"
-        },
-        "code": "excluded-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "7ef20897ff37df44e0afb29fa5e4c6fdd7feab36b090d3c1bb98020ff3edaf0f",
-        "importers": [
-          {
-            "module": "rlcompleter",
-            "qualifiers": [
-              "optional"
-            ]
-          },
-          {
-            "module": "site",
-            "qualifiers": [
-              "delayed",
-              "optional"
-            ]
-          }
-        ],
-        "module": "readline",
-        "reason": "Reviewed PyInstaller excluded-module for readline.",
-        "target_facts": {
-          "lock_sha256": "6b7a8c93d8efed549f56d8d5cea74b133c1390172f3e3b382b9cee1faa6eab56",
-          "target": "linux-x64-ubuntu-22.04",
-          "toolchain_sha256": "74b72569243cbaa0604a52478bed86eee4a5b81319707d6bc3911e4ddbf95e7a"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
           "conditional": true,
           "optional": true,
           "origin_class": "hook-or-source"
@@ -4313,6 +4277,50 @@
         ],
         "module": "pydot",
         "reason": "Reviewed PyInstaller missing-module for pydot.",
+        "target_facts": {
+          "lock_sha256": "6b7a8c93d8efed549f56d8d5cea74b133c1390172f3e3b382b9cee1faa6eab56",
+          "target": "linux-x64-ubuntu-22.04",
+          "toolchain_sha256": "74b72569243cbaa0604a52478bed86eee4a5b81319707d6bc3911e4ddbf95e7a"
+        }
+      },
+      {
+        "classification": {
+          "collected": false,
+          "conditional": false,
+          "optional": true,
+          "origin_class": "hook-or-source"
+        },
+        "code": "excluded-module",
+        "collection_facts": {
+          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
+        },
+        "expires_on": "2027-09-18",
+        "fingerprint": "b4bfe3282aba53e62923fecf4da9589a77ae749fa46286d6e432365679ce92fd",
+        "importers": [
+          {
+            "module": "code",
+            "qualifiers": [
+              "conditional",
+              "delayed",
+              "optional"
+            ]
+          },
+          {
+            "module": "rlcompleter",
+            "qualifiers": [
+              "optional"
+            ]
+          },
+          {
+            "module": "site",
+            "qualifiers": [
+              "delayed",
+              "optional"
+            ]
+          }
+        ],
+        "module": "readline",
+        "reason": "The interactive Python console imports readline optionally. The standalone CLI excludes readline.",
         "target_facts": {
           "lock_sha256": "6b7a8c93d8efed549f56d8d5cea74b133c1390172f3e3b382b9cee1faa6eab56",
           "target": "linux-x64-ubuntu-22.04",
@@ -8143,42 +8151,6 @@
           "optional": true,
           "origin_class": "hook-or-source"
         },
-        "code": "excluded-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "3932218448d37f0151c1b02520dde4eaeb7a6c447ea58934747291b3413a68e1",
-        "importers": [
-          {
-            "module": "rlcompleter",
-            "qualifiers": [
-              "optional"
-            ]
-          },
-          {
-            "module": "site",
-            "qualifiers": [
-              "delayed",
-              "optional"
-            ]
-          }
-        ],
-        "module": "readline",
-        "reason": "Reviewed PyInstaller excluded-module for readline.",
-        "target_facts": {
-          "lock_sha256": "47a79d8ca35ec00c10b15bbd9d1b9a96f5ea87908db9766894785ff81a09815f",
-          "target": "macos-arm64",
-          "toolchain_sha256": "284b5e41282f086fd6899043e5f8501ba446f12d7e63ba687f64c6281244ae88"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
-          "conditional": false,
-          "optional": true,
-          "origin_class": "hook-or-source"
-        },
         "code": "missing-module",
         "collection_facts": {
           "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
@@ -11817,6 +11789,50 @@
         ],
         "module": "sounddevice",
         "reason": "Reviewed PyInstaller excluded-module for sounddevice.",
+        "target_facts": {
+          "lock_sha256": "47a79d8ca35ec00c10b15bbd9d1b9a96f5ea87908db9766894785ff81a09815f",
+          "target": "macos-arm64",
+          "toolchain_sha256": "284b5e41282f086fd6899043e5f8501ba446f12d7e63ba687f64c6281244ae88"
+        }
+      },
+      {
+        "classification": {
+          "collected": false,
+          "conditional": false,
+          "optional": true,
+          "origin_class": "hook-or-source"
+        },
+        "code": "excluded-module",
+        "collection_facts": {
+          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
+        },
+        "expires_on": "2027-09-18",
+        "fingerprint": "c53af27674e6f05d6b9e63cae36dc29eb6befb037cb7ee1d89e07cdbe679ab78",
+        "importers": [
+          {
+            "module": "code",
+            "qualifiers": [
+              "conditional",
+              "delayed",
+              "optional"
+            ]
+          },
+          {
+            "module": "rlcompleter",
+            "qualifiers": [
+              "optional"
+            ]
+          },
+          {
+            "module": "site",
+            "qualifiers": [
+              "delayed",
+              "optional"
+            ]
+          }
+        ],
+        "module": "readline",
+        "reason": "The interactive Python console imports readline optionally. The standalone CLI excludes readline.",
         "target_facts": {
           "lock_sha256": "47a79d8ca35ec00c10b15bbd9d1b9a96f5ea87908db9766894785ff81a09815f",
           "target": "macos-arm64",
@@ -18797,6 +18813,50 @@
       {
         "classification": {
           "collected": false,
+          "conditional": false,
+          "optional": true,
+          "origin_class": "hook-or-source"
+        },
+        "code": "excluded-module",
+        "collection_facts": {
+          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
+        },
+        "expires_on": "2027-09-18",
+        "fingerprint": "eb176d897613f023fab99ee0bcbd44f005da6ebbdee92c874d37edfcdb4acd90",
+        "importers": [
+          {
+            "module": "code",
+            "qualifiers": [
+              "conditional",
+              "delayed",
+              "optional"
+            ]
+          },
+          {
+            "module": "rlcompleter",
+            "qualifiers": [
+              "optional"
+            ]
+          },
+          {
+            "module": "site",
+            "qualifiers": [
+              "delayed",
+              "optional"
+            ]
+          }
+        ],
+        "module": "readline",
+        "reason": "The interactive Python console imports readline optionally. The standalone CLI excludes readline.",
+        "target_facts": {
+          "lock_sha256": "6d0d974db8f493efbcfe01f49f1f1819002f8ae340825aaf1ce55a2bc3e9dcc1",
+          "target": "macos-x64",
+          "toolchain_sha256": "645755ea2f6a25043650079695e477615d828fadba4e516124d5104a1fc351fe"
+        }
+      },
+      {
+        "classification": {
+          "collected": false,
           "conditional": true,
           "optional": false,
           "origin_class": "hook-or-source"
@@ -19395,42 +19455,6 @@
         ],
         "module": "multiprocessing.get_start_method",
         "reason": "Reviewed PyInstaller missing-module for multiprocessing.get_start_method.",
-        "target_facts": {
-          "lock_sha256": "6d0d974db8f493efbcfe01f49f1f1819002f8ae340825aaf1ce55a2bc3e9dcc1",
-          "target": "macos-x64",
-          "toolchain_sha256": "645755ea2f6a25043650079695e477615d828fadba4e516124d5104a1fc351fe"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
-          "conditional": false,
-          "optional": true,
-          "origin_class": "hook-or-source"
-        },
-        "code": "excluded-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "fbf5e925876313c942fa8bc0afc2c1d891ea1fe5ade871a951a65f3271456e2f",
-        "importers": [
-          {
-            "module": "rlcompleter",
-            "qualifiers": [
-              "optional"
-            ]
-          },
-          {
-            "module": "site",
-            "qualifiers": [
-              "delayed",
-              "optional"
-            ]
-          }
-        ],
-        "module": "readline",
-        "reason": "Reviewed PyInstaller excluded-module for readline.",
         "target_facts": {
           "lock_sha256": "6d0d974db8f493efbcfe01f49f1f1819002f8ae340825aaf1ce55a2bc3e9dcc1",
           "target": "macos-x64",
@@ -21915,6 +21939,50 @@
       {
         "classification": {
           "collected": false,
+          "conditional": false,
+          "optional": true,
+          "origin_class": "hook-or-source"
+        },
+        "code": "excluded-module",
+        "collection_facts": {
+          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
+        },
+        "expires_on": "2027-09-18",
+        "fingerprint": "69b7717a2938ce883b74170acd6212432de8d3956dee20a128408a4894158d66",
+        "importers": [
+          {
+            "module": "code",
+            "qualifiers": [
+              "conditional",
+              "delayed",
+              "optional"
+            ]
+          },
+          {
+            "module": "rlcompleter",
+            "qualifiers": [
+              "optional"
+            ]
+          },
+          {
+            "module": "site",
+            "qualifiers": [
+              "delayed",
+              "optional"
+            ]
+          }
+        ],
+        "module": "readline",
+        "reason": "The interactive Python console imports readline optionally. The standalone CLI excludes readline.",
+        "target_facts": {
+          "lock_sha256": "62ca75de83374b8eb78de4e26c745132fc097967dfa408c952c9e3b7950e715d",
+          "target": "windows-x64",
+          "toolchain_sha256": "2eeb0453710405358a83186fd9c81c971b899958e53e12f0eb8b8b3127cb6d10"
+        }
+      },
+      {
+        "classification": {
+          "collected": false,
           "conditional": true,
           "optional": false,
           "origin_class": "hook-or-source"
@@ -23477,42 +23545,6 @@
         ],
         "module": "h2",
         "reason": "Reviewed PyInstaller missing-module for h2.",
-        "target_facts": {
-          "lock_sha256": "62ca75de83374b8eb78de4e26c745132fc097967dfa408c952c9e3b7950e715d",
-          "target": "windows-x64",
-          "toolchain_sha256": "2eeb0453710405358a83186fd9c81c971b899958e53e12f0eb8b8b3127cb6d10"
-        }
-      },
-      {
-        "classification": {
-          "collected": false,
-          "conditional": false,
-          "optional": true,
-          "origin_class": "hook-or-source"
-        },
-        "code": "excluded-module",
-        "collection_facts": {
-          "preamble_sha256": "9d32fd5e4bb29d37a5b2722bde2f1e3da09297e3743c3310f3fda87bf3738646"
-        },
-        "expires_on": "2027-09-18",
-        "fingerprint": "a770f61f5c3d847273d703788ebdbca6c70afbb48807a29d57d24d0462b09ea7",
-        "importers": [
-          {
-            "module": "rlcompleter",
-            "qualifiers": [
-              "optional"
-            ]
-          },
-          {
-            "module": "site",
-            "qualifiers": [
-              "delayed",
-              "optional"
-            ]
-          }
-        ],
-        "module": "readline",
-        "reason": "Reviewed PyInstaller excluded-module for readline.",
         "target_facts": {
           "lock_sha256": "62ca75de83374b8eb78de4e26c745132fc097967dfa408c952c9e3b7950e715d",
           "target": "windows-x64",

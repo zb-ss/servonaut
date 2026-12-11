@@ -79,6 +79,7 @@ from servonaut.screens._demo_resolve import (
 from servonaut.screens._provider_accounts import (
     ServerAccountMixin,
     UnknownAccountError,
+    registry_for,
     row_account,
     row_service,
     with_account,
@@ -122,6 +123,7 @@ _ACTION_HELP: dict[str, str] = {
     "btn_ovh_reinstall": "Reinstall this OVH server with a new OS image.",
     "btn_ovh_resize": "Change the VPS model or Cloud flavor.",
     "btn_ovh_snapshots": "Create, restore, or delete snapshots.",
+    "btn_hetzner_snapshot_create": "Create a billed snapshot of this server's disk.",
     "btn_ovh_firewall": "Manage VPS firewall rules.",
     "btn_power_start": "Power this server on.",
     "btn_power_stop": "Gracefully stop this server.",
@@ -1471,7 +1473,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         elif self._instance.get("is_shared") is not True and (
             self._instance.get("is_hetzner") is True or is_aws_row(self._instance)
         ) and not _is_terminated_power_state(self._instance.get("state")):
-            provider_title = "Hetzner" if self._instance.get("is_hetzner") is True else "AWS"
+            is_hetzner = self._instance.get("is_hetzner") is True
+            provider_title = "Hetzner" if is_hetzner else "AWS"
             can_start, can_stop, can_reboot, start_tip, stop_tip, reboot_tip = (
                 self._power_button_states()
             )
@@ -1499,6 +1502,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                             disabled=not can_reboot,
                             tooltip=reboot_tip,
                         ),
+                        *([ActionButton(
+                            "Create snapshot", id="btn_hetzner_snapshot_create",
+                            tooltip=_tip("btn_hetzner_snapshot_create"),
+                        )] if is_hetzner else []),
                     ),
                     id="sa-provider",
                     classes="sa-section",
@@ -2401,6 +2408,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         elif button_id == "btn_ovh_snapshots":
             from servonaut.screens.ovh_snapshots import OVHSnapshotsScreen
             self.app.push_screen(OVHSnapshotsScreen(self._instance))
+        elif button_id == "btn_hetzner_snapshot_create":
+            self._open_hetzner_snapshot()
         elif button_id == "btn_ovh_firewall":
             from servonaut.screens.ovh_firewall import OVHFirewallScreen
             self.app.push_screen(OVHFirewallScreen(self._instance))
@@ -2432,6 +2441,35 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             self.action_share_with_team()
         elif button_id == "btn_back":
             self.action_back()
+
+    def _open_hetzner_snapshot(self) -> None:
+        if self._instance.get("is_hetzner") is not True or self._instance.get("is_shared") is True:
+            return
+        if self._refuse_if_unresolved():
+            return
+        real = connection_instance(self.app, self._instance)
+        account = str(real.get("account") or "")
+
+        def resolve_project():
+            if account and registry_for(self.app, "hetzner") is None:
+                return None
+            return row_service(self.app, real)
+
+        try:
+            server_id = int(real.get("id") or "")
+            service = resolve_project()
+        except (UnknownAccountError, ValueError):
+            service = None
+        if service is None or server_id < 1:
+            self.notify("The snapshot source project or server is unavailable.", severity="error")
+            return
+
+        from servonaut.screens.hetzner_image_dialogs import HetznerSnapshotCreateModal
+
+        self.app.push_screen(HetznerSnapshotCreateModal(
+            account, server_id, str(real.get("name") or ""), service,
+            lambda: self.is_attached and resolve_project() is service,
+        ))
 
     def _refuse_if_unresolved(self) -> bool:
         """True (and the user is told) when demo mode cannot name the real server."""
@@ -2741,7 +2779,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         hop = None
         uses_rule_route = source in ("ca", "vault") or (
             source == "local"
-            and not (instance.get("is_ovh") or instance.get("is_custom") or instance.get("is_hetzner"))
+            and not (
+                instance.get("is_ovh") or instance.get("is_custom")
+                or instance.get("is_hetzner") or instance.get("is_hetzner_robot")
+            )
         )
         if uses_rule_route:
             ok, hop = await self._bastion_hop(instance)
@@ -2932,6 +2973,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
                     username = (
                         (profile.username if profile else None)
+                        or (instance.get("username") if instance.get("is_hetzner_robot") else None)
                         or self.app.config_manager.get().default_username
                     )
                     key_path = resolved.local_key_path

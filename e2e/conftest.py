@@ -483,6 +483,8 @@ def providers(
     (``fleet.seed_second_accounts`` adds and fills one of each).
     """
     from e2e.harness import provider_redirects as redirects
+    from servonaut.services.hetzner_storage_box_api import STORAGE_BOX_ENDPOINT_ENV
+    from servonaut.services.hetzner_robot_api import ROBOT_API_URL_ENV
 
     server = _fake_providers_server
     server.reset()
@@ -493,7 +495,7 @@ def providers(
     # process gets the variables the libraries read at call time.
     child_env = endpoints.providers_env(server)
     journey.env_overrides.update(child_env)
-    for key in (redirects.OAUTH_INSECURE_TRANSPORT_ENV, redirects.HETZNER_URL_ENV):
+    for key in (redirects.OAUTH_INSECURE_TRANSPORT_ENV, redirects.HETZNER_URL_ENV, STORAGE_BOX_ENDPOINT_ENV, ROBOT_API_URL_ENV):
         monkeypatch.setenv(key, child_env[key])
     if not endpoints.product_reads_hetzner_endpoint_override():
         redirects.redirect_hcloud(server.hetzner_url, setter=monkeypatch.setattr)

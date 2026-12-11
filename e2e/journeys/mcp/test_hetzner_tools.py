@@ -15,14 +15,24 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from e2e.harness import fleet
 from e2e.harness import provider_redirects as redirects
+from e2e.harness.fake_providers.hetzner import PRIMARY_LABEL
+from e2e.harness.hetzner_images import (
+    PRIMARY_BACKUP_ID,
+    PRIMARY_SNAPSHOT_ID,
+    SECOND_SNAPSHOT,
+    SECOND_SNAPSHOT_ID,
+    UNKNOWN_SOURCE_SNAPSHOT_ID,
+)
 from e2e.harness.known_bugs import ProductBug
 from e2e.harness.seed import HomeSeeder
+from e2e.journeys.hetzner_images import STAGING, seed_projects
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -71,6 +81,82 @@ def _audit(path: Path) -> list[dict]:
 def _seed_project(providers) -> None:
     providers.hetzner.seed_servers(fleet.HETZNER_FLEET)
     providers.hetzner.seed_ssh_key(*DEPLOY_KEY)
+
+
+async def test_readonly_image_inventory_and_detail_respect_project(
+    mcp, journey, fake_cloud, providers
+) -> None:
+    sandbox = journey.new_sandbox()
+    seed_projects(HomeSeeder(sandbox.home, api_url=fake_cloud.url), providers)
+
+    async with mcp(sandbox) as session:
+        assert {"hetzner_list_images", "hetzner_get_image"} <= set(await session.tool_names())
+        primary = await session.call("hetzner_list_images")
+        staging = await session.call("hetzner_list_images", {"account": STAGING})
+        archived = await session.call("hetzner_get_image", {"image_id": UNKNOWN_SOURCE_SNAPSHOT_ID})
+        found = await session.call(
+            "hetzner_get_image", {"image_id": SECOND_SNAPSHOT_ID, "account": STAGING}
+        )
+        missing = await session.call("hetzner_get_image", {"image_id": SECOND_SNAPSHOT_ID})
+
+    primary_ids = (PRIMARY_SNAPSHOT_ID, PRIMARY_BACKUP_ID, UNKNOWN_SOURCE_SNAPSHOT_ID)
+    assert all(str(image_id) in primary and str(image_id) not in staging for image_id in primary_ids)
+    assert str(SECOND_SNAPSHOT_ID) in staging and str(SECOND_SNAPSHOT_ID) not in primary
+    assert "Daily image" in primary and "Daily image" in staging
+    assert f"ID: {UNKNOWN_SOURCE_SNAPSHOT_ID}" in archived
+    assert "Source server: Unknown" in archived
+    assert f"ID: {SECOND_SNAPSHOT_ID}" in found and "Source server: retired-1" in found
+    assert "not found" in missing.lower()
+
+    detail = providers.requests("hetzner", method="GET", path="/images/\\d+")
+    assert [(entry["account"], entry["api_path"], entry["status"]) for entry in detail] == [
+        (PRIMARY_LABEL, f"/images/{UNKNOWN_SOURCE_SNAPSHOT_ID}", 200),
+        (STAGING, f"/images/{SECOND_SNAPSHOT_ID}", 200),
+        (PRIMARY_LABEL, f"/images/{SECOND_SNAPSHOT_ID}", 404),
+    ]
+    rows = _audit(sandbox.home / ".servonaut" / "mcp_audit.jsonl")
+    assert [row["allowed"] for row in rows] == [True, True, True, True, False]
+    assert rows[-1]["reason"] == "image_not_found"
+    assert providers.mutations("hetzner") == []
+
+
+async def test_mcp_images_reports_and_audits_the_actual_default_and_named_projects(
+    mcp, journey, fake_cloud, providers,
+) -> None:
+    sandbox = journey.new_sandbox()
+    primary_label, secondary_label = "Main-Archive", "Remote-Archive"
+    seed_projects(
+        HomeSeeder(sandbox.home, api_url=fake_cloud.url), providers,
+        primary_label=primary_label, staging_label=secondary_label,
+    )
+    providers.hetzner.seed_images((replace(SECOND_SNAPSHOT, description="Primary archive"),))
+    image_id = SECOND_SNAPSHOT_ID
+
+    async with mcp(sandbox) as session:
+        for scope, project, description in (
+            ({"account": secondary_label.lower()}, secondary_label, SECOND_SNAPSHOT.description),
+            ({}, primary_label, "Primary archive"),
+            ({"account": primary_label.lower()}, primary_label, "Primary archive"),
+        ):
+            listed = await session.call("hetzner_list_images", scope)
+            detail = await session.call("hetzner_get_image", {"image_id": image_id, **scope})
+            assert listed.startswith(f"Hetzner project {project}\n") and description in listed
+            assert detail.startswith(f"Hetzner project {project}\n") and description in detail
+        before = len(providers.requests("hetzner"))
+        refused = await session.call("hetzner_list_images", {"account": "missing-project"})
+        assert "No Hetzner account named" in refused
+        assert len(providers.requests("hetzner")) == before
+
+    detail_requests = providers.requests("hetzner", method="GET", path=f"/images/{image_id}")
+    assert [row["account"] for row in detail_requests] == [STAGING, PRIMARY_LABEL, PRIMARY_LABEL]
+    rows = _audit(sandbox.home / ".servonaut" / "mcp_audit.jsonl")
+    expected_projects = [secondary_label] * 2 + [primary_label] * 4
+    assert [row["args"]["account"] for row in rows[:-1]] == expected_projects
+    assert "account" not in rows[-1]["args"]
+    assert rows[-1]["reason"] == "validation: unknown account"
+    assert "missing-project" not in json.dumps(rows[-1])
+    assert [row["allowed"] for row in rows] == [True] * 6 + [False]
+    assert providers.mutations("hetzner") == []
 
 
 async def test_readonly_lists_and_refuses_every_change(mcp, journey, fake_cloud, providers):

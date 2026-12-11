@@ -25,6 +25,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from servonaut.utils.instance_resolver import is_robot_instance_id
+
 logger = logging.getLogger(__name__)
 
 # The fleet slice the shared rows form (see ``_demo_resolve.row_source``).
@@ -167,6 +169,8 @@ def is_same_server(shared: Mapping[str, Any], own: Mapping[str, Any]) -> bool:
     recorded = str(shared.get("instance_id") or "")
     if recorded and recorded == str(own.get("id") or ""):
         return True
+    if own.get("is_hetzner_robot") or is_robot_instance_id(recorded):
+        return False
     address = _public_address(own)
     return bool(address[0]) and _public_address(shared) == address
 
@@ -212,7 +216,7 @@ def fold_shared(
         if row_id:
             by_id.setdefault(row_id, row)
         address = _public_address(row)
-        if address[0]:
+        if address[0] and not row.get("is_hetzner_robot"):
             by_address.setdefault(address, row)
 
     shared_by: Dict[int, List[str]] = {}
@@ -222,7 +226,9 @@ def fold_shared(
             listed.append(row)
             continue
         recorded = str(row.get("instance_id") or "")
-        owner = (by_id.get(recorded) if recorded else None) or by_address.get(_public_address(row))
+        owner = by_id.get(recorded) if recorded else None
+        if owner is None and not is_robot_instance_id(recorded):
+            owner = by_address.get(_public_address(row))
         if owner is None:
             listed.append(row)
             continue

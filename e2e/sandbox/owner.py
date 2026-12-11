@@ -65,7 +65,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from e2e.harness import bootstrap
 from e2e.sandbox import state
@@ -131,6 +131,7 @@ _PERSONA_DIRS = (_OWNER_DIR, MEMBER)
 # Requests to act for the member (accept an invitation, approve a sign-in),
 # which arrive as files in <root>/control like the desktop requests.
 _TEAM_REQUEST_FILE = re.compile(r"^team-([0-9a-f]{32})\.request\.json$")
+_ROBOT_REQUEST_FILE = re.compile(r"^robot-([0-9a-f]{32})\.request\.json$")
 
 
 def teams_root_problem(root: Path) -> Optional[str]:
@@ -653,6 +654,7 @@ class Owner:
                 "aws": self.moto.url,
                 "cloudtrail": self.cloudtrail.url,
                 "hetzner": self.providers.hetzner_url,
+                "hetzner_robot": self.providers.robot_url,
                 "ovh": self.providers.ovh_url,
                 "ssh_target": f"127.0.0.1:{self.world.target.port}",
                 "ssh_bastion": f"127.0.0.1:{self.world.bastion.port}",
@@ -900,7 +902,29 @@ class Owner:
         while not self.stop_request.event.wait(_POLL_SECONDS):
             self._queue_desktop_requests()
             self._answer_team_requests()
+            self._answer_robot_requests()
             self._flush_logs()
+
+    def _answer_robot_requests(self) -> None:
+        """Script the next reset of one account on the owned local fake."""
+        for path in sorted(self.control.iterdir()):
+            match = _ROBOT_REQUEST_FILE.match(path.name)
+            if match is None:
+                continue
+            request = state.read_json(path) or {}
+            try:
+                delay = request.get("retry_after")
+                if delay is not None and (type(delay) is not int or delay < 0):
+                    raise ValueError("invalid retry delay")
+                self.providers.robot_accounts.get(request["account"]).script_reset(
+                    request["outcome"], retry_after=delay,
+                )
+            except (KeyError, TypeError, ValueError):
+                answer = {"error": "Choose a seeded Robot account and supported reset fault."}
+            else:
+                answer = {"scripted": True}
+            state.write_json(self.control / f"robot-{match.group(1)}.answer.json", answer)
+            path.unlink(missing_ok=True)
 
     # -- the member's requests ---------------------------------------------------
 

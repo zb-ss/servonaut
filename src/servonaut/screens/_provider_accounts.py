@@ -333,8 +333,8 @@ def show_account_labels(picker: Any) -> None:
     the chosen account and every lookup made with it are unaffected.
     """
     accounts = picker.accounts
-    if len(accounts) <= 1:
-        return  # hidden: nothing to draw
+    if not accounts or not picker.display:
+        return
     try:
         select = picker.query_one(Select)
     except NoMatches:
@@ -343,6 +343,8 @@ def show_account_labels(picker: Any) -> None:
     with select.prevent(Select.Changed):
         select.set_options([(shown_label(app, ref.label), ref.label) for ref in accounts])
         select.value = picker.account
+        # The label may have changed while the selected option's value stayed the same.
+        select.mutate_reactive(Select.value)
 
 
 # ---------------------------------------------------------------------------

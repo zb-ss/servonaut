@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TYPE_CHECKING
 
+from servonaut.config.hetzner_identity import PROJECT_ID_FIELD, RETIRED_PROJECTS_FIELD
+
 from .interfaces import ConfigSyncServiceInterface
 from . import config_crypto
 
@@ -66,11 +68,19 @@ _LIST_ENTRY_IDENTITY = "label"
 
 # Machine-specific fields that shouldn't sync (always kept from local).
 LOCAL_ONLY_FIELDS = {
+    "hetzner_robot",
     "instance_keys",
     "keyword_store_path",
     "command_history_path",
     "ip_ban_audit_path",
     "chat_history_path",
+}
+
+# Local journal identities belong to the profile that owns its recovery records.
+_LOCAL_PROJECT_ID_PATHS = {
+    f"hetzner.{PROJECT_ID_FIELD}",
+    f"hetzner.accounts[].{PROJECT_ID_FIELD}",
+    f"hetzner.{RETIRED_PROJECTS_FIELD}",
 }
 
 # User-generated lists that ARE pushed (so they sync) but must be preserved
@@ -118,6 +128,13 @@ def _parents(data: Any, parts: List[str]):
                 yield from _parents(item, rest)
         return
     yield from _parents(data.get(head), rest)
+
+
+def _remove_fields(data: dict, paths: set[str]) -> None:
+    for field_path in paths:
+        *parts, field = field_path.split(".")
+        for parent in _parents(data, parts):
+            parent.pop(field, None)
 
 
 def _materialise(data: dict, parts: List[str]) -> dict:
@@ -492,6 +509,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         """
         config = self._config_manager.get()
         current = asdict(config)
+        _remove_fields(remote_data, _LOCAL_PROJECT_ID_PATHS)
 
         # Always-local fields
         for field_name in LOCAL_ONLY_FIELDS:
@@ -553,7 +571,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         if "version" in remote_data:
             remote_data = migrate_to_latest(remote_data)
         new_config = self._config_manager._deserialize(remote_data)
-        self._config_manager.save(new_config)
+        self._config_manager.save(new_config, from_sync=True)
         logger.info("Remote config applied")
 
     @staticmethod
@@ -673,11 +691,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         for field_name in LOCAL_ONLY_FIELDS:
             data.pop(field_name, None)
 
-        # Mask sensitive fields, including those inside list entries.
-        for field_path in SENSITIVE_FIELDS:
-            parts = field_path.split(".")
-            for parent in list(_parents(data, parts[:-1])):
-                parent.pop(parts[-1], None)
+        _remove_fields(data, SENSITIVE_FIELDS | _LOCAL_PROJECT_ID_PATHS)
 
         return data
 

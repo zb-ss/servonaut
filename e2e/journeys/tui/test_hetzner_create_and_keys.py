@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 
-from e2e.harness import fleet
+from e2e.harness import fleet, hetzner_images
 from e2e.harness.known_bugs import ProductBug
 from e2e.harness.pilot import JourneyTimeout
 
@@ -87,20 +87,22 @@ async def _create_web_2(t, providers) -> None:
     await _pick(t, "#hetzner_keys_table", DEPLOY_KEY[0])
     await t.fill("#hetzner_input_name", NEW_SERVER)
     await t.click("#btn_hetzner_create_submit")
-    await t.wait_for_screen("ConfirmActionScreen")
+    await t.wait_for_screen("PlacementConfirmation")
     await t.wait_for_text(
-        NEW_SERVER, "nbg1", "cx32", "debian-12", DEPLOY_KEY[0], "6.80", screen_only=True
+        NEW_SERVER, "nbg1", "cx32", "debian-12", DEPLOY_KEY[0], "8.00 EUR", screen_only=True
     )
     assert t.on_screen("#btn_confirm").disabled
     await t.fill("#confirm_input", "create")
     await t.wait_until(lambda: not t.on_screen("#btn_confirm").disabled, desc="confirm enabled")
     await t.click("#btn_confirm")
-    await t.wait_for_toast(rf"^Server '{NEW_SERVER}' created \(ID: \d+\)")
+    await t.wait_for_toast(rf"^Server '{NEW_SERVER}' created \(ID \d+\)")
     await t.wait_for_screen("HetznerManagerScreen")
 
 
 async def test_create_a_server_with_the_wizard(tui, seed, providers):
     _seed(seed, providers)
+    # The same project owns snapshots and backups, but the stock options stay the same.
+    hetzner_images.seed_images(providers, multi=False)
 
     async with tui() as t:
         await _open_wizard(t, keys=1)
@@ -111,7 +113,7 @@ async def test_create_a_server_with_the_wizard(tui, seed, providers):
         # Backing out of the confirmation creates nothing.
         await t.fill("#hetzner_input_name", NEW_SERVER)
         await t.click("#btn_hetzner_create_submit")
-        await t.wait_for_screen("ConfirmActionScreen")
+        await t.wait_for_screen("PlacementConfirmation")
         await t.press("escape")
         await t.wait_for_screen("HetznerCreateScreen")
         await t.settle()
@@ -132,9 +134,9 @@ async def test_create_a_server_with_the_wizard(tui, seed, providers):
     body = creates[0]["body"]
     assert {k: body[k] for k in ("name", "server_type", "image", "location", "ssh_keys")} == {
         "name": NEW_SERVER,
-        "server_type": "cx32",
-        "image": "debian-12",
-        "location": "nbg1",
+        "server_type": 102,
+        "image": 202,
+        "location": 2,
         "ssh_keys": [key_id],
     }
     assert body["start_after_create"] is True

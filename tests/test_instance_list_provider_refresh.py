@@ -30,13 +30,14 @@ def _app(*, aws_fresh: bool, hetzner_fresh: bool = False, ovh_fresh: bool = True
     app.instances = [dict(AWS_ROW)]
     # Signed out: no team shared servers to list (see the signed-in tests).
     app.team_service = None
-    app.provider_inventory.side_effect = lambda provider: getattr(app, f"{provider}_service")
+    app.provider_inventory.side_effect = lambda provider: getattr(app, f"{provider.replace('-', '_')}_service")
     app.aws_service.is_cache_fresh.return_value = aws_fresh
     app.ovh_service.is_cache_fresh.return_value = ovh_fresh
     app.hetzner_service.is_cache_fresh.return_value = hetzner_fresh
     app.aws_service.last_fetch_error = None
     app.aws_service.last_fetch_partial = False
     app.hetzner_service.last_fetch_partial = False
+    app.hetzner_robot_service = None
     return app
 
 
@@ -148,6 +149,16 @@ def test_refresh_key_refreshes_every_provider():
         screen.action_refresh()
     assert started == ["fetch_instances", "ovh_refresh", "hetzner_refresh"]
     app.aws_service.fetch_instances_cached.assert_called_once_with(force_refresh=True)
+
+
+def test_refresh_also_fetches_configured_robot_inventory():
+    app = _app(aws_fresh=True)
+    app.hetzner_robot_service = MagicMock()
+    screen, started = _screen(app)
+    with _with_app(app):
+        screen.action_refresh()
+    assert started == ["fetch_instances", "ovh_refresh", "hetzner_refresh", "hetzner_robot_refresh"]
+    app.hetzner_robot_service.fetch_instances_cached.assert_called_once_with(force_refresh=True)
 
 
 def test_refresh_key_skips_providers_that_are_not_configured():

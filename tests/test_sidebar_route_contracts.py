@@ -20,7 +20,7 @@ COMPUTE_ROUTES = {
         "nav_ovh_manage", "nav_ovh_dns", "nav_ovh_ips", "nav_ovh_storage",
         "nav_ovh_billing", "nav_ovh_ssh_keys",
     },
-    "hetzner": {"nav_hetzner_manage", "nav_hetzner_ssh_keys"},
+    "hetzner": {"nav_hetzner_manage", "nav_hetzner_networks", "nav_hetzner_ssh_keys"},
 }
 AWS_ROUTES = {"nav_aws_manage", "nav_cloudwatch", "nav_ip_ban", "nav_cloudtrail"}
 
@@ -53,6 +53,23 @@ async def test_compute_and_object_storage_independently_gate_destinations(
         await pilot.pause()
         section = app.screen.query_one(f"#section_{provider}", SidebarSection)
         assert _reachable_routes(section) == expected
+
+
+@pytest.mark.asyncio
+async def test_hetzner_route_refresh_handles_a_partly_removed_sidebar() -> None:
+    app = _SidebarHost()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        sidebar = app.screen.query_one(Sidebar)
+        section = sidebar.query_one("#section_hetzner", SidebarSection)
+        await section.query_one("#nav_hetzner_manage", Button).remove()
+        app.hetzner_service = None
+
+        sidebar.refresh_hetzner_navigation()
+        assert _reachable_routes(section) == {"nav_hetzner_s3"}
+
+        await section.remove()
+        sidebar.refresh_hetzner_navigation()
 
 
 @pytest.mark.asyncio

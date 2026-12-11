@@ -20,6 +20,7 @@ from servonaut.screens.hetzner_manager import HetznerManagerScreen
 from servonaut.screens.hetzner_ssh_keys import HetznerSSHKeysScreen
 from servonaut.screens.instance_list import InstanceListScreen
 from servonaut.screens.ovh_manager import OVHManagerScreen
+from servonaut.services.hetzner_service import HetznerServerLaunchReview
 from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
 from servonaut.widgets.workspace import WorkspaceScreen
@@ -71,6 +72,7 @@ def _hetzner() -> SimpleNamespace:
         list_images=AsyncMock(return_value=[{"id": 1, "name": "Linux", "architecture": "x86"}]),
         list_locations=AsyncMock(return_value=[{"name": "local", "city": "Example", "country": "DE"}]),
         list_ssh_keys=AsyncMock(return_value=[{"id": 1, "name": "example-key", "fingerprint": "aa:bb"}]),
+        get_server_launch_review=AsyncMock(return_value=HetznerServerLaunchReview((1, 1, 1), (None, None), None, None)),
         create_server=AsyncMock(), last_fetch_error=None,
     )
 
@@ -449,6 +451,30 @@ async def test_narrow_hetzner_rail_keeps_its_spacing_when_focus_moves() -> None:
         await pilot.press("tab")
         await pilot.pause()
         assert gap() == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(100, 30), (120, 35), (160, 48), (160, 50)])
+async def test_hetzner_workspace_navigation_stays_visible_without_covering_the_actions(
+    size: tuple[int, int],
+) -> None:
+    app = _CloudApp(HetznerManagerScreen, True)
+    async with app.run_test(size=size) as pilot:
+        screen = await _ready(app, "hetzner_mgr_table")
+        toolbar = screen.query_one("#hetzner_mgr_workspaces")
+        inventory = screen.query_one(".provider-manager-inventory")
+        rail = screen.query_one(".provider-manager-rail")
+        await pilot.pause()
+
+        if screen.has_class("-content-narrow"):
+            assert toolbar.region.bottom <= rail.region.y
+            assert inventory.region.y - rail.region.bottom == 1
+        else:
+            assert inventory.region.y == rail.region.y
+            assert rail.region.width == 50
+            assert toolbar.region.y >= max(inventory.region.bottom, rail.region.bottom)
+        for button in toolbar.query(Button):
+            assert app.get_widget_at(*button.region.center)[0] is button
 
 
 @pytest.mark.asyncio

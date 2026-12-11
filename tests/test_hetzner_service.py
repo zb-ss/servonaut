@@ -10,21 +10,26 @@ from __future__ import annotations
 import asyncio
 import json
 import warnings
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from servonaut.config.accounts import HETZNER, AccountRef
 from servonaut.config.schema import HetznerConfig
+from servonaut.services.accounts.fleet import AccountBinding, AccountFleet
+from servonaut.services.accounts.headless import CachedFleet, InstanceDirectory
 from servonaut.services.hetzner_service import (
     HetznerError,
+    HetznerImageNotFoundError,
     HetznerNotConfiguredError,
     HetznerSDKMissingError,
     HetznerService,
     _validate_resource_name,
 )
+from servonaut.utils.instance_resolver import AmbiguousInstanceError, resolve_unique
 
 
 # ---------------------------------------------------------------------------
@@ -203,8 +208,31 @@ class TestFetchInstances:
         assert inst["public_ip"] == "1.2.3.4"
         assert inst["region"] == "fsn1"
         assert inst["state"] == "running"
-        assert inst["owned_by_servonaut"] is True
-        assert inst["disposable"] is True
+        assert inst["owned_by_servonaut"] is False
+        assert inst["disposable"] is False
+
+    def test_copied_labels_do_not_establish_cleanup_provenance(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        svc = HetznerService(_make_config(tmp_path))
+        server = _bound_server(server_id=42, name="web-1")
+        server.labels = {
+            "owned_by_servonaut": "true", "disposable": "true",
+            "servonaut-creation-id": "copied-fixture-marker",
+        }
+        second = _bound_server(server_id=43, name="web-2")
+        second.labels = dict(server.labels)
+        fake_client = MagicMock()
+        fake_client.servers.get_all.return_value = [server, second]
+        monkeypatch.setattr(svc, "_get_client", lambda: fake_client)
+
+        instances = asyncio.run(svc.fetch_instances())
+
+        assert [instance["id"] for instance in instances] == ["42", "43"]
+        for instance in instances:
+            assert instance["labels"] == server.labels
+            assert instance["owned_by_servonaut"] is False
+            assert instance["disposable"] is False
 
     def test_status_mapping(self, tmp_path, monkeypatch):
         svc = HetznerService(_make_config(tmp_path))
@@ -227,15 +255,18 @@ class TestFetchInstances:
     def test_cache_hit_skips_api(self, tmp_path, monkeypatch):
         cfg = _make_config(tmp_path)
         svc = HetznerService(cfg)
-        # Pre-populate cache.
+        cached = {
+            "id": "1", "name": "cached", "owned_by_servonaut": True, "disposable": True,
+            "labels": {"servonaut-creation-id": "copied-fixture-marker"},
+        }
         Path(cfg.cache_path).write_text(json.dumps({
             "timestamp": datetime.now().isoformat(),
-            "instances": [{"id": "1", "name": "cached"}],
+            "instances": [cached],
         }))
         fake_client = MagicMock()
         monkeypatch.setattr(svc, "_get_client", lambda: fake_client)
         out = asyncio.run(svc.fetch_instances_cached())
-        assert out == [{"id": "1", "name": "cached"}]
+        assert out == [dict(cached, owned_by_servonaut=False, disposable=False)]
         fake_client.servers.get_all.assert_not_called()
 
     def test_force_refresh_bypasses_cache(self, tmp_path, monkeypatch):
@@ -277,21 +308,39 @@ class TestFetchInstances:
         mode = Path(cfg.cache_path).stat().st_mode & 0o777
         assert mode == 0o600
 
+    def test_successful_refresh_writes_ineligible_server_to_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cfg = _make_config(tmp_path)
+        svc = HetznerService(cfg)
+        fake_client = MagicMock()
+        fake_client.servers.get_all.return_value = [_bound_server()]
+        monkeypatch.setattr(svc, "_get_client", lambda: fake_client)
+
+        (instance,) = asyncio.run(svc.fetch_instances_cached(force_refresh=True))
+        (cached,) = json.loads(Path(cfg.cache_path).read_text())["instances"]
+
+        assert cached == instance
+        assert cached["owned_by_servonaut"] is False
+        assert cached["disposable"] is False
+
     def test_failed_refresh_returns_the_cache_and_records_why(self, tmp_path, monkeypatch):
         cfg = _make_config(tmp_path)
         svc = HetznerService(cfg)
-        Path(cfg.cache_path).write_text(json.dumps({
-            "timestamp": datetime.now().isoformat(),
-            "instances": [{"id": "1", "name": "web-1"}],
-        }))
+        cached = {"id": "1", "name": "web-1", "owned_by_servonaut": True, "disposable": True}
+        old_ts = (datetime.now() - timedelta(minutes=5)).isoformat()
+        cache_path = Path(cfg.cache_path)
+        original_cache = json.dumps({"timestamp": old_ts, "instances": [cached]})
+        cache_path.write_text(original_cache)
         fake_client = MagicMock()
         fake_client.servers.get_all.side_effect = RuntimeError("unable to authenticate")
         monkeypatch.setattr(svc, "_get_client", lambda: fake_client)
 
         out = asyncio.run(svc.fetch_instances_cached(force_refresh=True))
 
-        assert out == [{"id": "1", "name": "web-1"}]
+        assert out == [dict(cached, owned_by_servonaut=False, disposable=False)]
         assert "unable to authenticate" in svc.last_fetch_error
+        assert cache_path.read_text() == original_cache
 
         fake_client.servers.get_all.side_effect = None
         fake_client.servers.get_all.return_value = []
@@ -302,12 +351,161 @@ class TestFetchInstances:
         cfg = _make_config(tmp_path, cache_ttl_seconds=1)
         svc = HetznerService(cfg)
         old_ts = (datetime.now() - timedelta(minutes=5)).isoformat()
+        cached = {"id": "stale-but-shown", "owned_by_servonaut": True, "disposable": True}
         Path(cfg.cache_path).write_text(json.dumps({
             "timestamp": old_ts,
-            "instances": [{"id": "stale-but-shown"}],
+            "instances": [
+                cached,
+                {"id": "sparse-cache-row"},
+                {"name": "partial", "disposable": True},
+            ],
         }))
         out = svc.get_cached_instances()
-        assert out == [{"id": "stale-but-shown"}]
+        assert out == [
+            dict(cached, owned_by_servonaut=False, disposable=False),
+            {"id": "sparse-cache-row"},
+            {"name": "partial", "disposable": False},
+        ]
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            [],
+            {"timestamp": 42, "instances": [{"id": "cached"}]},
+            {"timestamp": "malformed", "instances": [{"id": "cached"}]},
+            {"timestamp": datetime.now().isoformat(), "instances": {"id": "cached"}},
+            {"timestamp": datetime.now().isoformat(), "instances": [None, "broken"]},
+            {"timestamp": datetime.now().isoformat(), "instances": [{}]},
+            {"timestamp": datetime.now().isoformat(), "instances": [{"disposable": True}]},
+            {"timestamp": datetime.now().isoformat(), "instances": [{"id": " ", "name": ""}]},
+        ],
+        ids=[
+            "null", "array", "numeric-time", "invalid-time", "object-rows", "all-invalid-rows",
+            "empty-row", "flags-only-row", "blank-identity",
+        ],
+    )
+    def test_invalid_cache_is_unusable_on_every_read_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: object,
+    ) -> None:
+        cfg = _make_config(tmp_path)
+        svc = HetznerService(cfg)
+        cache_path = Path(cfg.cache_path)
+        original_cache = json.dumps(payload)
+        cache_path.write_text(original_cache)
+        client = MagicMock()
+        client.servers.get_all.side_effect = RuntimeError("provider unavailable")
+        monkeypatch.setattr(svc, "_get_client", lambda: client)
+
+        assert not svc.is_cache_fresh()
+        assert not svc.has_cached_instances()
+        assert svc.get_cached_instances() == []
+        with pytest.raises(HetznerError, match="provider unavailable"):
+            asyncio.run(svc.fetch_instances_cached())
+        assert cache_path.read_text() == original_cache
+
+        client.servers.get_all.side_effect = None
+        client.servers.get_all.return_value = [_bound_server(server_id=42)]
+        (refreshed,) = asyncio.run(svc.fetch_instances_cached())
+        assert refreshed["id"] == "42"
+        assert svc.is_cache_fresh()
+
+    def test_empty_cache_stays_fresh_and_listed(self, tmp_path: Path) -> None:
+        cfg = _make_config(tmp_path)
+        svc = HetznerService(cfg)
+        Path(cfg.cache_path).write_text(json.dumps({
+            "timestamp": datetime.now().isoformat(), "instances": [],
+        }))
+
+        assert svc.has_cached_instances()
+        assert svc.is_cache_fresh()
+        assert svc.get_cached_instances() == []
+
+    def test_timestamp_with_timezone_can_be_a_fresh_cache_hit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cfg = _make_config(tmp_path)
+        svc = HetznerService(cfg)
+        cached = [{"id": "cached"}, {"id": 42}, {"name": "web-1"}]
+        Path(cfg.cache_path).write_text(json.dumps({
+            "timestamp": datetime.now(timezone.utc).isoformat(), "instances": cached,
+        }))
+        client = MagicMock()
+        monkeypatch.setattr(svc, "_get_client", lambda: client)
+
+        assert svc.is_cache_fresh()
+        assert asyncio.run(svc.fetch_instances_cached()) == cached
+        client.servers.get_all.assert_not_called()
+
+    def test_mixed_cache_does_not_hide_the_adjacent_project(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        cfg = _make_config(tmp_path)
+        primary = HetznerService(cfg)
+        secondary = HetznerService(_make_config(tmp_path, cache_path=str(tmp_path / "extra.json")))
+        fleet = AccountFleet(HETZNER, [
+            AccountBinding(AccountRef(HETZNER, "hetzner", primary=True), primary),
+            AccountBinding(AccountRef(HETZNER, "staging", primary=False), secondary),
+        ])
+        cached = {"id": "41", "name": "cached", "owned_by_servonaut": True, "disposable": True}
+        sparse = {"name": "sparse"}
+        old_ts = (datetime.now() - timedelta(minutes=5)).isoformat()
+        Path(cfg.cache_path).write_text(json.dumps({
+            "timestamp": old_ts, "instances": [cached, None, sparse, "invalid-row"],
+        }))
+        primary_client = MagicMock()
+        primary_client.servers.get_all.side_effect = RuntimeError("provider unavailable")
+        monkeypatch.setattr(primary, "_get_client", lambda: primary_client)
+        secondary_client = MagicMock()
+        secondary_client.servers.get_all.return_value = [_bound_server(server_id=42, name="live")]
+        monkeypatch.setattr(secondary, "_get_client", lambda: secondary_client)
+
+        assert primary.get_cached_instances() == []
+        assert not primary.has_cached_instances()
+        rows = asyncio.run(fleet.fetch_instances_cached(force_refresh=True))
+
+        assert [(row["account"], row["name"]) for row in rows] == [
+            ("staging", "live"),
+        ]
+        assert fleet.last_fetch_partial
+        assert "hetzner:" in fleet.last_fetch_error
+
+    @pytest.mark.parametrize("surface", ["cli", "mcp"])
+    @pytest.mark.parametrize(
+        "invalid_rows", [[{"id": "1"}, None], [{}], [{"disposable": True}]],
+        ids=["mixed-rows", "empty-row", "flags-only-row"],
+    )
+    def test_bare_name_rechecks_project_with_an_invalid_cache(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, surface: str,
+        invalid_rows: list[object],
+    ) -> None:
+        cfg = _make_config(tmp_path)
+        second_cfg = _make_config(tmp_path, cache_path=str(tmp_path / "extra.json"))
+        primary = HetznerService(cfg)
+        fleet = AccountFleet(HETZNER, [
+            AccountBinding(AccountRef(HETZNER, "hetzner", primary=True), primary),
+            AccountBinding(AccountRef(HETZNER, "staging", primary=False), HetznerService(second_cfg)),
+        ])
+        ts = datetime.now().isoformat()
+        Path(cfg.cache_path).write_text(json.dumps({"timestamp": ts, "instances": invalid_rows}))
+        Path(second_cfg.cache_path).write_text(json.dumps({
+            "timestamp": ts, "instances": [{"id": "42", "name": "web-1"}],
+        }))
+        client = MagicMock()
+        servers = [_bound_server(server_id=41, name="web-1")]
+        client.servers.get_all.return_value = servers
+        client.servers.get_list.return_value = (servers, None)
+        monkeypatch.setattr(primary, "_get_client", lambda: client)
+        custom = SimpleNamespace(list_as_instances=list)
+
+        if surface == "cli":
+            rows = asyncio.run(CachedFleet(custom, hetzner=fleet).checked_rows("web-1")).rows
+        else:
+            directory = InstanceDirectory(custom, lambda: {HETZNER: fleet})
+            rows = asyncio.run(directory.checked_provider_rows(HETZNER))
+
+        with pytest.raises(AmbiguousInstanceError):
+            resolve_unique("web-1", rows)
 
 
 # ---------------------------------------------------------------------------
@@ -328,7 +526,8 @@ class TestCreateServer:
         assert row["success"] is False
         assert "validation" in row["reason"]
 
-    def test_happy_path_audit_and_dict(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("image", ["ubuntu-22.04", "51"])
+    def test_happy_path_audit_and_dict(self, tmp_path, monkeypatch, image):
         cfg = _make_config(tmp_path, default_hetzner_ssh_key="default-key")
         svc = HetznerService(cfg)
         new_server = _bound_server(server_id=999, name="demo-1")
@@ -343,14 +542,19 @@ class TestCreateServer:
         # _wait_until_running re-fetches the server.
         fake_client.servers.get_by_id.return_value = new_server
         monkeypatch.setattr(svc, "_get_client", lambda: fake_client)
+        monkeypatch.setattr(svc, "_get_image_action_client", lambda **_: fake_client)
         out = asyncio.run(svc.create_server(
-            name="demo-1", server_type="cx22", image="ubuntu-22.04",
+            name="demo-1", server_type="cx22", image=image,
             location="fsn1",
         ))
+        image_arg = fake_client.servers.create.call_args.kwargs["image"]
+        assert image_arg.id_or_name == (51 if image.isdigit() else image)
         assert out["id"] == "999"
         assert out["name"] == "demo-1"
         assert out["state"] == "running"
         assert out["provider"] == "hetzner"
+        assert out["owned_by_servonaut"] is False
+        assert out["disposable"] is False
         # Audit row appended
         rows = Path(cfg.audit_path).read_text().strip().splitlines()
         assert len(rows) == 1
@@ -406,6 +610,7 @@ class TestCreateServer:
         )
         fake_client.servers.get_by_id.return_value = new_server
         monkeypatch.setattr(svc, "_get_client", lambda: fake_client)
+        monkeypatch.setattr(svc, "_get_image_action_client", lambda **_: fake_client)
         out = asyncio.run(svc.create_server(
             name="demo", allow_no_ssh_keys=True,
         ))
@@ -419,13 +624,16 @@ class TestCreateServer:
         fake_client.servers.create.side_effect = RuntimeError("boom")
         # No SSH keys requested → resolve returns []
         monkeypatch.setattr(svc, "_get_client", lambda: fake_client)
-        with pytest.raises(HetznerError, match="Failed to create"):
+        monkeypatch.setattr(svc, "_get_image_action_client", lambda **_: fake_client)
+        with pytest.raises(HetznerError, match="Server creation is unverified"):
             asyncio.run(svc.create_server(name="x"))
         # Failure audit row
         rows = Path(cfg.audit_path).read_text().strip().splitlines()
         assert len(rows) == 1
         row = json.loads(rows[0])
         assert row["success"] is False
+        assert row["disposition"] == "unverified"
+        assert "boom" not in rows[0]
 
 
 # ---------------------------------------------------------------------------
@@ -825,6 +1033,130 @@ class TestListImages:
         assert [i["name"] for i in out] == ["arm-img"]
 
 
+class TestServerImages:
+    def test_list_requests_snapshots_and_backups(self, tmp_path, monkeypatch) -> None:
+        hcloud = pytest.importorskip("hcloud")
+        from hcloud.images.client import BoundImage
+
+        svc = HetznerService(_make_config(tmp_path))
+        client = hcloud.Client(token="unused")
+        list_images = MagicMock(return_value=[
+            BoundImage(client.images, {
+                "id": 51,
+                "type": "snapshot",
+                "description": "Before upgrade",
+                "architecture": "arm",
+                "status": "available",
+                "image_size": 2.5,
+                "disk_size": 40,
+                "created_from": {"id": 7, "name": "web-1"},
+                "protection": {"delete": True},
+            }),
+            BoundImage(client.images, {
+                "id": 52,
+                "type": "backup",
+                "description": "Scheduled backup",
+                "architecture": "x86",
+                "status": "creating",
+                "image_size": None,
+                "created_from": None,
+                "protection": {"delete": False},
+            }),
+            BoundImage(client.images, {"id": 53, "type": "system"}),
+        ])
+        monkeypatch.setattr(client.images, "get_all", list_images)
+        monkeypatch.setattr(svc, "_get_client", lambda: client)
+
+        assert asyncio.run(svc.list_server_images()) == [
+            {
+                "id": 51,
+                "type": "snapshot",
+                "description": "Before upgrade",
+                "architecture": "arm",
+                "status": "available",
+                "image_size": 2.5,
+                "source_server_id": 7,
+                "source_server_name": "web-1",
+                "delete_protected": True,
+            },
+            {
+                "id": 52,
+                "type": "backup",
+                "description": "Scheduled backup",
+                "architecture": "x86",
+                "status": "creating",
+                "image_size": None,
+                "source_server_id": None,
+                "source_server_name": None,
+                "delete_protected": False,
+            },
+        ]
+        list_images.assert_called_once_with(type=["snapshot", "backup"])
+
+    def test_show_uses_source_metadata_without_fetching_server(
+        self, tmp_path, monkeypatch,
+    ) -> None:
+        hcloud = pytest.importorskip("hcloud")
+        from hcloud.images.client import BoundImage
+
+        svc = HetznerService(_make_config(tmp_path))
+        client = hcloud.Client(token="unused")
+        image = BoundImage(client.images, {
+            "id": 51,
+            "type": "snapshot",
+            "created_from": {"id": 7},
+        })
+        get_image = MagicMock(return_value=image)
+        get_server = MagicMock(side_effect=AssertionError("Unexpected source lookup"))
+        monkeypatch.setattr(client.images, "get_by_id", get_image)
+        monkeypatch.setattr(client.servers, "get_by_id", get_server)
+        monkeypatch.setattr(svc, "_get_client", lambda: client)
+
+        result = asyncio.run(svc.get_server_image(51))
+        get_image.assert_called_once_with(51)
+        get_server.assert_not_called()
+        assert result["id"] == 51
+        assert result["source_server_id"] == 7
+        assert result["source_server_name"] is None
+        assert result["delete_protected"] is None
+
+    @pytest.mark.parametrize("code", ["not_found", 404])
+    def test_show_reports_missing_image(self, tmp_path, monkeypatch, code) -> None:
+        hcloud = pytest.importorskip("hcloud")
+        svc = HetznerService(_make_config(tmp_path))
+        client = MagicMock()
+        client.images.get_by_id.side_effect = hcloud.APIException(code, "Missing", None)
+        monkeypatch.setattr(svc, "_get_client", lambda: client)
+
+        with pytest.raises(HetznerImageNotFoundError) as exc_info:
+            asyncio.run(svc.get_server_image(51))
+
+        assert exc_info.value.image_id == 51
+
+    def test_show_excludes_stock_images(self, tmp_path, monkeypatch) -> None:
+        pytest.importorskip("hcloud")
+        svc = HetznerService(_make_config(tmp_path))
+        client = MagicMock()
+        client.images.get_by_id.return_value = SimpleNamespace(type="system")
+        monkeypatch.setattr(svc, "_get_client", lambda: client)
+
+        with pytest.raises(HetznerImageNotFoundError):
+            asyncio.run(svc.get_server_image(51))
+
+    def test_show_propagates_project_failure(self, tmp_path, monkeypatch) -> None:
+        hcloud = pytest.importorskip("hcloud")
+        svc = HetznerService(_make_config(tmp_path))
+        client = MagicMock()
+        failure = hcloud.APIException("unauthorized", "Unavailable project", None)
+        client.images.get_by_id.side_effect = failure
+        monkeypatch.setattr(svc, "_get_client", lambda: client)
+
+        with pytest.raises(hcloud.APIException) as exc_info:
+            asyncio.run(svc.get_server_image(51))
+
+        assert exc_info.value is failure
+
+
 # ---------------------------------------------------------------------------
 # test_connection
 # ---------------------------------------------------------------------------
@@ -879,6 +1211,7 @@ class TestCacheInvalidation:
         )
         fake_client.servers.get_by_id.return_value = new_server
         monkeypatch.setattr(svc, "_get_client", lambda: fake_client)
+        monkeypatch.setattr(svc, "_get_image_action_client", lambda **_: fake_client)
         asyncio.run(svc.create_server(name="fresh", allow_no_ssh_keys=True))
         assert not Path(cfg.cache_path).exists(), "cache should have been busted"
 

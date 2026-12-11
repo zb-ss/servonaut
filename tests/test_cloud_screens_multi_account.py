@@ -18,6 +18,7 @@ from textual.widgets import DataTable, Select
 
 from servonaut.config.schema import AppConfig, HetznerAccount, OVHAccount
 from servonaut.services.accounts import AccountRegistry, OVHAccountServices
+from servonaut.services.hetzner_service import HetznerServerLaunchReview
 from servonaut.widgets.account_picker import AccountPicker
 
 # ---------------------------------------------------------------------------
@@ -84,6 +85,12 @@ class FakeHetzner:
     async def create_ssh_key(self, name: str, public_key: str) -> dict:
         self.calls.append(("create_ssh_key", name))
         return {"name": name}
+
+    async def get_server_launch_review(
+        self, name: str, server_type: str, image: str, location: str, *, grouped: bool,
+    ) -> HetznerServerLaunchReview:
+        self.calls.append(("launch_review", name, server_type, image, location, grouped))
+        return HetznerServerLaunchReview((1, 2, 3), ("4.20", "EUR"), None, None)
 
     async def create_server(self, **kwargs) -> dict:
         self.calls.append(("create_server", kwargs))
@@ -351,9 +358,12 @@ async def test_hetzner_create_uses_the_chosen_project(accounts, config):
             await screen._on_create()
         assert ask.call_args.args[0]._description.plain.endswith("in project staging.")
 
-    created = [c for c in accounts.hetzner["staging"].calls if c[0] == "create_server"]
-    assert created and created[0][1]["ssh_keys"] == ["staging-key"]
-    assert created[0][1]["server_type"] == "staging-type"
+    reviewed, created = accounts.hetzner["staging"].calls
+    assert reviewed == ("launch_review", "db-1", "staging-type", "staging-image", "staging-dc", False)
+    assert created[0] == "create_server"
+    assert created[1]["ssh_keys"] == ["staging-key"]
+    assert created[1]["server_type"] == "staging-type"
+    assert created[1]["expected_launch_review"].quote == ("4.20", "EUR")
     assert accounts.hetzner["hetzner"].calls == []
     # The fleet got every project's servers, the new one under its project.
     listed = {(row["account"], row["id"]) for row in app.instances}

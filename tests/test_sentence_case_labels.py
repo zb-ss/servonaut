@@ -23,7 +23,10 @@ _PROPER = frozenset({
     "Solo", "Docker",
 })
 # Names of products and features that are written with capitals on purpose.
-_FEATURE_NAMES = ("Memory Sync", "Public Cloud", "Hetzner Cloud", "Google Cloud", "Solo plan")
+_FEATURE_NAMES = (
+    "Memory Sync", "Public Cloud", "Hetzner Cloud", "Hetzner Robot",
+    "Storage Boxes", "Google Cloud", "Solo plan",
+)
 
 # Labels that are two proper names, or keys written out.
 _ALLOWED = frozenset({

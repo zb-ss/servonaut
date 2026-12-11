@@ -18,6 +18,7 @@ Matching is case-insensitive.
 
 from __future__ import annotations
 
+import re
 from typing import Dict, Iterable, List, Optional, Sequence
 
 # Row keys (kept in sync with servonaut.services.accounts.fleet).
@@ -28,11 +29,18 @@ CUSTOM_QUALIFIER = "custom"
 
 _PROVIDER_TITLES = {
     "aws": "AWS", "hetzner": "Hetzner", "ovh": "OVH", "custom": "custom", "shared": "team",
+    "hetzner-robot": "Hetzner Robot",
 }
 
 # The flags a server row of each non-AWS source carries. EC2 rows carry
 # none, so a row with none of them is an AWS instance.
-NON_AWS_FLAGS = ("is_custom", "is_ovh", "is_hetzner", "is_shared")
+NON_AWS_FLAGS = ("is_custom", "is_ovh", "is_hetzner", "is_hetzner_robot", "is_shared")
+_ROBOT_INSTANCE_ID_RE = re.compile(r"hetzner-robot-(?:v2-)?[0-9a-f]{20}-[1-9][0-9]{0,18}")
+
+
+def is_robot_instance_id(instance_id: str) -> bool:
+    """Recognize current and historical Robot IDs without treating either as Cloud."""
+    return _ROBOT_INSTANCE_ID_RE.fullmatch(instance_id) is not None
 
 
 def is_aws_row(row: dict) -> bool:
@@ -60,6 +68,8 @@ def _provider(row: dict) -> str:
         return "custom"
     if row.get("is_ovh"):
         return "ovh"
+    if row.get("is_hetzner_robot"):
+        return "hetzner-robot"
     if row.get("is_hetzner"):
         return "hetzner"
     return "aws"
@@ -149,6 +159,7 @@ def match_instances(reference: str, rows: Iterable[dict]) -> List[dict]:
                 if (
                     str(row.get("id") or "").lower() == rest
                     or str(row.get("name") or "").lower() == rest
+                    or (row.get("is_hetzner_robot") and str(row.get("robot_server_number") or "") == rest)
                 ):
                     matches.append(row)
     matches.extend(row for row in rows if str(row.get("name") or "").lower() == needle)

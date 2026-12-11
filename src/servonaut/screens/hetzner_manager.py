@@ -24,7 +24,7 @@ action goes to the project the server belongs to.
 from __future__ import annotations
 
 import logging
-from typing import List, Optional, TYPE_CHECKING, Union
+from typing import Callable, List, Optional, TYPE_CHECKING, Union
 
 from rich.markup import escape
 from rich.text import Text
@@ -43,6 +43,7 @@ from servonaut.screens._cloud_columns import fill_inventory
 from servonaut.screens._provider_actions import (
     ActionSpec,
     ProviderActionsMixin,
+    action_buttons,
     action_rail,
     action_unavailable,
     resolve_manager_instance,
@@ -55,8 +56,10 @@ from servonaut.screens._demo_resolve import (
 )
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
+    account_ref,
     fetched_row,
     inventory,
+    registry_for,
     row_service,
 )
 from servonaut.screens.power_confirm import PowerActionText, confirm_and_run_power_action
@@ -125,19 +128,27 @@ _POWER_TEXT = {
 class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     """Hetzner Cloud server manager — list + lifecycle toolbar."""
 
-    # The default would be the scroll container; arrows and row actions need the table.
-    AUTO_FOCUS = "#hetzner_mgr_table"
+    AUTO_FOCUS = ""
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 64
     CONTENT_NARROW_WIDTH = 117
-    # Short terminals get a compact action rail; the labelled one (four power
-    # buttons plus the danger zone) needs 45 rows to fit without scrolling.
-    VERTICAL_BREAKPOINTS = [(0, "-short"), (45, "-tall")]
+    # The labelled rail needs room for inventory actions to wrap above the
+    # power and danger groups on taller terminals.
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (48, "-tall")]
 
     BINDINGS = [
         Binding("escape", "back", "Back", show=True),
         Binding("f5", "refresh", "Refresh", show=True),
         Binding("n", "new", "New", show=True),
+        Binding("i", "images", "Images", show=False),
+        Binding("u", "disposable_cleanup", "Disposable cleanup", show=False),
+        Binding("w", "networks", "Networks", show=False),
+        Binding("g", "placement_groups", "Placement groups", show=False),
+        Binding("v", "volumes", "Volumes", show=False),
+        Binding("l", "load_balancers", "Load balancers", show=False),
+        Binding("f", "firewalls", "Firewalls", show=False),
+        Binding("z", "dns", "DNS", show=False),
+        Binding("x", "storage_boxes", "Storage Boxes", show=False),
         Binding("o", "open", "Open", show=True),
         Binding("s", "power_on", "Start", show=True),
         Binding("t", "shutdown", "Shutdown", show=True),
@@ -145,6 +156,24 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         Binding("p", "power_off", "Power off", show=True),
         Binding("d", "delete", "Delete", show=True),
     ]
+
+    _WORKSPACES = (
+        (ActionSpec("btn_hetzner_mgr_images", "Images", "i", disabled=False), "action_images"),
+        (ActionSpec("btn_hetzner_mgr_networks", "Networks", "w", disabled=False,
+                    tooltip="Open private networks for the selected server's project."), "action_networks"),
+        (ActionSpec("btn_hetzner_mgr_placement", "Placement groups", "g", short="Placement", disabled=False),
+         "action_placement_groups"),
+        (ActionSpec("btn_hetzner_mgr_volumes", "Volumes", "v", disabled=False), "action_volumes"),
+        (ActionSpec("btn_hetzner_mgr_load_balancers", "Load balancers", "l", short="Balancers", disabled=False),
+         "action_load_balancers"),
+        (ActionSpec("btn_hetzner_mgr_firewalls", "Firewalls", "f", disabled=False), "action_firewalls"),
+        (ActionSpec("btn_hetzner_mgr_floating_ips", "Floating IPs", short="IPs", disabled=False), "action_floating_ips"),
+        (ActionSpec("btn_hetzner_mgr_dns", "DNS", "z", disabled=False), "action_dns"),
+        (ActionSpec("btn_hetzner_mgr_boxes", "Storage Boxes", "x", short="Boxes", disabled=False),
+         "action_storage_boxes"),
+        (ActionSpec("btn_hetzner_mgr_disposable_cleanup", "Disposable cleanup", "u", short="Cleanup", disabled=False),
+         "action_disposable_cleanup"),
+    )
 
     @property
     def app(self) -> "ServonautApp":  # type: ignore[override]
@@ -240,6 +269,10 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
                     ),
                     classes="provider-manager-heading",
                 ),
+                action_buttons(
+                    [spec for spec, _ in self._WORKSPACES],
+                    id="hetzner_mgr_workspaces", classes="provider-manager-buttons",
+                ),
                 Horizontal(
                     inventory_panel, rail, classes="provider-manager-body",
                 ),
@@ -251,6 +284,8 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     def on_mount(self) -> None:
         follow_theme(self, "#hetzner_mgr_table", self._render_table)
         table = self.query_one("#hetzner_mgr_table", DataTable)
+        # Keep keyboard navigation on the inventory without scrolling past the workspace buttons.
+        self.set_focus(table, scroll_visible=False)
         # The columns follow the room the table itself has.
         table.set_plan_handler(self._render_table)
         self.sync_compact_actions()
@@ -266,7 +301,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         if inventory(self.app, "hetzner") is None:
             self._set_status(
                 "[$text-error]Hetzner Cloud is not configured. "
-                "Visit Settings → Hetzner Cloud to set up a token.[/$text-error]"
+                "Visit Settings → Hetzner to set up a token.[/$text-error]"
             )
             return
         self._loading = True
@@ -476,10 +511,21 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     # Actions
     # ------------------------------------------------------------------
 
+    def project_workspace_commands(self):
+        from textual.app import SystemCommand
+
+        for spec, handler in self._WORKSPACES:
+            yield SystemCommand(
+                f"Open Hetzner {spec.text}",
+                "Use the selected server's project",
+                getattr(self, handler),
+            )
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         mapping = {
             "btn_hetzner_mgr_refresh": self.action_refresh,
             "btn_hetzner_mgr_new": self.action_new,
+            **{spec.button_id: getattr(self, handler) for spec, handler in self._WORKSPACES},
             "btn_hetzner_mgr_open": self.action_open,
             "btn_hetzner_mgr_power_on": self.action_power_on,
             "btn_hetzner_mgr_shutdown": self.action_shutdown,
@@ -503,10 +549,108 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     def action_refresh(self) -> None:
         self._refresh()
 
+    def _push_project_workspace(
+        self, screen: Callable[[Optional[str]], WorkspaceScreen], *,
+        callback: Optional[Callable[[Optional[bool]], None]] = None,
+    ) -> None:
+        selected = self._selected_instance()
+        account = fetched_row(self._instances, self._raw_instances, selected).get("account") if selected else None
+        try:
+            ref = account_ref(self.app, "hetzner", account) if account else None
+        except UnknownAccountError:
+            ref = None
+        if account and ref is None:
+            self.notify("Selected Hetzner project is unavailable.", severity="warning", markup=False)
+            return
+        self.app.push_screen(screen(ref.label if ref is not None else None), callback=callback)
+
+    def action_images(self) -> None:
+        from servonaut.screens.hetzner_images import HetznerImagesScreen
+
+        self._push_project_workspace(HetznerImagesScreen, callback=self._on_create_closed)
+
+    def action_disposable_cleanup(self) -> None:
+        from servonaut.screens.hetzner_disposable_cleanup import HetznerDisposableCleanupScreen
+
+        selected = self._selected_instance()
+        account = None
+        if selected is not None:
+            account = fetched_row(self._instances, self._raw_instances, selected).get("account")
+            if account and registry_for(self.app, "hetzner") is None:
+                self.notify("Selected Hetzner project is unavailable.", severity="warning", markup=False)
+                return
+            if self._owning_service(selected) is None:
+                return
+        self.app.push_screen(HetznerDisposableCleanupScreen(account), callback=self._on_create_closed)
+
+
+    def action_dns(self) -> None:
+        from servonaut.screens.hetzner_dns import HetznerDNSScreen
+
+        self._push_project_workspace(HetznerDNSScreen)
+
+
+    def action_storage_boxes(self) -> None:
+        from servonaut.screens.hetzner_storage_boxes import HetznerStorageBoxesScreen
+
+        self._push_project_workspace(HetznerStorageBoxesScreen)
+
+
+    def action_networks(self) -> None:
+        from servonaut.screens.hetzner_networks import HetznerNetworksScreen
+
+        self._push_project_workspace(lambda account: HetznerNetworksScreen(account, from_manager=True))
+
+    def action_volumes(self) -> None:
+        from servonaut.screens.hetzner_volumes import HetznerVolumesScreen
+
+        selected = self._selected_instance()
+        account = fetched_row(self._instances, self._raw_instances, selected).get("account") if selected else None
+        registry = registry_for(self.app, "hetzner")
+        if account and (registry is None or not any(ref.key == account.lower() for ref in registry.accounts("hetzner"))):
+            self.notify("The selected server's Hetzner project is unavailable.", severity="warning", markup=False)
+            return
+        if selected is not None and self._owning_service(selected) is None:
+            return
+        self.app.push_screen(HetznerVolumesScreen(account=account))
+
+    def action_load_balancers(self) -> None:
+        from servonaut.screens.hetzner_load_balancers import HetznerLoadBalancersScreen
+
+        selected = self._selected_instance()
+        account = None
+        if selected is not None:
+            account = fetched_row(self._instances, self._raw_instances, selected).get("account")
+            if account and registry_for(self.app, "hetzner") is None:
+                self.notify("Selected Hetzner project is unavailable.", severity="warning", markup=False)
+                return
+            if self._owning_service(selected) is None:
+                return
+        self.app.push_screen(HetznerLoadBalancersScreen(account=account))
+
+    def action_firewalls(self) -> None:
+        from servonaut.screens.hetzner_firewalls import HetznerFirewallsScreen
+
+        selected = self._selected_instance()
+        account = ""
+        if selected is not None:
+            account = str(fetched_row(self._instances, self._raw_instances, selected).get("account") or "")
+            if account and registry_for(self.app, "hetzner") is None:
+                self.notify("Selected Hetzner project is unavailable.", severity="warning", markup=False)
+                return
+            if self._owning_service(selected) is None:
+                return
+        self.app.push_screen(HetznerFirewallsScreen(account))
+
+    def action_floating_ips(self) -> None:
+        from servonaut.screens.hetzner_floating_ips import HetznerFloatingIPsScreen
+
+        self._push_project_workspace(lambda account: HetznerFloatingIPsScreen(account or ""))
+
     def action_new(self) -> None:
         if inventory(self.app, "hetzner") is None:
             self.notify(
-                "Hetzner is not configured. Visit Settings → Hetzner Cloud.",
+                "Hetzner is not configured. Visit Settings → Hetzner.",
                 severity="warning", markup=False,
             )
             return
@@ -517,6 +661,19 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         """Reload the list once the wizard has created a server."""
         if created:
             self._refresh(update_fleet=True)
+
+    def action_placement_groups(self) -> None:
+        from servonaut.screens.hetzner_placement_groups import HetznerPlacementGroupsScreen
+
+        selected = self._selected_instance()
+        account = fetched_row(self._instances, self._raw_instances, selected).get("account") if selected else None
+        registry = registry_for(self.app, "hetzner")
+        if account and (registry is None or not any(ref.key == account.lower() for ref in registry.accounts("hetzner"))):
+            self.notify("The selected server's Hetzner project is unavailable.", severity="warning", markup=False)
+            return
+        if selected is not None and self._owning_service(selected) is None:
+            return
+        self.app.push_screen(HetznerPlacementGroupsScreen(account=account))
 
     def action_open(self) -> None:
         if self.refuse_unavailable("btn_hetzner_mgr_open"):

@@ -15,13 +15,15 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from servonaut.config.hetzner_identity import effective_project_id
 from servonaut.config.schema import (
     ACCOUNT_LABEL_MAX_LENGTH,
     AWSAccount,
     HetznerAccount,
     HetznerConfig,
+    HetznerRobotConfig,
     OVHAccount,
     OVHConfig,
 )
@@ -31,11 +33,12 @@ if TYPE_CHECKING:
 
 AWS = "aws"
 HETZNER = "hetzner"
+HETZNER_ROBOT = "hetzner-robot"
 OVH = "ovh"
 PROVIDERS: Tuple[str, ...] = (AWS, HETZNER, OVH)
 
 # Display names used in messages ("Hetzner · staging: ...").
-PROVIDER_TITLES: Dict[str, str] = {AWS: "AWS", HETZNER: "Hetzner", OVH: "OVH"}
+PROVIDER_TITLES: Dict[str, str] = {AWS: "AWS", HETZNER: "Hetzner", OVH: "OVH", HETZNER_ROBOT: "Hetzner Robot"}
 
 LABEL_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,%d}$" % (ACCOUNT_LABEL_MAX_LENGTH - 1)
@@ -102,7 +105,10 @@ def primary_label(provider: str, config: "AppConfig") -> str:
 
 
 def _primary_blocks(config: "AppConfig"):
-    return ((AWS, config.aws), (HETZNER, config.hetzner), (OVH, config.ovh))
+    blocks = ((AWS, config.aws), (HETZNER, config.hetzner), (OVH, config.ovh))
+    if config.hetzner_robot.enabled is True:
+        return (*blocks, (HETZNER_ROBOT, config.hetzner_robot))
+    return blocks
 
 
 def _valid_primary_label(provider: str, provider_config) -> str:
@@ -115,14 +121,37 @@ def _valid_primary_label(provider: str, provider_config) -> str:
 
 def _primary_labels(config: "AppConfig") -> Dict[str, str]:
     labels: Dict[str, str] = {}
-    taken: set = set()
+    taken: set[str] = set()
     for provider, block in _primary_blocks(config):
+        if provider == HETZNER_ROBOT:
+            break
         label = _valid_primary_label(provider, block)
         if not label or label.lower() in taken:
             label = provider
         taken.add(label.lower())
         labels[provider] = label
+    labels[HETZNER_ROBOT] = _robot_primary_label(config, taken)
     return labels
+
+
+def _extra_label_keys(block: Any) -> set[str]:
+    return {(extra.label or "").strip().lower() for extra in block.accounts}
+
+
+def _robot_primary_label(config: "AppConfig", taken: set[str]) -> str:
+    # Opting into Robot cannot invalidate an existing provider's account.
+    for block in (config.aws, config.hetzner, config.ovh):
+        taken.update(_extra_label_keys(block))
+    robot = config.hetzner_robot
+    configured = _valid_primary_label(HETZNER_ROBOT, robot)
+    if configured and configured.lower() not in taken:
+        return configured
+    taken.update(_extra_label_keys(robot))
+    label, index = HETZNER_ROBOT, 2
+    while label in taken:
+        label = f"{HETZNER_ROBOT}-{index}"
+        index += 1
+    return label
 
 
 def _primary_label_problem(provider: str, label: str) -> Optional[str]:
@@ -192,12 +221,29 @@ def hetzner_accounts(app_config: "AppConfig") -> List[Tuple[AccountRef, HetznerC
     return accounts
 
 
+def hetzner_robot_accounts(app_config: "AppConfig") -> List[Tuple[AccountRef, HetznerRobotConfig]]:
+    """Separate Robot logins and cache partitions for every account."""
+    base = app_config.hetzner_robot
+    label = primary_label(HETZNER_ROBOT, app_config)
+    accounts = [(AccountRef(HETZNER_ROBOT, label, True), replace(base, label=label, accounts=[]))]
+    for extra in base.accounts:
+        ref = AccountRef(HETZNER_ROBOT, (extra.label or "").strip(), False)
+        accounts.append((ref, replace(
+            base, label=ref.label, username=extra.username, password=extra.password, accounts=[],
+            cache_path=account_cache_path(base.cache_path, ref.key),
+            default_local_ssh_key=extra.default_local_ssh_key,
+            default_username=extra.default_username,
+        )))
+    return accounts
+
+
 def _hetzner_effective(
     base: HetznerConfig, extra: HetznerAccount, ref: AccountRef
 ) -> HetznerConfig:
     return replace(
         base,
         api_token=extra.api_token,
+        recovery_project_id=effective_project_id(extra),
         # A Hetzner-side key name belongs to one project, so it is never
         # borrowed from the primary project.
         default_hetzner_ssh_key=extra.default_hetzner_ssh_key,
@@ -258,6 +304,8 @@ def all_account_refs(config: "AppConfig") -> List[AccountRef]:
     refs: List[AccountRef] = [a.ref for a in aws_accounts(config)]
     refs.extend(ref for ref, _ in hetzner_accounts(config))
     refs.extend(ref for ref, _ in ovh_accounts(config))
+    if config.hetzner_robot.enabled is True:
+        refs.extend(ref for ref, _ in hetzner_robot_accounts(config))
     return refs
 
 
@@ -290,6 +338,10 @@ def _credentials_problem(provider: str, index: int, config: "AppConfig") -> Opti
         extra_h: HetznerAccount = config.hetzner.accounts[index]
         if not (extra_h.api_token or "").strip():
             return "needs its own API token"
+    elif provider == HETZNER_ROBOT:
+        robot = config.hetzner_robot.accounts[index]
+        if not (robot.username and robot.password):
+            return "needs its own Robot login and protected password reference"
     elif provider == OVH:
         extra_o: OVHAccount = config.ovh.accounts[index]
         classic = all(
@@ -316,19 +368,14 @@ def account_problems(config: "AppConfig") -> Dict[Tuple[str, int], str]:
     """
     problems: Dict[Tuple[str, int], str] = {}
     taken: Dict[str, AccountRef] = {}
-    for ref in (
-        AccountRef(AWS, primary_label(AWS, config), True),
-        AccountRef(HETZNER, primary_label(HETZNER, config), True),
-        AccountRef(OVH, primary_label(OVH, config), True),
-    ):
+    blocks = _primary_blocks(config)
+    primary_labels = _primary_labels(config)
+    for provider, _block in blocks:
+        ref = AccountRef(provider, primary_labels[provider], True)
         taken.setdefault(ref.key, ref)
 
-    extras = (
-        (AWS, config.aws.accounts),
-        (HETZNER, config.hetzner.accounts),
-        (OVH, config.ovh.accounts),
-    )
-    for provider, entries in extras:
+    for provider, block in blocks:
+        entries = block.accounts
         for index, entry in enumerate(entries):
             label = (entry.label or "").strip()
             problem = label_problem(label)
@@ -352,19 +399,26 @@ def primary_label_problems(config: "AppConfig") -> List[str]:
     """Problems with the primary accounts' own labels (charset, collisions)."""
     problems: List[str] = []
     holders: Dict[str, str] = {}
+    actual_labels = _primary_labels(config)
     for provider, block in _primary_blocks(config):
         title = PROVIDER_TITLES[provider]
         configured = (getattr(block, "label", "") or "").strip()
         problem = _primary_label_problem(provider, configured) if configured else None
+        actual = actual_labels[provider]
         if problem is not None:
-            problems.append(f"{title} primary account: {problem}; using {provider!r} instead")
+            problems.append(f"{title} primary account: {problem}; using {actual!r} instead")
         label = _valid_primary_label(provider, block)
         if label and label.lower() in holders:
             problems.append(
                 f"{title} primary account label {label!r} is already used by the "
-                f"{holders[label.lower()]} primary account; using {provider!r} instead"
+                f"{holders[label.lower()]} primary account; using {actual!r} instead"
             )
             continue
+        if provider == HETZNER_ROBOT and (label or provider) != actual and not problem:
+            problems.append(
+                f"{title} primary account label {(label or provider)!r} is already used "
+                f"by another account; using {actual!r} instead"
+            )
         holders.setdefault((label or provider).lower(), title)
     return problems
 
@@ -372,7 +426,7 @@ def primary_label_problems(config: "AppConfig") -> List[str]:
 def describe_account_problems(config: "AppConfig") -> List[str]:
     """Every account problem as a readable sentence, for logs and settings."""
     messages = primary_label_problems(config)
-    entries = {AWS: config.aws.accounts, HETZNER: config.hetzner.accounts, OVH: config.ovh.accounts}
+    entries = {provider: block.accounts for provider, block in _primary_blocks(config)}
     for (provider, index), problem in account_problems(config).items():
         label = (entries[provider][index].label or "").strip() or f"#{index + 1}"
         messages.append(
@@ -384,5 +438,7 @@ def describe_account_problems(config: "AppConfig") -> List[str]:
 def usable_extra_indexes(config: "AppConfig", provider: str) -> List[int]:
     """Indexes of *provider*'s extra accounts that have no problem."""
     problems = account_problems(config)
-    entries = {AWS: config.aws.accounts, HETZNER: config.hetzner.accounts, OVH: config.ovh.accounts}
+    entries = {name: block.accounts for name, block in _primary_blocks(config)}
+    if provider == HETZNER_ROBOT:
+        entries[provider] = config.hetzner_robot.accounts
     return [i for i in range(len(entries[provider])) if (provider, i) not in problems]

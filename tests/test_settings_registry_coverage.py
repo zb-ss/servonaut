@@ -88,6 +88,7 @@ _FIELD_TO_PANEL = {
     "relay": "relay",
     "ovh": "ovh",
     "hetzner": "hetzner",
+    "hetzner_robot": "hetzner",
     "aws": "aws",
     "gcp": "gcp",
     "azure": "azure",

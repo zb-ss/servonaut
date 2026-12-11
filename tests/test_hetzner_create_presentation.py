@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from textual.widget import Widget
-from textual.widgets import Button, DataTable
+from textual.widgets import Button, DataTable, Input, Static
 
+from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.hetzner_create import HetznerCreateScreen
-from tests._async_bounds import wait_until
+from servonaut.screens.instance_list import InstanceListScreen
+from tests._async_bounds import wait_for_screen_ready, wait_until
 from tests._workspace_reflow_conformance import assert_button_label_painted
 from tests.test_workspace_cloud_managers import _CloudApp, _ready, _tab_to
 
@@ -77,16 +81,12 @@ async def test_native_catalog_focus_excludes_pinned_confirmation(
         whole_target_owned(back)
         assert_button_label_painted(app, back)
         assert await pilot.click(back)
-        await wait_until(lambda: app.screen is not screen)
+        await wait_for_screen_ready(app, InstanceListScreen, required=("#nav_hetzner_manage",))
         assert app._exception is None
 
 
 @pytest.mark.asyncio
 async def test_ctrl_s_from_the_name_field_opens_the_create_confirm_like_the_click() -> None:
-    from textual.widgets import Input
-
-    from servonaut.screens.confirm_action import ConfirmActionScreen
-
     app = _CloudApp(HetznerCreateScreen, True)
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _ready(app, "hetzner_types_table")
@@ -102,3 +102,38 @@ async def test_ctrl_s_from_the_name_field_opens_the_create_confirm_like_the_clic
         await wait_until(lambda: isinstance(app.screen, ConfirmActionScreen))
         assert app.screen._confirm_text == "create"
         app.hetzner_service.create_server.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_escape_keeps_create_wizard_open_during_confirmed_submission() -> None:
+    app = _CloudApp(HetznerCreateScreen, True)
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def submit(**_) -> dict:
+        started.set()
+        await finish.wait()
+        return {"id": "17"}
+
+    app.hetzner_service.create_server.side_effect = submit
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _ready(app, "hetzner_types_table")
+        for table_id in ("hetzner_types_table", "hetzner_images_table",
+                         "hetzner_locations_table", "hetzner_keys_table"):
+            await wait_until(lambda t=table_id: screen.query_one(f"#{t}", DataTable).row_count)
+        screen.query_one("#hetzner_input_name", Input).value = "web-1"
+        screen.query_one("#btn_hetzner_create_submit", Button).press()
+        modal = await wait_for_screen_ready(app, ConfirmActionScreen, required=("#confirm_input", "#btn_confirm"))
+        modal.query_one("#confirm_input", Input).value = "create"
+        confirm = modal.query_one("#btn_confirm", Button)
+        await wait_until(lambda: not confirm.disabled)
+        confirm.press()
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert screen.query_one("#btn_hetzner_create_back", Button).disabled
+            assert "Creating the server" in str(screen.query_one("#hetzner_create_placement_receipt", Static).content)
+            await pilot.press("escape")
+            assert app.screen is screen
+            app.hetzner_service.create_server.assert_awaited_once()
+        finally:
+            finish.set()
+        await wait_for_screen_ready(app, InstanceListScreen, required=("#nav_hetzner_manage",))

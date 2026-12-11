@@ -73,11 +73,17 @@ def providers_env(server: Any) -> dict[str, str]:
     Hetzner uses the product's own endpoint switch where it has one, and the
     library default (redirected in the child) otherwise.
     """
+    from servonaut.services.hetzner_storage_box_api import STORAGE_BOX_ENDPOINT_ENV
+
     wanted: dict[str, Any] = {"ovh": server.ovh_url, "ovh_endpoints": server.ovh_endpoint_urls()}
     if not product_reads_hetzner_endpoint_override():
         wanted["hetzner"] = server.hetzner_url
+    from servonaut.services.hetzner_robot_api import ROBOT_API_URL_ENV
+
     return {
         provider_redirects.OAUTH_INSECURE_TRANSPORT_ENV: "1",
         provider_redirects.HETZNER_URL_ENV: server.hetzner_url,
+        STORAGE_BOX_ENDPOINT_ENV: server.hetzner_storage_box_url,
+        ROBOT_API_URL_ENV: server.robot_url,
         provider_redirects.ENV_REDIRECTS: json.dumps(wanted),
     }

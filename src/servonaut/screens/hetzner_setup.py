@@ -34,6 +34,8 @@ from textual.containers import Container, Grid, Horizontal, ScrollableContainer,
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Input, Select, Static
 
+from servonaut.config.hetzner_identity import effective_project_id
+from servonaut.config.schema import HetznerConfig
 from servonaut.screens.settings.accounts import (
     label_error,
     rebuild_accounts,
@@ -150,7 +152,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
-                Container(*self._intro_rows(), classes="provider_setup_context"),
+                Container(*self._intro_rows(h), classes="provider_setup_context"),
                 Grid(
                     Container(*self._token_rows(), classes="provider_form_section"),
                     Container(*self._ssh_rows(), classes="provider_form_section"),
@@ -172,7 +174,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         yield Footer()
 
-    def _intro_rows(self) -> List[Widget]:
+    def _intro_rows(self, config: HetznerConfig) -> List[Widget]:
         if self._account_mode:
             title = (
                 "Add a Hetzner Cloud Project" if self._add_extra else "Hetzner Cloud Project"
@@ -201,6 +203,13 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 ),
             ]
             placeholder = "hetzner (the name shown for this project)"
+        if self._saved_project_is_unverified(config):
+            rows.append(Static(
+                "[bold]Recovery identity is unverified.[/bold] Paid operations that rely "
+                "on recovery are blocked. In Settings → Backups, restore a trusted "
+                "local backup containing this project's original identity.",
+                classes="note",
+            ))
         if self._label_shown:
             rows.append(
                 Horizontal(
@@ -211,6 +220,16 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
             )
         return rows
+
+    def _saved_project_is_unverified(self, config: HetznerConfig) -> bool:
+        if self._add_extra:
+            return False
+        if self._extra_index is None:
+            return bool(config.enabled or config.api_token) and effective_project_id(config) is None
+        if not 0 <= self._extra_index < len(config.accounts):
+            return False
+        account = config.accounts[self._extra_index]
+        return bool(account.label or account.api_token) and effective_project_id(account) is None
 
     def _token_rows(self) -> List[Widget]:
         if self._account_mode:
