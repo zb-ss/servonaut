@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -1907,6 +1908,112 @@ def test_vault_grants_process_says_what_happened(capsys) -> None:
     out = capsys.readouterr().out
     assert out.strip() == "Granted access to 1 member. 1 member still needs approval before getting access."
     assert "identity-7" not in out
+
+
+def _real_grant_service(*, member_status: str = "identity_changed"):
+    """A facade whose grant run is the real processor over a real client and real pins.
+
+    The owner pinned user 3's former identity; the roster now lists a new
+    grantable one. Only the signed transport is faked.
+    """
+    from servonaut.services.vault import crypto
+    from servonaut.services.vault.grant_processor import GrantProcessor
+    from servonaut.services.vault.roster_pins import RosterPins
+    from servonaut.services.vault.team_vault_client import TeamVaultClient
+
+    def identity(seed: bytes, enc: bytes, identity_id: str, user_id: int) -> dict:
+        sig, enc_public = crypto.public_from_seed(seed), crypto.x25519_public(enc)
+        return {
+            "identity_id": identity_id, "user_id": user_id, "grantable": True,
+            "sig_public_key": base64.b64encode(sig).decode(),
+            "enc_public_key": base64.b64encode(enc_public).decode(),
+            "fingerprint": crypto.identity_fingerprint(sig, enc_public).hex(),
+            "self_signature": base64.b64encode(crypto.self_signature(seed, identity_id, user_id, sig, enc_public)).decode(),
+        }
+
+    owner_id = "11111111-1111-4111-8111-111111111111"
+    member_id = "55555555-5555-4555-8555-555555555555"
+    former_id = "66666666-6666-4666-8666-666666666666"
+    owner_seed, owner_enc = b"a" * 32, b"b" * 32
+    owner = identity(owner_seed, owner_enc, owner_id, 1)
+    member = identity(b"e" * 32, b"f" * 32, member_id, 3)
+    former = identity(b"g" * 32, b"h" * 32, former_id, 3)
+    vault_id, scope = "22222222-2222-4222-8222-222222222222", "team:33333333-3333-4333-8333-333333333333"
+    vault_public, vault_secret = crypto.x25519_public(b"v" * 32), b"v" * 32
+    version_message = crypto.version_message(vault_id, scope, 1, vault_public, crypto.ZERO_HASH, owner_id)
+    version_signature = crypto.sign(owner_seed, version_message)
+    sealed = crypto.seal(vault_secret, crypto.x25519_public(owner_enc))
+    vault = {
+        "vault_id": vault_id, "kind": "team", "scope": scope, "current_version": 1, "name": "Team vault",
+        "versions": [{
+            "version": 1, "public_key": base64.b64encode(vault_public).decode(),
+            "prev_hash": base64.b64encode(crypto.ZERO_HASH).decode(),
+            "record_hash": base64.b64encode(crypto.record_hash(version_message, version_signature)).decode(),
+            "creator_identity_id": owner_id, "signature": base64.b64encode(version_signature).decode(),
+        }],
+        "identities": {owner_id: owner, member_id: member},
+        "roster": [
+            {"user_id": 1, "role": "owner", "status": "granted", "identity": owner},
+            {"user_id": 3, "role": "member", "status": member_status, "identity": member,
+             "display_name": "Member Two", "email": "member@example.com"},
+        ],
+        "my_grant": {
+            "version": 1, "sealed_private_key": base64.b64encode(sealed).decode(), "granter_identity_id": owner_id,
+            "signature": base64.b64encode(crypto.sign(owner_seed, crypto.grant_message(
+                vault_id, scope, 1, vault_public, 1, owner_id, bytes.fromhex(owner["fingerprint"]), sealed, owner_id,
+            ))).decode(),
+        },
+    }
+    local = SimpleNamespace(
+        identity_id=owner_id, user_id=1, signing_seed=owner_seed,
+        encryption_secret_key=owner_enc, fingerprint=owner["fingerprint"],
+    )
+    pin_data: dict[str, str] = {}
+    pins = RosterPins(lambda: pin_data, lambda value: pin_data.update(value))
+    pins.observe(former)
+    client = TeamVaultClient(
+        None, SimpleNamespace(identity=local), pins,
+        SimpleNamespace(
+            load=lambda: {"vault_heads": {}}, record_item_revision=lambda *_: None,
+            record_vault_head=lambda *_: None,
+        ),
+    )
+    client._signed = AsyncMock(return_value={"accepted": [], "skipped": []})
+    processor = GrantProcessor(client)
+
+    async def process_grants(*, vault_id=None, interactive=False, approval=None):
+        return [await processor.process_auto_grants(vault, approval=approval)]
+
+    return SimpleNamespace(process_grants=process_grants), client, pins, member, former
+
+
+def test_vault_grants_process_reports_a_changed_identity_as_pending_not_as_a_failure(capsys) -> None:
+    # Regression: verify_vault raised IdentityPinChangedError for a member who
+    # set up a new identity, so the whole command failed with exit 1.
+    service, client, pins, member, former = _real_grant_service()
+
+    assert _run_with(service, ["vault", "grants", "process", "--yes"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.startswith(
+        "1 member still needs approval before getting access (1 with a changed vault identity)."
+    )
+    assert "Vault operation failed" not in captured.err
+    client._signed.assert_not_awaited()
+    assert pins.is_pinned(former)
+    assert not pins.is_pinned(member)
+
+
+def test_vault_grants_process_says_a_granted_member_with_a_changed_identity_needs_approval(capsys) -> None:
+    service, client, pins, member, _former = _real_grant_service(member_status="granted")
+
+    assert _run_with(service, ["vault", "grants", "process", "--yes"]) == 0
+
+    out = capsys.readouterr().out
+    assert out.startswith("1 member has a changed vault identity that needs approval.")
+    assert "waiting for access" not in out and "before getting access" not in out
+    client._signed.assert_not_awaited()
+    assert not pins.is_pinned(member)
 
 
 def test_auto_bind_notes_print_under_their_server_and_go_in_the_json(capsys) -> None:

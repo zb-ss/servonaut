@@ -116,7 +116,11 @@ def member_approval_lines(entry: Mapping[str, Any], safety_number: str, changed:
     user: callers show the lines as inert text.
     """
     role = str(entry.get("role") or "").strip()
-    lines = [f"{member_label(entry)}{f' ({role})' if role else ''} is waiting for access to this vault."]
+    label = f"{member_label(entry)}{f' ({role})' if role else ''}"
+    if changed and entry.get("status") == "granted":
+        lines = [f"{label} has a changed vault identity that needs your approval."]
+    else:
+        lines = [f"{label} is waiting for access to this vault."]
     if changed:
         lines.append(
             "Their vault identity changed since this computer last saw it. Approve only if they "
@@ -142,17 +146,23 @@ def grant_summary(results: Any) -> str:
         if isinstance(entry, Mapping)
     ]
     standing = [sentence for run in runs if (sentence := access_standing(run))]
+    standing += [terminal_safe(run["rotation_blocked"]) for run in runs if run.get("rotation_blocked")]
     if not (granted or skipped or pending):
         return " ".join(["No one is waiting for access.", *standing])
     sentences = []
     if granted:
         sentences.append(f"Granted access to {_count(granted, 'member', 'members')}.")
+    # A member who already has access is not waiting for it: only their changed identity needs approving.
+    has_access = [entry for entry in pending if entry.get("already_granted") is True]
+    pending = [entry for entry in pending if entry.get("already_granted") is not True]
     if pending:
         changed = sum(1 for entry in pending if entry.get("identity_changed") is True)
         waiting = f"{_count(len(pending), 'member still needs', 'members still need')} approval before getting access"
         if changed:
             waiting += f" ({changed} with a changed vault identity)"
         sentences.append(waiting + ".")
+    if has_access:
+        sentences.append(f"{_count(len(has_access), 'member has', 'members have')} a changed vault identity that needs approval.")
     if skipped:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
     return " ".join([*sentences, *standing])

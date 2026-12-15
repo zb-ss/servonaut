@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -17,6 +18,8 @@ from .team_vault_client import (
 
 
 Approval = Callable[[Mapping[str, Any], str, bool], bool | Awaitable[bool]]
+
+logger = logging.getLogger(__name__)
 
 
 def describe_run(result: dict[str, Any], vault: Mapping[str, Any]) -> dict[str, Any]:
@@ -78,9 +81,20 @@ class GrantProcessor:
             if not isinstance(entry, Mapping):
                 continue
             status = str(entry.get("status", ""))
-            if status in {"granted", "awaiting_identity", "not_eligible", "awaiting_confirmation", "identity_compromised"}:
-                continue
             recipient = entry.get("identity")
+            if status == "granted":
+                # Another client may already have granted a member's new identity;
+                # this client's pin still names the former one until its safety
+                # number is approved here.  Only the pin changes: no grant is sent.
+                if (
+                    isinstance(recipient, Mapping) and recipient.get("grantable") is True
+                    and self._vaults._pins.is_unapproved_change(recipient)
+                    and self._declares_entry_user(entry, recipient)
+                ):
+                    await self._confirm_changed_pin(entry, recipient, approval, pending)
+                continue
+            if status in {"awaiting_identity", "not_eligible", "awaiting_confirmation", "identity_compromised"}:
+                continue
             if not isinstance(recipient, Mapping) or recipient.get("grantable") is not True:
                 continue
             is_changed = status == "identity_changed"
@@ -92,6 +106,8 @@ class GrantProcessor:
                 is_changed = True
                 needs_approval = True
                 fingerprint = self._vaults._pins.verify_identity(recipient)
+            if is_changed and not self._declares_entry_user(entry, recipient):
+                continue
             needs_local_check = is_changed or (needs_approval and (self._strict or not web_approval))
             if needs_local_check:
                 if approval is None:
@@ -116,6 +132,35 @@ class GrantProcessor:
         )
         result["pending_confirmation"] = pending
         return describe_run(result, vault)
+
+    @staticmethod
+    def _declares_entry_user(entry: Mapping[str, Any], recipient: Mapping[str, Any]) -> bool:
+        """Whether the identity declares the roster member it is shown under.
+
+        Approval pins the user id the identity declares, so a roster entry
+        carrying another user's identity must never be prompted for or pinned.
+        """
+        if recipient.get("user_id") == entry.get("user_id"):
+            return True
+        logger.debug("Skipping a roster entry whose identity declares a different user")
+        return False
+
+    async def _confirm_changed_pin(
+        self, entry: Mapping[str, Any], recipient: Mapping[str, Any], approval: Approval | None,
+        pending: list[dict[str, Any]],
+    ) -> bool:
+        """Re-pin an already granted member after the approver compares the safety number."""
+        fingerprint = self._vaults._pins.verify_identity(recipient)
+        accepted: Any = False
+        if approval is not None:
+            accepted = approval(entry, crypto.safety_number(fingerprint), True)
+            if inspect.isawaitable(accepted):
+                accepted = await accepted
+        if not accepted:
+            pending.append({**self._pending(entry, fingerprint, True), "already_granted": True})
+            return False
+        self._vaults._pins.observe(recipient, confirm_changed=True)
+        return True
 
     async def _approve(
         self, vault: Mapping[str, Any], entry: Mapping[str, Any], fingerprint: bytes, identity: Any
