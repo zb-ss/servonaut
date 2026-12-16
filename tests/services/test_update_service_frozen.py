@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import http.server
 import io
@@ -265,6 +266,240 @@ class TestUpdateServiceFrozen:
         assert "Update available" in service.update_status
         assert service.last_check_result is UpdateCheckResult.UPDATE_AVAILABLE
 
+    def test_newer_release_without_a_build_for_this_host_is_remembered(
+        self, tmp_path, trust_setup, linux_x64
+    ) -> None:
+        priv_key, key_id, policy = trust_setup
+        other_host = dataclasses.replace(
+            _cli_artifact(b"payload", version="2.27.1-rc.1"), platform="darwin", arch="arm64"
+        )
+        manifest = _make_manifest_with_signature(
+            priv_key, key_id, version="2.27.1-rc.1", artifacts=(other_host,)
+        )
+        service = _service(tmp_path, policy, _MockResponse(_raw(manifest)))
+
+        assert service.check_for_update() is None
+        assert service.last_check_result is UpdateCheckResult.NO_COMPATIBLE_ARTIFACT
+        assert service.update_status == "No compatible update is published for this system."
+        assert service.unavailable_version == "2.27.1rc1"
+
+    def test_unavailable_version_is_cleared_by_the_next_check(
+        self, tmp_path, trust_setup, linux_x64
+    ) -> None:
+        priv_key, key_id, policy = trust_setup
+        other_host = dataclasses.replace(_cli_artifact(b"payload"), platform="darwin", arch="arm64")
+        without_build = _make_manifest_with_signature(priv_key, key_id, artifacts=(other_host,))
+        service = _service(
+            tmp_path,
+            policy,
+            _MockResponse(_raw(without_build)),
+            urllib.error.URLError("Network is unreachable"),
+        )
+
+        assert service.check_for_update() is None
+        assert service.unavailable_version == "2.27.0"
+        assert service.check_for_update() is None
+        assert service.last_check_result is UpdateCheckResult.OFFLINE
+        assert service.unavailable_version is None
+
+    def test_a_network_failure_keeps_the_offer_a_completed_check_withdraws_it(
+        self, tmp_path, trust_setup, linux_x64
+    ) -> None:
+        priv_key, key_id, policy = trust_setup
+        manifest = _make_manifest_with_signature(priv_key, key_id, version="2.27.0")
+        older = _make_manifest_with_signature(priv_key, key_id, version="2.26.3")
+        service = _service(
+            tmp_path,
+            policy,
+            _MockResponse(_raw(manifest)),
+            urllib.error.URLError("Network is unreachable"),
+            _MockResponse(_raw(older)),
+        )
+        assert service.check_for_update() == "2.27.0"
+        target = service.target_artifact
+        service._downloaded_path = tmp_path / "cached.bin"
+        service._downloaded_identity = service._artifact_identity(target)
+
+        assert service.check_for_update() is None
+        assert service.last_check_result is UpdateCheckResult.OFFLINE
+        assert service.update_status
+        assert service.latest_version == "2.27.0"
+        assert service.target_artifact is target
+        assert service.downloaded_path == tmp_path / "cached.bin"
+
+        assert service.check_for_update() is None
+        assert service.last_check_result is UpdateCheckResult.UP_TO_DATE
+        assert service.latest_version is None
+        assert service.latest_manifest is None
+        assert service.target_artifact is None
+        assert service.downloaded_path is None
+
+    def test_an_untrusted_manifest_is_recorded_and_withdraws_the_offer(
+        self, tmp_path, trust_setup, linux_x64
+    ) -> None:
+        priv_key, key_id, policy = trust_setup
+        manifest = _make_manifest_with_signature(priv_key, key_id, version="2.27.0")
+        forged = _make_manifest_with_signature(Ed25519PrivateKey.generate(), key_id, version="2.27.1")
+        service = _service(tmp_path, policy, _MockResponse(_raw(manifest)), _MockResponse(_raw(forged)))
+        assert service.check_for_update() == "2.27.0"
+
+        assert service.check_for_update() is None
+        assert service.last_check_result is UpdateCheckResult.VERIFICATION_FAILED
+        assert service.latest_version is None
+        assert service.target_artifact is None
+
+    def test_a_release_withdrawn_while_it_downloads_is_reported_as_no_longer_offered(
+        self, tmp_path, trust_setup, linux_x64
+    ) -> None:
+        priv_key, key_id, policy = trust_setup
+        payload = b"FIRST_BINARY"
+        manifest = _make_manifest_with_signature(
+            priv_key, key_id, version="2.27.0", artifacts=(_cli_artifact(payload),)
+        )
+        older = _make_manifest_with_signature(priv_key, key_id, version="2.26.3")
+        service = _service(
+            tmp_path, policy,
+            _MockResponse(_raw(manifest)), _MockResponse(payload), _MockResponse(_raw(older)),
+        )
+        service.check_for_update()
+        checked: list[bool] = []
+
+        def withdraw_midway(done: int, total: int) -> None:
+            if not checked:
+                checked.append(True)
+                service.check_for_update()
+
+        with patch.object(Path, "home", return_value=tmp_path), \
+             patch.object(UpdateService, "download_update", autospec=True) as download:
+            def run(self, destination_dir=None, progress_callback=None):
+                path = self._download_verified(self._target_artifact, tmp_path, withdraw_midway)
+                return path
+
+            download.side_effect = run
+            ok, msg = asyncio.run(service.run_upgrade())
+
+        assert ok is False
+        assert msg == "This update is no longer offered. Check for updates again."
+        assert service.downloaded_path is None
+
+    def test_a_withdrawn_target_before_the_download_reads_it_is_reported_as_no_longer_offered(
+        self, tmp_path, trust_setup, linux_x64
+    ) -> None:
+        payload = b"FIRST_BINARY"
+        service = _ready_to_download(
+            tmp_path, trust_setup, payload, urllib.error.URLError("Network is unreachable")
+        )
+
+        def withdraw(_self: UpdateService) -> None:
+            service._target_artifact = None
+            service._latest_manifest = None
+            return None
+
+        with patch.object(UpdateService, "_cached_download", autospec=True, side_effect=withdraw):
+            ok, msg = asyncio.run(service.run_upgrade())
+
+        assert ok is False
+        assert msg == "This update is no longer offered. Check for updates again."
+
+    def test_a_kept_offer_with_an_expired_manifest_is_not_downloaded_without_a_fresh_check(
+        self, tmp_path, trust_setup, linux_x64
+    ) -> None:
+        import time_machine
+
+        payload = b"FIRST_BINARY"
+        priv_key, key_id, policy = trust_setup
+        manifest = _make_manifest_with_signature(
+            priv_key, key_id, artifacts=(_cli_artifact(payload),), expires_at="2030-01-01T00:00:00Z"
+        )
+        service = _service(
+            tmp_path, policy,
+            _MockResponse(_raw(manifest)),
+            *[urllib.error.URLError("Network is unreachable")] * 3,
+        )
+        assert service.check_for_update() == "2.27.0"
+        assert service.check_for_update() is None
+        assert service.target_artifact is not None  # kept across the offline check
+
+        with time_machine.travel("2031-01-01T00:00:00Z", tick=False), \
+             patch.object(Path, "home", return_value=tmp_path):
+            ok, _msg = asyncio.run(service.run_upgrade())
+
+        assert ok is False
+        assert service.target_artifact is None
+        assert service.downloaded_path is None
+        requested = [request.full_url for request in service._opener.requests]
+        assert requested.count(_TEST_MANIFEST_URL) >= 3  # a fresh check ran before anything else
+        assert all(url == _TEST_MANIFEST_URL for url in requested)  # the old artifact was never fetched
+
+    def test_a_kept_offer_the_policy_no_longer_trusts_is_withdrawn_on_an_offline_check(
+        self, tmp_path, trust_setup, linux_x64
+    ) -> None:
+        payload = b"FIRST_BINARY"
+        priv_key, key_id, policy = trust_setup
+        manifest = _make_manifest_with_signature(
+            priv_key, key_id, artifacts=(_cli_artifact(payload),), channel=ReleaseChannel.PREVIEW,
+        )
+        preview_policy = dataclasses.replace(policy, allowed_channels=(ReleaseChannel.PREVIEW,))
+        service = _service(
+            tmp_path, preview_policy,
+            _MockResponse(_raw(manifest)),
+            urllib.error.URLError("Network is unreachable"),
+        )
+        assert service.check_for_update() == "2.27.0"
+        assert service.target_artifact is not None
+
+        # A channel switch swaps the policy to one that rejects the kept manifest.
+        service._trust_policy = policy
+        assert service.check_for_update() is None
+
+        assert service.last_check_result is UpdateCheckResult.OFFLINE
+        assert service.target_artifact is None
+
+    def _switched_channel_service(self, tmp_path, trust_setup, monkeypatch):
+        from servonaut.updates.channel_preference import write_channel_preference
+
+        payload = b"FIRST_BINARY"
+        priv_key, key_id, policy = trust_setup
+        desktop_build = dataclasses.replace(
+            _cli_artifact(payload), distribution=DistributionKind.PACKAGED_DESKTOP
+        )
+        manifest = _make_manifest_with_signature(
+            priv_key, key_id, artifacts=(desktop_build,), channel=ReleaseChannel.PREVIEW,
+        )
+        by_channel = {
+            "preview": dataclasses.replace(policy, allowed_channels=(ReleaseChannel.PREVIEW,)),
+            "stable": dataclasses.replace(policy, allowed_channels=(ReleaseChannel.STABLE,)),
+        }
+        monkeypatch.setattr(update_module, "_pinned_trust_policy", lambda channel: by_channel.get(channel))
+        runtime = _make_frozen_runtime(tmp_path, kind=DistributionKind.PACKAGED_DESKTOP, channel="preview")
+        opener = _FakeOpener(
+            _MockResponse(_raw(manifest)), *[urllib.error.URLError("Network is unreachable")] * 3
+        )
+        service = UpdateService(runtime=runtime, manifest_url=_TEST_MANIFEST_URL, opener=opener)  # type: ignore[arg-type]
+        assert service.check_for_update() == "2.27.0"
+
+        # The switch is saved; no check has run under the new channel yet.
+        assert write_channel_preference(runtime.data_root, "stable")
+        return service, opener
+
+    def test_run_upgrade_after_a_channel_switch_withdraws_the_kept_offer_before_any_new_check(
+        self, tmp_path, trust_setup, linux_x64, monkeypatch
+    ) -> None:
+        service, opener = self._switched_channel_service(tmp_path, trust_setup, monkeypatch)
+
+        ok, _msg = asyncio.run(service.run_upgrade())
+
+        assert ok is False
+        assert service.target_artifact is None
+        assert all(request.full_url == _TEST_MANIFEST_URL for request in opener.requests)
+
+    def test_a_channel_switch_makes_the_kept_offer_untrusted_before_any_new_check(
+        self, tmp_path, trust_setup, linux_x64, monkeypatch
+    ) -> None:
+        service, _opener = self._switched_channel_service(tmp_path, trust_setup, monkeypatch)
+
+        assert service._offer_no_longer_trusted() is True
+
     def test_check_for_update_offline_graceful_degradation(self, tmp_path, trust_setup) -> None:
         _priv, _key_id, policy = trust_setup
         service = _service(tmp_path, policy, urllib.error.URLError("Network is unreachable"))
@@ -354,6 +589,90 @@ class TestUpdateServiceFrozen:
         assert ok is True
         assert "Downloaded verified update" in msg
         assert "Extract the archive and replace" in msg
+
+    def test_second_release_does_not_reuse_the_first_download(self, tmp_path, trust_setup, linux_x64) -> None:
+        priv_key, key_id, policy = trust_setup
+        first_payload, second_payload = b"FIRST_BINARY", b"SECOND_BINARY"
+        first = _make_manifest_with_signature(
+            priv_key, key_id, version="2.27.0",
+            artifacts=(_cli_artifact(first_payload, filename="cli-2.27.0.tar.gz"),),
+        )
+        second = _make_manifest_with_signature(
+            priv_key, key_id, version="2.28.0",
+            artifacts=(_cli_artifact(second_payload, filename="cli-2.28.0.tar.gz", version="2.28.0"),),
+        )
+        service = _service(
+            tmp_path, policy,
+            _MockResponse(_raw(first)), _MockResponse(first_payload),
+            _MockResponse(_raw(second)), _MockResponse(second_payload),
+        )
+
+        with patch.object(Path, "home", return_value=tmp_path):
+            asyncio.run(service.run_upgrade())
+            assert service.downloaded_path.name == "cli-2.27.0.tar.gz"
+            service.check_for_update()
+            ok, msg = asyncio.run(service.run_upgrade())
+
+        assert ok is True
+        assert "cli-2.28.0.tar.gz" in msg
+        assert service.downloaded_path.name == "cli-2.28.0.tar.gz"
+
+    def test_same_filename_with_a_different_digest_is_downloaded_again(self, tmp_path, trust_setup, linux_x64) -> None:
+        priv_key, key_id, policy = trust_setup
+        first_payload, second_payload = b"FIRST_CUT", b"SECOND_CUT"
+        first = _make_manifest_with_signature(
+            priv_key, key_id, version="2.27.0", artifacts=(_cli_artifact(first_payload),),
+        )
+        second = _make_manifest_with_signature(
+            priv_key, key_id, version="2.27.0", revision=2, artifacts=(_cli_artifact(second_payload),),
+        )
+        service = _service(
+            tmp_path, policy,
+            _MockResponse(_raw(first)), _MockResponse(first_payload),
+            _MockResponse(_raw(second)), _MockResponse(second_payload),
+        )
+
+        with patch.object(Path, "home", return_value=tmp_path):
+            asyncio.run(service.run_upgrade())
+            assert service.downloaded_path.read_bytes() == first_payload
+            service.check_for_update()
+            ok, _ = asyncio.run(service.run_upgrade())
+
+        assert ok is True
+        assert service.downloaded_path.read_bytes() == second_payload
+
+    def test_download_finishing_after_the_target_changed_is_not_cached(self, tmp_path, trust_setup, linux_x64) -> None:
+        priv_key, key_id, policy = trust_setup
+        first_payload, second_payload = b"FIRST_BINARY", b"SECOND_BINARY"
+        first = _make_manifest_with_signature(
+            priv_key, key_id, version="2.27.0",
+            artifacts=(_cli_artifact(first_payload, filename="cli-2.27.0.tar.gz"),),
+        )
+        second = _make_manifest_with_signature(
+            priv_key, key_id, version="2.28.0",
+            artifacts=(_cli_artifact(second_payload, filename="cli-2.28.0.tar.gz", version="2.28.0"),),
+        )
+        service = _service(
+            tmp_path, policy,
+            _MockResponse(_raw(first)), _MockResponse(first_payload),
+            _MockResponse(_raw(second)), _MockResponse(second_payload),
+        )
+        checked: list[bool] = []
+
+        def recheck_midway(done: int, total: int) -> None:
+            if not checked:
+                checked.append(True)
+                service.check_for_update()
+
+        with patch.object(Path, "home", return_value=tmp_path):
+            service.check_for_update()
+            service.download_update(progress_callback=recheck_midway)
+            assert service.downloaded_path is None
+            ok, msg = asyncio.run(service.run_upgrade())
+
+        assert ok is True
+        assert "cli-2.28.0.tar.gz" in msg
+        assert service.downloaded_path.name == "cli-2.28.0.tar.gz"
 
     @pytest.mark.parametrize(
         "kind,expected_keyword",

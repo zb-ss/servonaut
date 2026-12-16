@@ -17,7 +17,7 @@ from servonaut.services.ai_balance import AITopupPack
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogContent, DialogFrame
 from servonaut.widgets.safe_header import SafeHeader
 from tests._async_bounds import wait_until
-from tests.test_basic_dialogs import BasicDialogHost, assert_exposed
+from tests.test_basic_dialogs import BasicDialogHost, assert_exposed, is_exposed
 
 
 def packs(count: int = 2) -> list[AITopupPack]:
@@ -91,8 +91,10 @@ async def test_explicit_choice_returns_exact_result_without_opening_browser(
         assert results == []
         button = screen.query_one(f"#{button_id}", Button)
         button.focus()
-        button.scroll_visible(animate=False)
-        await pilot.pause()
+        button.scroll_visible(animate=False, immediate=True)
+        # Focusing a partly hidden button also queues a scroll to centre it,
+        # which can land more than one frame later on a loaded machine.
+        await wait_until(lambda: is_exposed(app, button))
         assert_exposed(app, screen, button)
         if submit == "click":
             assert await pilot.click(button)

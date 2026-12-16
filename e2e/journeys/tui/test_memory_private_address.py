@@ -92,7 +92,11 @@ async def test_a_private_address_match_is_asked_about_and_can_be_undone(tui, see
         assert table.get_selected_instance()["id"] == "custom-db-1"
         await t.press("m")
         await t.wait_for_screen("MemoryScreen")
-        await t.wait_until(lambda: NOTES_MARKER in _notes(t), desc="the team's notes")
+        # The notices are redrawn after the notes, so wait for both.
+        await t.wait_until(
+            lambda: NOTES_MARKER in _notes(t) and "shares a server at" in _notices(t),
+            desc="the team's notes and the same-server notice",
+        )
         assert f"shares a server at {ADDRESS}:22, the same private address or local name as db-1" in _notices(t)
         assert "matched by private address" in _notes(t)
 
@@ -102,7 +106,10 @@ async def test_a_private_address_match_is_asked_about_and_can_be_undone(tui, see
         assert "Only memory follows this answer" in plain(t.on_screen("#same_server_note").render())
         await t.click("#btn_same_different")
         await t.wait_for_screen("MemoryScreen")
-        await t.wait_until(lambda: NOTES_MARKER not in _notes(t), desc="the team's notes gone")
+        await t.wait_until(
+            lambda: NOTES_MARKER not in _notes(t) and "Not using" in _notices(t),
+            desc="the team's notes gone and the answer shown",
+        )
         assert "Not using Ops's memory for this server" in _notices(t)
         [saved] = _answers(seed)
         assert {k: saved.get(k) for k in (
@@ -114,6 +121,9 @@ async def test_a_private_address_match_is_asked_about_and_can_be_undone(tui, see
 
         undo = next(b for b in t.on_screen("#memory-same-server").query("Button") if plain(b.label) == "Undo")
         await t.click(undo)
-        await t.wait_until(lambda: NOTES_MARKER in _notes(t), desc="the team's notes back")
+        await t.wait_until(
+            lambda: NOTES_MARKER in _notes(t) and "shares a server at" in _notices(t),
+            desc="the team's notes and the same-server notice back",
+        )
         assert "shares a server at" in _notices(t)
         assert _answers(seed) == []

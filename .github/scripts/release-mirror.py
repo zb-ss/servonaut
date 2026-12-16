@@ -778,6 +778,16 @@ def stored_order(data: Any, build_channel: str, policy_for: PolicyFor | None) ->
     return manifest_order(data)
 
 
+def manifest_platforms(manifest: Any) -> frozenset[tuple[str, str]]:
+    """The desktop builds an update manifest lists, by platform and architecture."""
+    return frozenset((artifact.platform, artifact.arch) for artifact in manifest.artifacts)
+
+
+def platform_names(platforms: Iterable[tuple[str, str]]) -> str:
+    """Platforms and architectures as a readable list."""
+    return ", ".join(f"{platform} {arch}" for platform, arch in sorted(platforms))
+
+
 def write_manifest(
     client: Any,
     bucket: str,
@@ -786,18 +796,31 @@ def write_manifest(
     order: tuple[Version, int],
     build_channel: str,
     policy_for: PolicyFor | None = None,
+    *,
+    platforms: frozenset[tuple[str, str]] | None = None,
+    required: frozenset[tuple[str, str]] | None = None,
 ) -> str:
     """Upload an update manifest unless the stored one is ours and names a newer release.
 
     The same release is replaced, which renews its expiry, and a stored file
     no pinned key signed is replaced like an unreadable one; the write is
-    conditional on what was read, like a channel file's.
+    conditional on what was read, like a channel file's. With platforms, the
+    builds of the release being written, a different release is held back
+    until it has every build in required, which is what the release before it
+    still offers (required_platforms) and, when not supplied, what the
+    stored manifest lists.
     """
     for _ in range(5):
         current, etag = read_channel(client, bucket, key)
         current_order = stored_order(current, build_channel, policy_for)
         if current_order is not None and current_order > order:
             return f"kept, it names the newer {manifest_tag(current['product_version'])}"
+        if platforms is not None and current_order is not None and current_order[0] < order[0]:
+            stored = authentic_manifest(current, build_channel, policy_for)
+            missing = (manifest_platforms(stored) if required is None else required) - platforms
+            if missing:
+                # The audit alerts when this lasts past its grace period (held_back_problems).
+                return f"kept at {manifest_tag(stored.product_version)}, the new release has no {platform_names(missing)} build yet"
         if put_short_lived(client, bucket, key, body, etag):
             return "written"
     raise MirrorError(f"{key} kept changing while it was written")
@@ -854,25 +877,97 @@ def newest_release(releases: Iterable[dict[str, Any]]) -> tuple[str, str] | None
 MANIFEST_RELEASES = {"stable": "stable release", "preview": "release or candidate"}
 
 
-def newest_desktop_release(releases: Iterable[dict[str, Any]], build_channel: str) -> tuple[str, str] | None:
-    """The newest release a build channel's update manifest must name, and when it was published.
+def release_platforms(release: dict[str, Any]) -> frozenset[tuple[str, str]]:
+    """The desktop builds a release carries, by platform and architecture as update manifests spell them.
 
-    It is the newest one GitHub carries desktop SHA256SUMS for: a stable
-    release for stable.json, a release or candidate for preview.json. A
-    release without desktop files leaves the manifest at the one before.
+    A build counts only with the SHA256SUMS asset that lists it: the mirror
+    verifies the files against those sums and drops any they leave out.
     """
-    newest: tuple[Version, dict[str, Any]] | None = None
-    for version, release in published_releases(releases):
+    from servonaut.distribution import normalize_arch, normalize_platform
+
+    version = str(release.get("tag_name", ""))[1:]
+    names = {asset["name"] for asset in release.get("assets") or [] if isinstance(asset, dict) and isinstance(asset.get("name"), str)}
+    linux_sums, macos_sums = desktop_checksums_names(version)
+    found = set()
+    for name in names:
+        details = describe(name, version)
+        if not details or details["kind"] not in DESKTOP_KINDS:
+            continue
+        if (linux_sums if details["kind"] == "desktop-deb" else macos_sums) in names:
+            found.add((normalize_platform(details["platform"]), normalize_arch(details["arch"])))
+    return frozenset(found)
+
+
+def offered_platforms(release: dict[str, Any], withdrawn: frozenset = frozenset()) -> frozenset[tuple[str, str]]:
+    """The desktop builds of a release that are still offered after withdrawals.
+
+    A withdrawal names the exact artifact; a release's version, platform and
+    architecture identify it, as every release carries one packaging.
+    """
+    version = manifest_version(str(release.get("tag_name", "")))
+    gone = {
+        (identity.platform, identity.arch)
+        for identity in withdrawn
+        if getattr(identity, "product_version", None) == version
+    }
+    return release_platforms(release) - gone
+
+
+def accepted_desktop_releases(
+    releases: Iterable[dict[str, Any]], build_channel: str, withdrawn: frozenset = frozenset(),
+) -> list[dict[str, Any]]:
+    """Every release a build channel's update manifest may name, oldest first.
+
+    Releases are taken oldest to newest. One that lacks a build the release
+    accepted before it still offers after withdrawals is skipped, so a fully
+    withdrawn release requires nothing of the next.
+    """
+    chain: list[dict[str, Any]] = []
+    for version, release in sorted(published_releases(releases), key=lambda entry: entry[0]):
         if build_channel == "stable" and (release.get("prerelease") or not version.final):
             continue
         names = {asset.get("name") for asset in release.get("assets") or [] if isinstance(asset, dict)}
         if not names & set(desktop_checksums_names(release["tag_name"][1:])):
             continue
-        if newest is None or version > newest[0]:
-            newest = (version, release)
-    if newest is None:
+        if chain and offered_platforms(chain[-1], withdrawn) - release_platforms(release):
+            continue
+        chain.append(release)
+    return chain
+
+
+def required_platforms(
+    releases: Iterable[dict[str, Any]], tag: str, build_channel: str, withdrawn: frozenset = frozenset(),
+) -> frozenset[tuple[str, str]]:
+    """The desktop builds a release must carry before a build channel's manifest moves to it."""
+    named = parse_tag(tag)
+    older = [release for version, release in published_releases(releases) if version < named]
+    chain = accepted_desktop_releases(older, build_channel, withdrawn)
+    return offered_platforms(chain[-1], withdrawn) if chain else frozenset()
+
+
+def newest_desktop_entry(
+    releases: Iterable[dict[str, Any]], build_channel: str, withdrawn: frozenset = frozenset(),
+) -> dict[str, Any] | None:
+    """The newest release a build channel's update manifest may name, as GitHub lists it."""
+    chain = accepted_desktop_releases(releases, build_channel, withdrawn)
+    return chain[-1] if chain else None
+
+
+def newest_desktop_release(
+    releases: Iterable[dict[str, Any]], build_channel: str, withdrawn: frozenset = frozenset(),
+) -> tuple[str, str] | None:
+    """The newest release a build channel's update manifest must name, and when it was published.
+
+    It is the newest one GitHub carries desktop SHA256SUMS for: a stable
+    release for stable.json, a release or candidate for preview.json. A
+    release without desktop files leaves the manifest at the one before, and
+    so does a release that lacks a desktop build the release accepted before
+    it still offers after withdrawals, until that build is published.
+    """
+    release = newest_desktop_entry(releases, build_channel, withdrawn)
+    if release is None:
         return None
-    return newest[1]["tag_name"], str(newest[1].get("published_at") or "")
+    return release["tag_name"], str(release.get("published_at") or "")
 
 
 def unlisted_artifacts(manifest: Any, listed: dict[str, str]) -> list[str]:
@@ -1331,10 +1426,16 @@ def eligible_desktop_plans(
     from servonaut.distribution import ArtifactKind, normalize_arch, normalize_platform
     from servonaut.distribution.apply_policy import DesktopArtifactIdentity
 
+    releases = list(releases)
+    accepted_tags = {release["tag_name"] for release in accepted_desktop_releases(releases, channel, withdrawn)}
     for version, release in sorted(published_releases(releases), key=lambda row: row[0], reverse=True):
         if bool(release.get("prerelease")) == bool(version.final) or (channel == "stable" and not version.final):
             continue
         tag = release["tag_name"]
+        if tag not in accepted_tags and set(desktop_checksums_names(tag[1:])).intersection(
+            asset.get("name") for asset in release.get("assets") or [] if isinstance(asset, dict)
+        ):
+            continue
         sizes = {entry.get("name"): entry.get("size") for entry in release.get("assets", []) if isinstance(entry, dict)}
         if not set(desktop_checksums_names(tag[1:])).intersection(sizes):
             continue
@@ -1651,7 +1752,9 @@ def release_mismatch(manifest: Any, tag: str, channel: dict[str, Any], channel_k
     """Where an update manifest names other desktop files than its channel file.
 
     A release without desktop files leaves the update manifest at the newest
-    release that had them, so only a newer one is wrong then.
+    release that had them, so only a newer one is wrong then. A manifest
+    behind a channel release that lacks a build it lists is held back on
+    purpose.
     """
     desktop = {
         entry["name"]: (entry["sha256"], entry["size"])
@@ -1663,6 +1766,9 @@ def release_mismatch(manifest: Any, tag: str, channel: dict[str, Any], channel_k
             return [f"names {tag}, which is newer than {channel['tag']} in {channel_key}"]
         return []
     if tag != channel["tag"]:
+        channel_release = {"tag_name": channel["tag"], "assets": channel["assets"]}
+        if parse_tag(tag) < parse_tag(channel["tag"]) and manifest_platforms(manifest) - release_platforms(channel_release):
+            return []
         return [f"names {tag}, but {channel_key} names {channel['tag']}"]
     if {artifact.filename: (artifact.sha256, artifact.byte_size) for artifact in manifest.artifacts} != desktop:
         return [f"lists other desktop files than {channel_key}"]
@@ -1676,6 +1782,53 @@ def settled(published_at: str, now: datetime, grace: timedelta) -> bool:
     except ValueError:
         return True
     return now - published > grace
+
+
+def dropped_platforms(manifest: Any, tag: str, releases: Iterable[dict[str, Any]], build_channel: str) -> list[str]:
+    """The desktop builds an update manifest lacks that the release before it carried."""
+    named = parse_tag(tag)
+    older = [release for version, release in published_releases(releases) if version < named]
+    previous = newest_desktop_entry(older, build_channel)
+    if previous is None:
+        return []
+    missing = release_platforms(previous) - manifest_platforms(manifest)
+    if not missing:
+        return []
+    return [f"lists no {platform_names(missing)} build, which {previous['tag_name']} before it had"]
+
+
+def held_back_problems(
+    manifest: Any,
+    tag: str,
+    releases: Iterable[dict[str, Any]],
+    build_channel: str,
+    now: datetime,
+    grace: timedelta,
+    withdrawn: frozenset = frozenset(),
+) -> list[str]:
+    """A manifest held at its release while the newest newer release stays incomplete past the grace period."""
+    named = parse_tag(tag)
+    newer = [
+        (version, release)
+        for version, release in published_releases(releases)
+        if version > named and (build_channel != "stable" or (version.final and not release.get("prerelease")))
+        and set(desktop_checksums_names(release["tag_name"][1:])) & {
+            asset.get("name") for asset in release.get("assets") or [] if isinstance(asset, dict)
+        }
+        # A candidate whose every build was withdrawn offers nothing to hold back for.
+        and offered_platforms(release, withdrawn)
+    ]
+    if not newer:
+        return []
+    _, candidate = max(newer, key=lambda entry: entry[0])
+    missing = required_platforms(releases, candidate["tag_name"], build_channel, withdrawn) - release_platforms(candidate)
+    if not missing or not settled(str(candidate.get("published_at") or ""), now, grace):
+        return []
+    return [
+        f"is held at {tag} because {candidate['tag_name']} has no {platform_names(missing)} build; "
+        f"publish the missing build and mirror {candidate['tag_name']} again, or withdraw the retired "
+        f"platform's artifacts so {candidate['tag_name']} no longer needs them"
+    ]
 
 
 def update_manifest_problems(
@@ -1692,13 +1845,16 @@ def update_manifest_problems(
     grace: timedelta = timedelta(hours=6),
     desktop_policy: Any | None = None,
     eligible_assets: dict[str, tuple[str, int]] | None = None,
+    releases: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Where a published update manifest breaks what the app and GitHub expect.
 
     channel is the channel file it follows and that file's manifest, or
     None when the file itself failed the audit; newest is the release GitHub
     says it must name and when that was published (newest_desktop_release),
-    or None when not known.
+    or None when not known. With GitHub's releases it also flags a manifest
+    that lacks a desktop build the release before it carried (skipped while
+    withdrawals are in force, where a missing platform can be deliberate).
     """
     from servonaut.distribution import ManifestError, ReleaseManifest, verify_manifest
     from servonaut.distribution.manifest import parse_timestamp
@@ -1753,6 +1909,15 @@ def update_manifest_problems(
             problems.append("desktop artifacts differ from eligible GitHub files after withdrawal")
     elif channel_manifest is not None:
         problems += release_mismatch(manifest, tag, channel_manifest, channel_key)
+    if releases is not None:
+        # A missing platform can be deliberate while withdrawals are in force, so only the
+        # drop check waits for them; a hold that outlasts the grace period is always reported.
+        if eligible_assets is None:
+            problems += dropped_platforms(manifest, tag, releases, build_channel)
+        problems += held_back_problems(
+            manifest, tag, releases, build_channel, now, grace,
+            frozenset(desktop_policy.withdrawn) if desktop_policy is not None else frozenset(),
+        )
     return problems
 
 
@@ -1806,7 +1971,10 @@ def audit(
                 policy = public_apply_policy(
                     f"{base.rstrip('/')}/{apply_key(key)}", build_channel, now, fetcher, policy_for,
                 ) if apply_policies else None
-                expected = newest_desktop_release(releases, build_channel) if releases is not None else None
+                expected = (
+                    newest_desktop_release(releases, build_channel, frozenset(policy.withdrawn) if policy is not None else frozenset())
+                    if releases is not None else None
+                )
                 assets = None
                 if policy is not None and policy.withdrawn and releases is not None:
                     plan = next(eligible_desktop_plans(releases, build_channel, repo, frozenset(policy.withdrawn), fetcher), None)
@@ -1815,6 +1983,7 @@ def audit(
                 found = update_manifest_problems(
                     base, repo, key, build_channel, (channel_key, channels[channel_key]), now, refresh_days, fetcher,
                     policy_for, newest=expected, grace=grace, desktop_policy=policy, eligible_assets=assets,
+                    releases=releases,
                 )
             except MirrorError as error:
                 found = [str(error)]
@@ -1929,6 +2098,8 @@ def command_manifests(args: argparse.Namespace) -> None:
     if manifest is None:
         write_summary([title, "", "- no desktop files were mirrored, so the update manifests stay as they are"])
         return
+    # The unfiltered set, so a build removed only by a withdrawal is not taken for a missing one.
+    platforms = manifest_platforms(manifest)
     # Each is checked before anything is written, so a refusal changes nothing.
     bodies = [
         (key, build_channel, published_manifest(manifest, build_channel, now))
@@ -1952,8 +2123,20 @@ def command_manifests(args: argparse.Namespace) -> None:
             write_summary([title, "", "- all planned desktop artifacts are withdrawn"])
             return
         bodies = [(key, channel, published_manifest(filtered, channel, now)) for key, channel, _ in bodies]
+    releases = github_releases(args.github_releases) if args.github_releases else None
+    if releases is None and controls.withdrawn:
+        raise MirrorError(
+            "withdrawals are in force, so --github-releases is required: "
+            "without it the write path cannot apply the same completeness rule as the audit"
+        )
     outcomes = [
-        (key, write_manifest(client, bucket, key, body, order, build_channel))
+        (
+            key,
+            write_manifest(
+                client, bucket, key, body, order, build_channel, platforms=platforms,
+                required=None if releases is None else required_platforms(releases, plan["tag"], build_channel, controls.withdrawn),
+            ),
+        )
         for key, build_channel, body in bodies
     ]
     if args.apply_policies:
@@ -2256,6 +2439,7 @@ def parser() -> argparse.ArgumentParser:
     manifests_cmd.add_argument("--github-latest-tag", required=True)
     manifests_cmd.add_argument("--dry-run", action="store_true")
     manifests_cmd.add_argument("--apply-policies", action="store_true")
+    manifests_cmd.add_argument("--github-releases", default="")
     refresh_cmd = commands.add_parser("refresh")
     refresh_cmd.add_argument("--repo", required=True)
     refresh_cmd.add_argument("--apply-policies", action="store_true")

@@ -3,11 +3,13 @@
 from __future__ import annotations
 import asyncio
 import contextlib
+import functools
 import importlib
 import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -4551,18 +4553,117 @@ class ServonautApp(App):
                     ),
                 )
             return
+        if self._rechecks_updates_while_running():
+            self.update_service.add_check_observer(self._on_update_check_recorded)
+            self._update_observer_active = True
+            await self._recheck_for_update(0)
+            return
         await self._check_legacy_update()
 
+    def _rechecks_updates_while_running(self) -> bool:
+        return (
+            getattr(self.runtime_layout, "kind", None) is DistributionKind.PACKAGED_DESKTOP
+            and os.environ.get("SERVONAUT_SKIP_AUTO_APPLY") != "1"
+        )
+
+    async def _recheck_for_update(self, failures: int) -> None:
+        from servonaut.services.update_recheck import check_incomplete
+
+        try:
+            await asyncio.to_thread(self.update_service.check_for_update)
+            incomplete = check_incomplete(self.update_service.last_check_result)
+        except Exception as exc:  # noqa: BLE001 — a failed check only brings the next one forward
+            logger.debug("Background update recheck failed: %s", exc)
+            incomplete = True
+        self._schedule_update_recheck(failures + 1 if incomplete else 0)
+
+    def _schedule_update_recheck(self, failures: int) -> None:
+        from servonaut.services.update_recheck import RecheckSchedule
+        from servonaut.updates.state import Preferences
+
+        # A frozen build has no preferences store, so the dataclass defaults are the configuration.
+        delay = RecheckSchedule.from_preferences(Preferences()).next_delay(failures)
+        self.set_timer(delay, lambda: self._queue_update_recheck(failures))
+
+    def _queue_update_recheck(self, failures: int) -> None:
+        # A callable, not a coroutine: a worker that never starts (the app is
+        # closing, or a newer recheck replaced it) then leaves nothing unawaited.
+        self.run_worker(functools.partial(self._recheck_for_update, failures), group="update_recheck",
+                        exclusive=True, exit_on_error=False)
+
+    def _on_update_check_recorded(self) -> None:
+        """Bring the sidebar and notice in line with a check, whoever started it."""
+        # Decide the thread up front: call_from_thread re-raises errors from the
+        # callback, so catching its RuntimeError would run the callback twice.
+        if getattr(self, "_loop", None) is None or self._thread_id == threading.get_ident():
+            self._reconcile_update_offer()
+            return
+        try:
+            self.call_from_thread(self._reconcile_update_offer)
+        except Exception as exc:  # noqa: BLE001 — a failed redraw must not break the check
+            logger.debug("Update offer reconcile failed: %s", exc)
+
+    def _reconcile_update_offer(self) -> None:
+        from servonaut.services.update_service import UpdateCheckResult
+
+        service = self.update_service
+        result = service.last_check_result
+        if result is None:
+            return
+        if result is UpdateCheckResult.OFFLINE:
+            # A network failure keeps a confirmed offer, unless the service
+            # withdrew it because its manifest is no longer trusted.
+            if service.latest_version is None and self._latest_version is not None:
+                self._retract_update_offer()
+            return
+        latest = service.latest_version if result is UpdateCheckResult.UPDATE_AVAILABLE else None
+        if latest is None:
+            if self._latest_version is not None:
+                self._retract_update_offer()
+            return
+        announced = getattr(self, "_announced_update", None) == latest
+        self._latest_version = latest
+        self._show_update_button(latest)
+        if announced:
+            return
+        self._announced_update = latest
+        self.notify(
+            f"Update available: v{latest} (you have v{service.current_version})",
+            severity="information",
+            timeout=8,
+        )
+
     async def _check_legacy_update(self) -> None:
+        # With the check observer registered, a first find is announced there;
+        # a requested check that re-finds the announced version notifies once more.
+        observed = getattr(self, "_update_observer_active", False)
+        before = getattr(self, "_announced_update", None)
         latest = await asyncio.to_thread(self.update_service.check_for_update)
         if latest:
             self._latest_version = latest
             self._show_update_button(latest)
+            if observed and before != latest:
+                return
             self.notify(
                 f"Update available: v{latest} (you have v{self.update_service.current_version})",
                 severity="information",
                 timeout=8,
             )
+
+    def _retract_update_offer(self) -> None:
+        """Drop an offer a completed check no longer confirms."""
+        self._latest_version = None
+        self._announced_update = None
+        state = getattr(self, "apt_upgrade_state", None)
+        if state is not None and state.restart_version:
+            return  # a pending "Restart to update" is not an offer
+        from textual.widgets import Button
+
+        for screen in self.screen_stack:
+            try:
+                screen.query_one("#nav_update", Button).add_class("hidden")
+            except Exception:  # noqa: BLE001 — a screen without the sidebar has nothing to hide
+                continue
 
     def _queue_generation_status(self) -> None:
         self.run_worker(self._show_generation_update(), group="update_status",
@@ -4649,6 +4750,21 @@ class ServonautApp(App):
             btn.remove_class("hidden")
         except Exception:
             pass
+        self._sync_covered_sidebars()
+
+    def _sync_covered_sidebars(self) -> None:
+        """Let sidebars on screens below the current one show the offer too.
+
+        A modal, or any screen without the update button, can be current when a
+        background check finds a release; the screen underneath is still mounted.
+        """
+        from servonaut.widgets.sidebar import Sidebar
+
+        for screen in self.screen_stack:
+            if screen is self.screen:
+                continue
+            for sidebar in screen.query(Sidebar):
+                sidebar._sync_update_button()
 
     def _update_worker_running(self) -> bool:
         return any(
