@@ -225,7 +225,15 @@ async def test_scan_native_remove_then_add_cards_roundtrip_order_and_compound_ed
         await wait_until(lambda: not panel.query("#scan_rule_card_0"))
         panel.query_one("#scan_new_rule_name", Input).value = "third-rule"
         await _click(app, pilot, panel.query_one("#scan_btn_add_rule", Button))
-        await wait_until(lambda: bool(panel.query("#scan_rule_name_2")))
+        # The new card's list editors compose their fields after the card
+        # itself mounts, so wait for every field this test fills.
+        await wait_until(lambda: all(panel.query(selector) for selector in (
+            "#scan_rule_name_2",
+            "#scan_rule_paths_2 .list-new", "#scan_rule_paths_2 .list-add",
+            "#scan_rule_commands_2 .list-new", "#scan_rule_commands_2 .list-add",
+            "#scan_rule_conditions_2 .kv-new-key", "#scan_rule_conditions_2 .kv-new-value",
+            "#scan_rule_conditions_2 .kv-add",
+        )))
         panel.query_one("#scan_rule_name_1", Input).value = "second-edited"
         paths = panel.query_one("#scan_rule_paths_2", StringListEditor)
         paths.query_one(".list-new", Input).value = "/var/log/new.log"
