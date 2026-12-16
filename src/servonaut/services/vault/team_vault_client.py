@@ -6,6 +6,7 @@ identity, version-chain and grant records before exposing a vault key.
 from __future__ import annotations
 
 import base64
+import logging
 import secrets
 import uuid
 from collections.abc import Mapping
@@ -14,11 +15,30 @@ from urllib.parse import urlencode
 
 from . import crypto
 from .errors import NO_LOCAL_IDENTITY, VaultUserError
-from .roster_pins import RosterPins, decode_b64
+from .roster_pins import IdentityPinChangedError, RosterPins, decode_b64
+
+
+logger = logging.getLogger(__name__)
+
+# Fingerprints already reported as differing from their pin, so a vault read in a loop logs once.
+_REPORTED_CHANGED: set[str] = set()
 
 
 class VaultStateError(crypto.IntegrityError):
     """Raised when a remote vault cannot be safely used."""
+
+
+class VaultItemNotTrustedError(VaultStateError):
+    """An item carries no signature that is trusted: its signers have an unapproved changed identity."""
+
+
+class VaultRotationBlockedError(VaultStateError, VaultUserError):
+    """A key rotation was refused because an item's signer is not trusted; the message is safe to show.
+
+    ``vault_id`` is set by the caller that knows which vault was refused.
+    """
+
+    vault_id: str | None = None
 
 
 class VaultIdentityMissingError(VaultStateError, VaultUserError):
@@ -123,7 +143,11 @@ class TeamVaultClient:
     def verify_vault(
         self, vault: Mapping[str, Any], *, confirm_changed_identities: bool = False
     ) -> tuple[int, bytes]:
-        """Verify all referenced identities and the complete version chain."""
+        """Verify all referenced identities and the complete version chain.
+
+        A current identity that is unconfirmed or differs from its pin is left
+        untrusted instead of failing the vault.
+        """
         vault_id = str(vault.get("vault_id", ""))
         scope = str(vault.get("scope", ""))
         versions = vault.get("versions")
@@ -145,7 +169,29 @@ class TeamVaultClient:
             self._pins.verify_identity(identity)
             is_active = str(identity_id) in active_identity_ids
             if is_active and identity.get("grantable") is True:
-                self._pins.observe(identity, confirm_changed=confirm_changed_identities)
+                try:
+                    # The unlocked local identity is its own trust anchor: after
+                    # a reset on this machine the custody material, not an old
+                    # pin, decides what this client trusts for itself.
+                    self._pins.observe(
+                        identity,
+                        confirm_changed=confirm_changed_identities
+                        or self._matches_local_identity(identity, local_identity),
+                    )
+                except IdentityPinChangedError:
+                    # A current member whose identity no longer matches this
+                    # client's pin (they set up a new one) keeps the old pin and
+                    # is not trusted to sign the chain until its safety number
+                    # is approved, but must not block the vault for everyone
+                    # else.
+                    fingerprint = str(identity.get("fingerprint"))
+                    if fingerprint not in _REPORTED_CHANGED:
+                        _REPORTED_CHANGED.add(fingerprint)
+                        logger.warning(
+                            "Vault identity %s differs from this client's pin for its user; "
+                            "approve its safety number before it is trusted.", identity_id,
+                        )
+                    continue
             elif not self._pins.is_pinned(identity):
                 if not is_active:
                     raise VaultStateError("historical vault identity was never pinned")
@@ -190,6 +236,24 @@ class TeamVaultClient:
             raise VaultStateError("vault current version does not match its signed chain")
         self._state.record_vault_head(vault_id, head[0], head[1].hex())
         return head
+
+    @staticmethod
+    def _matches_local_identity(identity: Mapping[str, Any], local_identity: Any) -> bool:
+        """True only when a service-supplied identity equals the unlocked custody identity."""
+        if local_identity is None:
+            return False
+        try:
+            if str(identity.get("identity_id")) != str(_value(local_identity, "identity_id")):
+                return False
+            return (
+                decode_b64(identity["sig_public_key"], "sig_public_key")
+                == crypto.public_from_seed(identity_signing_seed(local_identity))
+                and decode_b64(identity["enc_public_key"], "enc_public_key")
+                == identity_encryption_public(local_identity)
+                and identity.get("user_id") == _value(local_identity, "user_id")
+            )
+        except (AttributeError, KeyError, TypeError):
+            return False
 
     def open_my_grant(self, vault: Mapping[str, Any], identity: Any | None = None) -> bytes:
         """Verify and decrypt this client's grant for the current vault version."""

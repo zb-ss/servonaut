@@ -9,10 +9,13 @@ from typing import Any
 from urllib.parse import urlencode
 
 from . import crypto
+from .display import terminal_safe
 from .grant_processor import Approval
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
+    VaultItemNotTrustedError,
+    VaultRotationBlockedError,
     VaultStateError,
     current_identity,
     identity_encryption_public,
@@ -57,8 +60,7 @@ class RotationService:
         metadata = await self._all_item_metadata(vault_id)
         item_rewraps = [
             self._rewrap_item(vault, item, old_key, new_key, new_public, identity)
-            for item in metadata
-            if not item.get("deleted", False)
+            for item in await self._trusted_items(vault, vault_id, metadata)
         ]
         return await self._vaults._signed(
             "POST", f"/api/v1/vaults/{vault_id}/rotate",
@@ -75,6 +77,57 @@ class RotationService:
                 "item_rewraps": item_rewraps,
             },
         )
+
+    async def _trusted_items(
+        self, vault: Mapping[str, Any], vault_id: str, metadata: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Return the live items to re-wrap, refusing those an unapproved identity signed.
+
+        Re-wrapping signs the item with this admin's identity, which would make
+        an item written by a member's changed, unapproved identity trusted.
+        Only such items are fetched in full and checked; every other item is
+        re-wrapped from its list metadata, as is the signer's current role.
+        """
+        identities = vault.get("identities", {})
+        pins = self._vaults._pins
+        items: list[dict[str, Any]] = []
+        for summary in metadata:
+            if summary.get("deleted", False):
+                continue
+            signers = [
+                identities.get(str(summary.get(field))) if isinstance(identities, Mapping) else None
+                for field in ("author_identity_id", "wrapper_identity_id")
+            ]
+            flagged = [
+                signer for signer in signers
+                if isinstance(signer, Mapping) and pins.is_unapproved_change(signer)
+            ]
+            if not flagged:
+                items.append(summary)
+                continue
+            item_id = str(summary["item_id"])
+            item = await self._items.get_item(vault_id, item_id)
+            try:
+                self._items.verify_item_trust(vault, item, require_current_role=False)
+            except VaultItemNotTrustedError as exc:
+                raise VaultRotationBlockedError(
+                    f"Key rotation did not run: vault item {terminal_safe(item_id)} was written by "
+                    f"{self._member_name(vault, flagged[0])}, whose new identity is not approved on this "
+                    "computer. Approve their new safety number, then rotate again."
+                ) from exc
+            if int(item["revision"]) != int(summary["revision"]):
+                raise VaultStateError("item changed during rotation; retry")
+            items.append(item)
+        return items
+
+    @staticmethod
+    def _member_name(vault: Mapping[str, Any], identity: Mapping[str, Any]) -> str:
+        for entry in vault.get("roster", []):
+            if isinstance(entry, Mapping) and entry.get("user_id") == identity.get("user_id"):
+                name = entry.get("display_name") or entry.get("name")
+                if name:
+                    return terminal_safe(name)
+        return "a member"
 
     async def list_exposures(
         self, vault_id: str, *, status: str = "open", cursor: str | None = None, limit: int = 50
@@ -121,6 +174,7 @@ class RotationService:
         own_id = str(identity.identity_id)
         own = {"identity_id": own_id, "user_id": identity.user_id, "enc_public_key": base64.b64encode(identity_encryption_public(identity)).decode(), "fingerprint": identity.fingerprint, "grantable": True}
         recipients: list[Mapping[str, Any]] = [own]
+        pins = self._vaults._pins
         for entry in vault.get("roster", []):
             if not isinstance(entry, Mapping) or str(entry.get("role")) not in {"member", "admin", "owner"}:
                 continue
@@ -130,14 +184,14 @@ class RotationService:
             if str(recipient.get("identity_id")) == own_id:
                 continue
             status = str(entry.get("status", ""))
-            changed = status == "identity_changed"
-            # A roster recipient awaiting approval is never grantable merely
-            # because local strict verification is disabled.  A caller may
-            # compare the safety number and create the signed server approval
-            # below; until then it is excluded from the rotation entirely.
-            needs_check = changed or status == "awaiting_approval"
-            if needs_check:
-                fingerprint = self._vaults._pins.verify_identity(recipient)
+            changed = status == "identity_changed" or pins.is_unapproved_change(recipient)
+            # A roster recipient awaiting approval, or whose identity differs
+            # from its pin, is never sealed to merely because local strict
+            # verification is disabled, and is not pinned before the approver
+            # accepts: an approver may compare the safety number and create the
+            # signed server approval below; until then it is excluded entirely.
+            if changed or status == "awaiting_approval":
+                fingerprint = pins.verify_identity(recipient)
                 if approval is None:
                     continue
                 accepted = approval(entry, crypto.safety_number(fingerprint), changed)
@@ -145,10 +199,10 @@ class RotationService:
                     accepted = await accepted
                 if accepted is not True:
                     continue
-                self._vaults._pins.observe(recipient, confirm_changed=changed)
+                pins.observe(recipient, confirm_changed=changed)
                 await self._approve_recipient(vault, entry, fingerprint, identity)
             else:
-                self._vaults._pins.observe(recipient)
+                pins.observe(recipient)
             recipients.append(recipient)
         for recipient in recipients:
             fingerprint_value = recipient["fingerprint"]
@@ -193,6 +247,11 @@ class RotationService:
             owner = identities.get(str(escrow["owner_identity_id"])) if isinstance(identities, Mapping) else None
             if not isinstance(owner, Mapping):
                 raise VaultStateError("trusted escrow owner identity is missing")
+            if self._vaults._pins.is_unapproved_change(owner):
+                raise VaultRotationBlockedError(
+                    "Key rotation did not run: an escrow key belongs to a member whose new identity is "
+                    "not approved on this computer. Approve their new safety number, then rotate again."
+                )
             enc_key = decode_b64(escrow["enc_public_key"], "escrow.enc_public_key")
             if not crypto.verify(decode_b64(owner["sig_public_key"], "owner.sig_public_key"), crypto.escrow_message(str(vault["vault_id"]), str(escrow["escrow_id"]), enc_key, str(escrow["label"]), str(escrow["owner_identity_id"])), decode_b64(escrow["signature"], "escrow.signature")):
                 raise VaultStateError("escrow signature is invalid")

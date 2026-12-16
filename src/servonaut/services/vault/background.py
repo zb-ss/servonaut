@@ -9,8 +9,34 @@ from typing import Any, Optional
 
 from .crypto import VaultCryptoError
 from .identity_store import IdentityStoreError
+from .team_vault_client import VaultRotationBlockedError
 
 logger = logging.getLogger(__name__)
+
+# Vault ids already reported, so a poll loop reports a blocked rotation once.
+_LOGGED_BLOCKED_ROTATIONS: set[str | None] = set()
+
+
+def log_blocked_rotation(vault_id: str | None) -> None:
+    """Log a refused key rotation once per vault; nobody is at a prompt to read it.
+
+    The message is fixed: the refusal text names a teammate and a vault item.
+    """
+    if vault_id in _LOGGED_BLOCKED_ROTATIONS:
+        return
+    _LOGGED_BLOCKED_ROTATIONS.add(vault_id)
+    logger.warning("Key rotation did not run for vault %s: an item signer's changed identity is not approved.", vault_id)
+
+
+def log_blocked_rotations(results: Any) -> None:
+    """Log the blocked rotations a ``process_grants`` result list reports."""
+    if not isinstance(results, list):
+        return
+    for run in results:
+        if isinstance(run, dict) and run.get("rotation_blocked"):
+            vault = run.get("vault")
+            vault_id = vault.get("vault_id") if isinstance(vault, dict) else None
+            log_blocked_rotation(None if vault_id is None else str(vault_id))
 
 
 def unlock_vault_for_startup(service) -> bool:
@@ -36,10 +62,13 @@ async def poll_vault(
         try:
             if service.unlock_existing_identity():
                 results = await service.process_grants(interactive=False)
+                log_blocked_rotations(results)
                 if on_results is not None:
                     reported = on_results(results)
                     if inspect.isawaitable(reported):
                         await reported
+        except VaultRotationBlockedError as exc:
+            log_blocked_rotation(exc.vault_id)
         except Exception as exc:
             # Never auto-grant from a failed custody or integrity check. Keep
             # listening so signed REST can recover from a transient refusal.
