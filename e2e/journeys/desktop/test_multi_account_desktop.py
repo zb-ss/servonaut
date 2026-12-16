@@ -14,6 +14,15 @@ import pytest
 
 from e2e.harness import aws, fleet
 from e2e.harness.desktop import click_widget, nav, open_session
+from e2e.harness.hetzner_images import PRIMARY_SNAPSHOT_ID, SECOND_SNAPSHOT_ID
+from e2e.journeys.hetzner_images import (
+    IMAGES_BUTTON,
+    INSPECT_BUTTON,
+    PROJECT_SELECT,
+    STAGING,
+    image_ids,
+    seed_projects,
+)
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
 
@@ -78,3 +87,40 @@ async def test_desktop_fleet_and_account_picker(desktop, seed, moto):
         await tui.wait_until(lambda: SECOND_GROUP in _group_options(tui), desc="second groups")
         assert PRIMARY_GROUP not in _group_options(tui)
         assert page.errors() == []
+
+
+async def test_desktop_hetzner_images_use_the_picked_project(desktop, seed, providers) -> None:
+    seed_projects(seed, providers)
+
+    async with desktop.in_process() as app, desktop.browser() as browser:
+        page = await open_session(browser, app)
+        tui = app.tui
+
+        await nav(page, app, "nav_hetzner_manage")
+        await tui.wait_for_screen("HetznerManagerScreen")
+        await click_widget(page, app, tui.on_screen(IMAGES_BUTTON))
+        await tui.wait_for_screen("HetznerImagesScreen")
+        await page.wait_for_text(str(PRIMARY_SNAPSHOT_ID))
+
+        project = tui.on_screen(PROJECT_SELECT)
+        await click_widget(page, app, project)
+        await tui.wait_until(lambda: project.expanded, desc="Hetzner projects open")
+        menu = project.query_one("SelectOverlay")
+        await page.press("ArrowDown")
+        await tui.wait_until(lambda: menu.highlighted == 1, desc="the staging project highlighted")
+        await page.press("Enter")
+        await tui.wait_until(lambda: project.value == STAGING, desc="the staging project picked")
+        await page.wait_for_text(str(SECOND_SNAPSHOT_ID))
+        assert image_ids(tui) == {SECOND_SNAPSHOT_ID}
+
+        mark = page.output_mark()
+        await click_widget(page, app, tui.on_screen(INSPECT_BUTTON))
+        await page.wait_for_text("retired-1", since=mark)
+        assert page.errors() == []
+
+    detail_path = f"/images/{SECOND_SNAPSHOT_ID}"
+    assert [
+        (entry["account"], entry["status"])
+        for entry in providers.requests("hetzner", method="GET", path=detail_path)
+    ] == [(STAGING, 200)]
+    assert providers.mutations("hetzner") == []

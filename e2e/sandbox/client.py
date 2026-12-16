@@ -28,7 +28,7 @@ SERVONAUT_MODULE = "servonaut.main"
 # timeout (e2e/harness/desktop.py); this adds room for a busy machine.
 DESKTOP_WAIT_SECONDS = 60.0
 # The owner answers a person's request (accept, sign-in) at its next poll.
-TEAM_REQUEST_SECONDS = 15.0
+OWNER_REQUEST_SECONDS = 15.0
 CHILDREN_STOP_SECONDS = 15.0
 _POLL_SECONDS = 0.1
 
@@ -343,11 +343,24 @@ def confirm_identity(*, as_person: str) -> int:
 
 def _team_request(current: dict, request: dict) -> dict:
     """Have the owner act for a person (see ``Owner._team_action``); its answer."""
+    return _owner_request(current, "team", request)
+
+
+def robot_reset_fault(account: str, outcome: str, retry_after: int | None) -> int:
+    """Set a one-shot Robot reset fault on the current sandbox's fake."""
+    _owner_request(live_state(), "robot", {
+        "account": account, "outcome": outcome, "retry_after": retry_after,
+    })
+    print(f"Next Robot reset for {account} will simulate {outcome.replace('_', ' ')}.")
+    return 0
+
+
+def _owner_request(current: dict, channel: str, request: dict) -> dict:
     root = Path(current["root"])
     control = root / state.CONTROL_DIR
     request_id = uuid.uuid4().hex
-    request_file = control / f"team-{request_id}.request.json"
-    answer_file = control / f"team-{request_id}.answer.json"
+    request_file = control / f"{channel}-{request_id}.request.json"
+    answer_file = control / f"{channel}-{request_id}.answer.json"
     # The owner looks for requests about twice a second; no signal needed.
     state.write_json(request_file, {"id": request_id, **request})
     answered: dict = {}
@@ -362,8 +375,8 @@ def _team_request(current: dict, request: dict) -> dict:
         return False
 
     try:
-        if not _wait(answer, TEAM_REQUEST_SECONDS):
-            raise ClientError(f"no answer from the sandbox after {TEAM_REQUEST_SECONDS:.0f}s; see {root / 'logs'}")
+        if not _wait(answer, OWNER_REQUEST_SECONDS):
+            raise ClientError(f"no answer from the sandbox after {OWNER_REQUEST_SECONDS:.0f}s; see {root / 'logs'}")
     finally:
         request_file.unlink(missing_ok=True)
         answer_file.unlink(missing_ok=True)

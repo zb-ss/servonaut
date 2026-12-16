@@ -3210,34 +3210,24 @@ class TestHetznerCreateWizardDemoMode:
     """Project SSH-key labels in the create wizard are scrubbed in demo mode."""
 
     @staticmethod
-    def _run_load_keys(mock_app, keys) -> list:
-        import asyncio
+    def _render_keys(mock_app, keys) -> list:
         from servonaut.screens.hetzner_create import HetznerCreateScreen
 
-        screen = object.__new__(HetznerCreateScreen)
-        screen._read_loading = BusyWork(screen, "#read_loading")
-        screen._ssh_keys = []
-
-        async def _list_ssh_keys():
-            return list(keys)
-
-        mock_app.hetzner_service.list_ssh_keys = _list_ssh_keys
-        mock_app.config_manager.get.return_value.hetzner.default_hetzner_ssh_key = ""
+        screen = HetznerCreateScreen()
+        screen._ssh_keys = keys
         rows: list = []
         mock_table = MagicMock()
+        mock_table.cursor_row = 0
         mock_table.add_row.side_effect = lambda *args, **kwargs: rows.append(tuple(str(a) for a in args))
 
-        async def _run():
-            with patch.object(type(screen), "app", new_callable=_app_property(mock_app)):
-                with patch.object(screen, "query_one", return_value=mock_table):
-                    await screen._load_ssh_keys()
-
-        asyncio.run(_run())
+        with patch.object(type(screen), "app", new_callable=_app_property(mock_app)):
+            with patch.object(screen, "query_one", return_value=mock_table):
+                screen._render_ssh_keys()
         return rows
 
     def test_email_key_label_scrubbed(self) -> None:
         mock_app = _make_mock_app(demo=True)
-        rows = self._run_load_keys(
+        rows = self._render_keys(
             mock_app, [{"name": "ops@example.org", "id": 7, "fingerprint": "aa:bb:cc"}],
         )
         cells = " ".join(str(c) for c in rows[0])
@@ -3246,7 +3236,7 @@ class TestHetznerCreateWizardDemoMode:
 
     def test_raw_without_demo(self) -> None:
         mock_app = _make_mock_app(demo=False)
-        rows = self._run_load_keys(
+        rows = self._render_keys(
             mock_app, [{"name": "ops@example.org", "id": 7, "fingerprint": "aa:bb:cc"}],
         )
         assert rows[0][0] == "ops@example.org"

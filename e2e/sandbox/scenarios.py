@@ -4,12 +4,15 @@
     The typical user: one account per provider. The AWS fleet (``app-1``,
     ``db-1``, ``bastion-1``, ``edge-1``) with a fresh instance cache, the
     Hetzner and OVH fleets, the custom server ``web-1``, WAF-style CloudWatch
-    logs and a few CloudTrail events.
+    logs, a few CloudTrail events and one Robot account. The Hetzner project
+    includes networks with cloud and legacy subnets, a route and pre-existing members.
 ``multi-account``
     Everything in ``single`` plus a second account per provider
     (``fleet.AWS_SECOND_ACCOUNT``, ``HETZNER_SECOND_ACCOUNT``,
     ``OVH_SECOND_ACCOUNT``), each holding a server named ``web-1``, with log
-    groups and CloudTrail events of their own.
+    groups and CloudTrail events of their own. Hetzner also has projects
+    with empty or unavailable image inventory. A second Robot account shares
+    a server name with the first, and the first shares a server number with Cloud.
 
 In both, two servers accept SSH on the loopback SSH servers: ``web-1`` (a
 custom server on the target) and ``app-1`` (reached through ``bastion-1``).
@@ -22,18 +25,26 @@ Imported only after the hermetic environment is in place (it imports
 
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
+from unittest.mock import patch
 
+from servonaut.config.accounts import hetzner_robot_accounts
+from servonaut.config.schema import AppConfig, HetznerRobotConfig
+from servonaut.services.hetzner_robot_api import ROBOT_API_URL_ENV
+from servonaut.services.hetzner_robot_service import HetznerRobotService
 from servonaut.utils.instance_resolver import display_name, qualified_reference
 
-from e2e.harness import aws, fleet, remote_fleet
+from e2e.harness import aws, fleet, hetzner_dns_fixtures, hetzner_firewalls, hetzner_floating_ips, hetzner_images, hetzner_storage_boxes, hetzner_volumes, load_balancer_fleet, network_fleet, placement_fleet, remote_fleet
 from e2e.harness.aws import waf_log_record
 from e2e.harness.cloudtrail_stub import cloudtrail_event
 from e2e.harness.fake_providers import hetzner as fake_hetzner
 from e2e.harness.fake_cloud.routes_findings import block_ip_remediation, rate_limit_remediation
 from e2e.harness.fake_providers import ovh as fake_ovh
+from e2e.harness.hetzner_robot import PRIMARY as ROBOT_PRIMARY, SHARED_NUMBER, STAGING as ROBOT_SECOND
+from e2e.harness.hetzner_robot import seed_robot_settings
 from e2e.harness.seed import HomeSeeder
 from e2e.sandbox.state import MULTI_ACCOUNT, SCENARIOS
 
@@ -44,6 +55,9 @@ APP_LOG_GROUP = "/qa/app"
 # Profile holding the static keys the second AWS account's role is assumed with.
 AWS_BASE_PROFILE = "base"
 CLOUDTRAIL_USER = "qa-operator"
+HETZNER_IMAGE_LIST_DELAY_SECONDS = 3.0
+HETZNER_QA_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA qa"
+HETZNER_PROJECT_LIST_DELAY_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -142,10 +156,12 @@ class ScenarioSeeder:
         entries += self._aws(multi)
         entries += self._hetzner(multi)
         entries += self._ovh(multi)
+        robot = seed_robot_settings(self.seeder, self.providers, multi=multi)
+        entries += self._robot(robot)
         custom_web_1 = self._custom_web_1()
         entries.append(custom_web_1)
         self._seed_findings(custom_web_1)
-        self._config(multi)
+        self._config(multi, robot)
         notes = [
             "SSH works for the servers marked ssh=yes; every other address is refused "
             "like an unreachable host. Both reach the same loopback SSH server (hostname "
@@ -153,13 +169,57 @@ class ScenarioSeeder:
             f"{fleet.BASTION_1.name}, by a connection rule.",
             f"CloudWatch: log groups {WAF_LOG_GROUP} (WAF records) and {APP_LOG_GROUP} in {REGION}.",
             f"CloudTrail: a few management events by {CLOUDTRAIL_USER} in {REGION}.",
+            f"Hetzner Networks: {network_fleet.NETWORK_NAME} has cloud and legacy subnets, "
+            f"a route and attached members. {network_fleet.ATTACH_SERVER.name} can be attached.",
+            f"Hetzner Volumes: {hetzner_volumes.VOLUME_NAME} is detached, "
+            f"one volume is protected, and another is attached to {hetzner_volumes.COMPATIBLE_SERVER.name}.",
+            f"Hetzner Load Balancers include {load_balancer_fleet.BALANCER_NAME} and a project certificate.",
+            f"Hetzner Floating IPs: {hetzner_floating_ips.TRANSFER_IP} is assigned to "
+            f"{hetzner_floating_ips.SOURCE.name}; {hetzner_floating_ips.FREE_IPV6} is an unassigned IPv6 prefix, "
+            f"and {hetzner_floating_ips.PROTECTED_IP} is protected from release.",
+            f"Robot: open Hetzner → Robot servers and pick {ROBOT_PRIMARY}/{SHARED_NUMBER}. "
+            "Use robot-reset-fault to script a missing reply or rate limit before confirming a reset.",
         ]
+        notes.append("Hetzner DNS: example.net is primary with an apex TXT record; example.org is a read-only secondary.")
         if multi:
+            notes.append("Staging also has example.net with a different ID and two apex TXT values. "
+                         "Switch projects while the primary list loads, or use dns-empty and dns-unavailable for the other outcomes.")
             notes.append(
                 f"Second accounts: AWS {fleet.AWS_SECOND_ACCOUNT} (profile, assumed role), "
-                f"Hetzner {fleet.HETZNER_SECOND_ACCOUNT}, OVH {fleet.OVH_SECOND_ACCOUNT}; "
+                f"Hetzner {fleet.HETZNER_SECOND_ACCOUNT}, Robot {ROBOT_SECOND}, OVH {fleet.OVH_SECOND_ACCOUNT}; "
                 f"each holds a server named {fleet.SHARED_NAME}. The AWS second account has "
                 f"log group {SECOND_WAF_LOG_GROUP} and CloudTrail events of its own."
+            )
+            notes.append(
+                f"Hetzner has {hetzner_firewalls.SHARED_FIREWALL_NAME} ({hetzner_firewalls.SHARED_FIREWALL_ID}) "
+                f"in both projects with different rules. In {hetzner_firewalls.STAGING}, the firewall applies "
+                f"directly to {fleet.HZ_SECOND_WEB_1.name} and through {hetzner_firewalls.FIREWALL_SELECTOR} "
+                f"to {fleet.HZ_SECOND_WEB_1.name} and {fleet.HZ_SECOND_LB_1.name}. "
+                f"Use {hetzner_firewalls.UNUSED_FIREWALL_NAME} for an unassigned firewall or "
+                f"{hetzner_firewalls.STAGING_FREE_SERVER_NAME} for a new direct assignment. Other projects "
+                "provide empty, unavailable and read-only firewall cases."
+            )
+            notes.append(
+                f"Hetzner projects {fake_hetzner.PRIMARY_LABEL} and {fleet.HETZNER_SECOND_ACCOUNT} "
+                "both have a 'Daily image' snapshot. "
+                f"Choose {hetzner_images.EMPTY_PROJECT} for an empty list or "
+                f"{hetzner_images.UNAVAILABLE_PROJECT} for an image inventory error. "
+                "The primary image list is delayed so you can switch projects while it loads."
+            )
+            notes.append(
+                f"In Hetzner, use Ready backup ({hetzner_images.AVAILABLE_BACKUP_ID}) for conversion "
+                "and the protected Daily image to check deletion protection."
+            )
+            notes.append(
+                f"Hetzner project {network_fleet.SECOND} also has a network named "
+                f"{network_fleet.NETWORK_NAME}, with a different address range and member."
+            )
+            notes.append(
+                f"Hetzner projects {load_balancer_fleet.EMPTY} and {load_balancer_fleet.UNAVAILABLE} "
+                "exercise empty and failed Load Balancer inventory reads."
+                f"Floating IPs: both projects have an address called {hetzner_floating_ips.SHARED_NAME}. "
+                f"Choose {hetzner_images.EMPTY_PROJECT} for an empty inventory or "
+                f"{hetzner_images.UNAVAILABLE_PROJECT} for an inventory error."
             )
         return Seeded(fleet=entries, notes=notes)
 
@@ -213,21 +273,66 @@ class ScenarioSeeder:
 
     def _hetzner(self, multi: bool) -> list[FleetEntry]:
         fleet.seed_provider_fleet(self.providers, ovh=False)
+        network_fleet.seed_primary_networks(self.providers.hetzner)
+        hetzner_volumes.seed_primary_volumes(self.providers.hetzner)
         primary = list(fleet.HETZNER_FLEET)
         entries = []
         if multi:
-            fleet.seed_second_accounts(self.providers, ovh=False)
+            project, _ = fleet.seed_second_accounts(self.providers, ovh=False)
+            network_fleet.seed_second_network(project)
+            hetzner_floating_ips.seed_staging_floating_ips(project)
             primary.append(fleet.HZ_WEB_1)
             entries += [
                 _entry("hetzner", fleet.HETZNER_SECOND_ACCOUNT, h.name, str(h.server_id),
                        h.status, qualified=True)
-                for h in fleet.HETZNER_SECOND_FLEET
+                for h in (*fleet.HETZNER_SECOND_FLEET, *placement_fleet.STAGING_STOPPED)
             ]
+            self.providers.hetzner.image_list_delay = HETZNER_IMAGE_LIST_DELAY_SECONDS
+            self.providers.hetzner.dns.list_delay = HETZNER_PROJECT_LIST_DELAY_SECONDS
+        hetzner_images.seed_images(self.providers, multi=multi)
+        if multi:
+            hetzner_images.seed_snapshot_mutation_cases(self.providers)
+            self.providers.hetzner.seed_ssh_key("qa-operator", HETZNER_QA_KEY)
+            second_project = self.providers.hetzner_projects.get(fleet.HETZNER_SECOND_ACCOUNT)
+            second_project.seed_ssh_key("qa-operator", HETZNER_QA_KEY)
+            hetzner_volumes.seed_staging_volumes(second_project)
+            self.providers.hetzner_projects.get(hetzner_images.UNAVAILABLE_PROJECT).volume_fail_with = "forbidden"
+        placement_fleet.seed_placement_fleet(self.providers, multi=multi)
+        load_balancer_fleet.seed_load_balancer_rows(self.providers, multi=multi)
+        if multi:
+            self.providers.add_hetzner_project(load_balancer_fleet.EMPTY)
+            self.providers.add_hetzner_project(load_balancer_fleet.UNAVAILABLE).load_balancers.fail_list = True
+        hetzner_firewalls.seed_firewalls(self.providers, multi=multi)
+        if multi:
+            host = hetzner_firewalls.STAGING_FREE_SERVER
+            entries.append(_entry("hetzner", hetzner_firewalls.STAGING, host.name, str(host.server_id), host.status, qualified=True))
+        hetzner_floating_ips.seed_primary_floating_ips(self.providers.hetzner)
+        if multi:
+            unavailable = self.providers.hetzner_projects.get(hetzner_images.UNAVAILABLE_PROJECT)
+            unavailable.floating_ips.fail_with = "forbidden"
+        hetzner_dns_fixtures.seed_project_dns(self.providers, multi=multi)
+        hetzner_storage_boxes.seed_box_fleet(self.providers, multi=multi)
+        if multi:
+            self.providers.storage_box_projects.get(hetzner_images.UNAVAILABLE_PROJECT).fail_with = "forbidden"
         return [
             _entry("hetzner", fake_hetzner.PRIMARY_LABEL, h.name, str(h.server_id), h.status,
                    qualified=multi)
             for h in primary
         ] + entries
+
+    def _robot(self, robot: HetznerRobotConfig) -> list[FleetEntry]:
+        entries = []
+        accounts = hetzner_robot_accounts(AppConfig(hetzner_robot=robot))
+        with patch.dict(os.environ, {ROBOT_API_URL_ENV: self.providers.robot_url}):
+            for ref, settings in accounts:
+                local_password = settings.password.replace("file:~/", f"file:{self.home}/", 1)
+                service = HetznerRobotService(replace(settings, password=local_password))
+                for server in self.providers.robot_accounts.get(ref.label).servers.values():
+                    entries.append(_entry(
+                        "hetzner-robot", ref.label, server.name,
+                        service.fleet_instance_id(server.number), "unknown", qualified=bool(robot.accounts),
+                    ))
+        return entries
 
     def _seed_ovh_storage_and_ips(self) -> None:
         """Block-storage volumes and IPs routed to servers, so those screens have rows."""
@@ -309,18 +414,24 @@ class ScenarioSeeder:
         return _entry("custom", "", server.name, f"custom-{server.name}", "-",
                       qualified=False, ssh=True)
 
-    def _config(self, multi: bool) -> None:
+    def _config(self, multi: bool, robot: HetznerRobotConfig) -> None:
         # app-1 is reached through bastion-1 at its private address.
         assert remote_fleet.APP_1.private_ip is not None
         self.world.route(remote_fleet.APP_1.private_ip)
         self.world.install_client_key(self.home, f"{remote_fleet.APP_1.key_name}.pem")
         seed = self.seeder
         aws_accounts = [seed.aws_account(fleet.AWS_SECOND_ACCOUNT)] if multi else []
-        hetzner_accounts = [seed.hetzner_account(fleet.HETZNER_SECOND_ACCOUNT)] if multi else []
+        hetzner_labels = (
+            fleet.HETZNER_SECOND_ACCOUNT, *hetzner_images.EXTRA_PROJECTS, *hetzner_firewalls.EXTRA_PROJECTS,
+            *hetzner_dns_fixtures.EXTRA_PROJECTS,
+            load_balancer_fleet.EMPTY, load_balancer_fleet.UNAVAILABLE,
+        ) if multi else ()
+        hetzner_accounts = [seed.hetzner_account(label) for label in hetzner_labels]
         ovh_accounts = [seed.ovh_account(fleet.OVH_SECOND_ACCOUNT)] if multi else []
         seed.config(
             aws=seed.aws_config(default_region=REGION, accounts=aws_accounts),
             hetzner=seed.hetzner_config(accounts=hetzner_accounts),
+            hetzner_robot=robot,
             ovh=seed.ovh_config(accounts=ovh_accounts),
             custom_servers=[remote_fleet.web_1(self.world)],
             cloudwatch_default_region=REGION,

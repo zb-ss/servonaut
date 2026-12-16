@@ -27,11 +27,12 @@ STATE_LABELS: Dict[str, str] = {
 }
 
 # Provider filter values, in the order the chips and the ``p`` key go through.
-PROVIDERS = ("aws", "ovh", "hetzner", "custom", "shared")
+PROVIDERS = ("aws", "ovh", "hetzner", "hetzner-robot", "custom", "shared")
 PROVIDER_LABELS: Dict[str, str] = {
     "aws": "AWS",
     "ovh": "OVH",
     "hetzner": "Hetzner",
+    "hetzner-robot": "Hetzner Robot",
     "custom": "Custom",
     "shared": "Team",
 }
@@ -55,7 +56,7 @@ def provider_label(row: dict) -> str:
     "Team" when it has none).
     """
     group = row_provider(row)
-    if group in ("aws", "ovh", "hetzner"):
+    if group in ("aws", "ovh", "hetzner", "hetzner-robot"):
         return PROVIDER_LABELS[group]
     return str(row.get("provider") or "").strip() or PROVIDER_LABELS.get(group, group)
 

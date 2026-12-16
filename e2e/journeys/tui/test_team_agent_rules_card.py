@@ -51,7 +51,10 @@ async def test_a_member_sees_the_rules_and_when_they_fall_back(tui, seed, fake_c
         await t.nav("nav_teams")
         await t.wait_for_screen("TeamManagementScreen")
         await _view_ops(t)
-        await t.wait_until(lambda: _card(t)[-1].startswith("Version 7 · last refreshed "), desc="the rules")
+        await t.wait_until(
+            lambda: (lines := _card(t)) and lines[-1].startswith("Version 7 · last refreshed "),
+            desc="the rules",
+        )
         *lines, times = _card(t)
         assert lines == [
             "Agents on this team's shared servers run at these levels. "
@@ -72,6 +75,6 @@ async def test_a_member_sees_the_rules_and_when_they_fall_back(tui, seed, fake_c
             "Agents run at the readonly level on this team's shared servers, owners "
             "included, because the team service sent no signed agent rules."
         )
-        await t.wait_until(lambda: _card(t)[0] == fallback, desc="the readonly fallback")
+        await t.wait_until(lambda: _card(t)[:1] == [fallback], desc="the readonly fallback")
         assert _card(t)[1].startswith("Version 7 · last refreshed ")
         assert [row["serving"] for row in fake_cloud.agent_rules.served(SLUG)][-1] == served.UNSIGNED

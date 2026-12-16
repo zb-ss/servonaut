@@ -8,7 +8,7 @@ models are given and where it is given.
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
+from unittest.mock import create_autospec
 
 import pytest
 
@@ -84,6 +84,7 @@ class TestRecordsFindings:
 def test_the_server_is_created_with_the_guidance(monkeypatch):
     pytest.importorskip("mcp")
     from servonaut.mcp import server as mcp_server
+    from servonaut.mcp.tools import ServonautTools
 
     captured = {}
 
@@ -97,9 +98,10 @@ def test_the_server_is_created_with_the_guidance(monkeypatch):
         def call_tool(self):
             return lambda fn: fn
 
-    stub_tools = SimpleNamespace(
-        has_memory=True, has_ovh=False, has_hetzner=False, has_ip_ban=False,
-    )
+    stub_tools = create_autospec(ServonautTools, instance=True)
+    stub_tools.has_memory = True
+    stub_tools.has_ovh = stub_tools.has_hetzner = stub_tools.has_ip_ban = False
+    stub_tools.has_hetzner_robot = False
     monkeypatch.setattr(mcp_server, "build_headless_tools", lambda cm, **_kwargs: stub_tools)
     monkeypatch.setattr("mcp.server.Server", FakeServer)
 

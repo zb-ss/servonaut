@@ -104,11 +104,12 @@ def normalize_config_paths(data: Dict[str, Any]) -> Dict[str, Any]:
     # Provider-level local key paths. ``default_hetzner_ssh_key`` is a
     # Hetzner-side identifier (NOT a local path) and is intentionally skipped.
     # Extra accounts carry the same local key fields as their provider block.
-    hetzner = data.get("hetzner")
-    if isinstance(hetzner, dict):
-        for block in [hetzner, *(hetzner.get("accounts") or [])]:
-            if isinstance(block, dict) and isinstance(block.get("default_local_ssh_key"), str):
-                block["default_local_ssh_key"] = tildify(block["default_local_ssh_key"])
+    for provider in ("hetzner", "hetzner_robot"):
+        hetzner = data.get(provider)
+        if isinstance(hetzner, dict):
+            for block in [hetzner, *(hetzner.get("accounts") or [])]:
+                if isinstance(block, dict) and isinstance(block.get("default_local_ssh_key"), str):
+                    block["default_local_ssh_key"] = tildify(block["default_local_ssh_key"])
 
     ovh = data.get("ovh")
     if isinstance(ovh, dict):

@@ -103,6 +103,7 @@ def manager(tmp_path: Path) -> ConfigManager:
     # These are inert test values, never resolved or passed to a provider.
     config.hetzner = HetznerConfig(
         label="primary-project", api_token="example-primary-token",
+        recovery_project_id="1" * 32,
         default_hetzner_ssh_key="primary-cloud-key",
         default_local_ssh_key=str(tmp_path / "primary-project-key"),
         default_username="deployer", default_image="image-example",
@@ -113,6 +114,7 @@ def manager(tmp_path: Path) -> ConfigManager:
         ),
         accounts=[HetznerAccount(
             label="project-extra", api_token="example-extra-token",
+            recovery_project_id="2" * 32,
             default_hetzner_ssh_key="extra-cloud-key",
             default_local_ssh_key=str(tmp_path / "extra-project-key"),
             default_username="backup-user",

@@ -51,12 +51,14 @@ def _button(spec: ActionSpec) -> ActionButton:
     return button
 
 
+def action_buttons(specs: Sequence[ActionSpec], **kwargs: Any) -> ActionRow:
+    return ActionRow(*(_button(spec) for spec in specs), keep_hints=True, **kwargs)
+
+
 def _group(label: str, specs: Sequence[ActionSpec], *, classes: str = "") -> Horizontal:
     return Horizontal(
         Static(label, classes="provider-manager-action-label", markup=False),
-        ActionRow(
-            *(_button(spec) for spec in specs), keep_hints=True, classes="provider-manager-buttons",
-        ),
+        action_buttons(specs, classes="provider-manager-buttons"),
         classes=f"provider-manager-action-group {classes}".strip(),
     )
 

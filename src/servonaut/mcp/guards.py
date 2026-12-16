@@ -723,6 +723,30 @@ class CommandGuard:
             # Hetzner — readonly catalogue / inventory queries.
             'hetzner_list_servers', 'hetzner_list_server_types',
             'hetzner_list_ssh_keys',
+            'hetzner_list_images', 'hetzner_get_image',
+            'hetzner_get_snapshot_status', 'hetzner_get_clone_status', 'hetzner_get_rebuild_status',
+            'hetzner_preview_disposable_cleanup',
+            'hetzner_get_image_action_status',
+            'hetzner_list_networks', 'hetzner_get_network', 'hetzner_get_network_action_status',
+            'hetzner_list_placement_groups', 'hetzner_get_placement_group',
+            'hetzner_get_placement_group_action_status',
+            'hetzner_get_grouped_server_create_status',
+            'hetzner_list_volumes', 'hetzner_get_volume',
+            'hetzner_get_volume_action_status', 'hetzner_list_pending_volume_actions',
+            'hetzner_list_load_balancers', 'hetzner_get_load_balancer', 'hetzner_list_load_balancer_types',
+            'hetzner_list_load_balancer_certificates', 'hetzner_list_pending_load_balancer_actions',
+            'hetzner_get_load_balancer_action_status',
+            'hetzner_list_firewalls', 'hetzner_get_firewall', 'hetzner_get_firewall_action_status',
+            'hetzner_list_floating_ips', 'hetzner_get_floating_ip',
+            'hetzner_list_pending_floating_ip_actions', 'hetzner_get_floating_ip_action_status',
+            'hetzner_list_dns_zones', 'hetzner_get_dns_zone', 'hetzner_list_dns_rrsets',
+            'hetzner_get_dns_rrset', 'hetzner_list_pending_dns_actions', 'hetzner_get_dns_action_status',
+            'hetzner_list_storage_boxes', 'hetzner_get_storage_box', 'hetzner_list_storage_box_types',
+            'hetzner_list_storage_box_snapshots', 'hetzner_list_storage_box_subaccounts',
+            'hetzner_list_pending_storage_box_actions', 'hetzner_get_storage_box_action_status',
+            'hetzner_robot_list_servers', 'hetzner_robot_get_server',
+            'hetzner_robot_get_reset_methods', 'hetzner_robot_get_reset_status',
+            'hetzner_robot_review_reset', 'hetzner_robot_list_pending_resets',
             # AWS CloudWatch Logs / CloudTrail — purely read-only AWS API
             # queries (describe / filter / lookup); they mutate nothing.
             'cloudwatch_list_log_groups', 'cloudwatch_get_log_events',
@@ -812,6 +836,30 @@ class CommandGuard:
             # Mutating tools that cost money / cannot be undone without
             # re-creating from scratch. Reserved for dangerous mode.
             'hetzner_create_server', 'hetzner_delete_server',
+            'hetzner_create_snapshot', 'hetzner_update_image', 'hetzner_set_image_protection',
+            'hetzner_delete_image', 'hetzner_convert_backup', 'hetzner_clone_snapshot', 'hetzner_rebuild_server',
+            # Network topology and membership changes can affect live traffic.
+            'hetzner_create_network', 'hetzner_delete_network',
+            'hetzner_add_network_subnet', 'hetzner_remove_network_subnet',
+            'hetzner_add_network_route', 'hetzner_remove_network_route',
+            'hetzner_attach_network', 'hetzner_detach_network',
+            # Volume writes change billing, attachment, or deletion state.
+            'hetzner_create_volume', 'hetzner_attach_volume', 'hetzner_detach_volume',
+            'hetzner_grow_volume', 'hetzner_rename_volume', 'hetzner_set_volume_protection',
+            'hetzner_delete_volume',
+            'hetzner_create_load_balancer', 'hetzner_delete_load_balancer',
+            'hetzner_add_load_balancer_service', 'hetzner_update_load_balancer_service', 'hetzner_delete_load_balancer_service',
+            'hetzner_add_load_balancer_target', 'hetzner_remove_load_balancer_target',
+            'hetzner_attach_load_balancer_network', 'hetzner_detach_load_balancer_network',
+            # Cloud firewalls can immediately change live traffic.
+            'hetzner_create_firewall', 'hetzner_set_firewall_rules',
+            'hetzner_apply_firewall', 'hetzner_remove_firewall', 'hetzner_delete_firewall',
+            # Floating IP writes can incur charges or change live traffic.
+            'hetzner_allocate_floating_ip', 'hetzner_assign_floating_ip', 'hetzner_unassign_floating_ip',
+            'hetzner_move_floating_ip', 'hetzner_set_floating_ip_protection', 'hetzner_release_floating_ip',
+            'hetzner_apply_dns_action',
+            'hetzner_apply_storage_box_action',
+            'hetzner_robot_reset_software', 'hetzner_robot_reset_hardware',
             'ovh_create_instance', 'ovh_delete_instance',
             # Removing an SSH key from the project registry: the
             # asymmetric counterpart to ``create_ssh_key`` (standard
@@ -819,6 +867,9 @@ class CommandGuard:
             # entry means future create_server calls referencing it
             # by name will fail and the key has to be re-uploaded.
             'hetzner_delete_ssh_key',
+            # Placement changes are separately approved and affect scheduling.
+            'hetzner_create_placement_group', 'hetzner_delete_placement_group',
+            'hetzner_add_server_to_placement_group', 'hetzner_remove_server_from_placement_group',
             # AWS — costs money / irreversible.
             'aws_terminate_instance', 'aws_run_instances',
             # Generic AWS mutate passthrough — the write half of aws_call.

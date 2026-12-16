@@ -188,7 +188,7 @@ PANELS: List[PanelSpec] = [
         id="hetzner",
         title="Hetzner",
         group="Cloud providers",
-        keywords=["hetzner", "cloud", "server", "image", "location", "s3", "cost"],
+        keywords=["hetzner", "cloud", "server", "image", "location", "s3", "cost", "robot", "dedicated"],
         factory=_panel("hetzner", "HetznerPanel"),
     ),
     PanelSpec(

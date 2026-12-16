@@ -1,6 +1,7 @@
 """Tests for the cross-process advisory file lock."""
 from __future__ import annotations
 
+import errno
 import multiprocessing
 import os
 import stat
@@ -12,8 +13,8 @@ import pytest
 from servonaut.utils.file_lock import FileLock, FileLockTimeout
 
 
-def _hold(path: str, ready, release) -> None:
-    lock = FileLock(path)
+def _hold(path: str, ready, release, record: bool) -> None:
+    lock = FileLock(path, posix_record_lock=record)
     assert lock.try_acquire()
     ready.set()
     release.wait(10)
@@ -75,19 +76,20 @@ def test_lock_file_is_private_in_a_private_directory(lock_path):
     assert stat.S_IMODE(os.stat(lock_path.parent).st_mode) == 0o700
 
 
-def test_second_process_is_excluded_until_release(lock_path):
+@pytest.mark.parametrize("record", [False, True], ids=["default", "posix-record"])
+def test_second_process_is_excluded_until_release(lock_path, record: bool):
     ctx = multiprocessing.get_context("spawn")
     ready, release = ctx.Event(), ctx.Event()
-    child = ctx.Process(target=_hold, args=(str(lock_path), ready, release))
+    child = ctx.Process(target=_hold, args=(str(lock_path), ready, release, record))
     child.start()
     try:
         assert ready.wait(20)
-        assert FileLock(lock_path).try_acquire() is False
+        assert FileLock(lock_path, posix_record_lock=record).try_acquire() is False
         with pytest.raises(FileLockTimeout):
-            FileLock(lock_path).acquire(timeout=0.2, poll_seconds=0.02)
+            FileLock(lock_path, posix_record_lock=record).acquire(timeout=0.2, poll_seconds=0.02)
         release.set()
         child.join(20)
-        again = FileLock(lock_path)
+        again = FileLock(lock_path, posix_record_lock=record)
         assert again.try_acquire()
         again.release()
     finally:
@@ -95,6 +97,30 @@ def test_second_process_is_excluded_until_release(lock_path):
         child.join(5)
         if child.is_alive():
             child.kill()
+
+
+def test_process_only_fallback_is_explicit_and_serializes_local_writers(lock_path, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    lockf = fcntl.lockf
+
+    def unavailable(*_args: object) -> None:
+        raise OSError(errno.ENOLCK, "fixture record locks unavailable")
+
+    monkeypatch.setattr(fcntl, "lockf", unavailable)
+    with pytest.raises(OSError) as error:
+        FileLock(lock_path, posix_record_lock=True).try_acquire()
+    assert error.value.errno == errno.ENOLCK
+
+    first = FileLock(lock_path, posix_record_lock=True, allow_process_only=True)
+    second = FileLock(lock_path, posix_record_lock=True, allow_process_only=True)
+    with first.hold(timeout=0, poll_seconds=0.02):
+        assert first.held and not first.is_interprocess
+        assert not second.try_acquire()
+
+    monkeypatch.setattr(fcntl, "lockf", lockf)
+    with first.hold(timeout=0, poll_seconds=0.02):
+        assert first.is_interprocess
+        assert not second.try_acquire()
 
 
 def test_acquire_never_sleeps_past_the_deadline(lock_path):

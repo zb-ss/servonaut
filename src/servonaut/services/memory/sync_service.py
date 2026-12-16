@@ -80,7 +80,7 @@ from servonaut.services.memory.store import (
 )
 from servonaut.services.memory.notes import has_notes
 from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimiter
-from servonaut.services.memory.provider import index_entry_provider, instance_provider
+from servonaut.services.memory.provider import index_entry_provider, instance_provider, provider_for_sync_record
 
 # Import at module level so tests can patch servonaut.services.memory.sync_service.encrypt_envelope
 # The actual function is in crypto.py; lazy import only if PyNaCl is available.
@@ -992,6 +992,7 @@ class MemorySyncService:
         # now keeps its local text; the next pull decides again.
         try:
             with self._memory_service.annotation_lock(instance_id, wait=False):
+                provider = provider_for_sync_record(instance_id, provider)
                 return self._apply_remote_annotations(instance_id, provider, content, server_ts)
         except RecordBusy:
             return "local_newer"
@@ -1272,6 +1273,7 @@ class MemorySyncService:
         # merge waits for the record lock, so it runs off the event loop; a
         # record another process holds is reported, not waited out in the UI.
         server_ts: Optional[str] = decrypted.probed_at or decrypted.created_at
+        provider = provider_for_sync_record(instance_id, provider)
         try:
             stats = await asyncio.to_thread(
                 self._merge_pulled_findings, instance_id, incoming, provider, server_ts

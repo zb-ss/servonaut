@@ -1,4 +1,4 @@
-"""Hetzner Cloud settings panel.
+"""Hetzner Cloud and Robot settings panel.
 
 Holds the provider-wide settings of :class:`~servonaut.config.schema.HetznerConfig`:
 whether Hetzner is listed (``enabled``), whether creating a server requires
@@ -24,6 +24,8 @@ from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static, Switch
 
+from servonaut.config.accounts import HETZNER_ROBOT
+from servonaut.screens.settings.hetzner_robot import RobotAccountsSection
 from servonaut.screens.settings.accounts import (
     HetznerAccountsSection,
     rebuild_accounts,
@@ -36,10 +38,10 @@ logger = logging.getLogger(__name__)
 
 
 class HetznerPanel(SettingsPanel):
-    """Hetzner Cloud provider-wide settings plus the list of projects."""
+    """Hetzner Cloud settings and the opt-in Robot account section."""
 
     PANEL_ID = "hetzner"
-    TITLE = "Hetzner Cloud"
+    TITLE = "Hetzner"
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -126,6 +128,9 @@ class HetznerPanel(SettingsPanel):
 
         # Projects (each one edited in its own form)
         yield HetznerAccountsSection(heading_classes="section-heading")
+        with Vertical(classes="settings-form-section settings-provider-section"):
+            yield setting_row("Enable Robot dedicated servers", Switch(id="hetzner_robot_enabled"))
+            yield RobotAccountsSection(heading_classes="section-heading")
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -149,6 +154,8 @@ class HetznerPanel(SettingsPanel):
             h.cost_alert_threshold
         )
 
+        self.query_one("#hetzner_robot_enabled", Switch).value = config.hetzner_robot.enabled
+        self.query_one(RobotAccountsSection).refresh_accounts()
         self.query_one(HetznerAccountsSection).refresh_accounts()
         self._snapshot_now()
 
@@ -166,6 +173,7 @@ class HetznerPanel(SettingsPanel):
                 return
             self._update_status_label(self.app.config_manager.get().hetzner)
             self.query_one(HetznerAccountsSection).refresh_accounts()
+            self.query_one(RobotAccountsSection).refresh_accounts()
         except NoMatches:
             # Settings resumes while this panel is still being built; its
             # own mount loads it.
@@ -175,10 +183,12 @@ class HetznerPanel(SettingsPanel):
         """Re-show the redacted fields and redraw the projects table."""
         super().refresh_after_demo_toggle()
         self.query_one(HetznerAccountsSection).refresh_after_demo_toggle()
+        self.query_one(RobotAccountsSection).refresh_after_demo_toggle()
 
     def current_values(self) -> Dict[str, Any]:
         """Return current widget values for dirty comparison."""
         return {
+            "robot_enabled": self.query_one("#hetzner_robot_enabled", Switch).value,
             "enabled": self.query_one("#hetzner_enabled", Switch).value,
             "require_ssh_keys_on_create": self.query_one(
                 "#hetzner_require_ssh_keys", Switch
@@ -226,6 +236,7 @@ class HetznerPanel(SettingsPanel):
             )
 
         return {
+            "robot_enabled": self.query_one("#hetzner_robot_enabled", Switch).value,
             "enabled": self.query_one("#hetzner_enabled", Switch).value,
             "require_ssh_keys_on_create": self.query_one(
                 "#hetzner_require_ssh_keys", Switch
@@ -245,7 +256,8 @@ class HetznerPanel(SettingsPanel):
         """
         fields = self.collect()
 
-        existing = self.app.config_manager.get().hetzner
+        config = self.app.config_manager.get()
+        existing, robot = config.hetzner, config.hetzner_robot
         new_hetzner = dataclasses.replace(
             existing,
             enabled=fields["enabled"],
@@ -256,11 +268,19 @@ class HetznerPanel(SettingsPanel):
             cost_alert_threshold=fields["cost_alert_threshold"],
         )
 
-        self.app.config_manager.update(hetzner=new_hetzner)
-        # The switch decides whether Hetzner is listed at all.
-        if rebuild_accounts(self.app) and new_hetzner.enabled != existing.enabled:
-            refresh_provider_fleet(self.app, "hetzner")
+        robot_enabled = fields["robot_enabled"]
+        self.app.config_manager.update(
+            hetzner=new_hetzner, hetzner_robot=dataclasses.replace(robot, enabled=robot_enabled),
+        )
+        if rebuild_accounts(self.app):
+            if new_hetzner.enabled != existing.enabled:
+                refresh_provider_fleet(self.app, "hetzner")
+            if robot_enabled != robot.enabled:
+                refresh_provider_fleet(self.app, HETZNER_ROBOT)
         self.query_one(HetznerAccountsSection).refresh_accounts()
+        self.query_one(RobotAccountsSection).refresh_accounts()
+        for sidebar in self.screen.query("Sidebar"):
+            sidebar.refresh_hetzner_navigation()
         self._update_status_label(new_hetzner)
         self._finish_save("Hetzner settings saved")
 

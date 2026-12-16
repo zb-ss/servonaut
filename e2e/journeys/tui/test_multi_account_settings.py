@@ -253,6 +253,43 @@ async def test_a_hetzner_project_joins_the_fleet_and_leaves_it(tui, seed, provid
     assert providers.mutations("hetzner") == []
 
 
+async def test_hetzner_project_details_show_unverified_recovery_identity(tui, seed, providers):
+    fleet.seed_provider_fleet(providers, ovh=False)
+    fleet.seed_second_accounts(providers, ovh=False)
+    label = fleet.HETZNER_SECOND_ACCOUNT
+    _boot_config(seed, hetzner=seed.hetzner_config(accounts=[
+        seed.hetzner_account(label, recovery_project_id=None),
+    ]))
+    warning = "Recovery identity is unverified"
+
+    async with tui() as t:
+        await _open_settings_panel(t, "hetzner")
+        await _activate(t, "#btn_hetzner_setup")
+        await t.wait_for_screen("HetznerSetupScreen")
+        await t.wait_for_widget("#hetzner_input_token")
+        assert warning not in t.rendered_text()
+        await t.press("escape")
+
+        await t.wait_for_screen("SettingsScreen")
+        await _activate(t, "#btn_hetzner_account_add")
+        await t.wait_for_screen("HetznerSetupScreen")
+        await t.wait_for_widget("#hetzner_input_token")
+        assert warning not in t.rendered_text()
+        await t.press("escape")
+
+        await t.wait_for_screen("SettingsScreen")
+        await _show_accounts(t, "hetzner")
+        await select_row(t, "#hetzner_accounts_table", 0, label)
+        await _activate(t, "#btn_hetzner_account_edit")
+        await t.wait_for_screen("HetznerSetupScreen")
+        await t.wait_for_text(warning)
+        await t.wait_for_text("Settings → Backups")
+        await t.wait_for_text("local backup")
+
+    assert seed.read_config()["hetzner"]["accounts"][0]["recovery_project_id"] is None
+    assert providers.mutations("hetzner") == []
+
+
 # ---------------------------------------------------------------------------
 # OVH: a second account through the setup wizard
 # ---------------------------------------------------------------------------

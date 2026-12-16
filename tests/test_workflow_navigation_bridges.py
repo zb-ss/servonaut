@@ -1137,6 +1137,7 @@ def _make_cloud_host(initial_factory, *, demo: bool = False):
             self.ovh_service.last_fetch_error = None
 
             self.hetzner_service = MagicMock(spec=HetznerService)
+            self.hetzner_service.get_grouped_server_monthly_price.return_value = ("4.20", "EUR")
             self.hetzner_service.fetch_instances_cached = AsyncMock(return_value=[dict(r) for r in hetzner_rows])
             self.hetzner_service.list_server_types = AsyncMock(return_value=[{"name": "cx22", "cores": 2, "memory_gb": 4, "disk_gb": 40, "architecture": "x86"}])
             self.hetzner_service.list_images = AsyncMock(return_value=[{"id": 1, "name": "Ubuntu 24.04", "architecture": "x86"}])

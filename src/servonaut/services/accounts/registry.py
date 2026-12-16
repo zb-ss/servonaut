@@ -18,13 +18,14 @@ did.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from servonaut.config.accounts import (
     AWS,
     HETZNER,
+    HETZNER_ROBOT,
     OVH,
     PROVIDER_TITLES,
     AccountRef,
@@ -34,21 +35,23 @@ from servonaut.config.accounts import (
     aws_enabled,
     describe_account_problems,
     hetzner_accounts,
+    hetzner_robot_accounts,
     ovh_accounts,
     ovh_cache_path,
     primary_label,
 )
+from servonaut.config.hetzner_identity import effective_project_id
 from servonaut.services.accounts.aws_account import AWSAccountContext
 from servonaut.services.accounts.fleet import ACCOUNT_KEY, AccountBinding, AccountFleet
 
 if TYPE_CHECKING:
-    from servonaut.config.schema import AppConfig
+    from servonaut.config.schema import AppConfig, HetznerConfig
     from servonaut.services.cache_service import CacheService
 
 logger = logging.getLogger(__name__)
 
 CUSTOM = "custom"
-_ROW_FLAGS = (("is_custom", CUSTOM), ("is_ovh", OVH), ("is_hetzner", HETZNER))
+_ROW_FLAGS = (("is_custom", CUSTOM), ("is_ovh", OVH), ("is_hetzner_robot", HETZNER_ROBOT), ("is_hetzner", HETZNER))
 
 
 class UnknownAccountError(ValueError):
@@ -69,7 +72,7 @@ class AccountUnavailableError(UnknownAccountError):
 
 
 def row_provider(row: Dict[str, Any]) -> str:
-    """``"custom"``, ``"ovh"``, ``"hetzner"`` or ``"aws"`` for an instance row."""
+    """Return the provider that owns the instance row."""
     for flag, provider in _ROW_FLAGS:
         if row.get(flag):
             return provider
@@ -188,6 +191,7 @@ class AccountRegistry:
         self._build_aws(state, skipped)
         self._build_hetzner(state, skipped)
         self._build_ovh(state, skipped)
+        self._build_hetzner_robot(state, skipped)
         self._state = state
 
     def cached_aws_servers(self) -> int:
@@ -241,19 +245,32 @@ class AccountRegistry:
             HetznerService,
         )
 
-        for index, (ref, effective) in enumerate(hetzner_accounts(config)):
+        projects_by_token: dict[str, list[HetznerConfig]] = {}
+        for index, (ref, project) in enumerate(hetzner_accounts(config)):
             if not ref.primary and (HETZNER, index - 1) in skipped:
                 continue
             accounts.configured.append(ref)
+            effective = replace(project, recovery_project_id=effective_project_id(project))
             service = HetznerService(effective, allow_ambient_token=ref.primary)
             try:
-                service.resolve_token()
+                credential = service.resolve_token()
             except HetznerNotConfiguredError as exc:
                 _mark_unavailable(state, ref, str(exc))
                 continue
             accounts.refs.append(ref)
             accounts.settings[ref.key] = effective
             accounts.services[ref.key] = service
+            if effective.recovery_scope_id:
+                projects_by_token.setdefault(credential, []).append(effective)
+        for credential, projects in projects_by_token.items():
+            if len(projects) == 1:
+                continue
+            identities = tuple(project.recovery_scope_id for project in projects)
+            for project in projects:
+                aliases = tuple(
+                    identity for identity in identities if identity != project.recovery_scope_id
+                )
+                project.observe_recovery_aliases(aliases, credential)
 
     def _build_ovh(self, state: _RegistryState, skipped) -> None:
         config = state.config
@@ -278,6 +295,27 @@ class AccountRegistry:
             accounts.services[ref.key] = OVHService(
                 effective, cache_path=cache, allow_ambient_config=ref.primary,
             )
+
+    def _build_hetzner_robot(self, state: _RegistryState, skipped) -> None:
+        if state.config.hetzner_robot.enabled is not True:
+            return
+        from servonaut.services.hetzner_robot_service import HetznerRobotService, RobotError
+
+        accounts = _ProviderAccounts()
+        state.providers[HETZNER_ROBOT] = accounts
+        for index, (ref, effective) in enumerate(hetzner_robot_accounts(state.config)):
+            if not ref.primary and (HETZNER_ROBOT, index - 1) in skipped:
+                continue
+            accounts.configured.append(ref)
+            try:
+                service = HetznerRobotService(effective)
+                service.validate_connection_settings()
+            except RobotError as exc:
+                _mark_unavailable(state, ref, str(exc))
+                continue
+            accounts.refs.append(ref)
+            accounts.settings[ref.key] = effective
+            accounts.services[ref.key] = service
 
     # ------------------------------------------------------------------
     # Accounts
@@ -321,7 +359,7 @@ class AccountRegistry:
 
     def has_multiple_accounts(self) -> bool:
         """True when any provider has more than one configured account."""
-        return any(self.is_multi(p) for p in (AWS, HETZNER, OVH))
+        return any(self.is_multi(p) for p in (AWS, HETZNER, OVH, HETZNER_ROBOT))
 
     def account(self, provider: str, label: Optional[str] = None) -> AccountRef:
         """The account of *provider* named *label* (None = default account).
@@ -352,7 +390,7 @@ class AccountRegistry:
         if not wanted:
             return None
         state = self._state
-        for provider in (AWS, HETZNER, OVH):
+        for provider in (AWS, HETZNER, OVH, HETZNER_ROBOT):
             accounts = state.provider(provider)
             refs = accounts.configured if include_unavailable else accounts.refs
             for ref in refs:

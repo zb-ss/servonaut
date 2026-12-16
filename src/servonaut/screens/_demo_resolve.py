@@ -186,7 +186,8 @@ class keep_cursor:  # noqa: N801 — reads as a statement: ``with keep_cursor(sc
 
 # Which slice of the fleet a row belongs to. AWS rows carry no flag.
 _SOURCE_FLAGS = {
-    "shared": "is_shared", "custom": "is_custom", "ovh": "is_ovh", "hetzner": "is_hetzner",
+    "shared": "is_shared", "custom": "is_custom", "ovh": "is_ovh",
+    "hetzner-robot": "is_hetzner_robot", "hetzner": "is_hetzner",
 }
 
 

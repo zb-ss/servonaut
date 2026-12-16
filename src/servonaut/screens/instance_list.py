@@ -781,6 +781,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             hetzner = self.app.provider_inventory("hetzner")
             if hetzner is not None and not hetzner.is_cache_fresh():
                 self._fetch_hetzner_instances()
+            robot = self.app.provider_inventory("hetzner-robot")
+            if robot is not None and not robot.is_cache_fresh():
+                self._fetch_hetzner_robot_instances()
             self._sync_empty_fleet()
             return
 
@@ -791,6 +794,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             self._fetch_instances()
             self._fetch_ovh_instances()
             self._fetch_hetzner_instances()
+            self._fetch_hetzner_robot_instances()
         self._sync_empty_fleet()
 
     def _fetch_instances(self, force_refresh: bool = False) -> None:
@@ -836,6 +840,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         # Also refresh OVH + Hetzner instances if those providers are enabled
         self._fetch_ovh_instances()
         self._fetch_hetzner_instances()
+        self._fetch_hetzner_robot_instances()
 
     def _fetch_ovh_instances(self) -> None:
         """Refresh every OVH account's instances in background via worker."""
@@ -875,6 +880,18 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             exclusive=False,
             # A refused token with no cache raises; the handler reports it.
             exit_on_error=False,
+        )
+
+    def _fetch_hetzner_robot_instances(self) -> None:
+        inventory = self.app.provider_inventory("hetzner-robot")
+        if inventory is None:
+            return
+        self._robot_loading_inventory = inventory
+        self._begin_load("hetzner-robot")
+        self._expect_team_memory_load("hetzner-robot")
+        self._run_load(
+            "hetzner-robot", inventory.fetch_instances_cached(force_refresh=True),
+            name="hetzner_robot_refresh", group="hetzner_robot_refresh", exclusive=True, exit_on_error=False,
         )
 
     def _fetch_shared_servers(self) -> None:
@@ -928,6 +945,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         "shared_refresh": "shared",
         "ovh_refresh": "ovh",
         "hetzner_refresh": "hetzner",
+        "hetzner_robot_refresh": "hetzner-robot",
         "fetch_instances": "aws",
         "background_refresh": "aws",
     }
@@ -1081,6 +1099,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     )
             return
 
+        if event.worker.name == "hetzner_robot_refresh" and event.worker.is_finished:
+            self._robot_fleet_loaded(event.worker)
+            return
+
         if event.worker.name in ("fetch_instances", "background_refresh"):
             if event.worker.is_finished:
                 is_background = event.worker.name == "background_refresh"
@@ -1102,9 +1124,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     hetzner_instances = (
                         hetzner.get_cached_instances() if hetzner is not None else []
                     )
+                    robot = self.app.provider_inventory("hetzner-robot")
+                    robot_instances = robot.get_cached_instances() if robot is not None else []
                     # Keeps the real rows aside; lists them redacted in demo mode.
                     self._replace_fleet(
-                        None, new_instances + custom + ovh_instances + hetzner_instances,
+                        None, new_instances + custom + ovh_instances + hetzner_instances + robot_instances,
                     )
                     self._update_table()
                     self._update_status_bar()
@@ -1165,6 +1189,21 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 severity="warning",
                 markup=False,
             )
+
+    def _robot_fleet_loaded(self, worker: Worker) -> None:
+        inventory = self.app.provider_inventory("hetzner-robot")
+        owns_read = self._load_workers.get("hetzner-robot") is worker
+        if not owns_read or inventory is not getattr(self, "_robot_loading_inventory", None):
+            self._release_team_memory_hold()
+            return
+        if worker.error:
+            self._release_team_memory_hold()
+            self.app.notify("Could not refresh Hetzner Robot servers.", severity="error")
+            return
+        self._replace_fleet("hetzner-robot", worker.result or [])
+        self._update_table()
+        self._update_status_bar()
+        self._reconcile_or_release()
 
     def _ovh_refresh_warning(self, fetch_error: str) -> str:
         """Wording for an OVH refresh that failed in full or in part."""
@@ -1884,6 +1923,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         self._fetch_instances(force_refresh=True)
         self._fetch_ovh_instances()
         self._fetch_hetzner_instances()
+        self._fetch_hetzner_robot_instances()
         self._fetch_shared_servers()
 
     def action_focus_search(self) -> None:
@@ -2045,6 +2085,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 username = (profile.username if profile else None) or ovh_options["username"]
                 port = None
                 key_path = ovh_options["key_path"] or None
+            elif instance.get('is_hetzner_robot'):
+                username = (profile.username if profile else None) or instance.get('username') or 'root'
+                port = None
+                key_path = self.app.ssh_service.get_key_path(instance['id'], account_default=instance.get('ssh_key'))
             elif instance.get('is_hetzner'):
                 username = (
                     (profile.username if profile else None)
@@ -2227,7 +2271,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
         uses_rule_route = is_native_vault or (
             allow_bastion
-            and not (target.get("is_ovh") or target.get("is_custom") or target.get("is_hetzner"))
+            and not any(target.get(flag) for flag in (
+                "is_ovh", "is_custom", "is_hetzner", "is_hetzner_robot",
+            ))
         )
         hop = None
         if uses_rule_route:

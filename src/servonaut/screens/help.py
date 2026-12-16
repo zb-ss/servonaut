@@ -395,6 +395,8 @@ _SCREEN_TOPICS: dict[str, Optional[str]] = {
     "OVHManagerScreen": "cloud-providers",
     "OVHCloudCreateScreen": "cloud-providers",
     "HetznerManagerScreen": "cloud-providers",
+    "HetznerImagesScreen": "cloud-providers",
+    "HetznerFloatingIPsScreen": "cloud-providers",
     "HetznerCreateScreen": "cloud-providers",
     "OVHSetupScreen": "cloud-providers",
     "HetznerSetupScreen": "cloud-providers",

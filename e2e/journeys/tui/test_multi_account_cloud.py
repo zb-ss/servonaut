@@ -24,7 +24,7 @@ from e2e.harness.controls import choose
 from e2e.harness.fake_providers import hetzner as fake_hetzner
 from e2e.harness.fake_providers import ovh as fake_ovh
 from e2e.harness.fake_providers.ovh import SeedBill
-from e2e.journeys.tui.ovh_ui import confirm_typed, plain, press, select_row
+from e2e.journeys.tui.ovh_ui import plain, press, select_row
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio]
 
@@ -155,10 +155,12 @@ async def test_create_a_server_in_the_second_project(tui, seed, providers):
         await t.fill("#hetzner_input_name", NEW_SERVER)
         await press(t, "#btn_hetzner_create_submit")
         # The confirmation says which project is billed.
-        await t.wait_for_screen("ConfirmActionScreen")
+        await t.wait_for_screen("PlacementConfirmation")
         await t.wait_for_text(NEW_SERVER, f"in project {STAGING}", screen_only=True)
-        await confirm_typed(t, "create")
-        await t.wait_for_toast(rf"^Server '{NEW_SERVER}' created \(ID: \d+\)")
+        await t.fill("#confirm_input", "create")
+        await t.wait_until(lambda: not t.on_screen("#btn_confirm").disabled, desc="confirmation enabled")
+        await press(t, "#btn_confirm")
+        await t.wait_for_toast(rf"^Server '{NEW_SERVER}' created \(ID \d+\)")
 
         # Back in the manager, the new server is listed under its project.
         await t.wait_for_screen("HetznerManagerScreen")

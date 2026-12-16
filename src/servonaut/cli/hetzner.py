@@ -17,12 +17,24 @@ one configured project; ``list`` shows every project without it)::
                                                  [--image ubuntu-22.04]
                                                  [--location fsn1]
                                                  [--ssh-key NAME|ID] (repeatable)
+                                                 [--placement-group GROUP_ID]
+                                                 [--confirm REVIEW]
                                                  [--no-wait] [--yes] [--json]
     servonaut hetzner destroy NAME_OR_ID         [--yes] [--json]
     servonaut hetzner ssh-keys list              [--json]
     servonaut hetzner ssh-keys add NAME --public-key-file PATH [--json]
+    servonaut hetzner images list                [--json]
+    servonaut hetzner images show ID             [--json]
+    servonaut hetzner volumes list               [--json]
+    servonaut hetzner volumes show ID            [--json]
+    servonaut hetzner firewalls list             [--json]
+    servonaut hetzner firewalls show ID          [--json]
+    servonaut hetzner floating-ips list          [--json]
+    servonaut hetzner floating-ips show ID       [--json]
     servonaut hetzner server-types               [--json]
     servonaut hetzner test-connection            [--json]
+    servonaut hetzner placement-groups           list / show / create / add-server / remove-server / delete
+                                                 status / launch-status
 
 Exit codes:
 
@@ -44,11 +56,18 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import Any, Coroutine, List, Optional
+from typing import TYPE_CHECKING, Any, Coroutine, List, Optional
 
 from servonaut.cli.prompting import ctrl_c_interrupts
-from servonaut.services.accounts import QUALIFIED_KEY, UnknownAccountError
+from servonaut.services.accounts import (
+    QUALIFIED_KEY, AccountRegistry, AccountUnavailableError, UnknownAccountError,
+)
 from servonaut.utils.instance_resolver import AmbiguousInstanceError, display_name
+from servonaut.utils.markup import single_line_text
+
+if TYPE_CHECKING:
+    from servonaut.config.schema import AppConfig
+    from servonaut.services.hetzner_service import HetznerService
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +103,7 @@ def add_hetzner_parser(subparsers: argparse._SubParsersAction) -> argparse.Argum
     """
     p = subparsers.add_parser(
         'hetzner',
-        help='Manage Hetzner Cloud servers (list / create / destroy / SSH keys).',
+        help='Manage Hetzner Cloud project resources and Robot dedicated servers.',
     )
     sub = p.add_subparsers(dest='hetzner_command')
     sub.required = True
@@ -122,12 +141,18 @@ def add_hetzner_parser(subparsers: argparse._SubParsersAction) -> argparse.Argum
                           help='SSH key name or ID (Hetzner-side). Repeat to inject '
                                'multiple. Defaults to '
                                'config.hetzner.default_hetzner_ssh_key when omitted.')
+    p_create.add_argument('--placement-group', dest='placement_group_id', metavar='GROUP_ID',
+                          type=int, help='Join this spread placement group in the selected project.')
+    p_create.add_argument('--confirm', metavar='REVIEW',
+                          help='Use the exact confirmation shown for a grouped server launch.')
     p_create.add_argument('--no-wait', action='store_true',
                           help='Do not block until the server reaches running.')
     p_create.add_argument('--yes', '-y', action='store_true',
                           help='Create without showing the summary and asking '
-                               'y/N. Required when standard input is not a '
-                               'terminal (scripts, CI).')
+                               'y/N for a server without a placement group. '
+                               'Grouped launches require their reviewed confirmation.')
+    p_create.add_argument('--disposable', action='store_true',
+                          help='Track this creation for reviewed disposable cleanup.')
     p_create.add_argument('--json', action='store_true',
                           help='Emit the new instance dict as JSON.')
 
@@ -167,6 +192,29 @@ def add_hetzner_parser(subparsers: argparse._SubParsersAction) -> argparse.Argum
     p_keys_add.add_argument('--json', action='store_true',
                             help='Emit JSON.')
 
+    # hetzner images
+    _add_images_parser(sub)
+    from servonaut.cli.hetzner_volumes import add_volumes_parser
+
+    add_volumes_parser(sub)
+    from servonaut.cli.hetzner_firewalls import add_firewall_parsers
+
+    add_firewall_parsers(sub)
+    from servonaut.cli.hetzner_floating_ips import add_floating_ip_parsers
+
+    add_floating_ip_parsers(sub)
+    from servonaut.cli.hetzner_cleanup import add_cleanup_parsers
+
+    add_cleanup_parsers(sub, account)
+
+    from servonaut.cli.hetzner_dns import add_dns_parser
+
+    add_dns_parser(sub)
+
+    from servonaut.cli.hetzner_storage_boxes import add_storage_boxes_parser
+
+    add_storage_boxes_parser(sub)
+
     # hetzner server-types
     p_types = sub.add_parser('server-types', parents=[account],
                              help='List available server types and prices.')
@@ -178,19 +226,50 @@ def add_hetzner_parser(subparsers: argparse._SubParsersAction) -> argparse.Argum
                             help='Validate the configured token by calling Hetzner.')
     p_test.add_argument('--json', action='store_true', help='Emit JSON.')
 
+    from servonaut.cli.hetzner_load_balancers import add_load_balancer_parsers
+    from servonaut.cli.hetzner_networks import add_network_parsers
+    from servonaut.cli.hetzner_robot import add_robot_parser
+
+    add_network_parsers(sub)
+    from servonaut.cli.hetzner_placement_groups import add_placement_group_parsers
+
+    add_placement_group_parsers(sub)
+    add_load_balancer_parsers(sub)
+
+    add_robot_parser(sub)
     return p
+
+
+def _add_images_parser(subparsers: argparse._SubParsersAction) -> None:
+    from servonaut.cli.hetzner_image_actions import add_image_action_parsers
+
+    images = subparsers.add_parser('images', help='Manage project snapshots and backups.')
+    commands = images.add_subparsers(dest='images_command', required=True)
+    listing = commands.add_parser('list', help='List snapshots and backups.')
+    listing.set_defaults(image_id=None)
+    show = commands.add_parser('show', help='Show a snapshot or backup by ID.')
+    show.add_argument('image_id', metavar='ID', type=int, help='Numeric image ID.')
+    for command in (listing, show):
+        command.add_argument('--account', metavar='LABEL',
+                             help='Project label. Defaults to the primary project.')
+        command.add_argument('--json', action='store_true', help='Emit JSON.')
+    add_image_action_parsers(commands)
 
 
 # ---------------------------------------------------------------------------
 # Headless service initialisation
 # ---------------------------------------------------------------------------
 
-def _hetzner_registry():
-    """The account registry when Hetzner projects are configured, else None."""
+def _headless_registry() -> AccountRegistry:
     from servonaut.config.manager import ConfigManager
     from servonaut.services.accounts.headless import build_account_registry
 
-    registry = build_account_registry(ConfigManager())
+    return build_account_registry(ConfigManager())
+
+
+def _hetzner_registry() -> AccountRegistry | None:
+    """The registry when a Hetzner project can be used, else None."""
+    registry = _headless_registry()
     return registry if registry.accounts('hetzner') else None
 
 
@@ -213,11 +292,7 @@ def _build_service(account: Optional[str] = None):
             (``config.hetzner.enabled`` is False AND no token is
             resolvable through the chain), 4 for an unknown ``account``.
     """
-    from servonaut.config.accounts import primary_label
     from servonaut.config.manager import ConfigManager
-    from servonaut.services.hetzner_service import (
-        HetznerService, HetznerNotConfiguredError, HetznerSDKMissingError,
-    )
 
     registry = _hetzner_registry()
     if registry is not None:
@@ -225,9 +300,16 @@ def _build_service(account: Optional[str] = None):
             return registry.service('hetzner', account)
         except UnknownAccountError as exc:
             raise _unknown_account(exc) from exc
+    return _build_ambient_service(account, ConfigManager().get())
 
-    cm = ConfigManager()
-    cfg = cm.get()
+
+def _build_ambient_service(account: str | None, cfg: AppConfig) -> HetznerService:
+    """Preserve CLI token fallback with the same config used to name the primary project."""
+    from servonaut.config.accounts import primary_label
+    from servonaut.services.hetzner_service import (
+        HetznerService, HetznerNotConfiguredError, HetznerSDKMissingError,
+    )
+
     primary = primary_label('hetzner', cfg)
     if account and account.strip().lower() != primary.lower():
         raise _unknown_account(UnknownAccountError(
@@ -401,20 +483,39 @@ def _confirm_create(summary: dict, out) -> bool:
     print(f"  image:     {summary['image']}", file=out)
     print(f"  location:  {summary['location'] or '(Hetzner default)'}", file=out)
     print(f"  SSH keys:  {keys}", file=out)
+    if group := summary.get('placement_group'):
+        print(single_line_text(f"  Placement group: {group['name']} (ID {group['id']})"), file=out)
+    if summary.get('disposable'):
+        print("  Track for reviewed disposable cleanup.", file=out)
+    warning = summary.get('previous_outcome_warning')
+    if warning:
+        print(single_line_text(f"  Project: {summary['project']}"), file=out)
+        print(f"  Current base price: {summary['monthly_price_gross']} {summary['currency']}/month gross.", file=out)
+        print(warning, file=out)
     print("Billing starts once the server exists and continues until it is deleted.",
           file=out)
-    print("Create it? [y/N]: ", end='', file=out, flush=True)
+    phrase = f"create {summary['name']}" if warning else None
+    prompt = f"Type {phrase!r} to create it: " if phrase else "Create it? [y/N]: "
+    print(prompt, end='', file=out, flush=True)
     try:
         with ctrl_c_interrupts():
             answer = input()
     except (EOFError, KeyboardInterrupt):
         print(file=out)
         return False
-    return answer.strip().lower() in ('y', 'yes')
+    return answer.strip() == phrase if phrase else answer.strip().lower() in ('y', 'yes')
 
 
 def _cmd_create(args: argparse.Namespace) -> int:
     from servonaut.services.hetzner_service import HetznerCreateDeclined
+
+    if getattr(args, 'placement_group_id', None) is not None:
+        from servonaut.cli.hetzner_placement_groups import run_grouped_create
+
+        return run_grouped_create(args)
+    if getattr(args, 'confirm', None) is not None:
+        print("Error: --confirm requires --placement-group.", file=sys.stderr)
+        return _EXIT_VALIDATION
 
     if not args.yes and not _stdin_is_terminal():
         # A script or pipe cannot answer y/N: refuse up front instead of
@@ -439,6 +540,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             ssh_keys=args.ssh_keys,
             wait_until_running=not args.no_wait,
             confirm=confirm,
+            **({'review_stock_repeat': True} if confirm is not None else {}),
+            **({'disposable': True} if getattr(args, 'disposable', False) else {}),
         ))
     except HetznerCreateDeclined:
         print("Cancelled.", file=prompt_out)
@@ -450,7 +553,12 @@ def _cmd_create(args: argparse.Namespace) -> int:
         print(f"Error creating server: {exc}", file=sys.stderr)
         return _EXIT_GENERIC_ERROR
 
-    if args.json:
+    _print_created_server(instance, args.json)
+    return _EXIT_SUCCESS
+
+
+def _print_created_server(instance: dict, as_json: bool) -> None:
+    if as_json:
         print(json.dumps(instance, indent=2, default=str))
     else:
         print(
@@ -460,7 +568,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             f"public_ip={instance.get('public_ip') or '-'}, "
             f"state={instance.get('state')})."
         )
-    return _EXIT_SUCCESS
+        if instance.get('cleanup_notice'):
+            print(instance['cleanup_notice'], file=sys.stderr)
 
 
 def _destroy_target(args: argparse.Namespace):
@@ -596,6 +705,70 @@ def _cmd_ssh_keys_add(args: argparse.Namespace) -> int:
     return _EXIT_SUCCESS
 
 
+def _build_hetzner_project(account: str | None) -> tuple[str, HetznerService]:
+    from servonaut.config.accounts import primary_label
+
+    registry = _headless_registry()
+    config = registry.config
+    primary = primary_label('hetzner', config)
+    label = account or primary
+    if not registry.configured_accounts('hetzner'):
+        return primary, _build_ambient_service(account, config)
+    ref = registry.account('hetzner', label)
+    return ref.label, registry.service('hetzner', ref.label)
+
+
+def _label_hetzner_result(result: list[dict] | dict, project: str) -> list[dict] | dict:
+    """Include the project without reshaping an inventory or its nested data."""
+    if isinstance(result, list):
+        return [{**row, "account": project} for row in result]
+    return {**result, "account": project}
+
+
+def _cmd_images(args: argparse.Namespace) -> int:
+    from servonaut.services.hetzner_service import (
+        HetznerImageNotFoundError,
+        HetznerNotConfiguredError,
+        HetznerSDKMissingError,
+    )
+    from servonaut.utils.hetzner_images import format_image, format_image_list
+    from servonaut.utils.markup import single_line_text
+
+    if args.account is not None and not args.account.strip():
+        print("Error: account label must not be empty.", file=sys.stderr)
+        return _EXIT_VALIDATION
+    if args.image_id is not None and args.image_id < 1:
+        print("Error: image ID must be a positive integer.", file=sys.stderr)
+        return _EXIT_VALIDATION
+
+    listing = args.image_id is None
+    try:
+        project, service = _build_hetzner_project(args.account)
+        result = _run_async(
+            service.list_server_images() if listing else service.get_server_image(args.image_id)
+        )
+    except (AccountUnavailableError, HetznerNotConfiguredError, HetznerSDKMissingError) as exc:
+        print(f"Error: {single_line_text(str(exc))}", file=sys.stderr)
+        return _EXIT_NOT_CONFIGURED
+    except UnknownAccountError as exc:
+        print(f"Error: {single_line_text(str(exc))}", file=sys.stderr)
+        return _EXIT_VALIDATION
+    except HetznerImageNotFoundError as exc:
+        print(f"Error: {exc} in the selected Hetzner project.", file=sys.stderr)
+        return _EXIT_GENERIC_ERROR
+    except Exception as exc:
+        action = "listing Hetzner images" if listing else "fetching Hetzner image"
+        print(f"Error {action}: {single_line_text(str(exc))}", file=sys.stderr)
+        return _EXIT_GENERIC_ERROR
+
+    if args.json:
+        print(json.dumps(_label_hetzner_result(result, project), indent=2))
+    else:
+        print(f"Hetzner project {single_line_text(project)}")
+        print(format_image_list(result) if listing else format_image(result))
+    return _EXIT_SUCCESS
+
+
 def _cmd_server_types(args: argparse.Namespace) -> int:
     svc = _build_service(getattr(args, 'account', None))
     try:
@@ -637,6 +810,10 @@ def handle_hetzner_command(args: argparse.Namespace) -> int:
     """Dispatch on ``args.hetzner_command`` and return an exit code."""
     cmd = getattr(args, 'hetzner_command', None)
     try:
+        if cmd == 'robot':
+            from servonaut.cli.hetzner_robot import handle_robot_command
+
+            return handle_robot_command(args)
         if cmd == 'list':
             return _cmd_list(args)
         if cmd == 'create':
@@ -651,10 +828,52 @@ def handle_hetzner_command(args: argparse.Namespace) -> int:
                 return _cmd_ssh_keys_add(args)
             print(f"Unknown ssh-keys subcommand: {ssh_cmd}", file=sys.stderr)
             return _EXIT_VALIDATION
+        if cmd == 'images':
+            if args.images_command in ('list', 'show'):
+                return _cmd_images(args)
+            from servonaut.cli.hetzner_image_actions import run_image_action
+
+            return run_image_action(args)
+        if cmd == 'volumes':
+            from servonaut.cli.hetzner_volumes import run_volume_command
+
+            return run_volume_command(args)
+        if cmd == 'firewalls':
+            from servonaut.cli.hetzner_firewalls import run_firewall_command
+
+            return run_firewall_command(args)
+        if cmd == 'floating-ips':
+            from servonaut.cli.hetzner_floating_ips import run_floating_ip_command
+
+            return run_floating_ip_command(args)
+        if cmd == 'cleanup':
+            from servonaut.cli.hetzner_cleanup import run_cleanup
+
+            return run_cleanup(args)
+        if cmd == 'dns':
+            from servonaut.cli.hetzner_dns import run_dns_command
+
+            return run_dns_command(args)
+        if cmd == 'storage-boxes':
+            from servonaut.cli.hetzner_storage_boxes import handle_storage_boxes_command
+
+            return handle_storage_boxes_command(args)
         if cmd == 'server-types':
             return _cmd_server_types(args)
         if cmd == 'test-connection':
             return _cmd_test_connection(args)
+        if cmd == 'networks':
+            from servonaut.cli.hetzner_networks import run_network_command
+
+            return run_network_command(args)
+        if cmd == 'placement-groups':
+            from servonaut.cli.hetzner_placement_groups import run_placement_group_command
+
+            return run_placement_group_command(args)
+        if cmd == 'load-balancers':
+            from servonaut.cli.hetzner_load_balancers import run_load_balancer_command
+
+            return run_load_balancer_command(args)
     except SystemExit:
         # Propagate _build_service's intentional exits.
         raise
