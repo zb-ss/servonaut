@@ -1030,11 +1030,22 @@ def _refresh(
 def _github_release(
     tag: str, desktop: bool = True, *, prerelease: bool | None = None, draft: bool = False,
     published_at: str = "2026-01-02T03:04:05Z", macos_only: bool = False,
+    builds: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """A release as GitHub's REST API lists it, with the assets that matter here."""
+    """A release as GitHub's REST API lists it, with the assets that matter here.
+
+    builds names the desktop builds ('linux', 'macos') a release carries, files and checksums.
+    """
     version = tag[1:]
     names = ["install.sh", "install.ps1", "install-scripts_SHA256SUMS"]
-    if desktop:
+    linux_sums, macos_sums = mirror.desktop_checksums_names(version)
+    if builds is not None:
+        if "linux" in builds:
+            names += [f"{mirror.DESKTOP_PREFIX}_{version}_amd64.deb", linux_sums]
+        if "macos" in builds:
+            names += [f"{mirror.DESKTOP_PREFIX}_{version}_{target}.dmg" for target, _ in mirror.MACOS_TARGETS]
+            names.append(macos_sums)
+    elif desktop:
         linux, macos = mirror.desktop_checksums_names(version)
         names += [macos] if macos_only else [linux, macos]
     return {
@@ -1044,6 +1055,129 @@ def _github_release(
         "published_at": None if draft else published_at,
         "assets": [{"name": name} for name in names],
     }
+
+
+def test_a_release_with_only_the_deb_does_not_become_the_release_a_manifest_must_name() -> None:
+    full = _github_release("v1.2.3", builds=("linux", "macos"))
+    deb_only = _github_release("v1.2.4rc1", builds=("linux",))
+    stamp = "2026-01-02T03:04:05Z"
+
+    assert mirror.newest_desktop_release([deb_only, full], "preview") == ("v1.2.3", stamp)
+    complete = _github_release("v1.2.4rc1", builds=("linux", "macos"))
+    assert mirror.newest_desktop_release([complete, full], "preview") == ("v1.2.4rc1", stamp)
+    stable_only_deb = _github_release("v1.2.4", builds=("linux",))
+    assert mirror.newest_desktop_release([stable_only_deb, full], "stable") == ("v1.2.3", stamp)
+    # Completeness is relative to the release before: a deb-only line still moves.
+    older = _github_release("v1.2.2", builds=("linux",))
+    assert mirror.newest_desktop_release([deb_only, _github_release("v1.2.3", builds=("linux",)), older], "preview") == (
+        "v1.2.4rc1", stamp,
+    )
+    # A later complete release is accepted past an incomplete one.
+    releases = [_github_release("v1.2.5", builds=("linux", "macos")), _github_release("v1.2.4", builds=("linux",)), full]
+    assert mirror.newest_desktop_release(releases, "stable") == ("v1.2.5", stamp)
+
+
+def test_a_manifest_held_back_for_a_missing_build_is_also_held_on_the_withdrawal_path() -> None:
+    full = _github_release("v1.2.3", builds=("linux", "macos"))
+    deb_only = _github_release("v1.2.4rc1", builds=("linux",))
+    for release in (full, deb_only):
+        for asset in release["assets"]:
+            if asset["name"].startswith(mirror.DESKTOP_PREFIX) and not asset["name"].endswith("SHA256SUMS"):
+                asset["size"] = 10
+    digest = "a" * 64
+
+    def fetcher(url: str, *args: Any, **kwargs: Any) -> tuple[int, dict[str, str], list[bytes]]:
+        tag, name = url.rsplit("/", 2)[-2:]
+        names = [a["name"] for r in (full, deb_only) if r["tag_name"] == tag for a in r["assets"]]
+        if name not in names:
+            return 404, {}, []
+        lines = "".join(
+            f"{digest}  {n}\n" for n in names if n.startswith(mirror.DESKTOP_PREFIX) and not n.endswith("SUMS")
+        )
+        return 200, {}, [lines.encode()]
+
+    unrelated = frozenset({object()})
+    plans = mirror.eligible_desktop_plans([deb_only, full], "preview", "owner/repo", unrelated, fetcher)
+
+    assert next(iter(plans))["tag"] == "v1.2.3"
+
+
+# Shortly before NOW, inside the audit's grace period.
+RECENT = "2026-01-02T23:00:00Z"
+
+
+def _held_back(
+    tmp_path: Path, published_at: str = RECENT,
+) -> tuple[dict[str, tuple[int, str, bytes]], Any, list[dict[str, Any]]]:
+    """Everything names full v1.2.3, while channels/pre.json names a candidate with only the deb."""
+    served, _ = _with_manifests(tmp_path)
+    directory, candidate = _plan(_subdir(tmp_path, "deb"), "v1.2.4rc1", prerelease=True)
+    served.update(_served(directory, candidate))
+    served.update(_github_sums(directory, candidate))
+    served[f"{BASE}/channels/pre.json"] = (
+        200, "application/json", json.dumps(mirror.manifest_for(candidate, BASE, REPO, "")).encode(),
+    )
+    releases = [
+        _github_release("v1.2.4rc1", builds=("linux",), published_at=published_at),
+        _github_release("v1.2.3", builds=("linux", "macos")),
+    ]
+    return served, candidate, releases
+
+
+def test_a_manifest_held_back_for_a_deb_only_candidate_passes_the_audit(tmp_path: Path) -> None:
+    served, _, releases = _held_back(tmp_path)
+
+    assert _audit(served, latest="v1.2.3", releases=releases) == []
+
+
+def test_a_manifest_held_back_past_the_grace_period_fails_the_audit(tmp_path: Path) -> None:
+    served, _, releases = _held_back(tmp_path, published_at="2026-01-02T03:04:05Z")
+
+    assert _audit(served, latest="v1.2.3", releases=releases) == [
+        "manifest/preview.json: is held at v1.2.3 because v1.2.4rc1 has no darwin arm64, darwin x86_64 build; "
+        "publish the missing build and mirror v1.2.4rc1 again, or withdraw the retired platform's artifacts "
+        "so v1.2.4rc1 no longer needs them"
+    ]
+
+
+def test_a_fully_withdrawn_candidate_raises_no_hold_problem_and_the_next_newer_one_is_checked() -> None:
+    old = "2026-01-02T03:04:05Z"
+    full = _github_release("v1.2.3", builds=("linux", "macos"))
+    abandoned = _github_release("v1.2.5rc1", builds=("linux",), published_at=old)
+    withdrawn = _withdrawn_builds("v1.2.5rc1", ("linux", "x86_64"))
+
+    def problems(releases: list[dict[str, Any]]) -> list[str]:
+        return mirror.held_back_problems(None, "v1.2.3", releases, "preview", NOW, timedelta(hours=6), withdrawn)
+
+    assert problems([abandoned, full]) == []
+    # An older candidate that still offers a build is judged once the newest offers none.
+    incomplete = _github_release("v1.2.4rc1", builds=("linux",), published_at=old)
+    assert len(problems([abandoned, incomplete, full])) == 1
+    assert "v1.2.4rc1 has no" in problems([abandoned, incomplete, full])[0]
+
+
+def test_a_complete_newer_release_raises_no_hold_problem(tmp_path: Path) -> None:
+    served, _, _ = _held_back(tmp_path)
+    releases = [
+        _github_release("v1.2.4rc1", builds=("linux", "macos"), published_at="2026-01-02T03:04:05Z"),
+        _github_release("v1.2.3", builds=("linux", "macos")),
+    ]
+
+    problems = _audit(served, latest="v1.2.3", releases=releases)
+
+    assert not [problem for problem in problems if "is held at" in problem]
+
+
+def test_a_manifest_that_dropped_a_platform_fails_the_audit(tmp_path: Path) -> None:
+    served, candidate, releases = _held_back(tmp_path)
+    manifest = mirror.update_manifest(candidate, BASE, "", SIGNER, NOW - timedelta(days=1), 14)
+    served[f"{BASE}/{PREVIEW_JSON}"] = (
+        200, "application/json", mirror.published_manifest(manifest, "preview", NOW - timedelta(days=1), POLICY_FOR),
+    )
+
+    assert _audit(served, latest="v1.2.3", releases=releases) == [
+        "manifest/preview.json: lists no darwin arm64, darwin x86_64 build, which v1.2.3 before it had"
+    ]
 
 
 def test_github_says_which_release_each_update_manifest_must_name() -> None:
@@ -1783,6 +1917,305 @@ def test_a_candidate_updates_only_the_preview_manifest(tmp_path: Path, monkeypat
     assert ReleaseManifest.from_json(bucket.objects[PREVIEW_JSON]["data"]).channel == ReleaseChannel.PREVIEW
 
 
+def _manifests_setup(monkeypatch: pytest.MonkeyPatch) -> Any:
+    _with_signing(monkeypatch)
+    bucket = FakeBucket()
+    _seed_desktop_controls(bucket)
+    monkeypatch.setattr(mirror, "bucket_client", lambda: (bucket, "b"))
+    return bucket
+
+
+def _stored_manifest(bucket: Any, key: str) -> ReleaseManifest:
+    return ReleaseManifest.from_json(bucket.objects[key]["data"])
+
+
+def test_a_release_with_only_the_deb_does_not_move_the_preview_manifest_until_the_macos_builds_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bucket = _manifests_setup(monkeypatch)
+    _, full = _plan(_subdir(tmp_path, "full"), macos=True)
+    assert mirror.main(_manifests_args(tmp_path, full, "v1.2.3")) == 0
+    capsys.readouterr()
+
+    _, candidate = _plan(_subdir(tmp_path, "deb"), "v1.2.4rc1", prerelease=True, macos=False)
+    assert mirror.main(_manifests_args(tmp_path, candidate, "v1.2.3")) == 0
+
+    stored = _stored_manifest(bucket, PREVIEW_JSON)
+    assert stored.product_version == "1.2.3" and len(stored.artifacts) == 3
+    assert (
+        f"- `{PREVIEW_JSON}`: kept at v1.2.3, the new release has no darwin arm64, darwin x86_64 build yet"
+        in capsys.readouterr().out
+    )
+
+    _, complete = _plan(_subdir(tmp_path, "mac"), "v1.2.4rc1", prerelease=True, macos=True)
+    assert mirror.main(_manifests_args(tmp_path, complete, "v1.2.3")) == 0
+
+    stored = _stored_manifest(bucket, PREVIEW_JSON)
+    assert stored.product_version == mirror.manifest_version("v1.2.4rc1") and len(stored.artifacts) == 3
+    assert f"- `{PREVIEW_JSON}`: written" in capsys.readouterr().out
+
+
+def test_a_final_release_with_only_the_deb_leaves_both_manifests_at_the_previous_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bucket = _manifests_setup(monkeypatch)
+    _, full = _plan(_subdir(tmp_path, "full"), macos=True)
+    assert mirror.main(_manifests_args(tmp_path, full, "v1.2.3")) == 0
+
+    _, deb_only = _plan(_subdir(tmp_path, "deb"), "v1.2.4", macos=False)
+    assert mirror.main(_manifests_args(tmp_path, deb_only, "v1.2.4")) == 0
+
+    for key in (STABLE_JSON, PREVIEW_JSON):
+        assert _stored_manifest(bucket, key).product_version == "1.2.3"
+
+
+def test_a_deb_only_release_after_a_deb_only_release_still_moves_the_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bucket = _manifests_setup(monkeypatch)
+    _, first = _plan(_subdir(tmp_path, "first"), macos=False)
+    assert mirror.main(_manifests_args(tmp_path, first, "v1.2.3")) == 0
+    _, second = _plan(_subdir(tmp_path, "second"), "v1.2.4", macos=False)
+    assert mirror.main(_manifests_args(tmp_path, second, "v1.2.4")) == 0
+
+    assert _stored_manifest(bucket, PREVIEW_JSON).product_version == "1.2.4"
+
+
+def _deb_only_manifest(tmp_path: Path, tag: str) -> Any:
+    _, plan = _plan(_subdir(tmp_path, tag), tag, prerelease="rc" in tag, macos=False)
+    return mirror.update_manifest(plan, BASE, "", SIGNER, SIGNED_AT, 14)
+
+
+def test_the_same_release_is_never_held_back_when_a_fuller_manifest_replaces_a_deb_only_one(tmp_path: Path) -> None:
+    bucket = FakeBucket()
+    order = (mirror.parse_tag("v1.2.4rc1"), 1)
+    deb_only = _deb_only_manifest(tmp_path, "v1.2.4rc1")
+    full = _update_manifest(tmp_path, "v1.2.4rc1")[2]
+    mirror.write_manifest(bucket, "b", PREVIEW_JSON, _body(deb_only), order, "preview", POLICY_FOR)
+
+    outcome = mirror.write_manifest(
+        bucket, "b", PREVIEW_JSON, _body(full), order, "preview", POLICY_FOR, platforms=mirror.manifest_platforms(full)
+    )
+
+    assert outcome == "written" and len(_stored_manifest(bucket, PREVIEW_JSON).artifacts) == 3
+
+
+def test_a_different_release_without_a_stored_platform_is_held_back_and_the_stored_bytes_stay(tmp_path: Path) -> None:
+    bucket = FakeBucket()
+    stored_body = _body(_update_manifest(tmp_path, "v1.2.3")[2])
+    mirror.write_manifest(bucket, "b", PREVIEW_JSON, stored_body, (mirror.parse_tag("v1.2.3"), 1), "preview", POLICY_FOR)
+    new_body = _body(_deb_only_manifest(tmp_path, "v1.2.4rc1"))
+    order = (mirror.parse_tag("v1.2.4rc1"), 1)
+
+    outcome = mirror.write_manifest(
+        bucket, "b", PREVIEW_JSON, new_body, order, "preview", POLICY_FOR, platforms=frozenset({("linux", "x86_64")})
+    )
+
+    assert outcome.startswith("kept at v1.2.3, the new release has no ")
+    assert bucket.objects[PREVIEW_JSON]["data"] == stored_body
+    assert mirror.write_manifest(bucket, "b", PREVIEW_JSON, new_body, order, "preview", POLICY_FOR) == "written"
+
+
+def test_a_build_removed_only_by_a_withdrawal_does_not_hold_the_manifest_back(tmp_path: Path) -> None:
+    bucket = FakeBucket()
+    mirror.write_manifest(
+        bucket, "b", PREVIEW_JSON, _body(_update_manifest(tmp_path, "v1.2.3")[2]), (mirror.parse_tag("v1.2.3"), 1),
+        "preview", POLICY_FOR,
+    )
+    _, plan = _plan(_subdir(tmp_path, "new"), "v1.2.4rc1", prerelease=True, macos=True)
+    unfiltered = mirror.update_manifest(plan, BASE, "", SIGNER, SIGNED_AT, 14)
+    withdrawn = frozenset({mirror.desktop_identities(unfiltered)[-1]})
+    filtered = mirror.update_manifest(plan, BASE, "", SIGNER, SIGNED_AT, 14, withdrawn=withdrawn)
+
+    outcome = mirror.write_manifest(
+        bucket, "b", PREVIEW_JSON, _body(filtered), (mirror.parse_tag("v1.2.4rc1"), 1), "preview", POLICY_FOR,
+        platforms=mirror.manifest_platforms(unfiltered),
+    )
+
+    assert outcome == "written" and len(_stored_manifest(bucket, PREVIEW_JSON).artifacts) == 2
+
+
+def _sums_fetcher(*releases: dict[str, Any], digest: str = "a" * 64) -> Any:
+    """GitHub's SHA256SUMS downloads for the given releases, listing every build file that has a size."""
+
+    def fetcher(url: str, *args: Any, **kwargs: Any) -> tuple[int, dict[str, str], list[bytes]]:
+        tag, name = url.rsplit("/", 2)[-2:]
+        for release in releases:
+            if release["tag_name"] == tag and name in {a["name"] for a in release["assets"]}:
+                lines = "".join(
+                    f"{digest}  {a['name']}\n" for a in release["assets"]
+                    if a["name"].startswith(mirror.DESKTOP_PREFIX) and not a["name"].endswith("SUMS")
+                )
+                return 200, {}, [lines.encode()]
+        return 404, {}, []
+
+    return fetcher
+
+
+def _sized(release: dict[str, Any]) -> dict[str, Any]:
+    for asset in release["assets"]:
+        asset["size"] = 10
+    return release
+
+
+def _withdrawn_builds(tag: str, *builds: tuple[str, str]) -> frozenset:
+    from servonaut.distribution import ArtifactKind
+    from servonaut.distribution.apply_policy import DesktopArtifactIdentity
+
+    kinds = {"linux": ArtifactKind("ubuntu_deb"), "darwin": ArtifactKind("macos_dmg")}
+    return frozenset(
+        DesktopArtifactIdentity(mirror.manifest_version(tag), 1, kinds[platform], platform, arch, "a" * 64)
+        for platform, arch in builds
+    )
+
+
+def _without_asset(release: dict[str, Any], fragment: str) -> dict[str, Any]:
+    release["assets"] = [asset for asset in release["assets"] if fragment not in asset["name"]]
+    return release
+
+
+DARWIN_BUILDS = (("darwin", "arm64"), ("darwin", "x86_64"))
+ALL_BUILDS = (("linux", "x86_64"), *DARWIN_BUILDS)
+
+
+def test_a_fully_withdrawn_release_requires_nothing_of_the_next_and_the_fix_is_the_reference() -> None:
+    stamp = "2026-01-02T03:04:05Z"
+    older = _sized(_github_release("v1.2.2", builds=("linux", "macos")))
+    withdrawn_release = _sized(_github_release("v1.2.3", builds=("linux", "macos")))
+    fix = _without_asset(_sized(_github_release("v1.2.4", builds=("linux", "macos"))), "macos-arm64")
+    releases = [fix, withdrawn_release, older]
+    withdrawn = _withdrawn_builds("v1.2.3", *ALL_BUILDS)
+
+    assert mirror.required_platforms(releases, "v1.2.4", "stable", withdrawn) == frozenset()
+    assert mirror.required_platforms(releases, "v1.2.4", "stable") == frozenset(ALL_BUILDS)
+    assert mirror.newest_desktop_release(releases, "stable", withdrawn) == ("v1.2.4", stamp)
+    assert mirror.newest_desktop_release(releases, "stable") == ("v1.2.3", stamp)
+    plans = mirror.eligible_desktop_plans(releases, "stable", "owner/repo", withdrawn, _sums_fetcher(*releases))
+    first = next(iter(plans))
+    assert first["tag"] == "v1.2.4" and len(first["assets"]) == 2
+
+
+def test_a_release_missing_only_withdrawn_builds_is_still_the_reference() -> None:
+    full = _sized(_github_release("v1.2.3", builds=("linux", "macos")))
+    deb_only = _sized(_github_release("v1.2.4rc1", builds=("linux",)))
+    withdrawn = _withdrawn_builds("v1.2.3", *DARWIN_BUILDS)
+
+    assert mirror.newest_desktop_release([deb_only, full], "preview", withdrawn)[0] == "v1.2.4rc1"
+    assert mirror.newest_desktop_release([deb_only, full], "preview")[0] == "v1.2.3"
+    plan = next(iter(mirror.eligible_desktop_plans(
+        [deb_only, full], "preview", "owner/repo", withdrawn, _sums_fetcher(deb_only, full)
+    )))
+    assert plan["tag"] == "v1.2.4rc1"
+
+
+def test_disk_images_without_their_checksum_asset_do_not_count_as_builds() -> None:
+    full = _github_release("v1.2.3", builds=("linux", "macos"))
+    unsummed = _without_asset(_github_release("v1.2.4rc1", builds=("linux", "macos")), "_macos_SHA256SUMS")
+
+    assert mirror.release_platforms(unsummed) == frozenset({("linux", "x86_64")})
+    assert mirror.newest_desktop_release([unsummed, full], "preview")[0] == "v1.2.3"
+    complete = _github_release("v1.2.4rc1", builds=("linux", "macos"))
+    assert mirror.newest_desktop_release([complete, full], "preview")[0] == "v1.2.4rc1"
+
+
+def test_the_write_path_uses_the_requirement_of_the_release_before_it(tmp_path: Path) -> None:
+    bucket = FakeBucket()
+    stored = _update_manifest(tmp_path, "v1.2.2")[2]
+    mirror.write_manifest(bucket, "b", PREVIEW_JSON, _body(stored), (mirror.parse_tag("v1.2.2"), 1), "preview", POLICY_FOR)
+    _, plan = _plan(_subdir(tmp_path, "fix"), "v1.2.4", macos=False)
+    body = _body(mirror.update_manifest(plan, BASE, "", SIGNER, SIGNED_AT, 14))
+    order = (mirror.parse_tag("v1.2.4"), 1)
+    platforms = frozenset({("linux", "x86_64")})
+    releases = [
+        _github_release("v1.2.4", builds=("linux",)),
+        _github_release("v1.2.3", builds=("linux", "macos")),
+        _github_release("v1.2.2", builds=("linux", "macos")),
+    ]
+    withdrawn = _withdrawn_builds("v1.2.3", *ALL_BUILDS)
+
+    held = mirror.write_manifest(
+        bucket, "b", PREVIEW_JSON, body, order, "preview", POLICY_FOR, platforms=platforms,
+        required=mirror.required_platforms(releases, "v1.2.4", "preview"),
+    )
+    moved = mirror.write_manifest(
+        bucket, "b", PREVIEW_JSON, body, order, "preview", POLICY_FOR, platforms=platforms,
+        required=mirror.required_platforms(releases, "v1.2.4", "preview", withdrawn),
+    )
+
+    assert held.startswith("kept at v1.2.2, the new release has no ")
+    assert moved == "written" and _stored_manifest(bucket, PREVIEW_JSON).product_version == "1.2.4"
+
+
+def test_a_deb_only_candidate_after_withdrawn_macos_builds_is_written_and_passes_the_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_signing(monkeypatch)
+    full_dir, full, full_manifest = _update_manifest(tmp_path)
+    deb_dir, candidate = _plan(_subdir(tmp_path, "deb"), "v1.2.4rc1", prerelease=True, macos=False)
+    store = FakeBucket()
+    _seed_desktop_controls(store)
+    monkeypatch.setattr(mirror, "bucket_client", lambda: (store, "b"))
+    files = {**_served(full_dir, full), **_github_sums(full_dir, full), **_served(deb_dir, candidate), **_github_sums(deb_dir, candidate)}
+    for tag, plan in (("v1.2.3", full), ("v1.2.4rc1", candidate)):
+        files[f"{BASE}/{mirror.LATEST_KEY if tag == 'v1.2.3' else mirror.PRE_KEY}"] = (
+            200, "application/json", json.dumps(mirror.manifest_for(plan, BASE, REPO, "")).encode(),
+        )
+    fetcher = _policy_fixture_fetcher(store, files)
+    monkeypatch.setattr(mirror, "fetch", fetcher)
+    releases = [_release_metadata(full)]
+    assert mirror.main(_manifests_args(tmp_path, full, "v1.2.3", "--apply-policies")) == 0
+    for identity in mirror.desktop_identities(full_manifest):
+        if identity.platform == "darwin":
+            assert mirror.main(_desktop_policy_args(tmp_path, releases, "withdraw", identity)) == 0
+    releases = [_release_metadata(candidate), _release_metadata(full)]
+    (tmp_path / "all-releases.json").write_text(json.dumps(releases))
+
+    args = _manifests_args(tmp_path, candidate, "v1.2.3", "--apply-policies", "--github-releases", str(tmp_path / "all-releases.json"))
+    assert mirror.main(args) == 0
+
+    stored = _stored_manifest(store, PREVIEW_JSON)
+    assert stored.product_version == "1.2.4-rc.1" and [a.platform for a in stored.artifacts] == ["linux"]
+    assert mirror.audit(
+        BASE, REPO, "v1.2.3", candidate["published_at"], datetime.now(timezone.utc), fetcher,
+        manifests=True, policy_for=POLICY_FOR, releases=releases, apply_policies=True,
+    ) == []
+
+
+def test_a_hold_past_the_grace_period_is_reported_while_an_unrelated_withdrawal_is_in_force(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace as replace_policy
+
+    _with_signing(monkeypatch)
+    full_dir, full, full_manifest = _update_manifest(tmp_path)
+    deb_dir, candidate = _plan(_subdir(tmp_path, "deb"), "v1.2.4rc1", prerelease=True, macos=False)
+    store = FakeBucket()
+    _seed_desktop_controls(store)
+    monkeypatch.setattr(mirror, "bucket_client", lambda: (store, "b"))
+    files = {**_served(full_dir, full), **_github_sums(full_dir, full), **_served(deb_dir, candidate), **_github_sums(deb_dir, candidate)}
+    files[f"{BASE}/{mirror.LATEST_KEY}"] = (200, "application/json", json.dumps(mirror.manifest_for(full, BASE, REPO, "")).encode())
+    files[f"{BASE}/{mirror.PRE_KEY}"] = (200, "application/json", json.dumps(mirror.manifest_for(candidate, BASE, REPO, "")).encode())
+    fetcher = _policy_fixture_fetcher(store, files)
+    monkeypatch.setattr(mirror, "fetch", fetcher)
+    assert mirror.main(_manifests_args(tmp_path, full, "v1.2.3", "--apply-policies")) == 0
+    releases = [_release_metadata(candidate), _release_metadata(full)]
+    real = mirror.public_apply_policy
+
+    def with_unrelated_withdrawal(*args: Any, **kwargs: Any) -> Any:
+        policy = real(*args, **kwargs)
+        unrelated = replace_policy(next(iter(policy.permitted)), product_version="1.0.0", sha256="0" * 64)
+        return replace_policy(policy, withdrawn=(unrelated,))
+
+    monkeypatch.setattr(mirror, "public_apply_policy", with_unrelated_withdrawal)
+
+    problems = mirror.audit(
+        BASE, REPO, "v1.2.3", candidate["published_at"], datetime.now(timezone.utc), fetcher,
+        manifests=True, policy_for=POLICY_FOR, releases=releases, apply_policies=True,
+    )
+
+    assert any("is held at v1.2.3 because v1.2.4rc1" in problem for problem in problems), problems
+
+
 def test_a_dry_run_signs_and_checks_but_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2180,6 +2613,14 @@ def test_the_refresh_and_the_audit_learn_the_newest_releases_from_github(workflo
     assert '--github-releases "${RUNNER_TEMP}/releases.json"' in audit
 
 
+def test_the_signing_step_learns_the_newest_releases_from_github(workflow: str) -> None:
+    script = _script(workflow, "Sign the update manifests")
+    releases = 'gh api "repos/${GH_REPO}/releases?per_page=100" > "${RUNNER_TEMP}/releases.json"'
+    assert releases in script
+    assert '--github-releases "${RUNNER_TEMP}/releases.json"' in script
+    assert script.index(releases) < script.index("--github-releases")
+
+
 def test_the_manifests_are_re_signed_daily_before_the_audit(workflow: str) -> None:
     refresh = _job(workflow, "refresh")
     audit = _job(workflow, "audit")
@@ -2473,7 +2914,8 @@ def test_owner_exact_withdrawal_survives_a_stale_release_rerun(tmp_path, monkeyp
     unchanged = ReleaseManifest.from_json(bucket.objects[STABLE_JSON]["data"])
     assert set(mirror.desktop_identities(unchanged)) == set(identities)
     assert mirror.main(_desktop_policy_args(tmp_path, releases, "withdraw", withdrawn)) == 0
-    assert mirror.main(manifest_args) == 0  # the older plan still contains the withdrawn artifact
+    # The older plan still contains the withdrawn artifact; withdrawals need GitHub's release list.
+    assert mirror.main([*manifest_args, "--github-releases", str(tmp_path / "desktop-releases.json")]) == 0
     assert mirror.main([
         "refresh", "--apply-policies", "--repo", REPO, "--github-releases", str(tmp_path / "desktop-releases.json"),
     ]) == 0

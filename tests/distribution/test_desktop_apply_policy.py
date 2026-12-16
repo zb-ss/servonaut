@@ -140,6 +140,9 @@ def test_mac_offer_needs_preflight_and_a_signed_policy_before_download(apply, mo
     service = apply.service()
     service._latest_manifest = apply.set_manifest(apply.manifest)
     service._target_artifact = apply.artifact
+    # The offer a completed check confirmed; building it through a real check
+    # would not exercise the preflight and policy this test is about.
+    service._latest = apply.manifest.product_version
     service._last_result = UpdateCheckResult.UPDATE_AVAILABLE
     validated = Mock(side_effect=MacUpdateError("fixture ownership") if outcome == "unsupported-installation" else None)
     monkeypatch.setattr(Installation, "from_runtime", lambda _: SimpleNamespace(validate_offer=validated))

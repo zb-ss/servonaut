@@ -35,6 +35,7 @@ class Preferences:
     # environment and transient wheel/dependency downloads.
     minimum_free_bytes: int = 256 * 1024 * 1024
     check_interval_seconds: float = 30 * 60.0
+    check_jitter_fraction: float = 0.1
     validation_max_age_seconds: float = 5 * 60.0
     launch_validation_timeout: float = 2.0
     tui_refresh_interval_seconds: float = 3600.0
@@ -59,6 +60,8 @@ class Preferences:
         values["postpone_max_seconds"] = min(POSTPONE_LIMIT, values["postpone_max_seconds"])
         if not 60 <= values["check_retry_max_seconds"] <= 24 * 3600:
             values["check_retry_max_seconds"] = defaults.check_retry_max_seconds
+        if values["check_jitter_fraction"] > 1:
+            values["check_jitter_fraction"] = defaults.check_jitter_fraction
         return cls(**values)
 
 

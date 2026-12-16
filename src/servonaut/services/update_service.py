@@ -95,6 +95,8 @@ _SOURCE_UPDATE_GUIDANCE = (
     "Servonaut is running from a source installation. Update the source "
     "checkout with its normal project workflow."
 )
+_TARGET_CHANGED_MESSAGE = "A newer update was found while downloading. Run Update again."
+_TARGET_WITHDRAWN_MESSAGE = "This update is no longer offered. Check for updates again."
 _DOWNLOAD_IN_PROGRESS_MESSAGE = "An update download is already in progress."
 _DOWNLOAD_REJECTED_MESSAGE = (
     "The downloaded update failed verification and was discarded. Try again later."
@@ -118,8 +120,21 @@ class UpdateCheckResult(Enum):
     OS_TOO_OLD = "os-too-old"
 
 
+# Outcomes after which an earlier offer is withdrawn: the check either
+# completed without confirming a release for this host, or the release
+# information could not be trusted. OFFLINE is deliberately absent.
+_WITHDRAWING_RESULTS: Final[frozenset[UpdateCheckResult]] = frozenset({
+    UpdateCheckResult.UP_TO_DATE,
+    UpdateCheckResult.NO_COMPATIBLE_ARTIFACT,
+    UpdateCheckResult.OS_TOO_OLD,
+    UpdateCheckResult.INVALID_MANIFEST,
+    UpdateCheckResult.VERIFICATION_FAILED,
+    UpdateCheckResult.VERSION_UNCOMPARABLE,
+})
+
 # Fixed user-facing status for each frozen-build outcome. Details, which can
 # include untrusted manifest content, go to the log only.
+
 _STATUS_MESSAGES: Final[Mapping[UpdateCheckResult, str]] = {
     UpdateCheckResult.UP_TO_DATE: "Servonaut is already on the latest version.",
     UpdateCheckResult.NOT_CONFIGURED: (
@@ -247,13 +262,26 @@ class UpdateService:
         self._manifest_deadline_seconds = manifest_deadline_seconds
         self._download_deadline_seconds = download_deadline_seconds
         self._latest: Optional[str] = None
+        self._unavailable_version: Optional[str] = None
         self._update_status: Optional[str] = None
-        self._last_result: Optional[UpdateCheckResult] = None
+        self._last_result_value: Optional[UpdateCheckResult] = None
+        self._last_checked_at: Optional[float] = None
         self._latest_manifest: Optional[ReleaseManifest] = None
         self._target_artifact: Optional[ReleaseArtifact] = None
         self._macos_offer: tuple[DesktopArtifactIdentity, str] | None = None
         self._downloaded_path: Optional[Path] = None
+        # (sha256, filename) the cached download was verified against.
+        self._downloaded_identity: Optional[tuple[str, str]] = None
         self._download_lock = threading.Lock()
+        # Checks run one at a time in the order they start, so an older check
+        # finishing late can never overwrite the verdict of a newer one.
+        self._check_lock = threading.Lock()
+        self._check_observers: list[Callable[[], None]] = []
+
+    def add_check_observer(self, observer: Callable[[], None]) -> None:
+        """Call ``observer`` after every check has recorded its outcome (from the checking thread)."""
+        if observer not in self._check_observers:
+            self._check_observers.append(observer)
 
     @property
     def current_version(self) -> str:
@@ -264,6 +292,11 @@ class UpdateService:
     def latest_version(self) -> Optional[str]:
         """The most recently discovered published version, if queried."""
         return self._latest
+
+    @property
+    def unavailable_version(self) -> Optional[str]:
+        """The published release the last check found without a build for this system, as its tag spells it."""
+        return self._unavailable_version
 
     @property
     def runtime(self) -> RuntimeLayout:
@@ -279,6 +312,23 @@ class UpdateService:
     def update_guidance(self) -> Optional[str]:
         """Compatibility alias for surfaces displaying update guidance."""
         return self._update_status
+
+    @property
+    def _last_result(self) -> Optional[UpdateCheckResult]:
+        return self._last_result_value
+
+    @_last_result.setter
+    def _last_result(self, value: Optional[UpdateCheckResult]) -> None:
+        self._last_result_value = value
+        self._last_checked_at = time.time()
+        if value is not UpdateCheckResult.NO_COMPATIBLE_ARTIFACT:
+            # The unavailable release belongs to the result that recorded it.
+            self._unavailable_version = None
+
+    @property
+    def last_checked_at(self) -> Optional[float]:
+        """Wall-clock time (epoch seconds) the last check recorded its outcome."""
+        return self._last_checked_at
 
     @property
     def last_check_result(self) -> Optional[UpdateCheckResult]:
@@ -318,8 +368,22 @@ class UpdateService:
             self._trust_policy = _pinned_trust_policy(self.effective_channel())
 
     def check_for_update(self) -> Optional[str]:
-        """Check for an update depending on the distribution channel."""
-        self._macos_offer = None
+        """Check for an update depending on the distribution channel.
+
+        Every check records its own result and status. Only a check that
+        completes changes the confirmed offer; a network failure leaves it
+        usable, while an untrusted or non-confirming outcome withdraws it.
+        """
+        with self._check_lock:
+            latest = self._run_check()
+            for observer in list(self._check_observers):
+                try:
+                    observer()
+                except Exception as exc:  # noqa: BLE001 — an observer must not break the check
+                    log.debug("Update check observer failed: %s", exc)
+            return latest
+
+    def _run_check(self) -> Optional[str]:
         self._refresh_channel_policy()
         if self._runtime.is_frozen:
             if self._runtime.kind is DistributionKind.PACKAGED_DESKTOP:
@@ -511,7 +575,7 @@ class UpdateService:
             return False
         identity, expires = self._macos_offer
         return (
-            self._last_result is UpdateCheckResult.UPDATE_AVAILABLE
+            self._latest is not None
             and identity == DesktopArtifactIdentity.from_artifact(self._latest_manifest, self._target_artifact)
             and datetime.now(timezone.utc) < parse_timestamp(expires)
         )
@@ -535,8 +599,14 @@ class UpdateService:
             return self._record(UpdateCheckResult.OS_TOO_OLD)
         except ManifestError as exc:
             log.warning("Target artifact resolution failed: %s", exc)
-            return self._record(UpdateCheckResult.NO_COMPATIBLE_ARTIFACT)
+            return self._record(
+                UpdateCheckResult.NO_COMPATIBLE_ARTIFACT,
+                unavailable_version=build_version_text(manifest.product_version),
+            )
 
+        if self._downloaded_identity != self._artifact_identity(target):
+            # A cached download belongs to the artifact it was verified for.
+            self._drop_cached_download()
         self._latest_manifest = manifest
         self._target_artifact = target
         self._macos_offer = None
@@ -546,9 +616,43 @@ class UpdateService:
         self._latest = build_version_text(manifest.product_version)
         return self._record(UpdateCheckResult.UPDATE_AVAILABLE)
 
-    def _record(self, result: UpdateCheckResult) -> Optional[str]:
+    @staticmethod
+    def _artifact_identity(artifact: ReleaseArtifact) -> tuple[str, str]:
+        return artifact.sha256.lower(), artifact.filename
+
+    def _drop_cached_download(self) -> None:
+        self._downloaded_path = None
+        self._downloaded_identity = None
+
+    def _cached_download(self) -> Optional[Path]:
+        """Return the cached installer only when it was verified for the current target."""
+        target, path = self._target_artifact, self._downloaded_path
+        if target is None or path is None or self._downloaded_identity != self._artifact_identity(target):
+            return None
+        return path if path.is_file() else None
+
+    def _withdraw_offer(self) -> None:
+        self._latest = None
+        self._latest_manifest = None
+        self._target_artifact = None
+        self._macos_offer = None
+        self._drop_cached_download()
+
+    def _record(
+        self, result: UpdateCheckResult, *, unavailable_version: Optional[str] = None
+    ) -> Optional[str]:
         """Store a frozen check outcome with its fixed status; return the new version."""
+        if unavailable_version is not None:
+            # Set before the result so a reader never sees the result without it.
+            self._unavailable_version = unavailable_version
         self._last_result = result
+        if result in _WITHDRAWING_RESULTS or (
+            result is UpdateCheckResult.OFFLINE and self._offer_no_longer_trusted()
+        ):
+            # A completed check that does not confirm a release withdraws the
+            # earlier offer: Update must not hand out what the manifest no longer names.
+            # An offer kept across an offline check also ends with its manifest's expiry.
+            self._withdraw_offer()
         if result is UpdateCheckResult.UPDATE_AVAILABLE:
             self._update_status = f"Update available: v{self._latest}"
             return self._latest
@@ -582,6 +686,7 @@ class UpdateService:
         if not self._download_lock.acquire(blocking=False):
             raise UpdateInProgressError(_DOWNLOAD_IN_PROGRESS_MESSAGE)
         try:
+            self._refresh_expired_offer()
             target, manifest = self._target_artifact, self._latest_manifest
             if (
                 manifest is None or target is None or target.kind is not ArtifactKind.MACOS_DMG
@@ -616,22 +721,49 @@ class UpdateService:
             and info.st_nlink == 1 and info.st_size == target.byte_size and verify_file_sha256(path, target.sha256)
         )
 
+    def _offer_no_longer_trusted(self) -> bool:
+        """True when the manifest behind the kept offer no longer passes the trust policy.
+
+        Expiry is the usual cause; a channel switch makes the policy reject it too.
+        The policy is refreshed first, so a switch is honoured before any new check.
+        """
+        self._refresh_channel_policy()
+        manifest, policy = self._latest_manifest, self._trust_policy
+        if manifest is None or policy is None:
+            return False
+        try:
+            verify_manifest(manifest, policy)
+        except ManifestError:
+            return True
+        return False
+
+    def _refresh_expired_offer(self) -> bool:
+        """Check again before an offer kept across failed checks outlives its manifest."""
+        if self._target_artifact is None or not self._offer_no_longer_trusted():
+            return False
+        self.check_for_update()
+        return True
+
     def _download_exclusive(
         self,
         destination_dir: Optional[Path],
         progress_callback: Optional[Callable[[int, int], None]],
     ) -> Path:
-        if self._target_artifact is None:
+        refreshed = self._refresh_expired_offer()
+        if self._target_artifact is None and not refreshed:
             self.check_for_update()
-            if self._target_artifact is None:
-                raise RuntimeCapabilityError("No verified update artifact is available to download.")
+        target = self._target_artifact
+        if target is None:
+            raise RuntimeCapabilityError("No verified update artifact is available to download.")
 
         dest_dir = self._download_directory(destination_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        self._downloaded_path = self._download_verified(
-            self._target_artifact, dest_dir, progress_callback
-        )
-        return self._downloaded_path
+        path = self._download_verified(target, dest_dir, progress_callback)
+        current = self._target_artifact
+        if current is not None and self._artifact_identity(current) == self._artifact_identity(target):
+            self._downloaded_path = path
+            self._downloaded_identity = self._artifact_identity(target)
+        return path
 
     def _download_verified(
         self,
@@ -889,6 +1021,7 @@ class UpdateService:
         """Perform verified download and present installation guidance for frozen builds."""
         import asyncio
 
+        await asyncio.to_thread(self._refresh_expired_offer)
         if self._target_artifact is None:
             await asyncio.to_thread(self.check_for_update)
             if self._target_artifact is None:
@@ -898,21 +1031,31 @@ class UpdateService:
                     UpdateCheckResult.NOT_CONFIGURED
                 ]
 
+        target = self._target_artifact
         try:
-            if self._downloaded_path is None or not self._downloaded_path.is_file():
+            downloaded_file = self._cached_download()
+            if downloaded_file is None:
                 downloaded_file = await asyncio.to_thread(self.download_update)
-            else:
-                downloaded_file = self._downloaded_path
         except UpdateInProgressError:
             return False, _DOWNLOAD_IN_PROGRESS_MESSAGE
         except UpdateIntegrityError as exc:
             log.warning("Downloaded update failed verification: %s", exc)
             return False, _DOWNLOAD_REJECTED_MESSAGE
         except (RuntimeCapabilityError, *_TRANSFER_ERRORS) as exc:
+            if self._target_artifact is None and isinstance(exc, RuntimeCapabilityError):
+                return False, _TARGET_WITHDRAWN_MESSAGE
             log.warning("Update download failed: %s", exc)
             return False, _DOWNLOAD_FAILED_MESSAGE
 
-        guidance = self._get_install_guidance(self._target_artifact, downloaded_file)
+        current = self._target_artifact
+        if current is None:
+            # The release was withdrawn while it downloaded. The file stays
+            # where the download put it; it is not cached or handed out.
+            return False, _TARGET_WITHDRAWN_MESSAGE
+        if self._artifact_identity(current) != self._artifact_identity(target):
+            # A check moved the target while the download ran; do not hand out the old file.
+            return False, _TARGET_CHANGED_MESSAGE
+        guidance = self._get_install_guidance(target, downloaded_file)
         return True, guidance
 
     @staticmethod
