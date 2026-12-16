@@ -318,11 +318,11 @@ jobs:
   e2e:
     name: end-to-end journeys / Python 3.12
     runs-on: ubuntu-latest
-    # The suite takes roughly twenty minutes on four workers including the
-    # install, and more on a busy runner; the limit only stops a hung run, so
-    # it leaves about twice that rather than cancelling a healthy run near
-    # the end.
-    timeout-minutes: 45
+    # The suite takes about 25 to 45 minutes on four workers including the
+    # install, the longer runs on a busy runner; the limit only stops a hung
+    # run, so it leaves room above that rather than cancelling a healthy run
+    # near the end.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
