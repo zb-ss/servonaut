@@ -6,7 +6,7 @@ import pytest
 
 from e2e.harness import fleet
 from e2e.harness.controls import table_text
-from e2e.harness.desktop import click_widget, nav, open_session, scroll_into_view
+from e2e.harness.desktop import click_widget, input_fence, nav, open_session, scroll_into_view
 from e2e.journeys.hetzner_images import STAGING, seed_projects
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio]
@@ -34,6 +34,11 @@ async def test_desktop_snapshot_review_and_status_stay_in_the_selected_project(
         target = [row[1] for row in table_text(tui, TABLE)].index(NAME)
         table = tui.on_screen(TABLE)
         await click_widget(page, app, table)
+        # The click moves the cursor to the row it lands on, and the table
+        # already has focus, so wait until the app has the click and the
+        # table has handled it before reading the cursor.
+        await input_fence(page, app)
+        await tui.settle(1)
         await tui.wait_until(lambda: table.has_focus, desc="server table focused")
         while table.cursor_row != target:
             step = 1 if table.cursor_row < target else -1
