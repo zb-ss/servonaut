@@ -19,6 +19,7 @@ from .display import terminal_safe
 from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
+    VaultItemNotTrustedError,
     VaultStateError,
     _uuid,
     _positive_int,
@@ -277,6 +278,25 @@ class VaultItemService:
             raise ValueError("item usage needs 1 to 500 item ids")
         return await self._signed("POST", f"/api/v1/vaults/{vault_id}/items/usage", {"item_ids": ids})
 
+    def verify_item_trust(
+        self, vault: Mapping[str, Any], item: Mapping[str, Any], *, require_current_role: bool = True
+    ) -> None:
+        """Apply the read-time trust rule to a complete item without decrypting it.
+
+        ``require_current_role=False`` still refuses a signature from an
+        unapproved changed identity but ignores the signer's present roster
+        role, so an item written by someone since demoted or removed can be
+        re-wrapped.
+        """
+        ciphertext = decode_b64(item["ciphertext"], "item.ciphertext")
+        if crypto.sha256(ciphertext) != decode_b64(item["ciphertext_sha256"], "item.ciphertext_sha256"):
+            raise VaultStateError("item ciphertext hash does not match")
+        wrapped_key = decode_b64(item["wrapped_item_key"], "item.wrapped_item_key")
+        version = self._version(vault, _positive_int(item.get("key_version"), "item.key_version"))
+        self._verify_item_trust(
+            vault, item, ciphertext, wrapped_key, version, require_current_role=require_current_role
+        )
+
     def _version(self, vault: Mapping[str, Any], number: int) -> Mapping[str, Any]:
         for version in vault.get("versions", []):
             if int(version.get("version", 0)) == number:
@@ -285,7 +305,7 @@ class VaultItemService:
 
     def _verify_item_trust(
         self, vault: Mapping[str, Any], item: Mapping[str, Any], ciphertext: bytes,
-        wrapped_key: bytes, version: Mapping[str, Any],
+        wrapped_key: bytes, version: Mapping[str, Any], *, require_current_role: bool = True,
     ) -> None:
         if vault.get("kind") == "personal":
             self._verify_personal_item_trust(vault, item, ciphertext, wrapped_key)
@@ -297,7 +317,14 @@ class VaultItemService:
         author_id = str(item["author_identity_id"])
         author = by_identity.get(author_id)
         author_ok = False
-        if author is not None and roles.get(int(author["user_id"]), "viewer") in {"member", "admin", "owner"}:
+
+        def role_ok(identity: Mapping[str, Any], allowed: set[str]) -> bool:
+            return not require_current_role or roles.get(int(identity["user_id"]), "viewer") in allowed
+
+        # A member's replaced identity stays untrusted until its safety number is
+        # approved; everything else follows the usual role rules.
+        pins = self._vaults._pins
+        if author is not None and not pins.is_unapproved_change(author) and role_ok(author, {"member", "admin", "owner"}):
             author_ok = crypto.verify(
                 decode_b64(author["sig_public_key"], "author.sig_public_key"),
                 crypto.item_content_message(
@@ -309,7 +336,7 @@ class VaultItemService:
         wrapper_id = str(item["wrapper_identity_id"])
         wrapper = by_identity.get(wrapper_id)
         wrapper_ok = False
-        if wrapper is not None and roles.get(int(wrapper["user_id"]), "viewer") in {"admin", "owner"}:
+        if wrapper is not None and not pins.is_unapproved_change(wrapper) and role_ok(wrapper, {"admin", "owner"}):
             wrapper_ok = int(item["key_version"]) == int(vault["current_version"]) and crypto.verify(
                 decode_b64(wrapper["sig_public_key"], "wrapper.sig_public_key"),
                 crypto.item_wrap_message(
@@ -319,7 +346,7 @@ class VaultItemService:
                 decode_b64(item["wrap_signature"], "item.wrap_signature"),
             )
         if not author_ok and not wrapper_ok:
-            raise VaultStateError("item has no trusted content or current admin wrap signature")
+            raise VaultItemNotTrustedError("item has no trusted content or current admin wrap signature")
 
     def _verify_personal_item_trust(
         self, vault: Mapping[str, Any], item: Mapping[str, Any], ciphertext: bytes,

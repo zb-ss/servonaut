@@ -42,6 +42,9 @@ async def test_awaiting_approval_recipient_is_never_sealed_without_approval() ->
         def observe(self, _identity, **_kwargs):
             return bytes.fromhex(recipient["fingerprint"])
 
+        def is_unapproved_change(self, _identity):
+            return False
+
     service = RotationService(SimpleNamespace(_pins=Pins()), None, strict_verification=False)
     grants = await service._recipient_grants(
         {"vault_id": "v", "scope": "team:t", "roster": [{"role": "member", "status": "awaiting_approval", "identity": recipient}]},

@@ -11,6 +11,7 @@ import base64
 import contextlib
 import datetime as datetime_module
 import hmac
+import inspect
 import logging
 import os
 import platform as platform_module
@@ -83,6 +84,7 @@ from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
 from .team_vault_client import (
     TeamVaultClient,
+    VaultRotationBlockedError,
     VaultIdentityMissingError,
     VaultStateError,
     _positive_int,
@@ -284,6 +286,34 @@ class KeyDeletion:
     item_id: str
     deleted: bool
     error: Exception | None = None  # why it was kept: VaultKeyInUse, VaultUserError or another failure
+
+
+class _ApprovalCounter:
+    """Wrap an approval callback and count the changed identities it approved."""
+
+    def __init__(self, selected: Any) -> None:
+        self._selected = selected
+        self.changed_approved = 0
+
+    async def __call__(self, entry: Mapping[str, Any], safety_number: str, changed: bool) -> Any:
+        accepted = self._selected(entry, safety_number, changed)
+        if inspect.isawaitable(accepted):
+            accepted = await accepted
+        if accepted and changed:
+            self.changed_approved += 1
+        return accepted
+
+
+async def _retry_blocked_rotations(rotation: Any, blocked: dict[str, VaultRotationBlockedError]) -> None:
+    """Retry refused rotations after an approval; approving a changed identity can clear a refusal."""
+    for blocked_id in list(blocked):
+        try:
+            await rotation.rotate(blocked_id)
+        except VaultRotationBlockedError as exc:
+            exc.vault_id = blocked_id
+            blocked[blocked_id] = exc
+        else:
+            del blocked[blocked_id]
 
 
 class VaultCommandService:
@@ -1781,15 +1811,38 @@ class VaultCommandService:
             vault for vault in vaults
             if vault.get("my_role") in {"owner", "admin"}
         ]
+        # A rotation refused for an untrusted item signer must not stop the
+        # approval step: approving that signer is how the refusal is cleared.
+        blocked: dict[str, VaultRotationBlockedError] = {}
         for vault in administrators:
             rotation = vault.get("rotation", {})
             if isinstance(rotation, Mapping) and rotation.get("required") is True:
-                await self.rotation.rotate(str(vault["vault_id"]))
-        if self.config.vault.auto_grant is not True:
-            return []
+                try:
+                    await self.rotation.rotate(str(vault["vault_id"]))
+                except VaultRotationBlockedError as exc:
+                    exc.vault_id = str(vault["vault_id"])
+                    blocked[exc.vault_id] = exc
         eligible = [vault for vault in administrators if vault.get("permissions", {}).get("grant") is True]
         selected = approval if approval is not None else (no_prompt if interactive else None)
-        return [await self.grants.process_auto_grants(vault, approval=selected) for vault in eligible]
+        approvals = _ApprovalCounter(selected)
+        results = (
+            [
+                await self.grants.process_auto_grants(vault, approval=approvals if selected else None)
+                for vault in eligible
+            ]
+            if self.config.vault.auto_grant is True else []
+        )
+        if approvals.changed_approved:
+            await _retry_blocked_rotations(self.rotation, blocked)
+        for run in results:
+            # Only a refusal produced here is shown; a key in the service response is ignored.
+            run.pop("rotation_blocked", None)
+            run_vault_id = str((run.get("vault") or {}).get("vault_id"))
+            if run_vault_id in blocked:
+                run["rotation_blocked"] = str(blocked.pop(run_vault_id))
+        if blocked:
+            raise next(iter(blocked.values()))
+        return results
 
     async def rotate(self, *, vault_id: str) -> dict[str, Any]:
         return await self.rotation.rotate(vault_id)

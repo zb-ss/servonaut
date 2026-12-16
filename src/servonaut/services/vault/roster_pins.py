@@ -107,6 +107,15 @@ class RosterPins:
             or pins.get(f"{user_id}:{fingerprint.hex()}") == fingerprint.hex()
         )
 
+    def is_unapproved_change(self, identity: Mapping[str, Any]) -> bool:
+        """Return whether the user is pinned, but not to this identity.
+
+        A user that was never pinned is not a change (trust on first use), and
+        a historic identity kept by an earlier approval is not one either.
+        """
+        has_pin = self._load().get(str(self._user_id(identity))) is not None
+        return has_pin and not self.is_pinned(identity)
+
     @staticmethod
     def _user_id(identity: Mapping[str, Any]) -> int:
         value = identity.get("user_id")
