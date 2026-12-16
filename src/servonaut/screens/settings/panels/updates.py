@@ -71,7 +71,6 @@ _CHECK_ERROR_RESULTS = frozenset({
     UpdateCheckResult.INVALID_MANIFEST,
     UpdateCheckResult.VERIFICATION_FAILED,
     UpdateCheckResult.VERSION_UNCOMPARABLE,
-    UpdateCheckResult.NO_COMPATIBLE_ARTIFACT,
     UpdateCheckResult.OS_TOO_OLD,
 })
 
@@ -102,6 +101,48 @@ def _is_apt_install(
     if apt_managed is not None:
         return apt_managed
     return is_apt_managed_install(platform_name=plat)
+
+
+# ``(result, latest, reason, unavailable, checked_at)`` of the app's own last check.
+_AppCheck = tuple[
+    Optional[UpdateCheckResult], Optional[str], Optional[str], Optional[str], Optional[float],
+]
+
+_UNNAMED_RELEASE = "The newest release"
+_BUILD_PENDING_DETAIL = "The build for this system hasn't been published yet. Check again later."
+
+
+def _platform_label(platform_name: Optional[str] = None) -> str:
+    """Human-readable operating system name for the "isn't available" headline."""
+    plat = (platform_name if platform_name is not None else sys.platform).lower()
+    if plat == "darwin":
+        return "macOS"
+    if plat.startswith("linux"):
+        return "Linux"
+    if plat == "win32":
+        return "Windows"
+    return "this system"
+
+
+def _offered_version(result: Optional[UpdateCheckResult], latest: Optional[str]) -> Optional[str]:
+    """The release the service still offers after its latest attempt.
+
+    An offline attempt keeps an offer an earlier completed check confirmed;
+    every other outcome that is not an offer has already withdrawn it.
+    """
+    if result in (UpdateCheckResult.UPDATE_AVAILABLE, UpdateCheckResult.OFFLINE):
+        return latest
+    return None
+
+
+def _unavailable_release(service: Any) -> Optional[str]:
+    """Name the release that has no build for this system, when that is the outcome."""
+    if getattr(service, "last_check_result", None) is not UpdateCheckResult.NO_COMPATIBLE_ARTIFACT:
+        return None
+    version = getattr(service, "unavailable_version", None)
+    if isinstance(version, str):
+        return _terminal_safe(version).strip() or _UNNAMED_RELEASE
+    return _UNNAMED_RELEASE
 
 
 def describe_install_kind(
@@ -313,6 +354,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         self._last_checked_at: Optional[float] = None
         self._discovered_version: Optional[str] = None
         self._check_error: Optional[str] = None
+        self._unavailable_release: Optional[str] = None
         self._details_expanded: bool = False
         self._busy: bool = False
         self._release_notes_target: Optional[str] = None
@@ -327,8 +369,9 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         self._apt_status: Optional[AptInstallStatus] = None
         # The app's own check outcome the status was last drawn from, so a
         # background check that finishes later redraws the panel.
-        self._drawn_app_check: tuple[Optional[UpdateCheckResult], Optional[str], Optional[str]] | None = None
+        self._drawn_app_check: Optional[_AppCheck] = None
         self._showing_check_failure = False
+        self._showing_unavailable_release = False
         self._checking_apt: bool = False
         self._fields_were_loading = True
         self._refocus_after_lock: Optional[Button] = None
@@ -645,6 +688,8 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             self._check_baseline = None
             self._last_checked_at = time.time()
             redraw = True
+        if self._adopt_newer_app_check():
+            redraw = True
         if redraw or snapshot != previous or self._app_check_state() != self._drawn_app_check:
             self._render_status()
 
@@ -756,6 +801,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             return
         self._drawn_app_check = self._app_check_state()
         self._showing_check_failure = False
+        self._showing_unavailable_release = False
 
         installed = _terminal_safe(status.installed_version or get_version()).strip() or "unknown"
         install_kind = status.install_kind or ""
@@ -953,13 +999,19 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                     else ""
                 )
                 primary_text = f"{discovered} is available{suffix}"
-                secondary_text = "Automatic background update will install it, or update now."
+                secondary_text = "\n".join(filter(None, (
+                    "Automatic background update will install it, or update now.",
+                    self._offline_detail(),
+                )))
                 primary_widget.add_class("-accent")
                 btn_update.display = True
                 self._configure_release_notes_link(link_notes, discovered)
             else:
                 primary_text, secondary_text, failed = self._up_to_date_lines("")
-                primary_widget.add_class("-warning" if failed else "-success")
+                if failed:
+                    primary_widget.add_class("-warning")
+                elif not self._showing_unavailable_release:
+                    primary_widget.add_class("-success")
                 btn_check.display = True
 
         primary_widget.update(primary_text)
@@ -981,21 +1033,49 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         self._sync_channel_notes()
         self._sync_action_busy()
 
-    def _app_check_state(self) -> tuple[Optional[UpdateCheckResult], Optional[str], Optional[str]]:
-        """``(result, latest, reason)`` of the app's own last update check.
+    def _app_check_state(self) -> _AppCheck:
+        """``(result, latest, reason, unavailable, checked_at)`` of the app's own last check.
 
-        The app checks at start, before this panel exists; until a check runs
-        here, its outcome is the only evidence of what is available.
+        The app checks at start and again in the background; this is what it
+        found, and the panel follows it whenever it is newer than the panel's
+        own interactive check.
         """
         service = getattr(self.app, "update_service", None)
         result = getattr(service, "last_check_result", None)
         latest = getattr(service, "latest_version", None)
         reason = getattr(service, "update_status", None)
+        checked_at = getattr(service, "last_checked_at", None)
         return (
             result if isinstance(result, UpdateCheckResult) else None,
             latest if isinstance(latest, str) else None,
             reason if isinstance(reason, str) else None,
+            _unavailable_release(service),
+            checked_at if isinstance(checked_at, (int, float)) else None,
         )
+
+    def _adopt_newer_app_check(self) -> bool:
+        """Render from the app's check when it finished after this panel's own.
+
+        Returns True when the panel's verdict was replaced.
+        """
+        result, latest, reason, unavailable, checked_at = self._app_check_state()
+        if result is None or checked_at is None or self._last_checked_at is None:
+            return False
+        if checked_at <= self._last_checked_at:
+            return False
+        self._last_checked_at = checked_at
+        self._check_error = (reason or _STATUS_FALLBACK_FAILURE) if result in _CHECK_ERROR_RESULTS else None
+        self._unavailable_release = unavailable
+        self._discovered_version = _offered_version(result, latest)
+        return True
+
+    def _offline_detail(self) -> str:
+        """A quiet line for an offer that stands while the last check could not reach the server."""
+        service = getattr(self.app, "update_service", None)
+        if getattr(service, "last_check_result", None) is not UpdateCheckResult.OFFLINE:
+            return ""
+        reason = getattr(service, "update_status", None)
+        return _terminal_safe(reason if isinstance(reason, str) else "").strip() or _STATUS_FALLBACK_FAILURE
 
     def _up_to_date_lines(
         self, idle_secondary: str, *, app_check: bool = False,
@@ -1009,9 +1089,10 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         """
         ago = format_checked_ago(self._last_checked_at) if self._last_checked_at is not None else ""
         error = self._check_error
+        unavailable = self._unavailable_release
         unchecked = False
         if app_check and not error and self._last_checked_at is None:
-            result, _latest, reason = self._app_check_state()
+            result, _latest, reason, unavailable, _at = self._app_check_state()
             if result in _CHECK_ERROR_RESULTS:
                 error = reason or _STATUS_FALLBACK_FAILURE
             unchecked = result is None
@@ -1022,6 +1103,14 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                 f"Couldn't check for updates{tried}",
                 _terminal_safe(error).strip(),
                 True,
+            )
+        if unavailable:
+            self._showing_unavailable_release = True
+            checked = f"  ·  checked {ago}" if ago else ""
+            return (
+                f"{unavailable} isn't available for {_platform_label()} yet{checked}",
+                _BUILD_PENDING_DETAIL,
+                False,
             )
         if unchecked:
             return "Not checked yet", "Check now looks for a newer version.", False
@@ -1076,16 +1165,15 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         if _supports_download_link(install_kind, apt_managed=apt_managed):
             discovered = self._discovered_version
             if discovered is None and self._last_checked_at is None:
-                result, latest, _reason = self._app_check_state()
-                if result is UpdateCheckResult.UPDATE_AVAILABLE:
-                    discovered = latest
+                result, latest, _reason, _unavail, _at = self._app_check_state()
+                discovered = _offered_version(result, latest)
             available = _terminal_safe(
                 status.target_version or discovered or ""
             ).strip()
             if available and (macos_update or self._is_newer(available, status.installed_version)):
                 return (
                     f"{available} is available",
-                    "",
+                    self._offline_detail(),
                     "",
                     False,
                     True,
@@ -1408,6 +1496,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             outcome: Any = None
             latest: Optional[str] = None
             check_error: Optional[str] = None
+            unavailable: Optional[str] = None
             generation_check = False
             if callable(requester):
                 baseline = self._status
@@ -1430,12 +1519,18 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                                 logger.debug("Update check worker failed: %s", exc)
             elif service is not None:
                 latest = await asyncio.to_thread(service.check_for_update)
+                if latest is None:
+                    unavailable = _unavailable_release(service)
                 if (
                     latest is None
                     and service.last_check_result in _CHECK_ERROR_RESULTS
                     and service.update_status
                 ):
                     check_error = service.update_status
+                if latest is None:
+                    latest = _offered_version(
+                        service.last_check_result, getattr(service, "latest_version", None),
+                    )
 
             policy_client = self._version_policy_client()
             policy: Optional[VersionPolicy] = None
@@ -1452,10 +1547,15 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                 if last_result in _CHECK_ERROR_RESULTS:
                     if getattr(service, "update_status", None):
                         check_error = service.update_status
-                elif last_result != UpdateCheckResult.UP_TO_DATE:
+                if last_result is UpdateCheckResult.OFFLINE:
+                    latest = _offered_version(last_result, getattr(service, "latest_version", None))
+                elif last_result not in _CHECK_ERROR_RESULTS and last_result not in (
+                    UpdateCheckResult.UP_TO_DATE, UpdateCheckResult.NO_COMPATIBLE_ARTIFACT,
+                ):
                     latest = getattr(service, "latest_version", None) or getattr(
                         self.app, "_latest_version", None
                     )
+                unavailable = _unavailable_release(service)
             if policy is not None:
                 self._policy = policy
             # For managed-by-updater pipx installs, status.json is authoritative;
@@ -1466,6 +1566,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             else:
                 self._discovered_version = None
             self._check_error = check_error
+            self._unavailable_release = unavailable
             if callable(requester) and outcome not in (None, "queued"):
                 toast_msg, toast_severity = _CHECK_OUTCOME_NOTIFICATIONS.get(
                     str(outcome),

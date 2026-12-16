@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +20,7 @@ from servonaut.runtime import (
 from servonaut.screens.settings.panels import updates as updates_mod
 from servonaut.screens.settings.panels.updates import UpdatesPanel
 from servonaut.services.apt_runtime import AptBuildIdentity, AptChange, AptUpgradeState
+from servonaut.services.update_service import UpdateCheckResult
 from servonaut.services.client_identity import reset_client_identity_for_tests
 from servonaut.updates import status as updates_status
 from servonaut.updates.apt import (
@@ -280,3 +283,68 @@ def test_settings_updates_panel(
         before,
         check=_geometry_check(size, scenario),
     )
+
+
+@pytest.mark.parametrize("size", ["160x50", "100x30"])
+def test_settings_updates_panel_build_not_published_yet(
+    screen_snapshot: Any,
+    empty_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    size: str,
+) -> None:
+    """A release without a build for this system reads as neutral, not as a failed check."""
+    runtime = replace(
+        _apt_desktop_runtime(empty_home), release_channel="preview", packaging_revision=1,
+    )
+    unmanaged = AptInstallStatus(
+        managed=False, dpkg_owned=True, architecture="amd64", checked=True,
+    )
+    monkeypatch.setattr(updates_status, "locate_install", lambda _prefix=None: None)
+    monkeypatch.setattr(updates_status, "get_version", lambda: _SNAPSHOT_VERSION)
+    monkeypatch.setattr(updates_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(updates_mod, "refresh_apt_status", lambda _rt, **_kw: unmanaged)
+    seed_apt_status_cache_for_tests(unmanaged, runtime=runtime, platform_name="darwin")
+
+    async def _no_bg_update_check(_self: Any) -> None:
+        return None
+
+    monkeypatch.setattr(_harness.SnapshotApp, "_check_for_update", _no_bg_update_check)
+
+    async def before(pilot: Any) -> None:
+        await _harness.wait_for_fleet(pilot)
+        pilot.app.runtime_layout = runtime
+        pilot.app.update_service = SimpleNamespace(
+            last_check_result=UpdateCheckResult.NO_COMPATIBLE_ARTIFACT,
+            latest_version=None,
+            unavailable_version="2.37.1rc1",
+            update_status="No compatible update is published for this system.",
+        )
+        pilot.app.workspace_state.navigation_visible = False
+        pilot.app.open_settings_screen("updates")
+        screen = await _harness.wait_for_screen(pilot, "SettingsScreen")
+        await _harness.wait_until(
+            pilot,
+            lambda: isinstance(screen._current_panel(), UpdatesPanel)
+            and screen._current_panel()._loaded
+            and not screen._current_panel()._settling
+            and not screen._current_panel()._checking_apt,
+            "the updates panel (build not published) to settle",
+        )
+        await _harness.wait_until(
+            pilot,
+            lambda: (field := _first_field(screen)) is None or screen.focused is field,
+            "the updates panel (build not published) to focus its first field",
+        )
+        await pilot.pause()
+        _harness.freeze_cursors(pilot.app)
+
+    def check(pilot: Any) -> None:
+        panel = pilot.app.screen._current_panel()
+        primary = panel.query_one("#updates_status_primary", Static)
+        assert str(primary.render()) == "2.37.1rc1 isn't available for macOS yet"
+        assert not primary.has_class("-warning") and not primary.has_class("-success")
+        assert panel.query_one("#updates_btn_check", Button).display is True
+        body = panel.query_one(".panel-body", VerticalScroll)
+        assert body.content_region.contains_region(primary.region)
+
+    screen_snapshot(_harness.SnapshotApp(), _harness.SIZES[size], before, check=check)

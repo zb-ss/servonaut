@@ -369,6 +369,7 @@ jobs:
       # leaving the public objects untouched.
       - name: Sign the update manifests
         env:
+          GH_TOKEN: ${{ github.token }}
           LATEST_TAG: ${{ steps.channels.outputs.github-latest-tag }}
           MANIFEST_VALIDITY_DAYS: ${{ vars.RELEASE_MANIFEST_VALIDITY_DAYS }}
           MANIFEST_REFRESH_DAYS: ${{ vars.RELEASE_MANIFEST_REFRESH_DAYS }}
@@ -388,9 +389,13 @@ jobs:
           if [ "${DRY_RUN}" = "true" ]; then dry_run_flag=(--dry-run); fi
           policy_flag=()
           if [ "${DESKTOP_POLICY}" = "on" ]; then policy_flag=(--apply-policies); fi
+          # The write path holds a manifest back by the same rule as the audit,
+          # which needs GitHub's release list.
+          gh api "repos/${GH_REPO}/releases?per_page=100" > "${RUNNER_TEMP}/releases.json"
           # The manifest code is the app's own, from this checkout.
           PYTHONPATH="${GITHUB_WORKSPACE}/src" python .github/scripts/release-mirror.py manifests \
             --plan "${RUNNER_TEMP}/mirror/plan.json" \
+            --github-releases "${RUNNER_TEMP}/releases.json" \
             --base "${MIRROR_PUBLIC_BASE}" \
             --github-latest-tag "${LATEST_TAG}" \
             --validity-days "${MANIFEST_VALIDITY_DAYS}" \

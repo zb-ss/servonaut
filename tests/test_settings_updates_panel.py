@@ -29,6 +29,7 @@ from servonaut.runtime import (
 )
 from servonaut.screens.settings.panels.updates import (
     UpdatesPanel,
+    _platform_label,
     describe_install_kind,
     format_checked_ago,
     format_old_sessions,
@@ -1269,6 +1270,17 @@ async def test_failed_check_headline_does_not_say_up_to_date_for_packaged_apps(
     [
         (None, None, None, "Not checked yet", False),
         ("OFFLINE", None, _FAILED_CHECK, "Couldn't check for updates", True),
+        (
+            "OS_TOO_OLD", None, "The latest update requires a newer operating system version.",
+            "Couldn't check for updates", True,
+        ),
+        (
+            "VERIFICATION_FAILED", None,
+            "Update verification failed: the published release information is not trusted.",
+            "Couldn't check for updates", True,
+        ),
+        ("INVALID_MANIFEST", None, _FAILED_CHECK, "Couldn't check for updates", True),
+        ("VERSION_UNCOMPARABLE", None, _FAILED_CHECK, "Couldn't check for updates", True),
         ("UP_TO_DATE", None, None, "Up to date", False),
         ("UPDATE_AVAILABLE", "2.35.0rc2", None, "2.35.0rc2 is available", False),
     ],
@@ -1294,6 +1306,195 @@ async def test_packaged_app_opens_on_the_outcome_of_the_apps_own_check(
         assert primary.has_class("-warning") is warning
         if reason:
             assert str(panel.query_one("#updates_status_secondary", Static).render()) == reason
+        if result in ("OFFLINE", "VERIFICATION_FAILED", "INVALID_MANIFEST", "VERSION_UNCOMPARABLE"):
+            assert panel.query_one("#updates_link_download").display is False
+            assert panel.query_one("#updates_btn_check", Button).display is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+@pytest.mark.parametrize("result", ["INVALID_MANIFEST", "VERIFICATION_FAILED", "VERSION_UNCOMPARABLE"])
+async def test_untrusted_check_shows_the_failure_and_no_install_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: str, size: tuple[int, int],
+) -> None:
+    _not_apt(monkeypatch, "darwin")
+    app = _UpdatesHost(tmp_path, runtime=_packaged_runtime(tmp_path, version="2.37.0rc2", channel="preview"))
+    service = app.update_service
+    service.last_check_result = UpdateCheckResult[result]
+    service.latest_version = None
+    service.update_status = _FAILED_CHECK
+    async with app.run_test(size=size) as pilot:
+        panel = await _wait_updates_panel(app, pilot)
+        panel._render_status()
+        primary = panel.query_one("#updates_status_primary", Static)
+        assert str(primary.render()) == "Couldn't check for updates"
+        assert primary.has_class("-warning")
+        assert panel.query_one("#updates_link_download").display is False
+        assert panel.query_one("#updates_btn_update", Button).display is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_offer_stands_with_a_quiet_line_when_the_last_check_was_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int],
+) -> None:
+    _not_apt(monkeypatch, "darwin")
+    app = _UpdatesHost(tmp_path, runtime=_packaged_runtime(tmp_path, version="2.37.0rc2", channel="preview"))
+    service = app.update_service
+    service.last_check_result = UpdateCheckResult.OFFLINE
+    service.latest_version = "2.37.1rc1"
+    service.update_status = _FAILED_CHECK
+    async with app.run_test(size=size) as pilot:
+        panel = await _wait_updates_panel(app, pilot)
+        panel._render_status()
+        primary = panel.query_one("#updates_status_primary", Static)
+        assert str(primary.render()) == "2.37.1rc1 is available"
+        assert not primary.has_class("-warning")
+        assert panel.query_one("#updates_link_download").display is True
+        assert str(panel.query_one("#updates_status_secondary", Static).render()) == _FAILED_CHECK
+
+
+_BUILD_PENDING = "The build for this system hasn't been published yet. Check again later."
+
+
+def _unavailable_app(tmp_path: Path, version: Optional[str]) -> "_UpdatesHost":
+    app = _UpdatesHost(
+        tmp_path, runtime=_packaged_runtime(tmp_path, version="2.37.0rc2", channel="preview"),
+    )
+    service = app.update_service
+    service.last_check_result = UpdateCheckResult.NO_COMPATIBLE_ARTIFACT
+    service.latest_version = None
+    service.update_status = "No compatible update is published for this system."
+    if version is not None:
+        service.unavailable_version = version
+    return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_missing_build_is_a_neutral_headline_not_a_failed_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int],
+) -> None:
+    _not_apt(monkeypatch, "darwin")
+    app = _unavailable_app(tmp_path, "2.37.1rc1")
+    async with app.run_test(size=size) as pilot:
+        panel = await _wait_updates_panel(app, pilot)
+        panel._render_status()
+        primary = panel.query_one("#updates_status_primary", Static)
+        headline = str(primary.render())
+        assert headline == "2.37.1rc1 isn't available for macOS yet"
+        assert "Couldn't check" not in headline
+        assert not primary.has_class("-warning") and not primary.has_class("-success")
+        assert str(panel.query_one("#updates_status_secondary", Static).render()) == _BUILD_PENDING
+        assert panel.query_one("#updates_btn_check", Button).display is True
+
+
+@pytest.mark.asyncio
+async def test_missing_build_without_a_version_names_the_newest_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _not_apt(monkeypatch, "darwin")
+    app = _unavailable_app(tmp_path, None)
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _wait_updates_panel(app, pilot)
+        panel._render_status()
+        primary = panel.query_one("#updates_status_primary", Static)
+        assert str(primary.render()) == "The newest release isn't available for macOS yet"
+
+
+@pytest.mark.asyncio
+async def test_check_now_with_a_missing_build_offers_no_stale_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _not_apt(monkeypatch, "darwin")
+    app = _unavailable_app(tmp_path, "2.37.1rc1")
+    app._latest_version = "2.37.0"
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _wait_updates_panel(app, pilot)
+        await _click(app, pilot, "#updates_btn_check")
+        primary = panel.query_one("#updates_status_primary", Static)
+        await wait_until(
+            lambda: not panel._busy
+            and str(primary.render()) == "2.37.1rc1 isn't available for macOS yet  ·  checked just now"
+        )
+        assert not primary.has_class("-warning") and not primary.has_class("-success")
+        assert panel._discovered_version is None
+        assert panel.query_one("#updates_btn_check", Button).display is True
+
+
+def test_platform_label_names_the_operating_system() -> None:
+    assert _platform_label("darwin") == "macOS"
+    assert _platform_label("linux") == "Linux"
+    assert _platform_label("win32") == "Windows"
+    assert _platform_label("freebsd13") == "this system"
+
+
+async def _check_now_then(
+    app: "_UpdatesHost", pilot: Any, panel: UpdatesPanel, shown: str,
+) -> Static:
+    await _click(app, pilot, "#updates_btn_check")
+    primary = panel.query_one("#updates_status_primary", Static)
+    await wait_until(lambda: not panel._busy and str(primary.render()) == shown)
+    return primary
+
+
+@pytest.mark.asyncio
+async def test_panel_follows_a_later_background_check_that_finds_the_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _not_apt(monkeypatch, "darwin")
+    app = _unavailable_app(tmp_path, "2.37.1rc1")
+    app.update_service.last_checked_at = 1.0
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _wait_updates_panel(app, pilot)
+        shown = "2.37.1rc1 isn't available for macOS yet  ·  checked just now"
+        primary = await _check_now_then(app, pilot, panel, shown)
+        service = app.update_service
+        service.last_check_result = UpdateCheckResult.UPDATE_AVAILABLE
+        service.latest_version = "2.37.1rc1"
+        service.unavailable_version = None
+        service.last_checked_at = time.time() + 5
+        panel._accept_snapshot(panel._status)
+        await wait_until(lambda: str(primary.render()) == "2.37.1rc1 is available")
+
+
+@pytest.mark.asyncio
+async def test_panel_follows_a_later_background_check_that_is_up_to_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _not_apt(monkeypatch, "darwin")
+    app = _unavailable_app(tmp_path, "2.37.1rc1")
+    app.update_service.last_checked_at = 1.0
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _wait_updates_panel(app, pilot)
+        primary = await _check_now_then(
+            app, pilot, panel, "2.37.1rc1 isn't available for macOS yet  ·  checked just now",
+        )
+        service = app.update_service
+        service.last_check_result = UpdateCheckResult.UP_TO_DATE
+        service.unavailable_version = None
+        service.last_checked_at = time.time() + 3 * 3600
+        monkeypatch.setattr(time, "time", lambda: service.last_checked_at + 120)
+        panel._accept_snapshot(panel._status)
+        await wait_until(lambda: str(primary.render()) == "Up to date  ·  checked 2 min ago")
+
+
+@pytest.mark.asyncio
+async def test_panel_redraws_when_a_background_check_names_a_different_unbuilt_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _not_apt(monkeypatch, "darwin")
+    app = _unavailable_app(tmp_path, "2.37.1rc1")
+    app.update_service.last_checked_at = 1.0
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _wait_updates_panel(app, pilot)
+        primary = await _check_now_then(
+            app, pilot, panel, "2.37.1rc1 isn't available for macOS yet  ·  checked just now",
+        )
+        app.update_service.unavailable_version = "2.37.2rc1"
+        app.update_service.last_checked_at = time.time() + 5
+        panel._accept_snapshot(panel._status)
+        await wait_until(lambda: str(primary.render()).startswith("2.37.2rc1 isn't available for macOS yet"))
 
 
 @pytest.mark.asyncio
