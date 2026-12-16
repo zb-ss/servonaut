@@ -269,6 +269,7 @@ async def test_protected_image_refused_and_conversion_checks_status_with_reads()
         assert dialog.query_one("#btn_hetzner_images_delete", Button).disabled
         assert dialog.query_one("#btn_hetzner_images_convert", Button).disabled
         await _press(app, "#btn_hetzner_images_actions_back")
+        await wait_for_screen_ready(app, screen)
 
         screen.query_one(_PROJECT, Select).value = _EXTRA
         await wait_until(lambda: "backup" in str(_rows(screen)))
