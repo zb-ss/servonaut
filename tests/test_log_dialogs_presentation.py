@@ -292,7 +292,9 @@ async def test_manage_paths_actions_are_framed_and_return_exact_sentinels(size: 
                 await wait_until(lambda: app.screen is not screen)
                 assert results == []
                 await _click(pilot, "#btn_confirm_yes")
-            await wait_until(lambda: app.screen is not screen)
+            # The confirmation is a screen above this one until it closes, so
+            # wait for the result itself rather than for another screen on top.
+            await wait_until(lambda: results and screen not in app.screen_stack)
             assert results == [expected]
 
 
