@@ -101,10 +101,36 @@ class TestConfigManager:
         assert config1 is config2
 
     def test_update(self, config_manager):
-        config_manager.get()
+        active = config_manager.get()
         updated = config_manager.update(cache_ttl_seconds=1200, theme='light')
+        assert updated is active
         assert updated.cache_ttl_seconds == 1200
         assert updated.theme == 'light'
+
+    def test_vault_setting_reaches_existing_config_holder(self, config_manager):
+        active = config_manager.get()
+        assert active.vault.auto_grant
+
+        config_manager.update(vault=dataclasses.replace(active.vault, auto_grant=False))
+
+        assert not active.vault.auto_grant
+        assert not ConfigManager(config_path=config_manager._config_path).get().vault.auto_grant
+
+    def test_failed_update_leaves_existing_config_holder_intact(self, config_manager, monkeypatch):
+        config_manager.update(theme="dark")
+        active = config_manager.get()
+        previous = config_manager._config_path.read_bytes()
+
+        def unwritable(*_args):
+            raise PermissionError("fixture storage is read-only")
+
+        monkeypatch.setattr("servonaut.config.manager._write_json_secure", unwritable)
+        with pytest.raises(PermissionError):
+            config_manager.update(vault=dataclasses.replace(active.vault, auto_grant=False))
+
+        assert config_manager.get() is active
+        assert active.vault.auto_grant
+        assert config_manager._config_path.read_bytes() == previous
 
     def test_files_sort_round_trips(self, config_manager):
         config_manager.update(files_sort={"remote": "modified descending"})

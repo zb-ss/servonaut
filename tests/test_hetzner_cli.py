@@ -24,6 +24,8 @@ from servonaut.cli.hetzner import (
     add_hetzner_parser,
     handle_hetzner_command,
 )
+from servonaut.services.hetzner_service import HetznerImageNotFoundError
+from tests._account_fixtures import build_registry
 
 
 def _make_parser() -> argparse.ArgumentParser:
@@ -43,6 +45,16 @@ class TestArgparse:
         args = parser.parse_args(['hetzner', 'list', '--json'])
         assert args.hetzner_command == 'list'
         assert args.json is True
+
+    @pytest.mark.parametrize("argv", [
+        ["images"],
+        ["images", "show"],
+        ["images", "show", "web-1"],
+    ])
+    def test_image_commands_require_a_subcommand_and_numeric_detail_id(self, argv):
+        with pytest.raises(SystemExit) as exc:
+            _make_parser().parse_args(["hetzner", *argv])
+        assert exc.value.code == 2
 
     def test_create_requires_name(self):
         parser = _make_parser()
@@ -104,6 +116,168 @@ def _run_cli(parser: argparse.ArgumentParser, argv: list) -> tuple[int, str, str
     with redirect_stdout(out_buf), redirect_stderr(err_buf):
         rc = handle_hetzner_command(args)
     return rc, out_buf.getvalue(), err_buf.getvalue()
+
+
+SAMPLE_IMAGE = {
+    "id": 101,
+    "type": "snapshot",
+    "description": "Before upgrade",
+    "architecture": "x86",
+    "status": "available",
+    "image_size": None,
+    "source_server_id": 7,
+    "source_server_name": None,
+    "delete_protected": False,
+}
+
+
+class TestImagesHandler:
+    def test_json_list_and_detail_use_only_selected_projects(self, monkeypatch):
+        primary = SAMPLE_IMAGE
+        extra = {**SAMPLE_IMAGE, "id": 201, "type": "backup"}
+        registry, services = build_registry(
+            monkeypatch, hetzner={"hetzner": [], "staging": []},
+        )
+        monkeypatch.setattr(cli_hetzner, "_headless_registry", lambda: registry)
+        primary_service = services[("hetzner", "hetzner")]
+        primary_service.returns["list_server_images"] = [primary]
+        extra_service = services[("hetzner", "staging")]
+        extra_service.returns.update(list_server_images=[extra], get_server_image=extra)
+
+        parser = _make_parser()
+        rc, out, err = _run_cli(parser, ["hetzner", "images", "list", "--json"])
+        assert (rc, json.loads(out), err) == (0, [{**primary, "account": "hetzner"}], "")
+        rc, out, err = _run_cli(
+            parser, ["hetzner", "images", "list", "--account", "sTaGinG", "--json"],
+        )
+        assert (rc, json.loads(out), err) == (0, [{**extra, "account": "staging"}], "")
+        rc, out, err = _run_cli(
+            parser, ["hetzner", "images", "show", "201", "--account", "staging", "--json"],
+        )
+        assert (rc, json.loads(out), err) == (0, {**extra, "account": "staging"}, "")
+        assert primary_service.called("get_server_image") == []
+        assert extra_service.called("get_server_image") == [(201,)]
+        assert primary_service.called("list_server_images") == [()]
+        assert extra_service.called("list_server_images") == [()]
+
+    @pytest.mark.parametrize(("label", "unusable", "exit_code", "message"), [
+        ("missing", {"staging"}, _EXIT_VALIDATION, "No Hetzner account named"),
+        ("staging", {"staging"}, _EXIT_NOT_CONFIGURED, "staging' is not available"),
+        ("staging", {"hetzner", "staging"}, _EXIT_NOT_CONFIGURED, "staging' is not available"),
+        (None, {"hetzner"}, _EXIT_NOT_CONFIGURED, "hetzner' is not available"),
+    ])
+    def test_no_reads_for_unknown_or_unavailable_project(
+        self, monkeypatch, label, unusable, exit_code, message,
+    ):
+        registry, services = build_registry(
+            monkeypatch, hetzner={"hetzner": [], "staging": []}, unusable=unusable,
+        )
+        monkeypatch.setattr(cli_hetzner, "_headless_registry", lambda: registry)
+        argv = ["hetzner", "images", "list", "--json"]
+        if label is not None:
+            argv.extend(["--account", label])
+        rc, out, err = _run_cli(_make_parser(), argv)
+        assert (rc, out) == (exit_code, "")
+        assert message in err
+        assert all(not service.calls for service in services.values())
+
+    def test_empty_and_error_are_distinct(self, monkeypatch):
+        service = MagicMock()
+        service.list_server_images = AsyncMock(side_effect=[[], RuntimeError("unreachable")])
+        service.get_server_image = AsyncMock(side_effect=HetznerImageNotFoundError(404))
+        monkeypatch.setattr(cli_hetzner, "_build_hetzner_project", lambda account: ("Archive-Main", service))
+        parser = _make_parser()
+        args = ["hetzner", "images", "list", "--json"]
+        assert _run_cli(parser, args) == (_EXIT_SUCCESS, "[]\n", "")
+        rc, out, err = _run_cli(parser, args)
+        assert (rc, out) == (_EXIT_GENERIC_ERROR, "")
+        assert "Error listing Hetzner images: unreachable" in err
+        rc, out, err = _run_cli(parser, ["hetzner", "images", "show", "404", "--json"])
+        assert (rc, out) == (_EXIT_GENERIC_ERROR, "")
+        assert "image 404 not found" in err
+
+    def test_show_text_has_unknown_metadata_and_explicit_protection(self, monkeypatch):
+        service = MagicMock()
+        service.get_server_image = AsyncMock(return_value=SAMPLE_IMAGE)
+        monkeypatch.setattr(cli_hetzner, "_build_hetzner_project", lambda account: ("Archive-Main", service))
+        rc, out, err = _run_cli(_make_parser(), ["hetzner", "images", "show", "101"])
+        assert (rc, err) == (_EXIT_SUCCESS, "")
+        assert out.startswith("Hetzner project Archive-Main\n")
+        assert "Size (GB): Unknown" in out
+        assert "Source server: Unknown" in out
+        assert "Source server ID: 7" in out
+        assert "Delete protected: No" in out
+
+    @pytest.mark.parametrize("argv", [["show", "0"], ["list", "--account", " "]])
+    def test_invalid_image_input_does_not_build_a_service(self, monkeypatch, argv):
+        build = MagicMock()
+        monkeypatch.setattr(cli_hetzner, "_build_hetzner_project", build)
+        rc, out, _ = _run_cli(_make_parser(), ["hetzner", "images", *argv])
+        assert (rc, out) == (_EXIT_VALIDATION, "")
+        build.assert_not_called()
+
+
+def test_storage_box_review_uses_resolved_project_without_service_config(monkeypatch):
+    service = MagicMock(spec=["prepare_storage_box_action"])
+    service.prepare_storage_box_action = AsyncMock(return_value={"target": "41", "marker": "a" * 32})
+    monkeypatch.setattr(cli_hetzner, "_build_hetzner_project", lambda account: ("Main-Archive", service))
+
+    rc, out, err = _run_cli(_make_parser(), [
+        "hetzner", "storage-boxes", "protect", "41", "--delete-protection", "--preview", "--json",
+    ])
+    assert (rc, out) == (3, "")
+    review = json.JSONDecoder().raw_decode(err)[0]
+    assert review["account"] == "Main-Archive"
+    assert review["confirmation"] == f"Main-Archive/storage-box/41/protect@{'a' * 32}"
+
+
+@pytest.mark.parametrize(
+    ("resource", "module", "resolve", "prepare", "apply"),
+    [
+        ("dns", "hetzner_dns", "_project", "prepare_dns_acknowledgement", "acknowledge_dns_receipt"),
+        ("load-balancers", "hetzner_load_balancers", "_network_project",
+         "prepare_load_balancer_acknowledgement", "acknowledge_load_balancer_receipt"),
+    ],
+)
+@pytest.mark.parametrize("choice", ["confirm", "wrong", "noninteractive"])
+def test_acknowledge_load_balancer_and_dns_requires_typed_same_project_receipt(
+    monkeypatch, resource: str, module: str, resolve: str, prepare: str, apply: str, choice: str,
+) -> None:
+    marker = "a" * 32
+    review = {"confirmation_target": f"staging/{resource}/create/fixture/{marker}/acknowledge", "provider_status": "unknown"}
+    disposition = {"fence_active": False}
+    prepare_mock = AsyncMock(return_value=review)
+    acknowledge = AsyncMock(return_value={"status": "unknown", "operator_disposition": disposition})
+    service = MagicMock()
+    setattr(service, prepare, prepare_mock)
+    setattr(service, apply, acknowledge)
+    project = MagicMock(return_value=("staging", service))
+    monkeypatch.setattr(f"servonaut.cli.{module}.{resolve}", project)
+    monkeypatch.setattr(cli_hetzner, "_stdin_is_terminal", lambda: choice != "noninteractive")
+    monkeypatch.setattr("builtins.input", lambda: review["confirmation_target"] if choice == "confirm" else "yes")
+
+    code, out, err = _run_cli(_make_parser(), [
+        "hetzner", resource, "acknowledge", "--marker", marker, "--account", "staging", "--json",
+    ])
+    project.assert_called_once_with("staging")
+    if choice == "noninteractive":
+        assert (code, out) == (_EXIT_VALIDATION, "")
+        assert "local interactive terminal" in err
+        prepare_mock.assert_not_awaited()
+        acknowledge.assert_not_awaited()
+        return
+    prepare_mock.assert_awaited_once_with(marker, account="staging")
+    assert "could duplicate the change or incur additional charges" in err
+    if choice == "wrong":
+        assert (code, out) == (_EXIT_DECLINED, "")
+        acknowledge.assert_not_awaited()
+        return
+    assert code == _EXIT_SUCCESS
+    receipt = json.loads(out)
+    assert (receipt["account"], receipt["status"], receipt["operator_disposition"]) == ("staging", "unknown", disposition)
+    acknowledge.assert_awaited_once_with(
+        marker, account="staging", review=review, confirmation=review["confirmation_target"], surface="cli",
+    )
 
 
 class TestListHandler:
@@ -209,6 +383,7 @@ class TestCreateConfirmation:
             location=SimpleNamespace(name="nbg1"), created=None, labels={},
         ))
         svc._get_client = lambda: client
+        svc._get_image_action_client = lambda **_: client
         svc.client_mock = client
         with patch.object(cli_hetzner, '_build_service', return_value=svc):
             yield svc

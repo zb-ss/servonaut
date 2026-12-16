@@ -56,6 +56,16 @@ ACCOUNT_FIELDS = {
     "hetzner": "#hetzner_cache_ttl",
     "ovh": "#ovh_audit_path",
 }
+ACCOUNT_ACTIONS = {
+    "aws": (
+        "btn_aws_account_add", "btn_aws_account_add_profile", "btn_aws_account_edit", "btn_aws_account_remove",
+    ),
+    "hetzner": (
+        "btn_hetzner_account_add", "btn_hetzner_account_edit", "btn_hetzner_account_remove",
+        "btn_hetzner-robot_account_add", "btn_hetzner-robot_account_edit", "btn_hetzner-robot_account_remove",
+    ),
+    "ovh": ("btn_ovh_account_add", "btn_ovh_account_edit", "btn_ovh_account_remove"),
+}
 
 
 # Native integer widths and raw-budget policy flags are qualified separately.
@@ -253,8 +263,7 @@ async def _assert_account_actions(
     panel = app.screen.query_one(f"#panel_{provider}")
     body = panel.query_one(".panel-body")
     actions = list(panel.query(".accounts-action"))
-    expected = 4 if provider == "aws" else 3
-    assert len(actions) == expected
+    assert tuple(action.id for action in actions) == ACCOUNT_ACTIONS[provider]
     for action in actions:
         assert isinstance(action, Button)
         action.scroll_visible(animate=False, immediate=True)

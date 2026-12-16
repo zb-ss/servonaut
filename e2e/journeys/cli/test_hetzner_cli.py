@@ -14,12 +14,24 @@ file and rejects a file that holds no public key.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from e2e.harness import fleet
 from e2e.harness.bootstrap import load_guard
+from e2e.harness.fake_providers.hetzner import PRIMARY_LABEL
+from e2e.harness.hetzner_images import (
+    EMPTY_PROJECT,
+    PRIMARY_BACKUP_ID,
+    PRIMARY_SNAPSHOT_ID,
+    SECOND_SNAPSHOT,
+    SECOND_SNAPSHOT_ID,
+    UNAVAILABLE_PROJECT,
+    UNKNOWN_SOURCE_SNAPSHOT_ID,
+)
 from e2e.harness.seed import HomeSeeder
+from e2e.journeys.hetzner_images import STAGING, seed_projects
 
 pytestmark = [pytest.mark.e2e_pr]
 
@@ -103,6 +115,15 @@ def test_destroy_needs_the_name_typed_back(journey, providers, cli):
     sandbox = _home(journey)
     doomed = fleet.HZ_CACHE_1
 
+    listed = cli(sandbox, "hetzner", "list", "--json")
+    assert listed.returncode == 0, listed.describe()
+    server = next(row for row in json.loads(listed.stdout) if row["name"] == doomed.name)
+    assert server["id"] == str(doomed.server_id)
+    assert server["is_hetzner"] is True
+    assert server["labels"] == {}
+    assert server["owned_by_servonaut"] is False
+    assert server["disposable"] is False
+
     wrong = cli(sandbox, "hetzner", "destroy", doomed.name, stdin=f"{fleet.HZ_BUILD_1.name}\n")
     assert wrong.returncode == 3, wrong.describe()
     assert "Confirmation mismatch" in wrong.stderr
@@ -169,3 +190,96 @@ def test_not_configured_is_reported(journey, providers, cli):
     assert result.returncode == 2, result.describe()
     assert "Hetzner is not configured" in result.stderr
     assert providers.requests("hetzner") == []
+
+
+def test_image_inventory_and_detail_stay_in_the_selected_project(journey, providers, cli) -> None:
+    sandbox = journey.new_sandbox()
+    seed_projects(HomeSeeder(sandbox.home), providers)
+
+    primary = cli(sandbox, "hetzner", "images", "list", "--json")
+    assert primary.returncode == 0, primary.describe()
+    primary_rows = {row["id"]: row for row in json.loads(primary.stdout)}
+    assert set(primary_rows) == {PRIMARY_SNAPSHOT_ID, PRIMARY_BACKUP_ID, UNKNOWN_SOURCE_SNAPSHOT_ID}
+    assert primary_rows[PRIMARY_SNAPSHOT_ID]["type"] == "snapshot"
+    assert primary_rows[PRIMARY_BACKUP_ID]["type"] == "backup"
+    assert primary_rows[PRIMARY_BACKUP_ID]["image_size"] is None
+    archived = primary_rows[UNKNOWN_SOURCE_SNAPSHOT_ID]
+    assert archived["source_server_id"] is archived["source_server_name"] is None
+    page_requests = providers.requests("hetzner", method="GET", path="/images")
+    assert {entry["account"] for entry in page_requests} == {PRIMARY_LABEL}
+    assert "2" in {entry["query"].get("page") for entry in page_requests}
+
+    staging = cli(sandbox, "hetzner", "images", "list", "--account", STAGING, "--json")
+    assert staging.returncode == 0, staging.describe()
+    (snapshot,) = json.loads(staging.stdout)
+    assert snapshot["id"] == SECOND_SNAPSHOT_ID
+    assert snapshot["description"] == primary_rows[PRIMARY_SNAPSHOT_ID]["description"]
+
+    image_id = str(SECOND_SNAPSHOT_ID)
+    detail = cli(sandbox, "hetzner", "images", "show", image_id, "--account", STAGING, "--json")
+    assert detail.returncode == 0, detail.describe()
+    assert json.loads(detail.stdout) == {**snapshot, "labels": {}, "disk_size": SECOND_SNAPSHOT.disk_size}
+    assert snapshot["source_server_name"] == "retired-1"
+
+    wrong_project = cli(sandbox, "hetzner", "images", "show", image_id, "--account", PRIMARY_LABEL)
+    assert wrong_project.returncode == 1, wrong_project.describe()
+    assert "not found" in wrong_project.stderr.lower()
+    detail_requests = providers.requests("hetzner", method="GET", path=f"/images/{image_id}")
+    assert [(request["account"], request["status"]) for request in detail_requests] == [
+        (STAGING, 200),
+        (PRIMARY_LABEL, 404),
+    ]
+    project_requests = providers.requests("hetzner", method="GET", path="/images")
+    assert {entry["account"] for entry in project_requests[len(page_requests):]} == {STAGING}
+    assert providers.mutations("hetzner") == []
+
+
+def test_image_inventory_distinguishes_empty_and_unavailable_projects(journey, providers, cli) -> None:
+    sandbox = journey.new_sandbox()
+    seed_projects(HomeSeeder(sandbox.home), providers)
+
+    empty = cli(sandbox, "hetzner", "images", "list", "--account", EMPTY_PROJECT, "--json")
+    assert empty.returncode == 0, empty.describe()
+    assert json.loads(empty.stdout) == []
+
+    unavailable = cli(
+        sandbox, "hetzner", "images", "list", "--account", UNAVAILABLE_PROJECT, "--json"
+    )
+    assert unavailable.returncode == 1, unavailable.describe()
+    assert not unavailable.stdout
+    assert unavailable.stderr
+    requests = providers.requests("hetzner", method="GET", path="/images")
+    assert [(request["account"], request["status"]) for request in requests] == [
+        (EMPTY_PROJECT, 200),
+        (UNAVAILABLE_PROJECT, 401),
+    ]
+    assert providers.mutations("hetzner") == []
+
+
+def test_cli_image_reads_name_the_selected_project_for_colliding_ids(journey, providers, cli) -> None:
+    sandbox = journey.new_sandbox()
+    primary_label, secondary_label = "Main-Archive", "Remote-Archive"
+    seed_projects(HomeSeeder(sandbox.home), providers, primary_label=primary_label, staging_label=secondary_label)
+    providers.hetzner.seed_images((replace(SECOND_SNAPSHOT, description="Primary archive"),))
+    identity = str(SECOND_SNAPSHOT_ID)
+
+    for scope, project, description in (
+        (("--account", secondary_label.lower()), secondary_label, SECOND_SNAPSHOT.description),
+        ((), primary_label, "Primary archive"),
+        (("--account", primary_label.lower()), primary_label, "Primary archive"),
+    ):
+        listed = cli(sandbox, "hetzner", "images", "list", *scope, "--json")
+        detail = cli(sandbox, "hetzner", "images", "show", identity, *scope, "--json")
+        assert listed.returncode == detail.returncode == 0, (listed.describe(), detail.describe())
+        rows = json.loads(listed.stdout)
+        assert {row["account"] for row in rows} == {project}
+        record = json.loads(detail.stdout)
+        assert (record["account"], record["description"]) == (project, description)
+
+    requests = providers.requests("hetzner", method="GET", path=f"/images/{identity}")
+    assert [row["account"] for row in requests] == [STAGING, PRIMARY_LABEL, PRIMARY_LABEL]
+    before = len(providers.requests("hetzner"))
+    refused = cli(sandbox, "hetzner", "images", "list", "--account", "missing-project", "--json")
+    assert refused.returncode != 0 and not refused.stdout
+    assert len(providers.requests("hetzner")) == before
+    assert providers.mutations("hetzner") == []

@@ -181,6 +181,8 @@ class SshRefResolver:
             isinstance(binding, Mapping)
             and binding.get("source") == "servonaut_vault"
         )
+        if instance.get("is_hetzner_robot") and not binding_present:
+            return None  # The companion does not accept Robot personal binding targets.
         if self._vault_runtime is None:
             if binding_present:
                 raise VaultResolutionError("native Vault runtime is unavailable")
@@ -401,6 +403,8 @@ class SshRefResolver:
         from pathlib import Path
 
         direct = instance.get("ssh_key")
+        if instance.get("is_hetzner_robot"):
+            direct = self._ssh_svc.get_key_path(str(instance.get("id") or ""), account_default=direct)
         if direct:
             try:
                 expanded = Path(str(direct)).expanduser()

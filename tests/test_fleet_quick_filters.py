@@ -20,6 +20,10 @@ ROWS = [
     {"id": "5", "name": "cache-1", "is_hetzner": True, "state": "pending"},
     {"id": "6", "name": "shared-1", "is_shared": True, "state": "Running "},
 ]
+ROBOT_ROW = {
+    "id": "7", "name": "dedicated-1", "is_hetzner_robot": True, "state": "unknown",
+    "provisioning_status": "ready",
+}
 
 
 @pytest.mark.parametrize(
@@ -54,11 +58,17 @@ def test_unknown_choices_fall_back_to_all() -> None:
 
 
 def test_facets_count_each_group_with_the_other_applied() -> None:
-    counts = facets(ROWS, FleetFilter(provider="aws"))
-    assert counts.total == 6
+    rows = [*ROWS, ROBOT_ROW]
+    counts = facets(rows, FleetFilter(provider="aws"))
+    assert counts.total == 7
     assert counts.states == {"running": 1, "stopped": 1, "other": 0}
-    counts = facets(ROWS, FleetFilter(state="running"))
-    assert counts.providers == {"aws": 1, "ovh": 1, "hetzner": 0, "custom": 0, "shared": 1}
+
+    counts = facets(rows, FleetFilter(state="running"))
+    assert counts.providers == {"aws": 1, "ovh": 1, "hetzner": 0, "hetzner-robot": 0, "custom": 0, "shared": 1}
+
+    counts = facets(rows, FleetFilter(state="other", provider="hetzner-robot"))
+    assert counts.states == {"running": 0, "stopped": 0, "other": 1}
+    assert counts.providers == {"aws": 0, "ovh": 0, "hetzner": 1, "hetzner-robot": 1, "custom": 1, "shared": 0}
 
 
 def test_facets_of_nothing_are_zero() -> None:
@@ -361,6 +371,38 @@ async def test_x_clears_both_filters_and_types_x_into_the_search_box(tmp_path) -
         await pilot.pause()
         assert search.value == "x"
         assert screen._filter == FleetFilter(state="running")
+
+
+@pytest.mark.asyncio
+async def test_robot_chip_filters_separately_from_cloud_and_respects_state(tmp_path) -> None:
+    from servonaut.screens.instance_list import FleetChip
+    from tests.test_workflow_polish_regressions import _make_offline_app
+
+    rows = [dict(ROWS[0]), dict(ROWS[4]), dict(ROBOT_ROW)]
+    app = _make_offline_app(tmp_path, instances=rows)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        table = screen.query_one(InstanceTable)
+        robot_chip = screen.query_one("#chip_provider_hetzner-robot", FleetChip)
+        assert robot_chip.display and robot_chip.label.plain.endswith("Hetzner Robot 1")
+
+        await pilot.click("#chip_provider_hetzner")
+        await pilot.pause()
+        assert [row["name"] for row in table._filtered_instances] == ["cache-1"]
+        table.focus()
+        await pilot.press("p")
+        await pilot.pause()
+        assert screen._filter.provider == "hetzner-robot"
+        assert [row["name"] for row in table._filtered_instances] == ["dedicated-1"]
+
+        await pilot.click("#chip_state_running")
+        await pilot.pause()
+        assert robot_chip.display and robot_chip.label.plain.endswith("Hetzner Robot 0")
+        assert not table._filtered_instances
+        await pilot.click("#chip_state_other")
+        await pilot.pause()
+        assert [row["name"] for row in table._filtered_instances] == ["dedicated-1"]
 
 
 @pytest.mark.asyncio

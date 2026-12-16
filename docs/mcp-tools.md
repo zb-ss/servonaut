@@ -58,7 +58,8 @@ The key is written to a private `0600` temporary file for the length of one comm
 
 ## Tools at a glance
 
-Servonaut exposes 97 tools. Some appear only when the matching provider or feature is configured: OVH, Hetzner, server memory, and the AWS and IP-ban tools.
+Some tools appear only when the matching provider or feature is configured.
+This applies to OVH, Hetzner, server memory, AWS and IP-ban tools.
 
 | Category | Tools |
 |----------|-------|
@@ -69,18 +70,30 @@ Servonaut exposes 97 tools. Some appear only when the matching provider or featu
 | AWS observability and security | `cloudwatch_list_log_groups`, `cloudwatch_get_log_events`, `cloudwatch_top_ips`, `cloudwatch_insights`, `cloudtrail_lookup_events`, `aws_call`, `describe_ingress_path`, `waf_rate_rule_set`, `rds_metrics`, `ip_ban_list_configs`, `ip_ban_list_banned`, `ip_ban_set`, `block_ip` |
 | AWS EC2 | `aws_list_regions`, `aws_list_amis`, `aws_list_instance_types`, `aws_list_key_pairs`, `aws_list_subnets`, `aws_list_security_groups`, `aws_start_instance`, `aws_stop_instance`, `aws_reboot_instance`, `aws_terminate_instance`, `aws_run_instances` |
 | S3 and object storage | `s3_list_buckets`, `s3_list_objects`, `s3_get_bucket_policy`, `s3_get_public_object_url`, `s3_download_object`, `s3_create_bucket`, `s3_delete_bucket`, `s3_upload_object`, `s3_delete_object`, `s3_copy_object`, `s3_move_object`, `s3_generate_presigned_url`, `s3_set_bucket_policy` |
-| Hetzner Cloud | `hetzner_list_servers`, `hetzner_list_server_types`, `hetzner_list_ssh_keys`, `hetzner_create_ssh_key`, `hetzner_delete_ssh_key`, `hetzner_create_server`, `hetzner_delete_server`, `hetzner_power_on`, `hetzner_power_off`, `hetzner_shutdown`, `hetzner_reboot` |
+| Hetzner Cloud | `hetzner_list_servers`, `hetzner_list_server_types`, `hetzner_list_images`, `hetzner_get_image`, `hetzner_list_ssh_keys`, `hetzner_create_ssh_key`, `hetzner_delete_ssh_key`, `hetzner_create_server`, `hetzner_delete_server`, `hetzner_power_on`, `hetzner_power_off`, `hetzner_shutdown`, `hetzner_reboot` |
+| Hetzner placement groups (local MCP) | `hetzner_list_placement_groups`, `hetzner_get_placement_group`, `hetzner_get_placement_group_action_status`, `hetzner_get_grouped_server_create_status`, `hetzner_create_placement_group`, `hetzner_add_server_to_placement_group`, `hetzner_remove_server_from_placement_group`, `hetzner_delete_placement_group` |
+| Hetzner block volumes | `hetzner_list_volumes`, `hetzner_get_volume`, `hetzner_list_pending_volume_actions`, `hetzner_get_volume_action_status`, `hetzner_create_volume`, `hetzner_attach_volume`, `hetzner_detach_volume`, `hetzner_grow_volume`, `hetzner_rename_volume`, `hetzner_set_volume_protection`, `hetzner_delete_volume` |
+| Hetzner firewalls (local MCP) | `hetzner_list_firewalls`, `hetzner_get_firewall`, `hetzner_get_firewall_action_status`, `hetzner_create_firewall`, `hetzner_set_firewall_rules`, `hetzner_apply_firewall`, `hetzner_remove_firewall`, `hetzner_delete_firewall` |
+| Hetzner Floating IPs (local MCP) | `hetzner_list_floating_ips`, `hetzner_get_floating_ip`, `hetzner_list_pending_floating_ip_actions`, `hetzner_get_floating_ip_action_status`, `hetzner_allocate_floating_ip`, `hetzner_assign_floating_ip`, `hetzner_unassign_floating_ip`, `hetzner_move_floating_ip`, `hetzner_set_floating_ip_protection`, `hetzner_release_floating_ip` |
 | OVHcloud | `ovh_list_ips`, `ovh_firewall_rules`, `ovh_ssh_keys`, `ovh_snapshots`, `ovh_dns_records`, `ovh_billing`, `ovh_invoices`, `ovh_create_instance`, `ovh_delete_instance`, `ovh_start_instance`, `ovh_stop_instance`, `ovh_reboot_instance` |
 | Session and backend | `whoami`, `api_request`, `relay_status`, `relay_reconnect`, `mcp_tool_call` |
 
 Notes:
 
+- `hetzner_get_firewall_action_status` accepts a complete receipt or the exact
+  `firewall_id` and original project to recover a local deletion claim.
 - `cloudwatch_top_ips` reads WAF and load balancer logs and ranks client IPs with allowed and blocked counts. Check the result with `cloudtrail_lookup_events`, then block with `ip_ban_set` (WAF, security group or NACL).
 - `whoami` returns session metadata. The OAuth bearer token is never exposed.
 - `api_request` makes authenticated REST calls to servonaut.dev, refreshes the token on a 401, and allows 30 calls per minute from the CLI. The bearer token stays on the CLI.
 - `mcp_tool_call` sends a `tools/call` request to the hosted MCP server at `mcp.servonaut.dev`, for tools your plan includes. It uses Streamable HTTP and falls back to SSE for servers without that endpoint.
+- `hetzner_list_images` and `hetzner_get_image` are read-only tools on the local MCP server. Both take an optional `account` label. With no label they use the primary project. [Hetzner image tools](hetzner.md#mcp-tool-catalogue)
+- The local MCP server also offers Hetzner snapshot creation, metadata editing, deletion protection, deletion, backup conversion, and clone launch. These writes require the `dangerous` guard and a separate confirmation. Read-only status tools find the saved submission on the same device by project and target. A resource found through a marker appears as an observation while the submission stays unresolved. [Hetzner image actions and status tools](hetzner.md#mcp-tool-catalogue)
+- `hetzner_rebuild_server` replaces an existing server's disk. Local MCP requires the `dangerous` guard and a separate review naming both the server and the source image. Use `hetzner_get_rebuild_status` to check its receipt. [Hetzner rebuild procedure](hetzner.md#rebuild-an-existing-server)
 - `get_server_memory` returns the cached snapshot. Agents call it before any SSH round trip. Pass `format='context_block'` to get a `<CONTEXT>` block ready to paste into a prompt.
 - Mutating tools say in their description that the agent should confirm with the user before calling them.
+- The local MCP server includes Hetzner network inventory and action status at the readonly guard level. Network writes require the dangerous guard level and a separate confirmation. [Hetzner network tools](hetzner.md#local-network-tools)
+- Placement group writes require dangerous mode. Call without `confirm` to get a review, then repeat with the same arguments and the single-use `confirm` token after user approval. Check a placement action using its receipt. Check an interrupted grouped launch using its original server name and project. [Hetzner placement groups](hetzner.md#spread-placement-groups)
+- The local MCP server includes Hetzner load balancer inventory, project quotes, certificates and action status at the readonly guard level. Listener, target, private network and lifecycle changes require the dangerous guard and a separate confirmation. [Hetzner load balancer tools](hetzner.md#local-load-balancer-tools)
 
 ## Switching how Servonaut is installed
 
@@ -340,3 +353,13 @@ Over the event stream, the server can keep a closed stream's connection slot for
 3. Both MCP and the chat adapter pick it up automatically — no further registration needed.
 
 See the commit history of `tool_schemas.py` for examples.
+
+### Hetzner Cloud DNS
+
+Local MCP exposes `hetzner_list_dns_zones`, `hetzner_get_dns_zone`,
+`hetzner_list_dns_rrsets`, and `hetzner_get_dns_rrset`. Read existing receipts
+with `hetzner_list_pending_dns_actions` and `hetzner_get_dns_action_status`.
+`hetzner_apply_dns_action` requires the dangerous guard. The first call returns
+the project-qualified target, a complete review and a single-use `confirm`
+token. Present the review before repeating that exact call with the token.
+[Hetzner DNS operator guide](hetzner.md#dns-zones-and-record-sets)

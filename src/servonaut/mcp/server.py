@@ -552,6 +552,7 @@ _BASE_INSTRUCTIONS = (
     "Mutating tools include (non-exhaustive): hetzner_create_server, "
     "hetzner_delete_server, hetzner_power_on, hetzner_power_off, "
     "hetzner_shutdown, hetzner_reboot, hetzner_create_ssh_key, "
+    "hetzner_robot_reset_software, hetzner_robot_reset_hardware, "
     "ovh_create_instance, ovh_delete_instance, ovh_start_instance, "
     "ovh_stop_instance, ovh_reboot_instance, transfer_file, "
     "ip_ban_set (bans/unbans an IP — affects live traffic), "
@@ -611,6 +612,7 @@ def create_mcp_server():
     config_manager = ConfigManager(allow_read_only=True)
     config = config_manager.get()
     tools = build_headless_tools(config_manager, audit_to_stderr=True)
+    tools.enable_local_robot_tools()
     reconnect = PipxReconnectHint.detect(get_version())
 
     from servonaut.mcp.tool_schemas import mcp_tool_list
@@ -634,6 +636,7 @@ def create_mcp_server():
         return mcp_tool_list(
             have_ovh=have_ovh,
             have_hetzner=have_hetzner,
+            have_hetzner_robot=tools.has_hetzner_robot,
             have_ip_ban=have_ip_ban,
             have_memory=have_memory,
             # Read per listing: switching AWS off in Settings takes effect at

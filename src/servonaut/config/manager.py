@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict, fields
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -15,6 +16,7 @@ import math
 import os
 import re
 import stat
+from uuid import uuid4
 
 from .schema import (
     AIProviderConfig,
@@ -27,6 +29,8 @@ from .schema import (
     GCPConfig,
     HetznerAccount,
     HetznerConfig,
+    HetznerRobotAccount,
+    HetznerRobotConfig,
     IPBanConfig,
     MCPConfig,
     MemoryConfig,
@@ -47,10 +51,32 @@ from .schema import (
     MAX_POWER_POLL_TIMEOUT_SECONDS,
 )
 from .migration import migrate_to_latest
+from .hetzner_identity import (
+    HCLOUD_DEFAULT_TOKEN_PATH,
+    PROJECT_ID_FIELD,
+    RETIRED_PROJECTS_FIELD,
+    ensure_project_ids,
+    hetzner_block,
+    preserve_project_fields,
+    project_identity_history,
+    project_scope_settings,
+    valid_project_id,
+    verify_project_ids,
+)
 from .paths import normalize_config_paths
-from .secrets import load_secrets_env
+from .secrets import is_secret_ref, load_secrets_env
+from servonaut.utils.file_lock import FileLock
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SavedRobotAccess:
+    """Robot settings and guard read directly from one saved config revision."""
+
+    settings: HetznerRobotConfig = field(repr=False)
+    guard_level: str
+    revision: tuple[int, int, int]
 
 
 def _coerce(cls: type, data: Any, label: str) -> Any:
@@ -139,6 +165,25 @@ _LEGACY_LOG_DIR = Path.home() / '.ec2_ssh_logs'
 
 # Legacy paths (ec2-ssh era, v2.0–2.1)
 _LEGACY_EC2SSH_DIR = Path.home() / '.ec2-ssh'
+_DEFAULT_CONFIG_LOCK_WAIT_SECONDS = 1.0
+_DEFAULT_CONFIG_LOCK_POLL_SECONDS = 0.05
+
+
+def _config_lock_seconds() -> tuple[float, float]:
+    def read(variable: str, default: float, minimum: float, maximum: float) -> float:
+        value = os.environ.get(variable)
+        if value is None:
+            return default
+        try:
+            seconds = float(value)
+        except ValueError:
+            return default
+        return seconds if minimum <= seconds <= maximum else default
+
+    return (
+        read('SERVONAUT_CONFIG_LOCK_WAIT_SECONDS', _DEFAULT_CONFIG_LOCK_WAIT_SECONDS, 0.0, 30.0),
+        read('SERVONAUT_CONFIG_LOCK_POLL_SECONDS', _DEFAULT_CONFIG_LOCK_POLL_SECONDS, 0.01, 1.0),
+    )
 
 
 def _write_json_secure(target: Path, data: Any) -> None:
@@ -151,7 +196,9 @@ def _write_json_secure(target: Path, data: Any) -> None:
     _write_bytes_secure(target, json.dumps(data, indent=2).encode("utf-8"))
 
 
-def _write_bytes_secure(target: Path, payload: bytes) -> None:
+def _write_bytes_secure(
+    target: Path, payload: bytes, *, before_replace: Callable[[], None] | None = None,
+) -> None:
     """Write *payload* to *target* atomically with mode ``0o600``.
 
     Creates a sibling temp file, writes into it, fsyncs, then renames it
@@ -162,6 +209,7 @@ def _write_bytes_secure(target: Path, payload: bytes) -> None:
     Args:
         target: Destination path.
         payload: Bytes to write.
+        before_replace: Optional revision check after staging the new file.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target.parent / f".{target.name}.tmp_{os.getpid()}"
@@ -186,16 +234,45 @@ def _write_bytes_secure(target: Path, payload: bytes) -> None:
             fh.write(payload)
             fh.flush()
             os.fsync(fh.fileno())
+        if before_replace is not None:
+            before_replace()
+        os.replace(str(tmp_path), str(target))
     except Exception:
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
         raise
-    os.replace(str(tmp_path), str(target))
     # Re-apply perms: pre-existing file preserves its old mode on some
     # platforms after an os.replace over it.
     os.chmod(str(target), 0o600)
+
+
+def _sync_config_directory(path: Path) -> bool:
+    """Commit the rename before using a newly allocated paid-operation identity."""
+    if os.name == "nt":
+        return True
+    try:
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        logger.warning("Cannot confirm durable Hetzner recovery settings: %s", exc)
+        return False
+    return True
+
+
+def _read_private_identity_file(path: Path, size: int = -1) -> str:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "r", encoding="ascii") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return ""
+        if os.name != "nt" and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            return ""
+        return handle.read(size)
 
 
 def _version_from_backup_name(path: Path) -> Optional[int]:
@@ -263,6 +340,24 @@ def _parse_config_bytes(payload: bytes) -> Any:
     """
     with io.TextIOWrapper(io.BytesIO(payload)) as fh:
         return json.load(fh)
+
+
+def _discard_unprotected_robot_passwords(data: Any) -> bool:
+    """Clear invalid Robot passwords while retaining the rest of the saved settings."""
+    robot = data.get("hetzner_robot") if isinstance(data, dict) else None
+    if not isinstance(robot, dict):
+        return False
+    extras = robot.get("accounts")
+    accounts = [robot, *(extras if isinstance(extras, list) else ())]
+    changed = False
+    for account in accounts:
+        if not isinstance(account, dict):
+            continue
+        password = account.get("password", "")
+        if password != "" and (not isinstance(password, str) or not is_secret_ref(password)):
+            account["password"] = ""
+            changed = True
+    return changed
 
 
 def _mtime(path: Path) -> float:
@@ -410,9 +505,60 @@ class ConfigManager:
         Returns:
             AppConfig instance
         """
+        if not self._config_path.exists() and not self._uses_hetzner_identity():
+            return self._load_locked(write=False)
+        try:
+            lock = self._config_lock()
+            lock.acquire(*_config_lock_seconds())
+        except OSError as exc:
+            logger.warning("Cannot lock configuration storage. Reading settings without updates: %s", exc)
+            return self._load_locked(write=False)
+        try:
+            return self._load_locked(write=lock.is_interprocess)
+        finally:
+            lock.release()
+
+    def _config_lock(self) -> FileLock:
+        path = self._config_path
+        # All config writers use record locks on POSIX, including mounts
+        # that reject flock but support POSIX file record locks.
+        return FileLock(
+            path.with_name(f".{path.name}.lock"),
+            posix_record_lock=True,
+            allow_process_only=True,
+        )
+
+    def _primary_recovery_path(self) -> Path:
+        path = self._config_path
+        return path.with_name(f".{path.name}.hetzner-project")
+
+    @staticmethod
+    def _has_configured_hetzner_identity(config: HetznerConfig) -> bool:
+        return bool(
+            config.enabled or config.api_token or config.accounts
+            or config.recovery_project_id or config.recovery_retired_projects
+        )
+
+    def _uses_hetzner_identity(self, config: HetznerConfig | None = None) -> bool:
+        if config and self._has_configured_hetzner_identity(config):
+            return True
+        return (
+            os.path.lexists(self._primary_recovery_path())
+            or bool(os.environ.get("HCLOUD_TOKEN"))
+            or Path(HCLOUD_DEFAULT_TOKEN_PATH).expanduser().is_file()
+        )
+
+    def _load_locked(self, *, write: bool, archive_upgrade: bool = True) -> AppConfig:
         if not self._config_path.exists():
             logger.info("No config file found at %s, using defaults", self._config_path)
             self._config = AppConfig()
+            if self._uses_hetzner_identity():
+                primary_id = self._primary_recovery_id("", create=write)
+                self._config.hetzner.recovery_project_id = primary_id or None
+                verify_project_ids(
+                    self._config.hetzner, primary_id,
+                    durable=bool(primary_id) and _sync_config_directory(self._config_path),
+                )
             # A new install has nothing saved before options were recorded.
             self._config.ssh.team_options_checked = True
             return self._config
@@ -424,14 +570,25 @@ class ConfigManager:
 
         try:
             raw_data = _parse_config_bytes(self._config_path.read_bytes())
+            if _discard_unprotected_robot_passwords(raw_data):
+                logger.warning("Ignored an unprotected Robot password. Set a protected reference in Hetzner settings.")
 
             # Check if migration needed (any version below CONFIG_VERSION,
             # or no version key at all = v1).
             if self._needs_migration(raw_data):
-                raw_data = self._migrate(raw_data)
+                raw_data = self._migrate(raw_data, write=write, archive=archive_upgrade)
 
             # Deserialize to AppConfig
-            self._config = self._deserialize(raw_data)
+            config = self._deserialize(raw_data)
+            self._config = self._initialize_hetzner_identity(
+                config,
+                raw_data,
+                write=(
+                    write
+                    and str(config.version) == str(CONFIG_VERSION)
+                    and not self._config_path.is_symlink()
+                ),
+            )
 
             # Fix legacy keyword_store_path if still pointing to old location
             if self._config.keyword_store_path in (
@@ -439,18 +596,20 @@ class ConfigManager:
                 '~/.ec2-ssh/keywords.json',
             ):
                 self._config.keyword_store_path = '~/.servonaut/keywords.json'
-                self._save_startup_changes(self._config)
+                if write:
+                    self._save_startup_changes(self._config)
 
             # Upgrade ai_chunk_size from old default (4000) to new default (100000)
             if self._config.ai_chunk_size == 4000:
                 self._config.ai_chunk_size = 100000
-                self._save_startup_changes(self._config)
+                if write:
+                    self._save_startup_changes(self._config)
 
             # A config this release left as it was (a version it cannot
             # upgrade) is not rewritten for this either; its options are
             # still recorded in memory.
             self._left_alone = self._needs_migration(raw_data)
-            self._baseline_team_options(write=not self._left_alone)
+            self._baseline_team_options(write=write and not self._left_alone)
 
             # Validate and warn
             warnings = self._validate(self._config)
@@ -477,7 +636,122 @@ class ConfigManager:
             self._config = AppConfig()
             return self._config
 
-    def _migrate(self, raw_data: Dict[str, Any]) -> Dict[str, Any]:
+    def _primary_recovery_id(self, configured: Any, *, create: bool) -> str:
+        """Read or establish the private primary slot shared with ambient CLI use."""
+        path = self._primary_recovery_path()
+        try:
+            identity = _read_private_identity_file(path, 33)
+        except FileNotFoundError:
+            if not create:
+                return configured if valid_project_id(configured) else ""
+            if configured != "" and not valid_project_id(configured):
+                return ""
+            identity = configured or uuid4().hex
+            try:
+                _write_bytes_secure(path, identity.encode("ascii"))
+                if not _sync_config_directory(path):
+                    return ""
+            except OSError:
+                logger.warning("Could not persist the primary Hetzner recovery project identity.")
+                return ""
+        except (OSError, UnicodeError):
+            return ""
+        return identity if valid_project_id(identity) and configured in ("", identity) else ""
+
+    def _identity_history_path(self) -> Path:
+        return self._primary_recovery_path().with_suffix(".hetzner-project-history")
+
+    def _read_identity_history(self, primary_id: str) -> dict:
+        try:
+            saved = json.loads(_read_private_identity_file(self._identity_history_path()))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(saved, dict) or saved.get(PROJECT_ID_FIELD) != primary_id:
+            return {}
+        history = saved.get(RETIRED_PROJECTS_FIELD)
+        return history if isinstance(history, dict) else {}
+
+    def _persist_identity_history(self, data: dict, primary_id: str) -> bool:
+        history = project_identity_history(data)
+        if not primary_id or not history or history == self._read_identity_history(primary_id):
+            return True
+        path = self._identity_history_path()
+        try:
+            _write_json_secure(path, {PROJECT_ID_FIELD: primary_id, RETIRED_PROJECTS_FIELD: history})
+        except OSError as exc:
+            logger.warning("Could not persist Hetzner recovery project history: %s", exc)
+            return False
+        return _sync_config_directory(path)
+
+    def _initialize_hetzner_identity(self, config: AppConfig, raw_data: dict, *, write: bool) -> AppConfig:
+        if not self._uses_hetzner_identity(config.hetzner):
+            return config
+        had_anchor = os.path.lexists(self._primary_recovery_path())
+        configured_id = config.hetzner.recovery_project_id
+        primary_id = self._primary_recovery_id(configured_id, create=False)
+        legacy_write = had_anchor and configured_id == ""
+        if legacy_write and any(account.recovery_project_id == "" for account in config.hetzner.accounts):
+            logger.warning(
+                "Hetzner project identities are missing after a legacy config write. "
+                "Restore settings with the original identities before recovering paid operations."
+            )
+        previous = self._legacy_identity_source(primary_id) if legacy_write else None
+        durable = _sync_config_directory(self._config_path)
+        if not self._has_configured_hetzner_identity(config.hetzner) and not (
+            previous and hetzner_block(previous).get(RETIRED_PROJECTS_FIELD)
+        ):
+            # An ambient CLI token uses the private anchor without changing
+            # the disabled Hetzner block in the user's saved settings.
+            if write and durable and not had_anchor:
+                primary_id = self._primary_recovery_id(configured_id, create=True)
+            config.hetzner.recovery_project_id = primary_id or None
+            verify_project_ids(config.hetzner, primary_id, durable=durable)
+            return config
+
+        if write and not had_anchor and configured_id == "":
+            primary_id = uuid4().hex
+        updated = copy.deepcopy(raw_data) if write else raw_data
+        try:
+            if write and durable and ensure_project_ids(
+                updated, primary_id, previous, allow_new_ids=bool(primary_id) and (
+                    not had_anchor or valid_project_id(configured_id)
+                ),
+            ):
+                backup = self._create_backup()
+                durable = backup is not None and _sync_config_directory(backup)
+                if durable:
+                    _write_json_secure(self._config_path, updated)
+                    durable = _sync_config_directory(self._config_path)
+                    config = self._deserialize(updated)
+        except OSError:
+            logger.warning("Could not persist Hetzner recovery project identities.")
+            durable = False
+        if durable and write:
+            durable = self._commit_config_recovery_identity(updated, primary_id, create_anchor=True)
+        elif durable:
+            history = project_identity_history(updated)
+            durable = had_anchor and (not history or history == self._read_identity_history(primary_id))
+        verify_project_ids(config.hetzner, primary_id, durable=durable)
+        return config
+
+    def _commit_config_recovery_identity(self, data: dict, primary_id: str, *, create_anchor: bool) -> bool:
+        # Write the config first. An interruption before the config write
+        # leaves no anchor to be mistaken for an older release's config
+        # rewrite. Once the config is durable, its UUID can recreate the anchor.
+        if not primary_id:
+            return os.path.lexists(self._primary_recovery_path())
+        return (
+            (create_anchor or os.path.lexists(self._primary_recovery_path()))
+            and self._primary_recovery_id(primary_id, create=create_anchor) == primary_id
+            and self._persist_identity_history(data, primary_id)
+        )
+
+    def _legacy_identity_source(self, primary_id: str) -> dict:
+        # History can reserve previously used labels, but cannot prove a
+        # legacy account still names the same provider project.
+        return {"hetzner": {RETIRED_PROJECTS_FIELD: self._read_identity_history(primary_id)}}
+
+    def _migrate(self, raw_data: Dict[str, Any], *, write: bool, archive: bool) -> Dict[str, Any]:
         """Upgrade *raw_data* to CONFIG_VERSION, backing up and rewriting config.json.
 
         A version no migration step recognises (``"abc"``, ``"5.0"``, ``1``)
@@ -494,7 +768,10 @@ class ConfigManager:
             )
             return raw_data
         logger.info("Migrating config from v%s to v%d...", from_version, CONFIG_VERSION)
-        self._create_upgrade_backup(from_version)
+        if not write:
+            return migrated
+        if archive:
+            self._create_upgrade_backup(from_version)
         # Save migrated config immediately with 0o600 permissions.
         try:
             _write_json_secure(self._config_path, migrated)
@@ -508,7 +785,7 @@ class ConfigManager:
 
     def _save_startup_changes(self, config: AppConfig) -> None:
         try:
-            self.save(config)
+            self._save_locked(config)
         except OSError:
             if not self._allow_read_only:
                 raise
@@ -522,7 +799,12 @@ class ConfigManager:
         """
         self.get()
         before = self.team_options_recorded
-        self._baseline_team_options(write=not self._left_alone)
+        try:
+            lock = self._config_lock()
+            with lock.hold(*_config_lock_seconds()):
+                self._baseline_team_options(write=lock.is_interprocess and not self._left_alone)
+        except OSError:
+            self._baseline_team_options(write=False)
         return self.team_options_recorded - before
 
     def _baseline_team_options(self, *, write: bool) -> None:
@@ -548,11 +830,16 @@ class ConfigManager:
         # Written in place, with no backup of its own: only the recorded
         # options and the flag are new, and an upgrade has just kept a copy.
         try:
-            _write_json_secure(self._config_path, self._serialize(config))
-        except OSError as exc:
+            data = _parse_config_bytes(self._config_path.read_bytes())
+            _discard_unprotected_robot_passwords(data)
+            ssh = data.setdefault("ssh", {})
+            ssh["team_options_checked"] = config.ssh.team_options_checked
+            ssh["team_options"] = config.ssh.team_options
+            _write_json_secure(self._config_path, data)
+        except (AttributeError, OSError, TypeError, ValueError) as exc:
             logger.warning("Could not record the SSH options saved before this version: %s", exc)
 
-    def save(self, config: AppConfig) -> None:
+    def save(self, config: AppConfig, *, from_sync: bool = False) -> None:
         """Save configuration to disk.
 
         Rotates a local backup of the previous config before writing so the
@@ -565,22 +852,136 @@ class ConfigManager:
 
         Args:
             config: AppConfig instance to save
+            from_sync: True when the source cannot establish local project recovery identities
         """
         try:
-            # Snapshot the current file BEFORE overwriting.
-            self._create_backup()
-
-            # Serialize to dict
-            data = self._serialize(config)
-
-            # Atomic write with restricted permissions.
-            _write_json_secure(self._config_path, data)
-
-            self._config = config
-
+            lock = self._config_lock()
+            with lock.hold(*_config_lock_seconds()):
+                if lock.is_interprocess:
+                    self._save_locked(config, from_sync=from_sync)
+                else:
+                    saved = self._save_without_identity_updates(config)
+                    config.hetzner = saved.hetzner
+                self._config = config
         except Exception as e:
             logger.error("Error saving config: %s", e)
             raise
+
+    @staticmethod
+    def _require_same_project_scope(data: dict, saved: dict) -> None:
+        if project_scope_settings(data) != project_scope_settings(saved):
+            raise OSError("Hetzner recovery settings require cross-process locking.")
+
+    def _stores_project_fields(self, data: dict, previous: dict) -> bool:
+        current = hetzner_block(data)
+        saved = hetzner_block(previous)
+        for block in (current, saved):
+            if any(block.get(field) for field in ("enabled", "api_token", "accounts", RETIRED_PROJECTS_FIELD)):
+                return True
+        if saved.get(PROJECT_ID_FIELD):
+            return True
+        identity = current.get(PROJECT_ID_FIELD)
+        # The primary UUID projected from an ambient token's anchor is a
+        # runtime setting. An ordinary save must not make it a configured slot.
+        return bool(identity and identity != self._primary_recovery_id("", create=False))
+
+    def _save_without_identity_updates(
+        self, config: AppConfig, *, changes: dict[str, Any] | None = None,
+    ) -> AppConfig:
+        revision, previous = self._config_revision()
+        data = self._serialize(config)
+        if not self._stores_project_fields(data, previous):
+            self._remove_unsaved_project_fields(data)
+        needs_upgrade = bool(previous) and self._needs_migration(previous)
+        if previous and changes is not None:
+            # Apply the migration to the saved revision before overlaying the
+            # user's changes. Some migrations reset values from older releases.
+            base = self._migrate(previous, write=False, archive=False) if needs_upgrade else previous
+            data = {**base, **{key: data[key] for key in changes}}
+        self._require_same_project_scope(data, previous)
+        preserve_project_fields(data, previous)
+        _discard_unprotected_robot_passwords(data)
+        saved = self._deserialize(migrate_to_latest(copy.deepcopy(data)))
+        if needs_upgrade and not self._needs_migration(data):
+            self._create_upgrade_backup(previous.get("version", 1))
+        else:
+            self._create_backup()
+        self._write_config_revision(json.dumps(data, indent=2).encode("utf-8"), revision)
+        return self._initialize_hetzner_identity(saved, data, write=False)
+
+    def _raw_config_bytes(self) -> bytes | None:
+        try:
+            return self._config_path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def _config_revision(self) -> tuple[bytes | None, dict]:
+        revision = self._raw_config_bytes()
+        if revision is None:
+            return None, {}
+        try:
+            data = _parse_config_bytes(revision)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise OSError("Replacing unreadable settings requires cross-process locking.")
+        return revision, data
+
+    def _write_config_revision(self, payload: bytes, revision: bytes | None) -> None:
+        def verify_revision() -> None:
+            if self._raw_config_bytes() != revision:
+                raise OSError("The saved settings changed during this write. Reload them and try again.")
+
+        _write_bytes_secure(self._config_path, payload, before_replace=verify_revision)
+
+    @staticmethod
+    def _remove_unsaved_project_fields(data: dict) -> None:
+        data["hetzner"].pop(PROJECT_ID_FIELD, None)
+        data["hetzner"].pop(RETIRED_PROJECTS_FIELD, None)
+
+    def _save_locked(self, config: AppConfig, *, from_sync: bool = False) -> None:
+        data = self._serialize(config)
+        previous = self._read_identity_source()
+        if not self._stores_project_fields(data, previous):
+            self._remove_unsaved_project_fields(data)
+            self._create_backup()
+            _write_json_secure(self._config_path, data)
+            return
+        primary = hetzner_block(previous or data).get(PROJECT_ID_FIELD, "")
+        known_version = str(config.version) == str(CONFIG_VERSION)
+        had_anchor = os.path.lexists(self._primary_recovery_path())
+        primary_id = self._primary_recovery_id(primary, create=False)
+        if known_version and not had_anchor and primary == "":
+            primary_id = uuid4().hex
+        legacy_write = bool(previous) and had_anchor and primary == ""
+        if legacy_write:
+            previous["hetzner"] = {
+                **hetzner_block(previous), RETIRED_PROJECTS_FIELD: self._read_identity_history(primary_id),
+            }
+        ensure_project_ids(
+            data, primary_id, previous, from_sync=from_sync or legacy_write,
+            allow_new_ids=bool(primary_id) and known_version and (
+                not had_anchor or not previous or valid_project_id(primary)
+            ),
+        )
+        self._create_backup()
+        _write_json_secure(self._config_path, data)
+        durable = (
+            _sync_config_directory(self._config_path)
+            and self._commit_config_recovery_identity(data, primary_id, create_anchor=known_version)
+        )
+        config.hetzner.recovery_project_id = data["hetzner"][PROJECT_ID_FIELD]
+        config.hetzner.recovery_retired_projects = data["hetzner"].get(RETIRED_PROJECTS_FIELD, {})
+        for account, saved in zip(config.hetzner.accounts, data["hetzner"]["accounts"]):
+            account.recovery_project_id = saved[PROJECT_ID_FIELD]
+        verify_project_ids(config.hetzner, primary_id, durable=durable)
+
+    def _read_identity_source(self) -> dict:
+        try:
+            data = _parse_config_bytes(self._config_path.read_bytes())
+        except (FileNotFoundError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
 
     # ------------------------------------------------------------------
     # Local backup rotation
@@ -647,10 +1048,17 @@ class ConfigManager:
         if not self._config_path.exists():
             return None
         try:
-            return self._config_path.read_bytes()
+            payload = self._config_path.read_bytes()
         except OSError as exc:
             logger.warning("Failed to read config for backup: %s", exc)
             return None
+        try:
+            data = _parse_config_bytes(payload)
+        except ValueError:
+            return payload
+        if _discard_unprotected_robot_passwords(data):
+            return json.dumps(data, indent=2).encode("utf-8")
+        return payload
 
     def _write_backup(self, prefix: str, payload: bytes) -> Optional[Path]:
         """Write *payload* to ``<backup dir>/<prefix><stamp>.json``, owner-only.
@@ -779,25 +1187,61 @@ class ConfigManager:
                 f"Refusing to restore from a path outside the config backups: {backup_path}"
             )
 
-        payload = resolved.read_bytes()
-        self._check_restorable(payload, resolved)
+        lock = self._config_lock()
+        with lock.hold(*_config_lock_seconds()):
+            payload = resolved.read_bytes()
+            self._check_restorable(payload, resolved)
+            if lock.is_interprocess:
+                self._restore_locked(payload)
+            else:
+                self._restore_without_identity_updates(payload)
+            logger.info("Restored config from %s", resolved)
+            self._prune_backups()
+            # A pre-upgrade backup already preserves the original bytes.
+            return self._load_locked(
+                write=lock.is_interprocess,
+                archive_upgrade=not resolved.name.startswith(UPGRADE_BACKUP_PREFIX),
+            )
 
-        # Snapshot the current state before overwriting so the user can undo.
-        # The rotation is trimmed only after the write, so a failed write
-        # never costs the backup being restored.
+    def _restore_without_identity_updates(self, payload: bytes) -> None:
+        revision, previous = self._config_revision()
+        data = _parse_config_bytes(payload)
+        self._require_same_project_scope(data, previous)
+        original_hetzner = copy.deepcopy(hetzner_block(data))
+        preserve_project_fields(data, previous)
+        sanitized = _discard_unprotected_robot_passwords(data)
+        self._back_up_before_restore()
+        if sanitized or hetzner_block(data) != original_hetzner:
+            payload = json.dumps(data, indent=2).encode("utf-8")
+        self._write_config_revision(payload, revision)
+
+    def _restore_locked(self, payload: bytes) -> None:
+        self._back_up_before_restore()
+        data = _parse_config_bytes(payload)
+        sanitized = _discard_unprotected_robot_passwords(data)
+        previous = self._read_identity_source()
+        primary = hetzner_block(previous or data).get(PROJECT_ID_FIELD, "")
+        primary_id = self._primary_recovery_id(primary, create=False)
+        if previous and primary == "" and primary_id:
+            previous["hetzner"] = {
+                **hetzner_block(previous), RETIRED_PROJECTS_FIELD: self._read_identity_history(primary_id),
+            }
+        changed = self._stores_project_fields(data, previous) and ensure_project_ids(
+            data, primary_id, previous, restoring=True,
+        )
+        if changed or sanitized:
+            _write_json_secure(self._config_path, data)
+        else:
+            _write_bytes_secure(self._config_path, payload)
+        if primary_id:
+            _sync_config_directory(self._config_path)
+
+    def _back_up_before_restore(self) -> None:
         if self._config_path.exists() and self._create_backup(prune=False) is None:
             raise OSError(
                 f"Could not back up the current config at {self._config_path}; "
                 "nothing was changed"
             )
-
-        _write_bytes_secure(self._config_path, payload)
-        logger.info("Restored config from %s", resolved)
-        self._prune_backups()
-
-        # Force a reload on next get()
-        self._config = None
-        return self.get()
 
     def _check_restorable(self, payload: bytes, source: Path) -> None:
         """Raise ValueError unless *payload* loads as a config, as ``load()`` would."""
@@ -807,6 +1251,7 @@ class ConfigManager:
             data = None
         if not isinstance(data, dict):
             raise ValueError(f"Backup is not a valid config file: {source}")
+        _discard_unprotected_robot_passwords(data)
         try:
             self._deserialize(migrate_to_latest(copy.deepcopy(data)))
         except Exception as exc:  # re-raised: whatever would make load() fall back to defaults
@@ -866,6 +1311,41 @@ class ConfigManager:
         except (TypeError, ValueError):
             return self.get().memory
 
+    def read_saved_robot_access(self) -> SavedRobotAccess | None:
+        """Read Robot opt-in and the MCP guard without reloading other services."""
+        try:
+            with self._config_path.open("rb") as config_file:
+                raw = _parse_config_bytes(config_file.read())
+                version = os.fstat(config_file.fileno())
+            current = self._config_path.stat()
+            revision = (version.st_dev, version.st_ino, version.st_mtime_ns)
+            if revision != (current.st_dev, current.st_ino, current.st_mtime_ns):
+                return None
+            if not isinstance(raw, dict):
+                return None
+            _discard_unprotected_robot_passwords(raw)
+            robot, mcp = raw.get("hetzner_robot"), raw.get("mcp", {})
+            if not isinstance(robot, dict) or not isinstance(mcp, dict):
+                return None
+            guard = mcp.get("guard_level", MCPConfig().guard_level)
+            if not isinstance(guard, str):
+                return None
+            settings = _coerce_provider(HetznerRobotConfig, robot, "hetzner_robot", HetznerRobotAccount)
+        except (OSError, TypeError, ValueError):
+            return None
+        return SavedRobotAccess(settings, guard, revision)
+
+    def read_current_robot_access(self) -> SavedRobotAccess | None:
+        """Return saved Robot access only while it matches the active local settings."""
+        saved = self.read_saved_robot_access()
+        if saved is None or saved.settings.enabled is not True:
+            return None
+        active = normalize_config_paths({"hetzner_robot": asdict(self.get().hetzner_robot)})
+        on_disk = normalize_config_paths({"hetzner_robot": asdict(saved.settings)})
+        if on_disk != active:
+            return None
+        return saved
+
     @property
     def load_error(self) -> Optional[str]:
         """Return the error message from the last load attempt, or None if OK."""
@@ -883,20 +1363,30 @@ class ConfigManager:
         Example:
             config_manager.update(cache_ttl_seconds=600, theme='light')
         """
-        config = self.get()
-
         # Get valid field names from AppConfig
         valid_fields = {f.name for f in fields(AppConfig)}
 
-        # Update only valid fields
+        changes = {}
         for key, value in kwargs.items():
             if key not in valid_fields:
                 logger.warning("Unknown config field '%s', ignoring", key)
                 continue
-            setattr(config, key, value)
+            changes[key] = value
 
-        self.save(config)
-        return config
+        self.get()
+        lock = self._config_lock()
+        with lock.hold(*_config_lock_seconds()):
+            config = self.get()
+            updated = replace(config, **changes)
+            written: Iterable[str] = changes
+            if lock.is_interprocess:
+                self._save_locked(updated)
+            else:
+                updated = self._save_without_identity_updates(updated, changes=changes)
+                written = [field.name for field in fields(AppConfig)]
+            for key in written:
+                setattr(config, key, getattr(updated, key))
+            return config
 
     def _validate(self, config: AppConfig) -> List[str]:
         """Validate configuration and return list of warnings.
@@ -993,6 +1483,9 @@ class ConfigManager:
         Returns:
             Dictionary ready for JSON serialization
         """
+        robot = config.hetzner_robot
+        if any(account.password and not is_secret_ref(account.password) for account in (robot, *robot.accounts)):
+            raise ValueError("Hetzner Robot passwords must use a protected secret reference.")
         data = asdict(config)
         normalize_config_paths(data)
         return data
@@ -1044,6 +1537,10 @@ class ConfigManager:
         hetzner = _coerce_provider(
             HetznerConfig, raw_data.get('hetzner', {}), 'hetzner', HetznerAccount
         )
+        robot_data = raw_data.get('hetzner_robot')
+        robot = _coerce_provider(
+            HetznerRobotConfig, robot_data if isinstance(robot_data, dict) else {}, 'hetzner_robot', HetznerRobotAccount,
+        )
         aws = _coerce_provider(AWSConfig, raw_data.get('aws', {}), 'aws', AWSAccount)
 
         gcp = _coerce(GCPConfig, raw_data.get('gcp', {}), 'gcp')
@@ -1077,6 +1574,7 @@ class ConfigManager:
         config_dict['relay'] = relay
         config_dict['ovh'] = ovh
         config_dict['hetzner'] = hetzner
+        config_dict['hetzner_robot'] = robot
         config_dict['aws'] = aws
         config_dict['gcp'] = gcp
         config_dict['azure'] = azure

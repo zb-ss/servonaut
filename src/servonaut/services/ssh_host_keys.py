@@ -529,6 +529,8 @@ def read_host_keys_from_file(
 def _instance_provider(instance: dict) -> Optional[str]:
     if instance.get("is_custom"):
         return None
+    if instance.get("is_hetzner_robot"):
+        return "hetzner-robot"
     if instance.get("is_hetzner"):
         return "hetzner"
     if instance.get("is_ovh"):

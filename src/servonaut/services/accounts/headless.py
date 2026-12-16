@@ -26,12 +26,13 @@ from datetime import datetime
 from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from servonaut.config.accounts import AWS, HETZNER, OVH, PROVIDER_TITLES, AccountRef
+from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, PROVIDER_TITLES, AccountRef
 from servonaut.services.accounts.fleet import ACCOUNT_KEY, AccountFleet, tag_rows
 from servonaut.services.accounts.registry import (
     AccountRegistry,
     AccountUnavailableError,
     UnknownAccountError,
+    row_provider,
 )
 from servonaut.utils.instance_resolver import (
     CUSTOM_QUALIFIER,
@@ -42,7 +43,7 @@ from servonaut.utils.instance_resolver import (
 
 logger = logging.getLogger(__name__)
 
-PROVIDERS = (AWS, HETZNER, OVH)
+PROVIDERS = (AWS, HETZNER, OVH, HETZNER_ROBOT)
 # Seconds a CLI lookup allows, past its listing budget, for the listings to
 # be cancelled and their outcome written (a safety net; it is normally
 # instant).
@@ -51,7 +52,7 @@ _WIND_DOWN_SECONDS = 2.0
 _ACCOUNT_NOUNS = {HETZNER: "project"}
 # Custom servers are listed after AWS and before the other clouds, as in the
 # TUI instance list.
-_LOOKUP_ORDER = (AWS, CUSTOM_QUALIFIER, OVH, HETZNER)
+_LOOKUP_ORDER = (AWS, CUSTOM_QUALIFIER, OVH, HETZNER, HETZNER_ROBOT)
 
 
 def build_account_registry(config_manager: Any) -> AccountRegistry:
@@ -66,7 +67,7 @@ def account_labels(registry: Optional[AccountRegistry]) -> Dict[str, List[str]]:
     """
     if registry is None:
         return {}
-    return {provider: [ref.label for ref in registry.accounts(provider)] for provider in PROVIDERS}
+    return {provider: [ref.label for ref in registry.accounts(provider)] for provider in (AWS, HETZNER, OVH)}
 
 
 def usable_providers(registry: Optional[AccountRegistry]) -> List[str]:
@@ -79,7 +80,7 @@ def usable_providers(registry: Optional[AccountRegistry]) -> List[str]:
     if registry is None:
         return []
     return sorted(
-        provider for provider in PROVIDERS
+        provider for provider in (AWS, HETZNER, OVH)
         if registry.accounts(provider) or _has_object_storage(registry, provider)
     )
 
@@ -226,10 +227,11 @@ class CachedFleet:
         aws: Any = None,
         ovh: Any = None,
         hetzner: Any = None,
+        hetzner_robot: Any = None,
     ) -> None:
         """Args: one inventory per provider (``get_cached_instances()``), None when unused."""
         self._custom = custom_server_service
-        self._inventories = {AWS: aws, OVH: ovh, HETZNER: hetzner}
+        self._inventories = {AWS: aws, OVH: ovh, HETZNER: hetzner, HETZNER_ROBOT: hetzner_robot}
         self._registry: Optional[AccountRegistry] = None
 
     @classmethod
@@ -239,6 +241,7 @@ class CachedFleet:
             aws=registry.fleet(AWS),
             ovh=registry.fleet(OVH),
             hetzner=registry.fleet(HETZNER),
+            hetzner_robot=registry.fleet(HETZNER_ROBOT),
         )
         fleet._registry = registry
         return fleet
@@ -263,7 +266,7 @@ class CachedFleet:
             rows.extend(self._custom.list_as_instances())
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not load custom server instances: %s", exc)
-        for provider in (OVH, HETZNER):
+        for provider in (OVH, HETZNER, HETZNER_ROBOT):
             inventory = self._inventories[provider]
             if inventory is None:
                 continue
@@ -634,15 +637,7 @@ def _is_custom_reference(reference: str) -> bool:
 
 def _row_key(row: Mapping[str, Any]) -> Tuple[str, str]:
     """A row's provider and id: ids are unique within one provider."""
-    if row.get("is_custom"):
-        provider = CUSTOM_QUALIFIER
-    elif row.get("is_ovh"):
-        provider = OVH
-    elif row.get("is_hetzner"):
-        provider = HETZNER
-    else:
-        provider = AWS
-    return provider, str(row.get("id") or "")
+    return row_provider(row), str(row.get("id") or "")
 
 
 def _never_listed(inventory: Any, only: Optional[AccountRef]) -> List[Any]:

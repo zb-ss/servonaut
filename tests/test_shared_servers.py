@@ -23,6 +23,7 @@ from servonaut.services.shared_servers import (
     is_same_server,
     load_shared_servers,
     shared_row,
+    team_twin,
 )
 from servonaut.utils.instance_resolver import (
     AmbiguousInstanceError,
@@ -60,6 +61,20 @@ def _own(**changes):
     }
     row.update(changes)
     return row
+
+
+def test_shared_keys_for_robot_require_exact_scoped_instance_id():
+    public_ip = "192.0.2.150"
+    robot = _own(id="hetzner-robot-v2-0123456789abcdef0123-123456", public_ip=public_ip, is_hetzner_robot=True)
+    former = shared_row(_server(hostname=public_ip, port=22, instance_id="hetzner-robot-0123456789abcdef0123-123456"), TEAM)
+    cloud = _own(public_ip=public_ip)
+    assert team_twin(robot, [former]) is None
+    assert team_twin(cloud, [former]) is None
+    assert fold_shared_rows([robot, cloud, former]) == [robot, cloud, former]
+
+    exact = {**former, "instance_id": robot["id"]}
+    assert team_twin(robot, [exact]) == exact
+    assert fold_shared_rows([robot, cloud, exact]) == [robot, cloud]
 
 
 class TestSharedRow:

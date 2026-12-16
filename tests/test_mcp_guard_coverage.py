@@ -84,6 +84,20 @@ def test_readonly_refuses_backend_tools_without_side_effects(readonly_tools, too
     assert audit_call.args[3] is False
 
 
+def test_robot_management_is_unavailable_outside_local_stdio():
+    tools = make_tools(guard_level=GuardLevel.DANGEROUS)
+    tools._accounts = MagicMock()
+    tools._audit = MagicMock()
+
+    listing = asyncio.run(tools.hetzner_robot_list_servers("dedicated"))
+    reset = asyncio.run(tools.hetzner_robot_reset_hardware(
+        "dedicated", 123, marker="review-marker", confirmation="dedicated/123/hardware",
+    ))
+    assert json.loads(listing)["error"]["code"] == "local_only"
+    assert json.loads(reset)["error"]["code"] == "local_only"
+    assert tools._accounts.mock_calls == []
+
+
 def test_get_logs_quotes_the_path_and_validates_lines():
     tools = make_tools()
     tools._run_command = AsyncMock(return_value="ok")

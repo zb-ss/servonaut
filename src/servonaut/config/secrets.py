@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_SECRETS_PATH = Path.home() / '.secrets' / 'servonaut.env'
 
 
-def resolve_secret(value: str) -> str:
+def resolve_secret(value: str, *, warn_unreadable: bool = True) -> str:
     """Resolve a secret value from env var, file, or plain text.
 
     Supported syntaxes:
@@ -36,7 +36,8 @@ def resolve_secret(value: str) -> str:
         try:
             return file_path.read_text().strip()
         except (OSError, IOError):
-            logger.warning("Secret file not found or unreadable: %s", file_path)
+            if warn_unreadable:
+                logger.warning("Secret file not found or unreadable: %s", file_path)
             return ''
 
     # Plain text

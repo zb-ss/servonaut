@@ -182,6 +182,10 @@ def server_connection(
         username = options['username']
         key_path = options['key_path']
         port = None
+    elif instance.get('is_hetzner_robot'):
+        username = rule_username(instance, profile) or instance.get('username') or 'root'
+        key_path = ssh_service.get_key_path(instance.get('id', ''), account_default=instance.get('ssh_key'))
+        port = None
     elif instance.get('is_hetzner'):
         # Hetzner rows carry their project's SSH defaults (the key resolved
         # via $ENV_VAR/file: at probe time). Stock images have no non-root

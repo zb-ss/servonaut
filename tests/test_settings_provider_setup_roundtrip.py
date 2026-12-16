@@ -13,6 +13,7 @@ from textual.widgets.text_area import Selection
 
 from servonaut.config.manager import ConfigManager
 from servonaut.config.accounts import AccountRef, PROVIDERS, all_account_refs
+from servonaut.config.hetzner_identity import valid_project_id
 from servonaut.config.schema import HetznerAccount, OVHAccount
 from servonaut.screens import hetzner_setup, ovh_setup
 from servonaut.screens.settings.accounts import (
@@ -226,6 +227,14 @@ async def test_settings_provider_test_save_return_keeps_unsaved_parent_state(
             assert panel.query_one('#' + scalar_id) is scalar
             assert panel.current_values() == values and panel.is_dirty()
             assert scalar_state == (scalar.value, scalar.cursor_position, scalar.selection)
+            if kind == 'hetzner' and route == 'add':
+                new_project = manager.get().hetzner.accounts[-1]
+                identity = new_project.recovery_scope_id
+                assert valid_project_id(identity)
+                projects = expected['hetzner']['accounts']
+                assert identity != expected['hetzner']['recovery_project_id']
+                assert identity not in {project['recovery_project_id'] for project in projects[:-1]}
+                projects[-1]['recovery_project_id'] = identity
             assert asdict(manager.get()) == expected
             assert asdict(ConfigManager(config_path=tmp_path / 'config.json').load()) == expected
             save.assert_called_once_with(manager.get())

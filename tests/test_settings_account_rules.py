@@ -40,6 +40,13 @@ class TestLabelError:
     def test_a_free_valid_label_is_accepted(self) -> None:
         assert rules.label_error(_config(), "aws", "dev", index=1) is None
 
+    def test_a_disabled_robot_provider_does_not_reserve_a_label(self) -> None:
+        config = _config()
+        config.hetzner_robot.label = "legacy-name"
+        assert rules.label_error(config, "aws", "legacy-name", index=1) is None
+        config.hetzner_robot.enabled = True
+        assert "Hetzner Robot" in rules.label_error(config, "aws", "legacy-name", index=1)
+
     @pytest.mark.parametrize("label", ["", "-dash", "has space", "a" * 33, "sl/ash"])
     def test_an_invalid_label_is_refused(self, label: str) -> None:
         problem = rules.label_error(_config(), "aws", label, index=1)
