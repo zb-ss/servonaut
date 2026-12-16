@@ -1933,7 +1933,7 @@ def _real_grant_service(*, member_status: str = "identity_changed"):
 
     owner_id = "11111111-1111-4111-8111-111111111111"
     member_id = "55555555-5555-4555-8555-555555555555"
-    former_id = "66666666-6666-4666-8666-666666666666"
+    former_id = "66666666-6666-4666-8666-666666666666"  # leak-guard:allow — neutral placeholder id
     owner_seed, owner_enc = b"a" * 32, b"b" * 32
     owner = identity(owner_seed, owner_enc, owner_id, 1)
     member = identity(b"e" * 32, b"f" * 32, member_id, 3)

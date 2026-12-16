@@ -146,7 +146,7 @@ def _team_vault(*, creator_seed: bytes, creator_id: str, identities: dict, roste
 
 _OWNER_ID = "11111111-1111-4111-8111-111111111111"
 _UNCONFIRMED_ID = "44444444-4444-4444-8444-444444444444"
-_FORMER_ID = "66666666-6666-4666-8666-666666666666"
+_FORMER_ID = "66666666-6666-4666-8666-666666666666"  # leak-guard:allow — neutral placeholder id
 
 
 def test_unconfirmed_active_member_does_not_block_the_vault_and_is_not_pinned() -> None:
@@ -426,7 +426,7 @@ def test_versions_signed_by_a_members_former_identity_still_verify() -> None:
 
 def _member_item(vault, *, author, author_seed):
     """A secret item whose content and wrap are both signed by *author*."""
-    item_id = "77777777-7777-4777-8777-777777777777"
+    item_id = "77777777-7777-4777-8777-777777777777"  # leak-guard:allow — neutral placeholder id
     vault_id = vault["vault_id"]
     version_public = base64.b64decode(vault["versions"][0]["public_key"])
     item_key = b"k" * 32
@@ -514,7 +514,7 @@ def test_rotation_does_not_seal_to_an_escrow_registered_by_a_changed_identity() 
 
     client, vault, member, former = _owner_vault_with_reset_member("identity_changed")
     vault["roster"][1]["role"] = "owner"
-    escrow_id = "88888888-8888-4888-8888-888888888888"
+    escrow_id = "88888888-8888-4888-8888-888888888888"  # leak-guard:allow — neutral placeholder id
     escrow_public = crypto.x25519_public(b"x" * 32)
     signature = crypto.sign(
         b"e" * 32,
@@ -542,7 +542,7 @@ def test_rotation_does_not_seal_to_an_escrow_registered_by_a_changed_identity() 
 def test_own_reset_identity_is_trusted_from_custody_not_from_a_stale_pin() -> None:
     client, vault, _member_id = _owner_vault_with_waiting_member("granted")
     own = vault["identities"][_OWNER_ID]
-    client._pins.observe(_identity(b"x" * 32, b"y" * 32, "99999999-9999-4999-8999-999999999999", 1, grantable=True))
+    client._pins.observe(_identity(b"x" * 32, b"y" * 32, "99999999-9999-4999-8999-999999999999", 1, grantable=True))  # leak-guard:allow — neutral placeholder id
     assert not client._pins.is_pinned(own)
 
     client.verify_vault(vault)
@@ -653,8 +653,8 @@ async def test_rotation_fetches_only_the_items_an_unapproved_identity_signed() -
     flagged = _item_wrapped_by(
         vault, _member_item(vault, author=member, author_seed=b"e" * 32), wrapper=owner, wrapper_seed=b"a" * 32,
     )
-    other = {**_member_item(vault, author=former, author_seed=b"g" * 32), "item_id": "99999999-9999-4999-8999-999999999999"}
-    deleted = {**_summary(other), "item_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "deleted": True}
+    other = {**_member_item(vault, author=former, author_seed=b"g" * 32), "item_id": "99999999-9999-4999-8999-999999999999"}  # leak-guard:allow — neutral placeholder id
+    deleted = {**_summary(other), "item_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "deleted": True}  # leak-guard:allow — neutral placeholder id
     rotation, items = _rotation_with_items(client, flagged)
 
     result = await rotation._trusted_items(
@@ -694,7 +694,7 @@ def test_rotation_seals_to_an_escrow_owned_by_a_never_pinned_identity() -> None:
     client, vault, member_id = _owner_vault_with_waiting_member("granted")
     member = vault["identities"][member_id]
     vault["roster"][1]["role"] = "owner"
-    escrow_id = "88888888-8888-4888-8888-888888888888"
+    escrow_id = "88888888-8888-4888-8888-888888888888"  # leak-guard:allow — neutral placeholder id
     escrow_public = crypto.x25519_public(b"x" * 32)
     signature = crypto.sign(
         b"e" * 32, crypto.escrow_message(vault["vault_id"], escrow_id, escrow_public, "offline", member_id),
@@ -765,7 +765,7 @@ def test_item_wrapped_by_an_unapproved_admin_is_refused_until_approved() -> None
     client, vault, member, _former = _owner_vault_with_reset_member("identity_changed")
     vault["roster"][1]["role"] = "admin"
     item = _member_item(vault, author=member, author_seed=b"e" * 32)
-    item["author_identity_id"] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"  # not in the identity map
+    item["author_identity_id"] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"  # not in the identity map  leak-guard:allow
     service = VaultItemService(None, client)
 
     with pytest.raises(VaultStateError, match="no trusted content"):
