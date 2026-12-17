@@ -234,6 +234,25 @@ def test_leak_guard_still_flags_other_addresses_in_commits(tmp_path: Path) -> No
     assert "email shape matched" in result.stdout
     assert address not in result.stdout
 
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_leak_guard_accepts_a_github_noreply_sign_off(tmp_path: Path) -> None:
+    result = _run_leak_guard(
+        tmp_path,
+        "fix: note\n\nSigned-off-by: Example Dev <12345+example-dev@users.noreply.github.com>\n",  # leak-guard:allow
+    )
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_leak_guard_flags_a_domain_that_only_starts_like_github_noreply(tmp_path: Path) -> None:
+    address = "someone@users.noreply.github.com.mail.invalid"  # leak-guard:allow (deliberate fixture)
+    result = _run_leak_guard(tmp_path, f"fix: note\n\nContact: {address}\n")
+    assert result.returncode != 0
+    assert "email shape matched" in result.stdout
+    assert address not in result.stdout
+
+
 def _mcp_publisher_script() -> str:
     source = (WORKFLOWS / "publish.yml").read_text(encoding="utf-8")
     step = next(
