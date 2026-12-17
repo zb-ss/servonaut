@@ -51,10 +51,12 @@ PHRASE_PATTERNS=(
 )
 
 # --- Tier 2: secret/PII shapes (name|PCRE). Matched value is never printed. -
-# example.com/.org/.net, /home/user, /home/runner are excluded inline; the
-# canonical AWS example key and other fixtures go in the allowlist file.
+# example.com/.org/.net, /home/user, /home/runner are excluded inline, and so
+# are GitHub's noreply addresses (users.noreply.github.com): contributors'
+# Signed-off-by trailers carry them and they are public aliases, not personal
+# data. The canonical AWS example key and other fixtures go in the allowlist file.
 SHAPE_PATTERNS=(
-  "email|[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net))[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+  "email|[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net)|users\.noreply\.github\.com(?![A-Za-z0-9.-]))[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
   "aws-access-key|AKIA[0-9A-Z]{16}"
   "private-key|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"
   "aws-arn-account-id|arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:"
