@@ -1246,7 +1246,10 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             else:
                 self._placement_lookup.pop(target, None)
                 receipts = self._placement_session().receipts
-                if (result.get("operator_disposition") or {}).get("fence_active") is False:
+                if (
+                    (result.get("operator_disposition") or {}).get("fence_active") is False
+                    or result.get("disposition")
+                ):
                     receipts.pop(target, None)
                     self._placement_lookup[target] = _PLACEMENT_ACKNOWLEDGED
                 elif result["status"] == "failed":

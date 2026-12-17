@@ -22,7 +22,14 @@ _DISPOSITION_AUDIT_FIELDS = (
     "disposition", "proof_mode", "recorded_at", "surface", "provider_status",
     "provider_accepted", "provider_ids", "observed_ids",
 )
+RELEASE_DISPOSITION = "operator_released_without_provider_evidence"
+RELEASE_PROOF_MODE = "no_provider_evidence"
 logger = logging.getLogger(__name__)
+
+
+def format_provider_ids(ids: dict[str, Any]) -> str:
+    """Saved provider IDs as one line, e.g. ``server 31, action 29``."""
+    return ", ".join(f"{key.removesuffix('_id')} {value}" for key, value in ids.items())
 
 
 def _canonical(value: Any) -> bytes:
@@ -33,6 +40,7 @@ def acknowledgement_review(
     *, family: str, account: str, operation: str, target: str, marker: str,
     receipt: dict, proof_mode: str, evidence: dict, credential: str,
     prepared_at: float | None = None, overview: dict | None = None, confirmation_suffix: str | None = None,
+    confirmation_target: str | None = None,
 ) -> dict:
     now = time.time() if prepared_at is None else prepared_at
     review = {
@@ -40,9 +48,10 @@ def acknowledgement_review(
         "provider_status": receipt["status"], "proof_mode": proof_mode, "prepared_at": now,
         "expires_at": now + mutation_confirm_ttl_seconds(),
         "receipt_digest": hashlib.sha256(_canonical(receipt)).hexdigest(),
-        "confirmation_target": f"{account}/{family}/{operation}/{target}/{marker}/acknowledge",
+        "confirmation_target": confirmation_target
+        or f"{account}/{family}/{operation}/{target}/{marker}/acknowledge",
     }
-    if confirmation_suffix is not None:
+    if confirmation_suffix is not None and confirmation_target is None:
         review["confirmation_target"] += f"/{confirmation_suffix}"
     if overview is not None:
         review["overview"] = overview
@@ -72,12 +81,15 @@ def verify_acknowledgement(review: dict, fresh: dict, confirmation: str) -> None
         raise ValueError("The Hetzner acknowledgement changed or did not match. Request a fresh review.")
 
 
-def operator_disposition(review: dict, receipt: dict, *, surface: str, provider_ids: list[int]) -> dict:
+def operator_disposition(
+    review: dict, receipt: dict, *, surface: str, provider_ids: list[int],
+    disposition: str = "operator_acknowledged_unknown",
+) -> dict:
     if surface not in {"cli", "tui"}:
         raise ValueError("Acknowledge the receipt from the local CLI or workspace.")
     return {
         **{key: review[key] for key in ("operation", "target", "marker", "account", "family", "proof_mode", "receipt_digest")},
-        "disposition": "operator_acknowledged_unknown",
+        "disposition": disposition,
         "surface": surface, "recorded_at": time.time(),
         "provider_status": receipt["status"],
         "provider_accepted": receipt.get("accepted", receipt.get("acknowledged")),
@@ -96,12 +108,14 @@ def append_disposition_audit(path: str, disposition: dict) -> None:
 
 def append_acknowledgement_refusal(
     path: str, *, family: str, operation: str | None, surface: str | None,
+    proof_mode: str | None = None,
 ) -> None:
     """Record a refusal with only fixed metadata supplied by the caller."""
+    evidence = {"family": family, "operation": operation, "surface": surface, "success": False}
+    if proof_mode is not None:
+        evidence["proof_mode"] = proof_mode
     try:
-        _append_acknowledgement_audit(path, "hetzner_acknowledgement_refused", {
-            "family": family, "operation": operation, "surface": surface, "success": False,
-        })
+        _append_acknowledgement_audit(path, "hetzner_acknowledgement_refused", evidence)
     except (RuntimeError, ValueError):
         logger.warning("Could not write the local Hetzner acknowledgement refusal audit.")
 

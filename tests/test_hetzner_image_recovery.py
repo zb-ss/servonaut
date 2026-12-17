@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier, Event
@@ -18,6 +19,7 @@ import pytest
 from servonaut.config.accounts import hetzner_accounts
 from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import AppConfig, HetznerAccount, HetznerConfig
+from servonaut.services.hetzner_image_recovery import ImageRecoveryError, ImageRecoveryHoldUnverified
 from servonaut.services.hetzner_service import HetznerError, HetznerService
 
 
@@ -495,17 +497,23 @@ def test_changed_credential_cannot_use_a_copied_marker_as_receipt_proof(recovery
     new_client.images.get_all.return_value = [_snapshot(marker)]
     rotated = _service(recovery_config, new_client, monkeypatch)
 
+    with pytest.raises(HetznerError, match="current token can't check") as hold:
+        asyncio.run(rotated.create_snapshot(7, 'Different review'))
+    assert 'snapshot' in str(hold.value) and 'hetzner' in str(hold.value)
+    assert marker not in str(hold.value)
     for attempt in (
-        lambda: rotated.create_snapshot(7, 'Different review'),
         lambda: rotated.get_snapshot_status(7),
         lambda: rotated.get_snapshot_status(7, marker=marker),
         lambda: rotated.get_snapshot_status(7, image_id=51, action_id=87),
-        lambda: rotated.list_pending_image_actions(),
     ):
         with pytest.raises(HetznerError, match='could not be verified') as error:
             asyncio.run(attempt())
         assert 'snapshot-status SERVER_ID' in str(error.value)
         assert marker not in str(error.value)
+    listed = asyncio.run(rotated.list_pending_image_actions())
+    assert [(row['marker'], row['operation'], row['status'], row['credential_verified']) for row in listed] == [
+        (marker, 'create', 'unknown', False),
+    ]
     new_client.images.get_by_id.assert_not_called()
     new_client.images.get_all.assert_not_called()
     new_client.servers.actions.get_by_id.assert_not_called()
@@ -534,7 +542,7 @@ def test_replacement_token_cannot_clear_previous_failure_using_404(recovery_conf
     replaced = _service(replace(recovery_config, api_token='foreign-test-token'), other_client, monkeypatch)
     with pytest.raises(HetznerError, match='could not be verified'):
         asyncio.run(replaced.get_snapshot_status(7, marker=submitted['marker']))
-    with pytest.raises(HetznerError, match='could not be verified'):
+    with pytest.raises(HetznerError, match="not been checked with the current token"):
         asyncio.run(replaced.create_snapshot(7, 'Second snapshot'))
     other_client.images.get_by_id.assert_not_called()
     other_client.servers.actions.get_by_id.assert_not_called()
@@ -564,7 +572,7 @@ def test_access_to_one_returned_resource_verifies_only_its_receipt(recovery_conf
     third = _service(replace(recovery_config, api_token='third-test-token'), client_c, monkeypatch)
 
     assert asyncio.run(third.get_snapshot_status(8))['marker'] == marker_b
-    assert [receipt['marker'] for receipt in asyncio.run(third.list_pending_image_actions())] == [marker_b]
+    assert [receipt['marker'] for receipt in asyncio.run(third.list_pending_image_actions())] == [marker_b, marker_a]
     with pytest.raises(HetznerError, match='could not be verified') as error:
         asyncio.run(third.get_snapshot_status(7))
     assert marker_a not in str(error.value)
@@ -594,7 +602,7 @@ def test_unopened_configured_alias_keeps_fence_after_rotation(recovery_config, m
     result = asyncio.run(original.create_snapshot(7, 'Before upgrade'))
 
     alias = _service(replace(recovery_config, recovery_project_id=alias_id, api_token='rotated-token'), client, monkeypatch)
-    with pytest.raises(HetznerError, match='could not be verified') as error:
+    with pytest.raises(HetznerError, match="current token can't check") as error:
         asyncio.run(alias.create_snapshot(7, 'Another review'))
     assert result['marker'] not in str(error.value)
     client.servers.create_image.assert_called_once()
@@ -705,7 +713,7 @@ def test_unassigned_legacy_receipt_is_not_reassociated_by_new_token(recovery_con
 
     rotated_client = MagicMock()
     rotated = _service(replace(recovery_config, api_token='rotated-token'), rotated_client, monkeypatch)
-    with pytest.raises(HetznerError, match='could not be verified') as error:
+    with pytest.raises(HetznerError, match='another project on this device') as error:
         asyncio.run(rotated.create_snapshot(7, 'Another review'))
     assert marker not in str(error.value)
     rotated_client.servers.create_image.assert_not_called()
@@ -760,7 +768,7 @@ def test_lost_project_identity_and_token_rotation_cannot_resubmit(
     assert replacement.recovery_scope_id and replacement.recovery_scope_id != original_config.recovery_scope_id
 
     fresh = _service(replacement, MagicMock(), monkeypatch)
-    with pytest.raises(HetznerError, match='could not be verified') as failure:
+    with pytest.raises(HetznerError, match='another project on this device') as failure:
         submit(fresh)
     assert first['marker'] not in str(failure.value)
     fresh._get_image_action_client().servers.create_image.assert_not_called()
@@ -770,7 +778,7 @@ def test_lost_project_identity_and_token_rotation_cannot_resubmit(
     if kind == 'clone':
         sdk = MagicMock()
         monkeypatch.setattr(fresh, '_get_client', lambda: sdk)
-        with pytest.raises(HetznerError, match='could not be verified'):
+        with pytest.raises(HetznerError, match='another project on this device'):
             asyncio.run(fresh.create_server('Web-1', allow_no_ssh_keys=True))
         assert sdk.mock_calls == []
 
@@ -793,10 +801,10 @@ def test_prior_success_in_another_scope_cannot_prove_provider_project_disjointne
     if not established_before_claim:
         second.remember(proof, accepted, from_submission=True)
 
-    with pytest.raises(HetznerError, match='could not be verified') as failure:
+    with pytest.raises(HetznerError, match='another project on this device') as failure:
         second_service._refuse_unresolved_server_launch('Web-1')
     assert receipt['marker'] not in str(failure.value)
-    with pytest.raises(HetznerError, match='could not be verified'):
+    with pytest.raises(HetznerError, match='another project on this device'):
         asyncio.run(second_service.prepare_image_recovery('clone', name='Web-1', image_id=51))
     assert asyncio.run(second_service.prepare_image_recovery('clone', name='web-2', image_id=51))
 
@@ -917,3 +925,134 @@ async def test_ordinary_inflight_server_post_prevents_a_parallel_clone_of_its_na
     finally:
         release.set()
         assert await ordinary == {'id': 55}
+
+
+def _rotated_hold(recovery_config, monkeypatch):
+    """Leave one unknown snapshot receipt, then rotate the token."""
+    from requests.exceptions import ConnectionError
+
+    client = MagicMock()
+    client.servers.create_image.side_effect = ConnectionError
+    client.images.get_all.return_value = []
+    original = _service(recovery_config, client, monkeypatch)
+    marker = asyncio.run(original.create_snapshot(7, 'Before upgrade'))['marker']
+    rotated = _service(replace(recovery_config, api_token='rotated-test-token'), MagicMock(), monkeypatch)
+    return original, rotated, marker
+
+
+def _hold_row(journal, marker):
+    return journal.find_unverified('create', '7', marker)
+
+
+def _release(journal, row, audit_path):
+    return journal.acknowledge(
+        row,
+        lambda current: {
+            'marker': current['marker'], 'recorded_at': 1.0, 'operation': current['operation'],
+            'disposition': 'operator_released_without_provider_evidence',
+        },
+        audit_path=str(audit_path), release_unverified=True,
+    )
+
+
+def test_find_unverified_returns_only_the_rotated_hold(recovery_config, monkeypatch):
+    original, rotated, marker = _rotated_hold(recovery_config, monkeypatch)
+
+    assert _hold_row(rotated._image_recovery_journal(), marker)['marker'] == marker
+    assert _hold_row(original._image_recovery_journal(), marker) is None
+    foreign = _service(
+        replace(recovery_config, api_token='other-test-token', recovery_project_id='2' * 32), MagicMock(), monkeypatch,
+    )
+    with pytest.raises(ImageRecoveryError):
+        _hold_row(foreign._image_recovery_journal(), marker)
+    unverified = _service(replace(recovery_config, api_token='rotated-test-token', recovery_project_id=''),
+                          MagicMock(), monkeypatch)
+    with pytest.raises(ImageRecoveryError):
+        _hold_row(unverified._image_recovery_journal(), marker)
+    with pytest.raises(ImageRecoveryError):
+        rotated._project_recovery_journal('volume').find_unverified('create', '7', marker)
+
+
+def test_release_unverified_needs_a_rotated_verified_project(recovery_config, monkeypatch, tmp_path):
+    audit = tmp_path / 'release-audit.jsonl'
+    original, rotated, marker = _rotated_hold(recovery_config, monkeypatch)
+    journal = rotated._image_recovery_journal()
+    row = _hold_row(journal, marker)
+
+    with pytest.raises(ImageRecoveryError):
+        _release(original._image_recovery_journal(), row, audit)
+    with pytest.raises(ImageRecoveryError):
+        _release(rotated._project_recovery_journal('volume'), row, audit)
+    unverified = _service(replace(recovery_config, api_token='rotated-test-token', recovery_project_id=''),
+                          MagicMock(), monkeypatch)
+    with pytest.raises(ImageRecoveryError):
+        _release(unverified._image_recovery_journal(), row, audit)
+    with pytest.raises(HetznerError, match="current token can't check"):
+        asyncio.run(rotated.create_snapshot(7, 'Different review'))
+    with pytest.raises(ImageRecoveryError):
+        journal.pending()
+
+    assert _release(journal, row, audit)['marker'] == marker
+    assert _hold_row(journal, marker) is None
+    assert asyncio.run(rotated.list_pending_image_actions()) == []
+    assert asyncio.run(rotated.prepare_image_recovery('create', server_id=7))
+    with pytest.raises(ImageRecoveryError):
+        _release(journal, row, audit)
+
+
+def test_pending_lists_unverified_grouped_launch_after_rotation(recovery_config, monkeypatch):
+    original = _service(recovery_config, MagicMock(), monkeypatch)
+    journal = original._grouped_launch_journal()
+    receipt = journal.prepare_launch('web-1', 'web-1', 23, 'review')
+    assert journal.claim(receipt, 'review')
+    rotated = _service(replace(recovery_config, api_token='rotated-test-token'), MagicMock(), monkeypatch)
+
+    assert original._image_recovery_journal().pending(include_unverified=True) == []
+    rows = rotated._image_recovery_journal().pending(include_unverified=True)
+    assert [(row['operation'], row['credential_verified']) for row in rows] == [('grouped_server_create', False)]
+    assert 'grouped launch' in str(
+        _expect_hold(lambda: rotated._grouped_launch_journal().prepare_launch('web-1', 'web-1', 23, 'again')),
+    )
+
+
+def _expect_hold(call):
+    with pytest.raises(ImageRecoveryHoldUnverified) as hold:
+        call()
+    return hold.value
+
+
+def test_a_hold_does_not_expire(recovery_config, monkeypatch):
+    _, rotated, marker = _rotated_hold(recovery_config, monkeypatch)
+    ten_years = time.time() + 10 * 365 * 86400
+    monkeypatch.setattr('servonaut.services.hetzner_image_recovery.time', lambda: ten_years)
+
+    hold = _expect_hold(lambda: rotated._image_recovery_journal().prepare(
+        'create', '7', marker=None, server_id=7, image_id=None, name=None,
+    ))
+    assert hold.operation is not None and marker not in str(hold)
+
+
+def test_unresolved_refusal_points_to_the_release_without_the_marker(recovery_config, monkeypatch):
+    _original, rotated, marker = _rotated_hold(recovery_config, monkeypatch)
+
+    with pytest.raises(HetznerError, match='could not be verified') as error:
+        asyncio.run(rotated.get_snapshot_status(7, marker=marker))
+    assert 'snapshot-status SERVER_ID' in str(error.value)
+    assert '--release-unverified --marker MARKER' in str(error.value)
+    assert marker not in str(error.value)
+
+
+def test_released_receipt_is_readable_with_the_rotated_token(recovery_config, monkeypatch, tmp_path):
+    _original, _rotated, marker = _rotated_hold(recovery_config, monkeypatch)
+    client = MagicMock()
+    rotated = _service(replace(recovery_config, api_token='rotated-test-token'), client, monkeypatch)
+    journal = rotated._image_recovery_journal()
+    _release(journal, _hold_row(journal, marker), tmp_path / 'audit.jsonl')
+
+    result = asyncio.run(rotated.get_snapshot_status(7, marker=marker))
+
+    assert result['status'] == 'unknown'
+    assert set(result) == {'status', 'disposition', 'next_step'}
+    assert 'released without provider evidence' in result['next_step']
+    assert result['disposition'] == 'operator_released_without_provider_evidence'
+    assert client.mock_calls == []

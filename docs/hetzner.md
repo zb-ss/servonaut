@@ -272,11 +272,37 @@ Acknowledgement requires the original configured project and credential.
 Keep checking status while a recorded provider action is still available.
 After token rotation, saved provider IDs can help verify the specific receipt.
 If you regain access with the verified original credential, use it to check
-status and reconcile the receipt. If the original token was revoked and the
-current connection cannot verify the specific receipt, the submission stays
-on hold. Inspect the original project's activity and resources in the Hetzner
-Console to check whether the action incurred charges or changed the server
-disk.
+status and reconcile the receipt.
+
+If the original token was revoked and the current connection cannot verify
+the receipt, **Pending operations** lists it as "can't verify with the current
+token". When a snapshot, clone or grouped launch saved its server or image ID
+from the original reply, the current token can often still check them, so the row offers a
+status check next to **Release hold** and is labelled "not yet checked with
+the current token". Servonaut also runs that saved-ID check before it offers a
+release. If the check finds the resource, the release is refused and points to
+the status command. If Hetzner can't be reached, the release is refused and
+the hold stays, so try again. A release is for submissions the current token
+can't check, for example when the reply was lost or the resource isn't
+readable. You can then release the local hold without provider evidence. First
+inspect the project in the Hetzner Console: look for a server or snapshot with
+that name created around the submission time, and check whether the action
+incurred charges or changed the server disk. Then choose **Release hold** in
+Pending operations, or in a local terminal add `--release-unverified --marker
+MARKER` to `snapshot-status`, `clone-status`, `rebuild-status` or
+`placement-groups launch-status`. The review shows the operation, the name,
+the submission time and any provider IDs saved from the original reply. Type
+the exact phrase shown, for example `staging/clone/web-2/release-unverified`.
+
+Servonaut records the hold as released without provider evidence. It does not
+record that the operation failed, and the original outcome stays unknown. A
+later submission for the same target still needs a fresh quote, warns that the
+original may already be billed, and requires its own typed confirmation. A
+release is available only in a local terminal and the workspace, never through
+MCP, and only while the configured project identity is verified. A hold that
+belongs to another project on this device is reported as an unresolved
+operation in another project and must be released from that project. Holds do
+not expire on their own.
 
 If config sync removes one project label and introduces another, Servonaut
 may be unable to verify which local project owns the original submission.

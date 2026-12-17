@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
-from servonaut.services.hetzner_image_recovery import ImageRecoveryError, ImageRecoveryJournal
+from servonaut.config.accounts import HETZNER
+from servonaut.services.hetzner_image_recovery import (
+    ImageRecoveryError,
+    ImageRecoveryJournal,
+    saved_id_proof_available,
+)
 from servonaut.services.hetzner_pagination import PaginationMessages, read_cloud_pages
 from servonaut.utils.hetzner_recovery_acknowledgement import (
     acknowledgement_prepared_at,
     acknowledgement_review,
+    RELEASE_DISPOSITION,
+    RELEASE_PROOF_MODE,
     append_acknowledgement_refusal,
     operator_disposition,
     verify_acknowledgement,
@@ -34,6 +42,25 @@ CLOUD_REPEAT_IMPACT = {
     "clone": f"The original server may exist and be billed. {_SERVER_REPEAT_COST}",
     "grouped-launch": f"The original server may exist and be billed. {_SERVER_REPEAT_COST}",
     "rebuild": "The original rebuild may have changed the server disk. Another rebuild overwrites the primary disk again.",
+}
+_RELEASE_UNAVAILABLE = (
+    "No unresolved Cloud receipt here can be released without provider evidence. Use the project that "
+    "submitted it and its exact operation, target and marker. If the current connection can check the "
+    "receipt, check its status or acknowledge it instead."
+)
+_RELEASE_IDENTITY = (
+    "The Hetzner project identity could not be verified, so this hold can't be released here. Use the "
+    "verified original project or restore a trusted local configuration backup that contains its original "
+    "project identity."
+)
+_RELEASE_SURFACE = "Release the receipt from the local CLI or workspace."
+_RELEASE_NOTICE = "The current token can't check the outcome of this submission."
+_RELEASE_RETRY = "Could not reach Hetzner to check the saved IDs. Try again."
+_IN_PROGRESS = "The original Cloud submission is still in progress. Check its status."
+# Only these IDs come from the original provider reply. The other ID columns are inputs.
+_REPLY_IDS = {
+    "snapshot": ("image_id", "action_id"), "clone": ("server_id", "action_id"),
+    "grouped-launch": ("server_id", "action_id"), "rebuild": ("action_id",),
 }
 
 
@@ -73,7 +100,7 @@ class HetznerCloudRecovery:
         selected = self._cloud_ack_receipt(operation, target, marker)
         with selected.journal.submission_lock(selected.receipt) as acquired:
             if not acquired:
-                raise ValueError("The original Cloud submission is still in progress. Check its status.")
+                raise ValueError(_IN_PROGRESS)
             current = self._cloud_ack_receipt(operation, target, marker)
             return self._review_cloud_ack(current, current.receipt)
 
@@ -121,7 +148,7 @@ class HetznerCloudRecovery:
 
         with selected.journal.submission_lock(selected.receipt) as acquired:
             if not acquired:
-                raise ValueError("The original Cloud submission is still in progress. Check its status.")
+                raise ValueError(_IN_PROGRESS)
             disposition = self._journal_call(
                 selected.journal.acknowledge, selected.receipt, recheck,
                 audit_path=self._config.audit_path,
@@ -129,21 +156,251 @@ class HetznerCloudRecovery:
             )
             return {**selected.journal.summary(selected.receipt), "operator_disposition": disposition}
 
-    def _cloud_ack_receipt(self, operation: str, target: int | str, marker: str) -> _ReviewedReceipt:
+    async def prepare_cloud_recovery_release(self, operation: str, target: int | str, *, marker: str) -> dict:
+        """Review a local release of a receipt this connection cannot check.
+
+        A snapshot, clone or grouped launch with a saved ID is read back first. The review is only offered when that read
+        shows the current token cannot check it. The review itself reads nothing from Hetzner.
+        """
+        return await asyncio.to_thread(self._prepare_cloud_release, operation, target, marker)
+
+    def _prepare_cloud_release(self, operation: str, target: int | str, marker: str) -> dict:
+        selected = self._cloud_release_receipt(operation, target, marker)
+        with selected.journal.submission_lock(selected.receipt) as acquired:
+            if not acquired:
+                raise ValueError(_IN_PROGRESS)
+            current = self._cloud_release_receipt(operation, target, marker)
+            self._refuse_release_when_checkable(current)
+            return self._review_cloud_release(current, current.receipt)
+
+    def _refuse_release_when_checkable(self, selected: _ReviewedReceipt) -> None:
+        """Run the saved-ID status proof. A receipt the current token can check is not released."""
+        receipt = selected.receipt
+        if selected.operation == "grouped-launch":
+            self._refuse_release_when_launch_checkable(selected)
+            return
+        if selected.operation not in ("snapshot", "clone") or not saved_id_proof_available(receipt):
+            return
+        from servonaut.services.hetzner_service import HetznerError
+
+        errors: list[Exception] = []
+        try:
+            resource_id = self._prove_image_recovery_receipt(receipt, self._saved_id_reader(selected, errors))
+            self._journal_call(selected.journal.verify_receipt_credential, receipt, resource_id)
+        except HetznerError:
+            if errors and self._is_transient_read_error(errors[-1]):
+                self._audit_release_refusal(selected.operation)
+                raise ValueError(_RELEASE_RETRY) from None
+            return
+        self._audit_release_refusal(selected.operation)
+        command = "snapshot-status" if selected.operation == "snapshot" else "clone-status"
+        raise ValueError(
+            f"The current token can check this submission. Check its status with `servonaut hetzner images "
+            f"{command} {receipt['target']} --marker {receipt['marker']}` or from Pending operations in "
+            "Hetzner images. A release is only for submissions the current token can't check."
+        )
+
+    def _refuse_release_when_launch_checkable(self, selected: _ReviewedReceipt) -> None:
+        """Read the saved server and its placement group, as launch-status does, without settling anything."""
+        from hcloud import APIException
+        from requests.exceptions import RequestException
+
+        from servonaut.services.hetzner_placement_groups import (
+            _find_launch_server, _group, _group_view,
+        )
+
+        receipt = selected.receipt
+        if not saved_id_proof_available(receipt):
+            return
+        try:
+            found = selected.journal.find_launch(receipt["target"], receipt["marker"])
+        except ImageRecoveryError:
+            return
+        if found is None:
+            return
+        group_id = found[1]
+        try:
+            client = self._get_image_action_client()
+            server = _find_launch_server(client, receipt["marker"], receipt["server_id"])
+            if server is None or server["placement_group_id"] != group_id:
+                return
+            group = _group_view(_group(client, group_id))
+        except (APIException, RequestException) as exc:
+            if self._is_transient_read_error(exc):
+                self._audit_release_refusal(selected.operation)
+                raise ValueError(_RELEASE_RETRY) from None
+            return
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return
+        if group["type"] != "spread" or server["id"] not in group["server_ids"]:
+            return
+        self._audit_release_refusal(selected.operation)
+        raise ValueError(
+            "The current token can check this submission. Check its status with `servonaut hetzner "
+            f"placement-groups launch-status {receipt['target']} --marker {receipt['marker']}`. "
+            "A release is only for submissions the current token can't check."
+        )
+
+    def _audit_release_refusal(self, operation: str) -> None:
+        append_acknowledgement_refusal(
+            self._config.audit_path, family="cloud", operation=operation, surface=None,
+            proof_mode=RELEASE_PROOF_MODE,
+        )
+
+    def _saved_id_reader(self, selected: _ReviewedReceipt, errors: list[Exception]) -> Any:
+        """The status read callable, recording the error that ended a failed proof."""
+        receipt = selected.receipt
+
+        def read(**ids: Any) -> dict:
+            try:
+                client = self._get_image_action_client()
+                if selected.operation == "snapshot":
+                    return self._read_snapshot_status(client, int(receipt["target"]), **ids)
+                return self._read_clone_status(client, receipt["target"], allow_renamed=True, **ids)
+            except Exception as exc:  # Re-raised: the proof classifies it, the release path reads it.
+                errors.append(exc)
+                raise
+
+        return read
+
+    @staticmethod
+    def _is_transient_read_error(exc: Exception) -> bool:
+        """Connection failures and provider errors that do not reject the read leave the hold in place."""
+        from hcloud import APIException
+        from requests.exceptions import RequestException
+
+        from servonaut.services.hetzner_service import _rejected_image_mutation
+
+        if isinstance(exc, APIException):
+            return exc.code == "rate_limit_exceeded" or not _rejected_image_mutation(exc.code)
+        return isinstance(exc, RequestException)
+
+    async def release_cloud_recovery(
+        self, operation: str, target: int | str, *, marker: str, review: dict,
+        confirmation: str, surface: str,
+    ) -> dict:
+        """Record a release without provider evidence. A paid repeat still needs its own review."""
+        from servonaut.services.hetzner_service import HetznerError
+
+        try:
+            return await asyncio.to_thread(
+                self._release_cloud_recovery, operation, target, marker, review, confirmation, surface,
+            )
+        except (ValueError, HetznerError):
+            await asyncio.to_thread(
+                append_acknowledgement_refusal, self._config.audit_path, family="cloud",
+                operation=operation if isinstance(operation, str) and operation in _OPERATIONS else None,
+                surface=surface if surface in ("cli", "tui") else None,
+                proof_mode=RELEASE_PROOF_MODE,
+            )
+            raise
+
+    def _release_cloud_recovery(
+        self, operation: str, target: int | str, marker: str, review: dict, confirmation: str, surface: str,
+    ) -> dict:
+        if surface not in ("cli", "tui"):
+            raise ValueError(_RELEASE_SURFACE)
+        prepared_at = acknowledgement_prepared_at(review)
+        selected = self._cloud_release_receipt(operation, target, marker)
+
+        def recheck(current: Any) -> dict:
+            fresh = self._review_cloud_release(selected, current, prepared_at=prepared_at)
+            verify_acknowledgement(review, fresh, confirmation)
+            return operator_disposition(
+                fresh, selected.journal.summary(current), surface=surface,
+                provider_ids=list(dict.fromkeys(fresh["release"]["provider_ids"].values())),
+                disposition=RELEASE_DISPOSITION,
+            )
+
+        with selected.journal.submission_lock(selected.receipt) as acquired:
+            if not acquired:
+                raise ValueError(_IN_PROGRESS)
+            disposition = self._journal_call(
+                selected.journal.acknowledge, selected.receipt, recheck,
+                audit_path=self._config.audit_path,
+                verify_current=lambda: acknowledgement_prepared_at(review),
+                release_unverified=True,
+            )
+            return {**selected.journal.summary(selected.receipt), "operator_disposition": disposition}
+
+    def _cloud_release_receipt(self, operation: str, target: int | str, marker: str) -> _ReviewedReceipt:
+        target = self._cloud_receipt_arguments(operation, target, marker)
+        if self._recovery_project_key(self._config.recovery_scope_id) is None:
+            raise ValueError(_RELEASE_IDENTITY)
+        grouped = operation == "grouped-launch"
+        journal = self._grouped_launch_journal() if grouped else self._image_recovery_journal()
+        if not journal.identity_verified:
+            raise ValueError(_RELEASE_IDENTITY)
+        try:
+            receipt = journal.find_unverified(_OPERATIONS[operation], target.lower() if grouped else target, marker)
+        except ImageRecoveryError:
+            raise ValueError(_RELEASE_UNAVAILABLE) from None
+        if receipt is None:
+            raise ValueError(_RELEASE_UNAVAILABLE)
+        return _ReviewedReceipt(operation, journal, receipt)
+
+    def _review_cloud_release(
+        self, selected: _ReviewedReceipt, receipt: Any, *, prepared_at: float | None = None,
+    ) -> dict:
+        """Build the review only from the local receipt so a recheck reproduces it exactly."""
+        operation = selected.operation
+        account = self._config.label.strip() or HETZNER
+        name = receipt["name"] or receipt["target"]
+        submitted = None
+        if receipt["prepared_at"] is not None:
+            submitted = datetime.fromtimestamp(receipt["prepared_at"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        when = submitted or "the time you submitted it"
+        if operation == "snapshot":
+            lookup = f"Look for a snapshot of server {name} created around {when}."
+        elif operation == "rebuild":
+            lookup = f"Open server {name} and check its activity for a rebuild around {when}."
+        else:
+            lookup = f"Look for a server named {name} created around {when}."
+        evidence = {"provider_check": "unavailable"}
+        review = acknowledgement_review(
+            family="cloud", account=account, operation=operation, target=name, marker=receipt["marker"],
+            receipt=dict(receipt), proof_mode=RELEASE_PROOF_MODE, evidence=evidence,
+            credential=self._image_recovery_digest("cloud-release", self._canonical_project_endpoint()),
+            prepared_at=prepared_at, confirmation_target=f"{account}/{operation}/{name}/release-unverified",
+        )
+        return {
+            **review, "evidence": evidence, "impact": CLOUD_REPEAT_IMPACT[operation], "notice": _RELEASE_NOTICE,
+            "release": {
+                "operation": operation, "name": name, "submitted_around": submitted,
+                "provider_ids": {key: receipt[key] for key in _REPLY_IDS[operation] if receipt[key] is not None},
+                "checklist": [
+                    "Open this project in the Hetzner Console.", lookup,
+                    "Check the project's usage for charges from that time before you submit again.",
+                ],
+            },
+        }
+
+    def _require_cloud_ack_identity(self) -> None:
+        if self._recovery_project_key(self._config.recovery_scope_id) is None:
+            raise ValueError(_UNVERIFIED)
+
+    def _cloud_receipt_arguments(
+        self, operation: str, target: int | str, marker: str, *, after_marker: Any = None,
+    ) -> str:
+        """Validate the operation, marker and target; return the normalised target."""
         from servonaut.services.hetzner_service import _validate_resource_name
 
         if not isinstance(operation, str) or operation not in _OPERATIONS or not isinstance(marker, str):
             raise ValueError("Select a Cloud operation and an exact submitted receipt marker.")
         self._validate_operation_marker(marker)
-        if self._recovery_project_key(self._config.recovery_scope_id) is None:
-            raise ValueError(_UNVERIFIED)
+        if after_marker is not None:
+            after_marker()
         if operation in {"snapshot", "rebuild"}:
             target = str(target)
             if not target.isascii() or not target.isdecimal() or not 0 < int(target) < 2**63:
                 raise ValueError("Use a positive source server ID.")
-            target = str(int(target))
-        else:
-            target = _validate_resource_name(target, kind="server")
+            return str(int(target))
+        return _validate_resource_name(target, kind="server")
+
+    def _cloud_ack_receipt(self, operation: str, target: int | str, marker: str) -> _ReviewedReceipt:
+        target = self._cloud_receipt_arguments(
+            operation, target, marker, after_marker=self._require_cloud_ack_identity,
+        )
         try:
             if operation == "grouped-launch":
                 journal = self._grouped_launch_journal()

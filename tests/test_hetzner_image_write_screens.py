@@ -701,3 +701,141 @@ async def test_image_pending_acknowledgement_requires_exact_phrase_and_current_p
             )
             assert "Outcome unknown. Local hold acknowledged." in _text(screen, "#hetzner_images_status")
         service.create_snapshot.assert_not_awaited()
+
+
+def _unverified_row(operation: str) -> dict:
+    marker = "a" * 32
+    if operation == "grouped_server_create":
+        return {
+            "operation": operation, "status": "unknown", "marker": marker, "name": "web-1",
+            "server_id": None, "image_id": None, "action_id": None, "credential_verified": False,
+            "accepted": None,
+        }
+    return {
+        "operation": "clone", "status": "unknown", "marker": marker, "name": "web-1",
+        "server_id": None, "image_id": 51, "action_id": None, "credential_verified": False,
+        "accepted": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(100, 30), (160, 50)], ids=["100x30", "160x50"])
+@pytest.mark.parametrize("operation", ["clone", "grouped_server_create"])
+@pytest.mark.parametrize("change_project", [False, True], ids=["same-project", "project-changed"])
+async def test_image_pending_unverified_row_offers_typed_release(
+    size: tuple[int, int], operation: str, change_project: bool,
+) -> None:
+    app = _Host()
+    service = app.extra
+    row = _unverified_row(operation)
+    phrase = f"{_EXTRA}/{operation}/web-1/release-unverified"
+    review = {
+        "confirmation_target": phrase, "notice": "The current token can't check the outcome of this submission.",
+        "impact": "A repeat may exist and be billed.",
+        "release": {"operation": operation, "name": "web-1", "submitted_around": None,
+                    "provider_ids": {}, "checklist": ["Check the Console."]},
+    }
+    service.list_pending_image_actions.return_value = [row]
+    service.prepare_cloud_recovery_release = AsyncMock(return_value=review)
+    service.release_cloud_recovery = AsyncMock(return_value={
+        **row, "operator_disposition": {
+            "fence_active": False, "disposition": "operator_released_without_provider_evidence",
+        },
+    })
+    async with app.run_test(size=size):
+        screen = await _ready(app)
+        selector = screen.query_one(_PROJECT, Select)
+        selector.value = _EXTRA
+        await wait_until(lambda: screen._account == _EXTRA)
+        await _press(app, "#btn_hetzner_images_pending")
+        chooser = await wait_for_screen_ready(app, HetznerImageReceiptsModal)
+        assert not chooser.query("#btn_hetzner_receipt_0")
+        assert not chooser.query("#btn_hetzner_acknowledge_0")
+        label = chooser.query_one("#hetzner_receipt_unverified_0", Static).render().plain
+        assert "can't verify with the current token" in label
+        if operation == "grouped_server_create":
+            assert label.startswith("Grouped launch")
+        await _press(app, "#btn_hetzner_release_0")
+        modal = await wait_for_screen_ready(app, ConfirmActionScreen, required=("#confirm_input",))
+        modal.query_one("#confirm_input", Input).value = "wrong"
+        assert modal.query_one("#btn_confirm", Button).disabled
+        if change_project:
+            selector.value = _PRIMARY
+            await wait_until(lambda: screen._account == _PRIMARY)
+        await _confirm(app, phrase)
+        await wait_for_screen_ready(app, screen)
+        await wait_until(lambda: not screen._managing)
+        if change_project:
+            service.release_cloud_recovery.assert_not_awaited()
+        else:
+            target = "web-1"
+            service.release_cloud_recovery.assert_awaited_once_with(
+                "grouped-launch" if operation == "grouped_server_create" else "clone", target,
+                marker="a" * 32, review=review, confirmation=phrase, surface="tui",
+            )
+            assert "Hold released without provider evidence" in _text(screen, "#hetzner_images_status")
+
+
+@pytest.mark.asyncio
+async def test_image_pending_verified_row_keeps_its_buttons_beside_unverified_row() -> None:
+    app = _Host()
+    service = app.extra
+    verified = {
+        "operation": "create", "status": "unknown", "marker": "c" * 32,
+        "server_id": 413, "image_id": None, "action_id": None,
+    }
+    service.list_pending_image_actions.return_value = [verified, _unverified_row("clone")]
+    async with app.run_test(size=(160, 50)):
+        screen = await _ready(app)
+        screen.query_one(_PROJECT, Select).value = _EXTRA
+        await wait_until(lambda: screen._account == _EXTRA)
+        await _press(app, "#btn_hetzner_images_pending")
+        chooser = await wait_for_screen_ready(app, HetznerImageReceiptsModal)
+        assert chooser.query_one("#btn_hetzner_receipt_0", Button)
+        assert chooser.query_one("#btn_hetzner_acknowledge_0", Button)
+        assert not chooser.query("#btn_hetzner_release_0")
+        assert chooser.query_one("#hetzner_receipt_unverified_1", Static)
+        assert chooser.query_one("#btn_hetzner_release_1", Button)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(100, 30), (160, 50)], ids=["100x30", "160x50"])
+async def test_image_pending_unverified_row_with_saved_ids_offers_a_status_check(size: tuple[int, int]) -> None:
+    app = _Host()
+    service = app.extra
+    checkable = {**_unverified_row("clone"), "server_id": 31, "action_id": 29, "accepted": True}
+    lost_reply = {**_unverified_row("clone"), "marker": "b" * 32}
+    service.list_pending_image_actions.return_value = [checkable, lost_reply]
+    async with app.run_test(size=size):
+        screen = await _ready(app)
+        screen.query_one(_PROJECT, Select).value = _EXTRA
+        await wait_until(lambda: screen._account == _EXTRA)
+        await _press(app, "#btn_hetzner_images_pending")
+        chooser = await wait_for_screen_ready(app, HetznerImageReceiptsModal)
+        check = chooser.query_one("#btn_hetzner_receipt_0", Button)
+        assert "not yet checked with the current token" in str(check.label)
+        assert "can't verify" not in str(check.label)
+        assert chooser.query_one("#btn_hetzner_release_0", Button)
+        assert not chooser.query("#hetzner_receipt_unverified_0")
+        assert not chooser.query("#btn_hetzner_receipt_1")
+        assert "can't verify with the current token" in chooser.query_one(
+            "#hetzner_receipt_unverified_1", Static,
+        ).render().plain
+        assert chooser.query_one("#btn_hetzner_release_1", Button)
+        assert not chooser.query("#btn_hetzner_acknowledge_0")
+
+
+def test_failed_unreconciled_unverified_row_offers_release() -> None:
+    base = {"operation": "create", "marker": "d" * 32, "server_id": 413, "image_id": None,
+            "credential_verified": False, "status": "failed"}
+    arguments = {"server_id": 413}
+    offered = ImageWrite("create", arguments, {**base, "requires_reconciliation": True}, Mock())
+    assert offered.release_target == ("snapshot", 413, "d" * 32)
+    assert ImageWrite("create", arguments, dict(base), Mock()).release_target is None
+    assert ImageWrite("create", arguments, {**base, "requires_reconciliation": True}, Mock(), True).release_target is None
+
+
+def test_failed_verified_row_offers_no_acknowledgement() -> None:
+    row = {"operation": "create", "marker": "d" * 32, "server_id": 413, "image_id": None,
+           "credential_verified": True, "status": "failed", "requires_reconciliation": True}
+    assert ImageWrite("create", {"server_id": 413}, row, Mock()).acknowledgement_target is None

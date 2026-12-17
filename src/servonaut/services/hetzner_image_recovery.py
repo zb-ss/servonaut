@@ -19,6 +19,7 @@ from servonaut.services.hetzner_recovery_dispositions import (
     PRIOR_ACKNOWLEDGEMENT_WARNING, append_disposition, ensure_dispositions,
 )
 from servonaut.services.hetzner_recovery_lock import receipt_submission_lock
+from servonaut.utils.hetzner_recovery_acknowledgement import RELEASE_DISPOSITION
 
 
 class ImageRecoveryError(Exception):
@@ -36,13 +37,66 @@ class ImageRecoveryPending(ImageRecoveryError):
 
 
 class ImageRecoveryCredentialUnverified(ImageRecoveryError):
-    def __init__(self) -> None:
-        super().__init__(
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message or (
             "The current Hetzner credential could not be verified against this project's recovery history. "
             "Use `servonaut hetzner images snapshot-status SERVER_ID --account PROJECT` or "
             "`servonaut hetzner images clone-status NAME --account PROJECT` to verify a known snapshot or clone. "
             "If the provider cannot verify it, check with a credential for the original project."
-        )
+        ))
+
+
+RELEASE_HINT = "If the original token was revoked, review a release with `--release-unverified --marker MARKER`."
+
+_HOLD_WORDS = {
+    'create': 'snapshot', 'clone': 'clone launch', 'rebuild': 'rebuild', 'grouped_server_create': 'grouped launch',
+}
+
+
+# Only a snapshot, clone or grouped launch whose original reply saved its resource ID can be read back by a rotated token.
+_SAVED_ID_FIELDS = {'create': 'image_id', 'clone': 'server_id', 'grouped_server_create': 'server_id'}
+_STATUS_COMMANDS = {
+    'create': 'images snapshot-status SERVER_ID', 'clone': 'images clone-status NAME',
+    'grouped_server_create': 'placement-groups launch-status NAME',
+}
+
+
+def saved_id_proof_available(receipt: Mapping[str, Any]) -> bool:
+    """Whether the status read can prove access to the resource saved from the original reply."""
+    field = _SAVED_ID_FIELDS.get(receipt['operation'])
+    return field is not None and receipt['accepted'] == 1 and receipt[field] is not None
+
+
+class ImageRecoveryHoldUnverified(ImageRecoveryCredentialUnverified):
+    """An unresolved receipt blocks a target and the current token has not verified it."""
+
+    def __init__(
+        self, *, project: str | None = None, operation: str | None = None, checkable: bool = False,
+    ) -> None:
+        self.project = project
+        self.operation = operation
+        if operation is None:
+            message = (
+                "An unresolved operation in another project on this device blocks this target. "
+                "Check or release it from that project."
+            )
+        else:
+            word = _HOLD_WORDS.get(operation, 'operation')
+            where = f"project {project}" if project else 'this project'
+            if checkable:
+                message = (
+                    f"An earlier {word} in {where} is unresolved and has not been checked with the current token. "
+                    f"Check its status first with `servonaut hetzner {_STATUS_COMMANDS[operation]} "
+                    "--marker MARKER` or from Pending operations in Hetzner images. If the saved IDs can't be "
+                    "read, that review offers a release."
+                )
+            else:
+                message = (
+                    f"An earlier {word} in {where} is unresolved and the current token can't check it. "
+                    "Check the Hetzner Console, then release the hold from Pending operations in Hetzner images, "
+                    "or add `--release-unverified --marker MARKER` to the matching status command in a local terminal."
+                )
+        super().__init__(message)
 
 
 _SCHEMA = """CREATE TABLE IF NOT EXISTS receipts (
@@ -87,6 +141,7 @@ class ImageRecoveryJournal:
         aliases_current: bool = True,
         identity_unverified: bool = False,
         resource_kind: str = "image",
+        project_label: str = '',
     ) -> None:
         self._path = directory / 'receipts.sqlite3'
         self._project = project
@@ -95,6 +150,7 @@ class ImageRecoveryJournal:
         self._aliases_current = aliases_current
         self._identity_unverified = identity_unverified
         self._resource_kind = resource_kind
+        self._project_label = project_label
 
     @staticmethod
     def _check_private(info: os.stat_result, *, directory: bool) -> None:
@@ -339,14 +395,21 @@ class ImageRecoveryJournal:
         pending = self._receipts(db, f"scope = ? AND {matching}", scope, *arguments).fetchone()
         if pending is not None:
             if not pending['credential_verified']:
-                raise ImageRecoveryCredentialUnverified()
+                if self._resource_kind == 'volume':
+                    raise ImageRecoveryCredentialUnverified()
+                raise ImageRecoveryHoldUnverified(
+                    project=self._project_label, operation=pending['operation'],
+                    checkable=saved_id_proof_available(pending),
+                )
             raise ImageRecoveryPending(pending['marker'])
         # Hetzner credentials and local profiles cannot prove project disjointness.
         if db.execute(
             f"SELECT 1 FROM receipts WHERE scope != ? AND {matching} LIMIT 1",
             (scope, *arguments),
         ).fetchone() is not None:
-            raise ImageRecoveryCredentialUnverified()
+            if self._resource_kind == 'volume':
+                raise ImageRecoveryCredentialUnverified()
+            raise ImageRecoveryHoldUnverified()
 
     def _recovery_target(self, operation: str, target: str) -> tuple[str, tuple[str | int, ...]]:
         arguments: tuple[str | int, ...]
@@ -424,8 +487,13 @@ class ImageRecoveryJournal:
                     raise ImageRecoveryCredentialUnverified()
                 return None
             ids = {'server_id': server_id, 'image_id': image_id, 'action_id': action_id}
-            rows = [row for row in candidates if self._ids_match(row, ids)]
-            if not rows and any(not row['credential_verified'] for row in candidates):
+            matched = [row for row in candidates if self._ids_match(row, ids)]
+            # A receipt with an operator disposition no longer holds its target, so a
+            # later submission must not become ambiguous or unverifiable because of it.
+            rows = [row for row in matched if row['operator_disposition'] is None] or matched
+            if not rows and any(
+                not row['credential_verified'] and row['operator_disposition'] is None for row in candidates
+            ):
                 raise ImageRecoveryCredentialUnverified()
             if len(rows) > 1:
                 if any(not row['credential_verified'] for row in rows):
@@ -467,6 +535,54 @@ class ImageRecoveryJournal:
                 )
         return row
 
+    @property
+    def identity_verified(self) -> bool:
+        return self._project is not None and self._aliases_current
+
+    def find_unverified(self, operation: str, target: str, marker: str) -> sqlite3.Row | None:
+        """Return an unresolved same-project receipt this credential cannot verify."""
+        if self._resource_kind == 'volume':
+            raise ImageRecoveryError("Volume receipts cannot be released without provider evidence.")
+        with self._connect() as db:
+            if db is None:
+                return None
+            row = self._by_marker(db, self._allow_write(db), marker, operation, target)
+            if (
+                row is None or row['credential_verified'] or not self.releasable_status(row)
+                or row['operator_disposition'] is not None
+            ):
+                return None
+            return row
+
+    @staticmethod
+    def is_released(row: sqlite3.Row) -> bool:
+        """Whether the hold was released locally without any provider evidence."""
+        if row['operator_disposition'] is None:
+            return False
+        return json.loads(row['operator_disposition']).get('disposition') == RELEASE_DISPOSITION
+
+    @staticmethod
+    def released_status(row: sqlite3.Row, next_step: str) -> dict[str, Any]:
+        """The only fields a credential that cannot verify the receipt may read from a released one."""
+        disposition = json.loads(row['operator_disposition'])['disposition']
+        return {'status': row['status'], 'disposition': disposition, 'next_step': next_step}
+
+    @classmethod
+    def release_hint(cls, row: sqlite3.Row) -> str:
+        """The release pointer for a receipt this credential can't verify, when a release is eligible."""
+        eligible = (
+            not row['credential_verified'] and row['operator_disposition'] is None
+            and cls.releasable_status(row)
+        )
+        return f" {RELEASE_HINT}" if eligible else ''
+
+    @staticmethod
+    def releasable_status(row: sqlite3.Row) -> bool:
+        """A release also covers a failed receipt that still holds its target and needs reconciliation."""
+        if row['status'] in ('unknown', 'pending'):
+            return True
+        return row['status'] == 'failed' and row['operation'] != 'rebuild' and not row['resource_missing']
+
     def has_unresolved(self, operation: str, target: str) -> bool:
         with self._connect() as db:
             if db is None:
@@ -483,12 +599,13 @@ class ImageRecoveryJournal:
     def acknowledge(
         self, receipt: sqlite3.Row, recheck: Callable[[sqlite3.Row], dict], *, audit_path: str,
         allow_receipt_proof: bool = False, verify_current: Callable[[], object] | None = None,
+        release_unverified: bool = False,
     ) -> dict:
         with self._connect() as db:
-            reviewed = self._acknowledgement_candidate(db, receipt, allow_receipt_proof)
+            reviewed = self._acknowledgement_candidate(db, receipt, allow_receipt_proof, release_unverified)
         disposition = recheck(reviewed)
         with self._connect() as db:
-            current = self._acknowledgement_candidate(db, receipt, allow_receipt_proof)
+            current = self._acknowledgement_candidate(db, receipt, allow_receipt_proof, release_unverified)
             if dict(current) != dict(reviewed):
                 raise ImageRecoveryError("The Hetzner receipt changed. Request a fresh acknowledgement review.")
             if verify_current is not None:
@@ -503,13 +620,21 @@ class ImageRecoveryJournal:
 
     def _acknowledgement_candidate(
         self, db: sqlite3.Connection | None, receipt: sqlite3.Row, allow_receipt_proof: bool,
+        release_unverified: bool = False,
     ) -> sqlite3.Row:
+        if release_unverified and self._resource_kind == 'volume':
+            raise ImageRecoveryError("Volume receipts cannot be released without provider evidence.")
         if db is None:
             raise ImageRecoveryCredentialUnverified()
-        current = self._by_marker(db, self._binding(db), receipt['marker'], receipt['operation'], receipt['target'])
-        if current is None or (not current['credential_verified'] and not allow_receipt_proof):
+        scope = self._allow_write(db) if release_unverified else self._binding(db)
+        current = self._by_marker(db, scope, receipt['marker'], receipt['operation'], receipt['target'])
+        if release_unverified:
+            if current is None or current['credential_verified']:
+                raise ImageRecoveryError("This receipt can't be released without provider evidence.")
+        elif current is None or (not current['credential_verified'] and not allow_receipt_proof):
             raise ImageRecoveryCredentialUnverified()
-        if current['status'] not in ('unknown', 'pending') or current['operator_disposition'] is not None:
+        eligible = self.releasable_status(current) if release_unverified else current['status'] in ('unknown', 'pending')
+        if not eligible or current['operator_disposition'] is not None:
             raise ImageRecoveryError("This receipt has no unresolved submission eligible for acknowledgement.")
         return current
 
@@ -603,22 +728,33 @@ class ImageRecoveryJournal:
         result['accepted'] = None if row['accepted'] is None else bool(row['accepted'])
         if row['operator_disposition'] is not None:
             result['operator_disposition'] = json.loads(row['operator_disposition'])
-        if row['status'] == 'failed' and row['operation'] != 'rebuild' and not row['resource_missing']:
+        if row['status'] == 'failed' and ImageRecoveryJournal.releasable_status(row):
             result['requires_reconciliation'] = True
         return result
 
-    def pending(self, summarize: Callable[[sqlite3.Row], dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    def pending(
+        self, summarize: Callable[[sqlite3.Row], dict[str, Any]] | None = None, *, include_unverified: bool = False,
+    ) -> list[dict[str, Any]]:
         with self._connect() as db:
             if db is None:
                 return []
+            grouped = '' if include_unverified else "operation != 'grouped_server_create' AND "
             rows = self._receipts(
                 db,
-                f"""scope = ? AND operation != 'grouped_server_create' AND {_UNRESOLVED}
+                f"""scope = ? AND {grouped}{_UNRESOLVED}
                    ORDER BY receipts.rowid DESC""",
                 self._binding(db),
             ).fetchall()
+            render = self.summary if summarize is None else summarize
+            if include_unverified:
+                return [
+                    {**self.summary(row), 'credential_verified': False} if not row['credential_verified']
+                    else render(row)
+                    for row in rows
+                    if row['operator_disposition'] is None
+                    and (not row['credential_verified'] or row['operation'] != 'grouped_server_create')
+                ]
             visible = [row for row in rows if row['credential_verified'] and row['operator_disposition'] is None]
             if rows and not any(row['credential_verified'] for row in rows):
                 raise ImageRecoveryCredentialUnverified()
-            render = self.summary if summarize is None else summarize
             return [render(row) for row in visible]

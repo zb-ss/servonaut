@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
+from servonaut.config.accounts import HETZNER
 from servonaut.config.schema import mutation_confirm_ttl_seconds
 from servonaut.services.hetzner_image_recovery import ImageRecoveryError, ImageRecoveryJournal
 
@@ -53,6 +54,7 @@ def launch_journal(
     return GroupedLaunchJournal(
         directory, project, credential, aliases, aliases_current=aliases_current,
         identity_unverified=config.recovery_project_id != "" and project is None,
+        project_label=config.label.strip() or HETZNER,
     )
 
 

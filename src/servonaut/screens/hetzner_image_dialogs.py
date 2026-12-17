@@ -128,11 +128,16 @@ class HetznerImageReceiptsModal(_ImageDialog):
     def compose(self) -> ComposeResult:
         entries = []
         for index, write in enumerate(self._writes):
-            entries.append(Button(id=f"btn_hetzner_receipt_{index}"))
+            if write.result.get("credential_verified") is False and not write.saved_id_check_available:
+                entries.append(Static(id=f"hetzner_receipt_unverified_{index}"))
+            else:
+                entries.append(Button(id=f"btn_hetzner_receipt_{index}"))
             if write.result.get("marker"):
                 entries.append(Static(id=f"hetzner_receipt_reference_{index}"))
             if write.acknowledgement_target is not None:
                 entries.append(Button("Acknowledge unknown", id=f"btn_hetzner_acknowledge_{index}"))
+            if write.release_target is not None:
+                entries.append(Button("Release hold", id=f"btn_hetzner_release_{index}"))
         yield SafeHeader()
         yield DialogFrame(
             heading=Static("Pending image operations"),
@@ -147,8 +152,19 @@ class HetznerImageReceiptsModal(_ImageDialog):
     def refresh_after_demo_toggle(self) -> None:
         project = shown_label(self.app, self._account) or "Default"
         for index, write in enumerate(self._writes):
-            button = self.query_one(f"#btn_hetzner_receipt_{index}", Button)
-            button.label = literal(self._target_label(write))
+            if write.result.get("credential_verified") is False and not write.saved_id_check_available:
+                self.query_one(f"#hetzner_receipt_unverified_{index}", Static).update(
+                    literal(f"{self._target_label(write)} · can't verify with the current token"),
+                )
+            else:
+                button = self.query_one(f"#btn_hetzner_receipt_{index}", Button)
+                label = self._target_label(write)
+                if write.saved_id_check_available:
+                    label += " · not yet checked with the current token"
+                button.label = literal(label)
+            if write.release_target is not None:
+                release = self.query_one(f"#btn_hetzner_release_{index}", Button)
+                release.display = not getattr(self.app, "demo_mode", False)
             if write.acknowledgement_target is not None:
                 ack = self.query_one(f"#btn_hetzner_acknowledge_{index}", Button)
                 ack.display = not getattr(self.app, "demo_mode", False)
@@ -162,6 +178,8 @@ class HetznerImageReceiptsModal(_ImageDialog):
         if write.operation == "create":
             server_id = redact_resource(self.app, write.arguments["server_id"], identifier=True)
             return f"Create snapshot · server {server_id}"
+        if write.operation == "grouped_server_create":
+            return f"Grouped launch · {redact_resource(self.app, write.arguments['name'])}"
         image_id = redact_resource(self.app, write.arguments.get("image_id"), identifier=True)
         operation = {
             "update": "Edit metadata", "protect": "Change protection", "delete": "Delete",
@@ -180,6 +198,8 @@ class HetznerImageReceiptsModal(_ImageDialog):
             self.action_back()
         elif button_id.startswith("btn_hetzner_receipt_"):
             self.dismiss(int(button_id.rsplit("_", 1)[1]))
+        elif button_id.startswith("btn_hetzner_release_"):
+            self.dismiss((int(button_id.rsplit("_", 1)[1]), "release"))
         elif button_id.startswith("btn_hetzner_acknowledge_"):
             self.dismiss((int(button_id.rsplit("_", 1)[1]), True))
 
