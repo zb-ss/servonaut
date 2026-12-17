@@ -29,7 +29,7 @@ from servonaut.services.vault.auto_bind import AutoBindRow, FETCHED, KeyMatch
 from servonaut.services.chat_service import ChatSession
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 from servonaut.widgets.secret_input import SecretInput
-from tests._async_bounds import wait_until
+from tests._async_bounds import wait_for_layout, wait_until
 from tests._workspace_reflow_conformance import open_chat
 from tests.test_workspace_vault_reflow import (
     HOST_KEY, RECOVERY_KEY, SIZES, _VaultHost, _VaultService, inert_services,
@@ -270,6 +270,7 @@ def _exposed(app: _VaultHost, widget: Any) -> None:
 async def _push(app: _VaultHost, modal: ModalScreen, results: list[Any]) -> None:
     await app.push_screen(modal, callback=results.append)
     await wait_until(lambda: app.screen is modal)
+    await wait_for_layout(modal)
     if isinstance(modal, VaultImportedTeamBindingModal):
         await wait_until(lambda: not modal.query_one("#vault_import_bind_target_continue", Button).disabled)
 

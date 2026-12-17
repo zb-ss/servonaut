@@ -17,7 +17,7 @@ from servonaut.styles import CSS_FILES
 from servonaut.styles.themes import SERVONAUT_THEMES
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame
 
-from tests._async_bounds import wait_until
+from tests._async_bounds import wait_for_layout, wait_until
 from tests._theme_sets import theme_chunks
 
 
@@ -723,9 +723,9 @@ async def test_vault_member_approval_modal_shows_requester_without_scrolling_at_
     app = _Host()
     async with app.run_test(size=(100, 30)) as pilot:
         modal = VaultMemberApprovalModal(entry, sas, changed, vault_name="prod-team")
-        app.push_screen(modal)
-        await pilot.pause()
-        await pilot.pause()
+        await app.push_screen(modal)
+        await wait_until(lambda: app.screen is modal)
+        await wait_for_layout(modal)
 
         assert modal.has_class(DIALOG_TIGHT)
         frame = modal.query_one("#vault_member_modal", DialogFrame)
