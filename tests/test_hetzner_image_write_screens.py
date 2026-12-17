@@ -813,8 +813,12 @@ async def test_image_pending_unverified_row_with_saved_ids_offers_a_status_check
         await _press(app, "#btn_hetzner_images_pending")
         chooser = await wait_for_screen_ready(app, HetznerImageReceiptsModal)
         check = chooser.query_one("#btn_hetzner_receipt_0", Button)
-        assert "not yet checked with the current token" in str(check.label)
         assert "can't verify" not in str(check.label)
+        assert "Not yet checked with the current token" in chooser.query_one(
+            "#hetzner_receipt_unchecked_0", Static,
+        ).render().plain
+        body = chooser.query_one(DialogBody)
+        assert body.content_region.contains_region(check.region), "the status check must fit the dialog"
         assert chooser.query_one("#btn_hetzner_release_0", Button)
         assert not chooser.query("#hetzner_receipt_unverified_0")
         assert not chooser.query("#btn_hetzner_receipt_1")

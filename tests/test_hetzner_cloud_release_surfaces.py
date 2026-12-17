@@ -70,6 +70,8 @@ def test_release_routes_exact_typed_receipt(
     for text in (phrase, "can't check the outcome", "1) Look for a server", "released without provider evidence",
                  "Submitted around: 2026-12-01", "server 31, action 29"):
         assert text in output.err
+    target_label = "Server" if operation in ("snapshot", "rebuild") else "Name"
+    assert f"{target_label}: {target}" in output.err
     service.prepare_cloud_recovery_release.assert_awaited_once_with(operation, target, marker=MARKER)
     service.release_cloud_recovery.assert_awaited_once_with(
         operation, target, marker=MARKER, review=review, confirmation=phrase, surface="cli",

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.utils.hetzner_recovery_acknowledgement import format_provider_ids
+from servonaut.utils.hetzner_recovery_acknowledgement import format_provider_ids, release_target_label
 from servonaut.utils.markup import literal, single_line_text
 
 if TYPE_CHECKING:
@@ -94,7 +94,7 @@ def _release_description(review: dict[str, Any]) -> str:
     ids = release.get("provider_ids") or {}
     lines = [
         review.get("notice") or "The current token can't check the outcome of this submission.",
-        f"Operation: {release.get('operation')} · Name: {release.get('name')}",
+        f"Operation: {release.get('operation')} · {release_target_label(release)}: {release.get('name')}",
         f"Submitted around {submitted}" if submitted else "Submission time was not recorded.",
         "Saved provider IDs: " + format_provider_ids(ids)
         if ids else "No provider IDs were saved from the original reply.",

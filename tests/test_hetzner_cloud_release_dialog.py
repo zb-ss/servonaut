@@ -52,6 +52,16 @@ async def test_description_lists_known_facts() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["snapshot", "rebuild"])
+async def test_description_names_the_server_a_snapshot_or_rebuild_targets(operation: str) -> None:
+    service, screen, push = _setup(_review(operation=operation, name="4300001"))
+    await release_cloud_receipt(screen, service, operation, 4300001, MARKER, lambda: True)
+    description = push.await_args.args[0]._description.plain
+    assert f"Operation: {operation} · Server: 4300001" in description
+    assert "Name:" not in description
+
+
+@pytest.mark.asyncio
 async def test_description_handles_missing_time_and_ids() -> None:
     service, screen, push = _setup(_review(submitted_around=None, provider_ids={}))
     await release_cloud_receipt(screen, service, "clone", "web-1", MARKER, lambda: True)

@@ -132,6 +132,12 @@ class HetznerImageReceiptsModal(_ImageDialog):
                 entries.append(Static(id=f"hetzner_receipt_unverified_{index}"))
             else:
                 entries.append(Button(id=f"btn_hetzner_receipt_{index}"))
+            if write.saved_id_check_available:
+                # On its own line: inside the button label it is clipped by the dialog width.
+                entries.append(Static(
+                    "Not yet checked with the current token. Check its status before a release.",
+                    id=f"hetzner_receipt_unchecked_{index}",
+                ))
             if write.result.get("marker"):
                 entries.append(Static(id=f"hetzner_receipt_reference_{index}"))
             if write.acknowledgement_target is not None:
@@ -158,10 +164,7 @@ class HetznerImageReceiptsModal(_ImageDialog):
                 )
             else:
                 button = self.query_one(f"#btn_hetzner_receipt_{index}", Button)
-                label = self._target_label(write)
-                if write.saved_id_check_available:
-                    label += " · not yet checked with the current token"
-                button.label = literal(label)
+                button.label = literal(self._target_label(write))
             if write.release_target is not None:
                 release = self.query_one(f"#btn_hetzner_release_{index}", Button)
                 release.display = not getattr(self.app, "demo_mode", False)

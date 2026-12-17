@@ -32,6 +32,11 @@ def format_provider_ids(ids: dict[str, Any]) -> str:
     return ", ".join(f"{key.removesuffix('_id')} {value}" for key, value in ids.items())
 
 
+def release_target_label(release: dict[str, Any]) -> str:
+    """What the release review's name stands for: a snapshot or rebuild targets a server ID."""
+    return "Server" if release.get("operation") in ("snapshot", "rebuild") else "Name"
+
+
 def _canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 

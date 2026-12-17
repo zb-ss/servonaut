@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from servonaut.cli.prompting import ctrl_c_interrupts
-from servonaut.utils.hetzner_recovery_acknowledgement import format_provider_ids
+from servonaut.utils.hetzner_recovery_acknowledgement import format_provider_ids, release_target_label
 from servonaut.utils.markup import single_line_text
 
 if TYPE_CHECKING:
@@ -97,7 +97,7 @@ def release_from_terminal(
     provider_ids = format_provider_ids(details.get("provider_ids") or {})
     lines = [
         f"Operation: {single_line_text(details.get('operation', ''))}",
-        f"Name: {single_line_text(details.get('name', ''))}",
+        f"{release_target_label(details)}: {single_line_text(details.get('name', ''))}",
         f"Submitted around: {single_line_text(details.get('submitted_around') or 'not recorded')}",
         f"Saved provider IDs: {single_line_text(provider_ids) if provider_ids else 'none'}",
     ]
