@@ -281,8 +281,8 @@ from the original reply, the current token can often still check them, so the ro
 status check next to **Release hold** and is labelled "not yet checked with
 the current token". Servonaut also runs that saved-ID check before it offers a
 release. If the check finds the resource, the release is refused and points to
-the status command. If Hetzner can't be reached, the release is refused and
-the hold stays, so try again. A release is for submissions the current token
+the status command. If the check of the saved IDs can't be completed, the release is refused
+and the hold stays, so try again. A release is for submissions the current token
 can't check, for example when the reply was lost or the resource isn't
 readable. You can then release the local hold without provider evidence. First
 inspect the project in the Hetzner Console: look for a server or snapshot with

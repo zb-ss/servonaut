@@ -55,7 +55,7 @@ _RELEASE_IDENTITY = (
 )
 _RELEASE_SURFACE = "Release the receipt from the local CLI or workspace."
 _RELEASE_NOTICE = "The current token can't check the outcome of this submission."
-_RELEASE_RETRY = "Could not reach Hetzner to check the saved IDs. Try again."
+_RELEASE_RETRY = "Could not complete the check of the saved IDs. The hold stays. Try again."
 # Hetzner's own error codes for a token that cannot see the saved resource.
 _TOKEN_CANNOT_SEE_CODES = frozenset({"not_found", "forbidden", "unauthorized"})
 _IN_PROGRESS = "The original Cloud submission is still in progress. Check its status."
@@ -194,7 +194,12 @@ class HetznerCloudRecovery:
 
         errors: list[Exception] = []
         try:
-            resource_id = self._prove_image_recovery_receipt(receipt, self._saved_id_reader(selected, errors))
+            # Built outside the classified read: a construction failure sent no request.
+            client = self._get_image_action_client()
+        except Exception:  # Fail closed: nothing was read.
+            self._refuse_release_retry(selected.operation)
+        try:
+            resource_id = self._prove_image_recovery_receipt(receipt, self._saved_id_reader(selected, client, errors))
         except HetznerError:
             if errors and not self._token_cannot_see(errors[-1]):
                 self._refuse_release_retry(selected.operation)
@@ -213,6 +218,7 @@ class HetznerCloudRecovery:
 
     def _refuse_release_when_launch_checkable(self, selected: _ReviewedReceipt) -> None:
         """Read the saved server and its placement group, as launch-status does, without settling anything."""
+        from servonaut.services.hetzner_grouped_launch_recovery import LaunchTargetMissing
         from servonaut.services.hetzner_placement_groups import (
             _find_launch_server, _group, _group_view,
         )
@@ -222,19 +228,24 @@ class HetznerCloudRecovery:
             return
         try:
             found = selected.journal.find_launch(receipt["target"], receipt["marker"])
+        except LaunchTargetMissing:
+            return  # launch-status cannot check a launch without a group target either
         except ImageRecoveryError:
-            return
+            self._refuse_release_retry(selected.operation)
         if found is None:
             return
         group_id = found[1]
         try:
             client = self._get_image_action_client()
+        except Exception:  # Fail closed: nothing was read.
+            self._refuse_release_retry(selected.operation)
+        try:
             server = _find_launch_server(client, receipt["marker"], receipt["server_id"])
             if server is None or server["placement_group_id"] != group_id:
                 return
             group = _group_view(_group(client, group_id))
         except Exception as exc:  # Fail closed: only an explicit "can't see it" answer offers the release.
-            if self._token_cannot_see(exc):
+            if self._token_cannot_see(exc, completed_read=False):
                 return
             self._refuse_release_retry(selected.operation)
         if group["type"] != "spread" or server["id"] not in group["server_ids"]:
@@ -250,13 +261,12 @@ class HetznerCloudRecovery:
             proof_mode=RELEASE_PROOF_MODE,
         )
 
-    def _saved_id_reader(self, selected: _ReviewedReceipt, errors: list[Exception]) -> Any:
+    def _saved_id_reader(self, selected: _ReviewedReceipt, client: Any, errors: list[Exception]) -> Any:
         """The status read callable, recording the error that ended a failed proof."""
         receipt = selected.receipt
 
         def read(**ids: Any) -> dict:
             try:
-                client = self._get_image_action_client()
                 if selected.operation == "snapshot":
                     return self._read_snapshot_status(client, int(receipt["target"]), **ids)
                 return self._read_clone_status(client, receipt["target"], allow_renamed=True, **ids)
@@ -267,7 +277,7 @@ class HetznerCloudRecovery:
         return read
 
     @staticmethod
-    def _token_cannot_see(exc: Exception) -> bool:
+    def _token_cannot_see(exc: Exception, *, completed_read: bool = True) -> bool:
         """True only for an explicit answer that the token can't see the saved resource.
 
         Integer codes (a proxy or CDN answering for Hetzner), rate limits, 5xx, parse errors and
@@ -275,12 +285,12 @@ class HetznerCloudRecovery:
         """
         from hcloud import APIException
 
-        from servonaut.services.hetzner_service import HetznerError
+        from servonaut.services.hetzner_service import HetznerReadMismatch
 
         if isinstance(exc, APIException):
             return isinstance(exc.code, str) and exc.code in _TOKEN_CANNOT_SEE_CODES
-        # The read completed and reported that the saved resource is missing or does not match.
-        return isinstance(exc, HetznerError)
+        # Only the status readers' own mismatch signal shows a completed read.
+        return completed_read and isinstance(exc, HetznerReadMismatch)
 
     def _refuse_release_retry(self, operation: str) -> None:
         self._audit_release_refusal(operation)

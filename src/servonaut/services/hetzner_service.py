@@ -133,6 +133,10 @@ class HetznerError(Exception):
     """Base class for Hetzner-provider errors raised by this service."""
 
 
+class HetznerReadMismatch(HetznerError):
+    """A completed status read found a saved resource that does not match the receipt."""
+
+
 class HetznerNotConfiguredError(HetznerError):
     """Raised when no API token is configured anywhere in the resolution chain."""
 
@@ -2578,7 +2582,7 @@ class HetznerService(
             self._verify_action_target(action, 'create_image', 'server', server_id)
             action_image_id = self._action_resource_id(action, 'image')
             if image_id is not None and action_image_id not in (None, image_id):
-                raise HetznerError("Snapshot action belongs to another image.")
+                raise HetznerReadMismatch("Snapshot action belongs to another image.")
             if image_id is None:
                 image_id = action_image_id
         observed = self._find_snapshot_image(client, server_id, None, marker) if image_id is None else None
@@ -2629,7 +2633,7 @@ class HetznerService(
             if image.id != image_id or image.type != 'snapshot' or (
                 not trust_recorded_resource and not self._snapshot_matches(image, server_id, marker)
             ):
-                raise HetznerError("Image does not match this snapshot request.")
+                raise HetznerReadMismatch("Image does not match this snapshot request.")
             return image
         if marker is None:
             return None
@@ -2729,7 +2733,7 @@ class HetznerService(
     ) -> None:
         if (action.command != command
                 or cls._action_resource_id(action, resource_type) != resource_id):
-            raise HetznerError("Hetzner action does not belong to the requested resource.")
+            raise HetznerReadMismatch("Hetzner action does not belong to the requested resource.")
 
     @staticmethod
     def _action_error(action: Any) -> str | None:
@@ -3417,9 +3421,9 @@ class HetznerService(
             action_server_id = self._action_resource_id(action, 'server')
             incomplete_failure = (check_failure or known_failure) and action.status == 'error'
             if action.command != 'create_server' or (action_server_id is None and not incomplete_failure):
-                raise HetznerError("Hetzner action does not belong to a server create.")
+                raise HetznerReadMismatch("Hetzner action does not belong to a server create.")
             if action_server_id is not None and server_id not in (None, action_server_id):
-                raise HetznerError("Clone action belongs to another server.")
+                raise HetznerReadMismatch("Clone action belongs to another server.")
             server_id = action_server_id if action_server_id is not None else server_id
         expected_name = None if allow_renamed and marker is not None else name
         server = self._find_clone_server(
@@ -3431,7 +3435,7 @@ class HetznerService(
             source = server.image
             source_image_id = source.data_model.id if source is not None else None
             if not trust_recorded_resource and source_image_id is not None and image_id not in (None, source_image_id):
-                raise HetznerError("Clone belongs to another source image.")
+                raise HetznerReadMismatch("Clone belongs to another source image.")
             if observed is None and (not trust_recorded_resource or image_id is None):
                 image_id = source_image_id
         result = self._clone_receipt(
@@ -3462,7 +3466,7 @@ class HetznerService(
             if not _valid_provider_id(server.id) or server.id != server_id or (
                 not trust_recorded_resource and not self._clone_matches(server, name, marker)
             ):
-                raise HetznerError("Server does not match this clone request.")
+                raise HetznerReadMismatch("Server does not match this clone request.")
             return server
         if marker is None:
             return None

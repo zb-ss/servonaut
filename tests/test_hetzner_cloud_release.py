@@ -330,7 +330,7 @@ async def test_transient_read_error_keeps_the_hold(held, monkeypatch, operation,
     _, rotated, journal, receipt = held(operation, target)
     _accepted(journal, receipt, operation)
     rotated.reads = _stub_provider(rotated, monkeypatch, error=error)
-    with pytest.raises(ValueError, match="Could not reach Hetzner to check the saved IDs. Try again."):
+    with pytest.raises(ValueError, match="Could not complete the check of the saved IDs. The hold stays. Try again."):
         await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
     assert rotated._image_recovery_journal().find_unverified(journal_kind(operation), str(target), receipt["marker"])
     assert _rows(rotated)[-1]["action"] == "hetzner_acknowledgement_refused"
@@ -517,7 +517,7 @@ async def test_unproven_read_failure_refuses_the_release(held, monkeypatch, oper
     _, rotated, journal, receipt = held(operation, target)
     _accepted(journal, receipt, operation)
     rotated.reads = _stub_provider(rotated, monkeypatch, error=error)
-    with pytest.raises(ValueError, match="Could not reach Hetzner to check the saved IDs. Try again."):
+    with pytest.raises(ValueError, match="Could not complete the check of the saved IDs. The hold stays. Try again."):
         await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
     assert rotated._image_recovery_journal().find_unverified(journal_kind(operation), str(target), receipt["marker"])
 
@@ -537,7 +537,7 @@ async def test_failing_credential_verification_after_a_successful_proof_refuses_
         raise ImageRecoveryError("The recovery journal is busy.")
 
     monkeypatch.setattr(ImageRecoveryJournal, "verify_receipt_credential", locked)
-    with pytest.raises(ValueError, match="Could not reach Hetzner to check the saved IDs. Try again."):
+    with pytest.raises(ValueError, match="Could not complete the check of the saved IDs. The hold stays. Try again."):
         await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
 
 
@@ -643,3 +643,102 @@ def test_text_receipt_printer_reports_the_reduced_released_summary(capsys):
     _print_receipt(image_action_receipt("a", reduced), False)
     out = capsys.readouterr().out
     assert "Released locally without provider evidence" in out and "released step" in out
+
+
+@pytest.mark.asyncio
+async def test_unverified_reader_gets_an_ambiguity_error_without_markers_or_a_circular_hint(held):
+    _, rotated, journal, older = held("snapshot", 7)
+    journal.remember(older, {"status": "success", "accepted": True, "image_id": 51, "action_id": 29}, from_submission=True)
+    newer = _repeat_snapshot(journal, 78)
+    _dispose(journal, newer)
+    verified = pytest.raises(ImageRecoveryError, match=rf"{newer['marker']}, {older['marker']}")
+    with verified:
+        journal.find("create", "7", marker=None)
+    with pytest.raises(ImageRecoveryError, match=r"--marker MARKER") as unverified:
+        rotated._image_recovery_journal().find("create", "7", marker=None)
+    text = str(unverified.value)
+    assert "snapshot-status SERVER_ID" not in text
+    assert older["marker"] not in text and newer["marker"] not in text
+
+
+@pytest.mark.asyncio
+async def test_unverified_status_lookup_without_a_marker_reports_ambiguity(held):
+    _, rotated, journal, older = held("snapshot", 7)
+    journal.remember(older, {"status": "success", "accepted": True, "image_id": 51, "action_id": 29}, from_submission=True)
+    _dispose(journal, _repeat_snapshot(journal, 78))
+    with pytest.raises(HetznerError, match=r"--marker MARKER") as raised:
+        await rotated.get_snapshot_status(7)
+    assert "snapshot-status SERVER_ID" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_grouped_launch_journal_failure_refuses_the_release(held, monkeypatch):
+    from servonaut.services.hetzner_grouped_launch_recovery import GroupedLaunchJournal
+
+    _, rotated, journal, receipt = held("grouped-launch", "web-1")
+    _saved_launch(journal, receipt)
+    _stub_launch_reads(rotated, monkeypatch, in_group=False)
+
+    def locked(*_args: Any, **_kwargs: Any) -> None:
+        raise ImageRecoveryError("The recovery journal is busy.")
+
+    monkeypatch.setattr(GroupedLaunchJournal, "find_launch", locked)
+    with pytest.raises(ValueError, match="The hold stays"):
+        await rotated.prepare_cloud_recovery_release("grouped-launch", "web-1", marker=receipt["marker"])
+    assert _rows(rotated)[-1]["action"] == "hetzner_acknowledgement_refused"
+
+
+@pytest.mark.asyncio
+async def test_grouped_launch_without_a_group_target_row_still_offers_the_release(held, monkeypatch):
+    from servonaut.services.hetzner_grouped_launch_recovery import GroupedLaunchJournal, LaunchTargetMissing
+
+    _, rotated, journal, receipt = held("grouped-launch", "web-1")
+    _saved_launch(journal, receipt)
+    _stub_launch_reads(rotated, monkeypatch, in_group=True)
+
+    def missing(*_args: Any, **_kwargs: Any) -> None:
+        raise LaunchTargetMissing("The stored grouped launch target could not be verified.")
+
+    monkeypatch.setattr(GroupedLaunchJournal, "find_launch", missing)
+    review = await rotated.prepare_cloud_recovery_release("grouped-launch", "web-1", marker=receipt["marker"])
+    assert review["notice"] == "The current token can't check the outcome of this submission."
+
+
+@pytest.mark.parametrize("operation, target", [("snapshot", 7), ("clone", "web-1"), ("grouped-launch", "web-1")])
+@pytest.mark.asyncio
+async def test_client_construction_failure_refuses_the_release(held, monkeypatch, operation, target):
+    _, rotated, journal, receipt = held(operation, target)
+    if operation == "grouped-launch":
+        _saved_launch(journal, receipt)
+        _stub_launch_reads(rotated, monkeypatch, in_group=False)
+    else:
+        _accepted(journal, receipt, operation)
+
+    def unsupported(**_kwargs: Any) -> None:
+        raise HetznerError("This hcloud version cannot guarantee a single submission.")
+
+    monkeypatch.setattr(rotated, "_get_image_action_client", unsupported)
+    with pytest.raises(ValueError, match="The hold stays"):
+        await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
+
+
+@pytest.mark.parametrize("operation, target", [("snapshot", 7), ("clone", "web-1")])
+@pytest.mark.asyncio
+async def test_unclassified_status_reader_error_refuses_the_release(held, monkeypatch, operation, target):
+    _, rotated, journal, receipt = held(operation, target)
+    _accepted(journal, receipt, operation)
+    rotated.reads = _stub_provider(rotated, monkeypatch, error=HetznerError("Multiple resources match this Hetzner request marker."))
+    with pytest.raises(ValueError, match="The hold stays"):
+        await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
+
+
+@pytest.mark.parametrize("operation, target", [("snapshot", 7), ("clone", "web-1")])
+@pytest.mark.asyncio
+async def test_status_reader_mismatch_still_offers_the_release(held, monkeypatch, operation, target):
+    from servonaut.services.hetzner_service import HetznerReadMismatch
+
+    _, rotated, journal, receipt = held(operation, target)
+    _accepted(journal, receipt, operation)
+    rotated.reads = _stub_provider(rotated, monkeypatch, error=HetznerReadMismatch("Image does not match this snapshot request."))
+    review = await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
+    assert review["notice"] == "The current token can't check the outcome of this submission."

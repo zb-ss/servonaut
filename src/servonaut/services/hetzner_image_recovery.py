@@ -501,7 +501,11 @@ class ImageRecoveryJournal:
                 raise ImageRecoveryCredentialUnverified()
             if len(rows) > 1:
                 if any(not row['credential_verified'] for row in rows):
-                    raise ImageRecoveryCredentialUnverified()
+                    # Not CredentialUnverified: its advice is to rerun this very lookup. The markers
+                    # stay unlisted because this credential has not verified them.
+                    raise ImageRecoveryError(
+                        "More than one submitted Hetzner operation matches. Pass --marker MARKER to choose one."
+                    )
                 markers = ', '.join(row['marker'] for row in rows)
                 raise ImageRecoveryError(
                     f"Multiple submitted Hetzner operations match. Use a request marker (newest first): {markers}."

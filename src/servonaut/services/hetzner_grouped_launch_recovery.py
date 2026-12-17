@@ -58,6 +58,10 @@ def launch_journal(
     )
 
 
+class LaunchTargetMissing(ImageRecoveryError):
+    """The grouped launch receipt has no recorded placement group row."""
+
+
 class GroupedLaunchJournal(ImageRecoveryJournal):
     """Retain reviewed group IDs and deterministic preparations across processes."""
 
@@ -120,7 +124,7 @@ class GroupedLaunchJournal(ImageRecoveryJournal):
                 "SELECT group_id FROM grouped_launch_targets WHERE marker = ?", (receipt["marker"],),
             ).fetchone()
             if row is None:
-                raise ImageRecoveryError("The stored grouped launch target could not be verified.")
+                raise LaunchTargetMissing("The stored grouped launch target could not be verified.")
             return receipt, row["group_id"]
 
     def settle_verified_launch(self, receipt: sqlite3.Row, server_id: int, group_id: int) -> None:
