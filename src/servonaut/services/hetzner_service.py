@@ -2538,7 +2538,8 @@ class HetznerService(
             else:
                 have_fresh_image = latest['image_id'] is not None
                 latest = current
-                if 'operator_disposition' in latest:
+                # A rotated token reads only the reduced released summary, which carries no IDs to poll.
+                if 'operator_disposition' in latest or 'disposition' in latest:
                     completed = True
                     return None
                 if latest['status'] == 'failed':

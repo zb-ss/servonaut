@@ -91,8 +91,10 @@ def _assert_refused(service: HetznerService, journal: Any, receipt: Any, operati
 @pytest.mark.parametrize("label, expected", [("staging", "staging"), ("", "hetzner")])
 @pytest.mark.parametrize("operation, target", CASES)
 @pytest.mark.asyncio
-async def test_review_content(held, operation, target, label, expected):
+async def test_review_content(held, monkeypatch, operation, target, label, expected):
     _, rotated, journal, receipt = held(operation, target, label=label)
+    if operation == "grouped-launch":
+        _stub_launch_reads(rotated, monkeypatch, in_group=False)
     if operation in ("clone", "grouped-launch"):
         journal.remember(receipt, {"status": "pending", "server_id": 31, "action_id": 29, "accepted": True}, from_submission=True)
     review = await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
@@ -503,3 +505,141 @@ def test_launch_receipt_formatter_keeps_the_released_next_step():
 
     reduced = {"status": "unknown", "disposition": DISPOSITION, "next_step": "released step"}
     assert grouped_server_recovery_receipt("a", "web-1", reduced)["next_step"] == "released step"
+
+
+@pytest.mark.parametrize("operation, target", [("snapshot", 7), ("clone", "web-1")])
+@pytest.mark.parametrize("error", [
+    APIException(403, "proxy forbidden", None), APIException(429, "proxy throttled", None),
+    APIException("rate_limit_exceeded", "slow down", None), KeyError("image"),
+], ids=["int-403", "int-429", "string-rate-limit", "malformed-payload"])
+@pytest.mark.asyncio
+async def test_unproven_read_failure_refuses_the_release(held, monkeypatch, operation, target, error):
+    _, rotated, journal, receipt = held(operation, target)
+    _accepted(journal, receipt, operation)
+    rotated.reads = _stub_provider(rotated, monkeypatch, error=error)
+    with pytest.raises(ValueError, match="Could not reach Hetzner to check the saved IDs. Try again."):
+        await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
+    assert rotated._image_recovery_journal().find_unverified(journal_kind(operation), str(target), receipt["marker"])
+
+
+@pytest.mark.parametrize("operation, target", [("snapshot", 7), ("clone", "web-1")])
+@pytest.mark.asyncio
+async def test_failing_credential_verification_after_a_successful_proof_refuses_the_release(
+    held, monkeypatch, operation, target,
+):
+    from servonaut.services.hetzner_image_recovery import ImageRecoveryJournal
+
+    _, rotated, journal, receipt = held(operation, target)
+    _accepted(journal, receipt, operation)
+    rotated.reads = _stub_provider(rotated, monkeypatch, found=True)
+
+    def locked(*_args: Any, **_kwargs: Any) -> None:
+        raise ImageRecoveryError("The recovery journal is busy.")
+
+    monkeypatch.setattr(ImageRecoveryJournal, "verify_receipt_credential", locked)
+    with pytest.raises(ValueError, match="Could not reach Hetzner to check the saved IDs. Try again."):
+        await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
+
+
+@pytest.mark.parametrize("error", [
+    APIException(403, "proxy forbidden", None), KeyError("server"),
+    APIException("rate_limit_exceeded", "slow down", None),
+], ids=["int-403", "malformed-payload", "string-rate-limit"])
+@pytest.mark.asyncio
+async def test_grouped_launch_unproven_read_failure_refuses_the_release(held, monkeypatch, error):
+    _, rotated, journal, receipt = held("grouped-launch", "web-1")
+    _saved_launch(journal, receipt)
+    _stub_launch_reads(rotated, monkeypatch, in_group=True, error=error)
+    with pytest.raises(ValueError, match="Try again"):
+        await rotated.prepare_cloud_recovery_release("grouped-launch", "web-1", marker=receipt["marker"])
+
+
+@pytest.mark.asyncio
+async def test_grouped_launch_not_found_offers_the_release(held, monkeypatch):
+    _, rotated, journal, receipt = held("grouped-launch", "web-1")
+    _saved_launch(journal, receipt)
+    _stub_launch_reads(rotated, monkeypatch, in_group=True, error=APIException("not_found", "gone", None))
+    review = await rotated.prepare_cloud_recovery_release("grouped-launch", "web-1", marker=receipt["marker"])
+    assert review["notice"] == "The current token can't check the outcome of this submission."
+
+
+@pytest.mark.parametrize("operation, target", [("snapshot", 7), ("clone", "web-1"), ("grouped-launch", "web-1")])
+@pytest.mark.asyncio
+async def test_checkable_refusals_share_one_template(held, monkeypatch, operation, target):
+    _, rotated, journal, receipt = held(operation, target)
+    if operation == "grouped-launch":
+        _saved_launch(journal, receipt)
+        _stub_launch_reads(rotated, monkeypatch, in_group=True)
+    else:
+        _accepted(journal, receipt, operation)
+        _stub_provider(rotated, monkeypatch, found=True)
+    with pytest.raises(ValueError, match="or from Pending operations in Hetzner images"):
+        await rotated.prepare_cloud_recovery_release(operation, target, marker=receipt["marker"])
+
+
+@pytest.mark.asyncio
+async def test_snapshot_wait_on_a_released_receipt_completes_with_the_released_summary(held):
+    _, rotated, journal, receipt = held("snapshot", 7)
+    _accepted(journal, receipt, "snapshot")
+    await _release_hold(rotated, "snapshot", 7, receipt)
+    result = await rotated.wait_for_snapshot(7, marker=receipt["marker"])
+    assert result["disposition"] == DISPOSITION and set(result) == {"status", "disposition", "next_step"}
+
+
+def _dispose(journal: Any, receipt: Any) -> None:
+    from servonaut.services.hetzner_recovery_dispositions import append_disposition
+
+    disposition = {"disposition": DISPOSITION, "fence_active": False, "marker": receipt["marker"], "recorded_at": time.time()}
+    with journal._connect() as db:
+        append_disposition(db, receipt["marker"], receipt["scope"], disposition, audit_path=journal_audit_path(journal))
+
+
+def journal_audit_path(journal: Any) -> str:
+    return str(journal._path.parent / "audit.jsonl")
+
+
+def _repeat_snapshot(journal: Any, image_id: int) -> Any:
+    receipt = journal.prepare("create", "7", marker=None, server_id=7, image_id=None, name=None)
+    assert journal.claim(receipt, "submitted")
+    journal.remember(receipt, {"status": "pending", "accepted": True, "image_id": image_id}, from_submission=True)
+    return receipt
+
+
+@pytest.mark.asyncio
+async def test_find_keeps_a_newer_disposed_receipt_ambiguous_with_an_older_open_one(held):
+    _, _rotated, journal, older = held("snapshot", 7)
+    journal.remember(older, {"status": "success", "accepted": True, "image_id": 51, "action_id": 29}, from_submission=True)
+    newer = _repeat_snapshot(journal, 78)
+    _dispose(journal, newer)
+    with pytest.raises(ImageRecoveryError, match=rf"{newer['marker']}, {older['marker']}"):
+        journal.find("create", "7", marker=None)
+
+
+@pytest.mark.asyncio
+async def test_find_drops_only_disposed_receipts_older_than_the_open_one(held):
+    _, _rotated, journal, released = held("snapshot", 7)
+    _dispose(journal, released)
+    repeat = _repeat_snapshot(journal, 78)
+    assert journal.find("create", "7", marker=None)["marker"] == repeat["marker"]
+
+
+def test_receipt_formatters_keep_a_released_next_step_for_a_verified_reader():
+    from servonaut.services.hetzner_image_actions import image_action_receipt
+    from servonaut.utils.hetzner_placement_actions import grouped_server_recovery_receipt
+
+    full = {
+        "status": "unknown", "marker": "m", "next_step": "released step",
+        "operator_disposition": {"disposition": DISPOSITION, "fence_active": False},
+    }
+    assert image_action_receipt("a", dict(full))["next_step"] == "released step"
+    assert grouped_server_recovery_receipt("a", "web-1", dict(full))["next_step"] == "released step"
+
+
+def test_text_receipt_printer_reports_the_reduced_released_summary(capsys):
+    from servonaut.cli.hetzner_image_actions import _print_receipt
+    from servonaut.services.hetzner_image_actions import image_action_receipt
+
+    reduced = {"status": "unknown", "disposition": DISPOSITION, "next_step": "released step"}
+    _print_receipt(image_action_receipt("a", reduced), False)
+    out = capsys.readouterr().out
+    assert "Released locally without provider evidence" in out and "released step" in out

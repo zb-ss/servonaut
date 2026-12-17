@@ -212,7 +212,10 @@ def _print_receipt(receipt: dict[str, Any], as_json: bool) -> None:
         accepted = {True: "Yes", False: "No", None: "Unknown"}[receipt["accepted"]]
         print(f"Provider acceptance: {accepted}")
     disposition = receipt.get("operator_disposition")
-    if disposition and disposition.get("disposition") == RELEASE_DISPOSITION:
+    # A credential that can't verify the receipt reads only the reduced summary, which has no operator_disposition.
+    if receipt.get("disposition") == RELEASE_DISPOSITION or (
+        disposition and disposition.get("disposition") == RELEASE_DISPOSITION
+    ):
         print("Released locally without provider evidence. The provider outcome remains unknown.")
     elif disposition:
         print("Locally acknowledged. The provider outcome remains unknown.")

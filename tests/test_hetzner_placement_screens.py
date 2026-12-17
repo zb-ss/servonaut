@@ -17,6 +17,7 @@ from servonaut.services.hetzner_service import (
     HetznerCreateDeclined, HetznerPlacementCreateIncomplete, HetznerServerLaunchReview,
 )
 from servonaut.services.redaction_service import RedactionService
+from servonaut.utils.hetzner_recovery_acknowledgement import RELEASE_DISPOSITION
 from servonaut.widgets.sidebar_section import SidebarSection
 from tests._async_bounds import wait_for_screen_ready, wait_until
 from tests._native_actions import enter_navigation
@@ -534,3 +535,26 @@ async def test_grouped_wizard_acknowledges_local_hold_and_keeps_unknown() -> Non
         await wait_until(lambda: service.get_grouped_server_create_status.await_count == 2 and not check.disabled)
         assert not submit.disabled
         assert not any(call[0] == "create_server" for call in service.calls)
+
+
+@pytest.mark.asyncio
+async def test_grouped_wizard_shows_released_hold_read_by_a_rotated_token() -> None:
+    app, service, _ = _app(HetznerCreateScreen)
+    _service(service, _group(4571))
+    name = "reviewed-server"
+    service.get_grouped_server_create_status = AsyncMock(return_value={
+        "status": "unknown", "disposition": RELEASE_DISPOSITION,
+        "next_step": "The hold was released without provider evidence.",
+    })
+    async with app.run_test(size=(100, 30)):
+        await wait_until(lambda: isinstance(app.screen, HetznerCreateScreen) and app.screen.is_mounted)
+        screen = app.screen
+        screen.query_one("#hetzner_input_name", Input).value = name
+        check = screen.query_one("#btn_hetzner_create_placement_check", Button)
+        await wait_until(lambda: not check.has_class("hidden") and not check.disabled)
+        check.press()
+        result = screen.query_one("#hetzner_create_placement_receipt", Static)
+        await wait_until(lambda: "Local hold acknowledged." in str(result.content))
+        await wait_until(lambda: not check.disabled)
+        assert "could not verify" not in str(result.content).lower()
+        service.get_grouped_server_create_status.assert_awaited_once_with(name, marker=None)

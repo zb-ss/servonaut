@@ -839,3 +839,15 @@ def test_failed_verified_row_offers_no_acknowledgement() -> None:
     row = {"operation": "create", "marker": "d" * 32, "server_id": 413, "image_id": None,
            "credential_verified": True, "status": "failed", "requires_reconciliation": True}
     assert ImageWrite("create", {"server_id": 413}, row, Mock()).acknowledgement_target is None
+
+
+@pytest.mark.asyncio
+async def test_check_image_write_reads_a_grouped_launch_by_name_and_marker() -> None:
+    svc = _Host().extra
+    marker = "c" * 32
+    unknown = {"status": "unknown", "marker": marker, "server_id": None}
+    svc.get_grouped_server_create_status = AsyncMock(return_value={**unknown, "status": "pending"})
+    write = ImageWrite("grouped_server_create", {"name": "web-1"}, unknown, svc)
+    checked = await check_image_write(write)
+    svc.get_grouped_server_create_status.assert_awaited_once_with("web-1", marker=marker)
+    assert checked.result["status"] == "pending"

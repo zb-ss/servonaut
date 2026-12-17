@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from servonaut.utils.hetzner_recovery_acknowledgement import RELEASE_DISPOSITION
+
 if TYPE_CHECKING:
     from servonaut.services.hetzner_service import HetznerPlacementCreateIncomplete, HetznerService
 
@@ -83,8 +85,11 @@ def grouped_server_recovery_receipt(
     if result.get("group_id") is not None:
         target += f"/placement-group/{result['group_id']}"
     receipt = {**result, "account": account, "server_name": original_name, "target": target}
-    if receipt.get("disposition"):
-        pass  # A released hold read by another credential already carries its own next step.
+    if receipt.get("disposition") or (
+        receipt.get("next_step")
+        and (receipt.get("operator_disposition") or {}).get("disposition") == RELEASE_DISPOSITION
+    ):
+        pass  # A released hold already carries its own next step.
     elif (receipt.get("operator_disposition") or {}).get("fence_active") is False:
         receipt["next_step"] = "Provider outcome remains unknown. Review any new launch separately."
     elif receipt["status"] in {"pending", "partial", "unknown"}:

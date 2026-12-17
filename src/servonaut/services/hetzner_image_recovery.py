@@ -488,9 +488,13 @@ class ImageRecoveryJournal:
                 return None
             ids = {'server_id': server_id, 'image_id': image_id, 'action_id': action_id}
             matched = [row for row in candidates if self._ids_match(row, ids)]
-            # A receipt with an operator disposition no longer holds its target, so a
-            # later submission must not become ambiguous or unverifiable because of it.
-            rows = [row for row in matched if row['operator_disposition'] is None] or matched
+            # A receipt with an operator disposition no longer holds its target, so a later
+            # submission must not become ambiguous because of it. Only disposed receipts older
+            # than the newest open one are dropped: a newer disposed receipt still hides nothing.
+            newest_open = next((i for i, row in enumerate(matched) if row['operator_disposition'] is None), None)
+            rows = matched if newest_open is None else [
+                row for i, row in enumerate(matched) if i <= newest_open or row['operator_disposition'] is None
+            ]
             if not rows and any(
                 not row['credential_verified'] and row['operator_disposition'] is None for row in candidates
             ):

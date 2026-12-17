@@ -56,12 +56,21 @@ _RELEASE_IDENTITY = (
 _RELEASE_SURFACE = "Release the receipt from the local CLI or workspace."
 _RELEASE_NOTICE = "The current token can't check the outcome of this submission."
 _RELEASE_RETRY = "Could not reach Hetzner to check the saved IDs. Try again."
+# Hetzner's own error codes for a token that cannot see the saved resource.
+_TOKEN_CANNOT_SEE_CODES = frozenset({"not_found", "forbidden", "unauthorized"})
 _IN_PROGRESS = "The original Cloud submission is still in progress. Check its status."
 # Only these IDs come from the original provider reply. The other ID columns are inputs.
 _REPLY_IDS = {
     "snapshot": ("image_id", "action_id"), "clone": ("server_id", "action_id"),
     "grouped-launch": ("server_id", "action_id"), "rebuild": ("action_id",),
 }
+
+
+def _checkable_message(command: str) -> str:
+    return (
+        f"The current token can check this submission. Check its status with `{command}` or from Pending "
+        "operations in Hetzner images. A release is only for submissions the current token can't check."
+    )
 
 
 @dataclass(frozen=True)
@@ -186,25 +195,24 @@ class HetznerCloudRecovery:
         errors: list[Exception] = []
         try:
             resource_id = self._prove_image_recovery_receipt(receipt, self._saved_id_reader(selected, errors))
+        except HetznerError:
+            if errors and not self._token_cannot_see(errors[-1]):
+                self._refuse_release_retry(selected.operation)
+            return
+        try:
             self._journal_call(selected.journal.verify_receipt_credential, receipt, resource_id)
         except HetznerError:
-            if errors and self._is_transient_read_error(errors[-1]):
-                self._audit_release_refusal(selected.operation)
-                raise ValueError(_RELEASE_RETRY) from None
-            return
+            # The read succeeded, so a failing journal write must not read as "can't check".
+            self._refuse_release_retry(selected.operation)
         self._audit_release_refusal(selected.operation)
-        command = "snapshot-status" if selected.operation == "snapshot" else "clone-status"
-        raise ValueError(
-            f"The current token can check this submission. Check its status with `servonaut hetzner images "
-            f"{command} {receipt['target']} --marker {receipt['marker']}` or from Pending operations in "
-            "Hetzner images. A release is only for submissions the current token can't check."
+        command = (
+            f"servonaut hetzner images {'snapshot-status' if selected.operation == 'snapshot' else 'clone-status'} "
+            f"{receipt['target']} --marker {receipt['marker']}"
         )
+        raise ValueError(_checkable_message(command))
 
     def _refuse_release_when_launch_checkable(self, selected: _ReviewedReceipt) -> None:
         """Read the saved server and its placement group, as launch-status does, without settling anything."""
-        from hcloud import APIException
-        from requests.exceptions import RequestException
-
         from servonaut.services.hetzner_placement_groups import (
             _find_launch_server, _group, _group_view,
         )
@@ -225,21 +233,16 @@ class HetznerCloudRecovery:
             if server is None or server["placement_group_id"] != group_id:
                 return
             group = _group_view(_group(client, group_id))
-        except (APIException, RequestException) as exc:
-            if self._is_transient_read_error(exc):
-                self._audit_release_refusal(selected.operation)
-                raise ValueError(_RELEASE_RETRY) from None
-            return
-        except (AttributeError, KeyError, TypeError, ValueError):
-            return
+        except Exception as exc:  # Fail closed: only an explicit "can't see it" answer offers the release.
+            if self._token_cannot_see(exc):
+                return
+            self._refuse_release_retry(selected.operation)
         if group["type"] != "spread" or server["id"] not in group["server_ids"]:
             return
         self._audit_release_refusal(selected.operation)
-        raise ValueError(
-            "The current token can check this submission. Check its status with `servonaut hetzner "
-            f"placement-groups launch-status {receipt['target']} --marker {receipt['marker']}`. "
-            "A release is only for submissions the current token can't check."
-        )
+        raise ValueError(_checkable_message(
+            f"servonaut hetzner placement-groups launch-status {receipt['target']} --marker {receipt['marker']}"
+        ))
 
     def _audit_release_refusal(self, operation: str) -> None:
         append_acknowledgement_refusal(
@@ -264,16 +267,24 @@ class HetznerCloudRecovery:
         return read
 
     @staticmethod
-    def _is_transient_read_error(exc: Exception) -> bool:
-        """Connection failures and provider errors that do not reject the read leave the hold in place."""
-        from hcloud import APIException
-        from requests.exceptions import RequestException
+    def _token_cannot_see(exc: Exception) -> bool:
+        """True only for an explicit answer that the token can't see the saved resource.
 
-        from servonaut.services.hetzner_service import _rejected_image_mutation
+        Integer codes (a proxy or CDN answering for Hetzner), rate limits, 5xx, parse errors and
+        connection failures prove nothing about the token, so they keep the hold.
+        """
+        from hcloud import APIException
+
+        from servonaut.services.hetzner_service import HetznerError
 
         if isinstance(exc, APIException):
-            return exc.code == "rate_limit_exceeded" or not _rejected_image_mutation(exc.code)
-        return isinstance(exc, RequestException)
+            return isinstance(exc.code, str) and exc.code in _TOKEN_CANNOT_SEE_CODES
+        # The read completed and reported that the saved resource is missing or does not match.
+        return isinstance(exc, HetznerError)
+
+    def _refuse_release_retry(self, operation: str) -> None:
+        self._audit_release_refusal(operation)
+        raise ValueError(_RELEASE_RETRY) from None
 
     async def release_cloud_recovery(
         self, operation: str, target: int | str, *, marker: str, review: dict,

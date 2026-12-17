@@ -8,6 +8,8 @@ from decimal import Decimal, InvalidOperation
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from servonaut.utils.hetzner_recovery_acknowledgement import RELEASE_DISPOSITION
+
 if TYPE_CHECKING:
     from servonaut.services.hetzner_service import HetznerService
 
@@ -296,7 +298,11 @@ async def _read_image_quote(quote: Callable[[], Awaitable[dict[str, Any] | None]
 def image_action_receipt(account: str, receipt: dict[str, Any]) -> dict[str, Any]:
     """Include project identity and recovery advice in CLI and local MCP receipts."""
     result = {**receipt, "account": account}
-    if (result.get("operator_disposition") or {}).get("fence_active") is False:
+    if result.get("next_step") and RELEASE_DISPOSITION in (
+        result.get("disposition"), (result.get("operator_disposition") or {}).get("disposition"),
+    ):
+        pass  # A released hold already carries its own next step.
+    elif (result.get("operator_disposition") or {}).get("fence_active") is False:
         result["next_step"] = "Provider outcome remains unknown. Review any new operation separately."
     elif result.get("status") in {"pending", "unknown"} and not result.get("next_step"):
         if any(result.get(field) for field in ("action_id", "marker", "server_id", "name")):
