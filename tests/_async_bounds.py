@@ -40,6 +40,27 @@ async def wait_until(
         await asyncio.sleep(0.005)
 
 
+async def wait_for_layout(screen: Any) -> None:
+    """Wait until *screen* has its breakpoint classes and has laid them out.
+
+    Textual adds a screen's breakpoint classes after its first layout and lays
+    them out on its update timer, not inside ``Pilot.pause``: a dialog with
+    vertical breakpoints moves its controls on a later tick, so on a loaded
+    machine a click or a measurement can still see the old positions.
+    """
+    app = screen.app
+    width, height = app.size
+    horizontal = (app.HORIZONTAL_BREAKPOINTS if screen.HORIZONTAL_BREAKPOINTS is None
+                  else screen.HORIZONTAL_BREAKPOINTS) or []
+    vertical = (app.VERTICAL_BREAKPOINTS if screen.VERTICAL_BREAKPOINTS is None
+                else screen.VERTICAL_BREAKPOINTS) or []
+    expected = (screen._get_breakpoint_classes(width, horizontal)
+                | screen._get_breakpoint_classes(height, vertical))
+    await wait_until(
+        lambda: all(screen.has_class(name) for name in expected) and not screen._layout_required
+    )
+
+
 async def wait_for_screen_ready(
     app: Any, expected: type[T] | T, *, required: tuple[str, ...] = (),
 ) -> T:

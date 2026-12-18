@@ -26,7 +26,7 @@ from servonaut.services.api_client import APIError, ClientUpdateRequiredError, F
 from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF
 from servonaut.styles import CSS_FILES
 from servonaut.widgets.action_button import ActionButton
-from tests._async_bounds import wait_until
+from tests._async_bounds import wait_for_layout, wait_until
 
 def test_vault_screen_exposes_safe_metadata_actions() -> None:
     actions = {binding.action for binding in VaultScreen.BINDINGS}
@@ -1177,7 +1177,7 @@ async def test_grants_ask_about_a_member_with_a_changed_identity(size, button, a
         await wait_until(lambda: isinstance(app.screen, VaultMemberApprovalModal))
         modal = app.screen
         await wait_until(lambda: bool(modal.query("#vault_member_skip")) and app.focused is not None)
-        await pilot.pause()
+        await wait_for_layout(modal)
         text = " ".join(str(widget.render()) for widget in modal.query(Static))
         assert "Member Two <member@example.com> (member) is waiting for access to this vault." in text
         assert "Their vault identity changed since this computer last saw it." in text

@@ -494,6 +494,12 @@ VaultBindingModal Container#vault_bind_modal,
     text-style: bold;
 }
 
+VaultMemberApprovalModal.-dialog-tight #vault_member_sas,
+VaultMemberApprovalModal.-dialog-minimal #vault_member_sas {
+    margin: 0;
+    padding: 0 1;
+}
+
 #vault_import_title,
 #vault_create_title {
     text-style: bold;
