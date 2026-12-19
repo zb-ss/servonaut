@@ -2,10 +2,12 @@
 
 *Teams plan.* A team vault holds the SSH keys a team's members connect with.
 Its owners and admins bind a key from it to each server the team shares, and
-every member then connects to that server with that key, without having the
-key on their own computer. This page explains how a team key and your own
-key work together on a server you own, where the login of a binding comes
-from, and how to bind many servers at once.
+every member then connects to that server with that key. Servonaut decrypts
+the team's keys on each member's own device so they can connect, so a member
+can also reveal and copy an SSH private key (see
+[What members can see](#what-members-can-see)). This page explains how a team
+key and your own key work together on a server you own, where the login of a
+binding comes from, and how to bind many servers at once.
 
 ## Your key and the team's key on the same server
 
@@ -116,6 +118,35 @@ your computer last saw it, is shown with their name, role and safety number.
 Approve only after they confirm the same safety number over a channel you
 trust. Without a terminal, or with `--yes`, nobody is approved: such members
 stay pending until you run it again interactively.
+
+## What members can see
+
+Everyone who can read a team vault can open the private part of any SSH key
+in it with **Reveal** (`v` on the Vault screen, or
+`servonaut vault show ITEM_ID --vault VAULT_ID --reveal`) and keep a copy,
+which still works after they leave the team. App keys are withheld: members
+cannot reveal them.
+Servonaut shows a note about this before you import an SSH key into a team
+vault.
+
+When that is not acceptable:
+
+- give each member their own key, from their personal vault, or
+- use SSH certificates, where each device makes its own key and access can be
+  revoked: `servonaut ca enable --team TEAM` turns them on, `servonaut ca
+  certificates --team TEAM` lists the certificates with their serials, and
+  `servonaut ca revoke SERIAL --team TEAM` revokes one.
+
+When a member who could reveal a shared key leaves, rotate that key:
+
+    servonaut vault exposures --vault VAULT_ID --rotate-ssh ITEM_ID --team TEAM --server SERVER_ID
+
+Repeat `--server` for each server that accepts the key. Servonaut rotates the
+vault's encryption key first when it is due after the member left, then puts
+a new key on every listed server, proves it works, and only then removes the
+old one, so a separate `servonaut vault rotate --vault VAULT_ID` is not needed
+first. Use `servonaut vault rotate` on its own to rotate the vault's
+encryption key without replacing a server key.
 
 ## Approving a changed vault identity
 

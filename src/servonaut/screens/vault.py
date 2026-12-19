@@ -3706,6 +3706,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 session_service=getattr(self.app, "bw_session_service", None),
                 vault_name=self._vault_label(selected),
                 allow_break_glass=can_break_glass,
+                team_vault=selected.get("kind") == "team",
             ),
             imported,
         )

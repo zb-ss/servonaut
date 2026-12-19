@@ -389,3 +389,11 @@ def ssh_rotation_failure(result: Any, *, retry: str) -> str:
         f"{stopped} The exposed key may still log in to: {', '.join(unfinished) or 'the selected servers'}. "
         f"The exposure stays open; remove the old key from those servers, then {retry}."
     )
+
+
+# Shown in the import dialog and printed by the CLI before a key goes into a team vault.
+TEAM_VAULT_KEY_NOTE = (
+    "Everyone with access to this team vault can reveal and copy any private key you "
+    "import into it, and keep that copy after leaving the team. To avoid that, give each "
+    "member their own key, or use SSH certificates (servonaut ca enable)."
+)

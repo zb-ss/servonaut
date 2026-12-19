@@ -875,6 +875,7 @@ class BwVaultManagerScreen(WorkspaceScreen):
                     vault_name=vault_name,
                     initial_source="bitwarden",
                     preselect_bw_item_id=preselect_id,
+                    team_vault=chosen.get("kind") == "team",
                 )
             )
             if isinstance(summary, dict) and (summary.get("imported") or summary.get("duplicates")):

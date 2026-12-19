@@ -509,6 +509,17 @@ async def test_vault_bind_modal_race_guard_personal_create_scope_and_scrub() -> 
         ):
             await modal._import_key_inline()
         assert "Ops-Secret-Vault" not in captured["vault_name"]
+        assert captured["team_vault"] is False
+
+        # The kind the vault list carries decides the team-vault note.
+        modal._vault_choices = [{"vault_id": "v2", "label": "Ops", "kind": "team"}]
+        with (
+            patch.object(modal, "_can_import_keys", return_value=True),
+            patch("servonaut.screens.vault_import_modal.VaultImportModal", side_effect=_fake_import_modal),
+            patch.object(app, "push_screen_wait", AsyncMock(return_value=None)),
+        ):
+            await modal._import_key_inline()
+        assert captured["team_vault"] is True
 
 
 @pytest.mark.asyncio
