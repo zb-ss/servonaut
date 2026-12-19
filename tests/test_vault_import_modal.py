@@ -1461,3 +1461,68 @@ async def test_break_glass_confirm_double_press_does_not_open_two_modals(tmp_pat
             gate.set()
             await wait_until(lambda: len(dismissed) == 1)
             service.import_keys.assert_awaited_once()
+
+
+def test_team_vault_flag_defaults_to_personal(tmp_path: Path) -> None:
+    assert VaultImportModal(_service(), "vault-1", tmp_path)._team_vault is False
+    assert VaultImportModal(_service(), "vault-1", tmp_path, team_vault=True)._team_vault is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_vault", [True, False])
+async def test_team_vault_note_shows_only_for_a_team_vault(tmp_path: Path, team_vault: bool) -> None:
+    from textual.app import App
+    from textual.widgets import Static
+
+    from servonaut.services.vault.display import TEAM_VAULT_KEY_NOTE
+
+    class Host(App):
+        def on_mount(self) -> None:
+            self.push_screen(VaultImportModal(_service(), "vault-1", tmp_path, team_vault=team_vault))
+
+    app = Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        notes = app.screen.query("#vault_import_team_note")
+        if not team_vault:
+            assert not notes
+            return
+        assert str(notes.first(Static).render()).replace("\n", " ") == TEAM_VAULT_KEY_NOTE
+        assert "reveal and copy" in TEAM_VAULT_KEY_NOTE and "servonaut ca enable" in TEAM_VAULT_KEY_NOTE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(100, 30), (160, 50)], ids=["100x30", "160x50"])
+async def test_team_vault_note_and_key_rows_stay_visible_with_the_real_css(tmp_path: Path, size) -> None:
+    from textual.app import App
+    from textual.widgets import SelectionList
+
+    from servonaut.styles import CSS_FILES
+
+    keys = [
+        ScannedKey(path=tmp_path / f"key-{n}", filename=f"key-{n}", encrypted=False,
+                   key_type="ssh-ed25519", fingerprint=f"SHA256:fp-{n}")
+        for n in range(12)
+    ]
+
+    class Host(App):
+        CSS_PATH = CSS_FILES
+
+        def on_mount(self) -> None:
+            self.push_screen(VaultImportModal(_service(), "vault-1", tmp_path, team_vault=True))
+
+    app = Host()
+    with patch("servonaut.screens.vault_import_modal.scan_directory", lambda _d: keys):
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause()
+            modal = app.screen
+            modal.query_one("#vault_import_local").press()
+            await wait_until(lambda: modal._picker().total == 12)
+            await pilot.pause()
+            note = modal.query_one("#vault_import_team_note")
+            listing = modal.query_one(SelectionList)
+            screen_region = app.screen.region
+            assert note.region.height >= 1 and screen_region.contains_region(note.region)
+            assert note.region.bottom <= listing.region.y
+            # At least three key rows are on screen without scrolling.
+            assert listing.region.height >= 3 and listing.region.bottom <= screen_region.bottom

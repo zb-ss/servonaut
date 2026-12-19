@@ -932,6 +932,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._vault_id,
                 session_service=getattr(self.app, "bw_session_service", None),
                 vault_name=self.scrub_for_display(self._team_name or self._team or "Personal vault"),
+                team_vault=bool(self._team),
             )
         )
         if isinstance(summary, Mapping) and (summary.get("imported") or summary.get("duplicates")):

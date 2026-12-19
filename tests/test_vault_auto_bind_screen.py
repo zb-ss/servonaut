@@ -1267,3 +1267,28 @@ async def test_keys_select_bind_and_hold_back_a_disabled_bind() -> None:
         await pilot.press("b")
         await wait_until(lambda: "Bound vault keys to 1 of 1" in _status(app))
     assert len(service.binds) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("team", "expected"), [(None, False), ("devs", True)])
+async def test_inline_import_marks_a_team_vault_for_the_key_note(team, expected) -> None:
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    app = _Host(_Service())
+    async with app.run_test(size=(160, 50)) as pilot:
+        await wait_until(lambda: _rows(app))
+        screen = app.screen
+        screen._team = team
+        screen._team_name = "Devs" if team else None
+        captured: dict[str, Any] = {}
+
+        def _fake_modal(*_args, **kwargs):
+            captured.update(kwargs)
+            return MagicMock()
+
+        with (
+            patch("servonaut.screens.vault_import_modal.VaultImportModal", side_effect=_fake_modal),
+            patch.object(app, "push_screen_wait", AsyncMock(return_value=None)),
+        ):
+            await screen._import_key_bridge()
+        assert captured["team_vault"] is expected

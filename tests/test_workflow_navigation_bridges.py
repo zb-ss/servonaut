@@ -1896,6 +1896,7 @@ async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -
         assert modal._vault_id == "v-personal"
         assert modal._initial_source == "bitwarden"
         assert modal._allow_break_glass is False
+        assert modal._team_vault is False
         assert modal._picker().selected == [0]
         modal.action_cancel()
         await wait_until(lambda: app_one.screen is mgr)
@@ -1937,6 +1938,7 @@ async def test_bw_vault_manager_migrate_to_vault_preselects_and_picks_target() -
         await wait_until(lambda: not modal._loading)
         assert modal._vault_id == "v-team"
         assert modal._allow_break_glass is False
+        assert modal._team_vault is True
         modal.action_cancel()
         await wait_until(lambda: app_many.screen is mgr)
 
@@ -2030,6 +2032,8 @@ async def test_vault_screen_break_glass_import_gating_names_and_bind_skip() -> N
         vs.action_import()
         assert len(pushed) == 4
         assert [call[0]._allow_break_glass for call in pushed] == [True, False, False, False]
+        # Rows 0, 1 and 3 are team vaults; row 2 is personal.
+        assert [call[0]._team_vault for call in pushed] == [True, True, False, True]
 
         # _refresh_imported_vault_metadata skips server-binding offers for break_glass imports
         vs._offer_imported_bitwarden_binding = AsyncMock()
