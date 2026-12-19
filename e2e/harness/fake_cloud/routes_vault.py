@@ -258,6 +258,8 @@ class VaultCloud:
     def reset(self) -> None:
         with self._lock:
             self._identities: dict[int, dict[str, Any]] = {}
+            # Identities a user left behind with an identity reset (see ``retire_identity``).
+            self._retired_identities: list[dict[str, Any]] = []
             self._fixture_keys: dict[int, tuple[bytes, bytes]] = {}
             self._devices: dict[str, _Device] = {}
             self._recovery_wraps: dict[int, dict[str, Any]] = {}
@@ -560,6 +562,37 @@ class VaultCloud:
             self._items[vault_id] = {}
             self._exposures[vault_id] = []
             return {"team_slug": TEAM_SLUG, "team_id": TEAM_ID, "vault_id": vault_id}
+
+    def retire_identity(self, user_id: int) -> str:
+        """Control: the user's identity is reset, so a fresh ``vault setup`` creates a replacement.
+
+        The identity moves to the retired list; the user's devices, recovery
+        wrap and grants (in every vault) go with it. What the retired identity
+        already signed stays on the vaults (versions, grants it made, items it
+        wrote), and a vault response still names it where it is referenced.
+        Returns the retired identity's id.
+
+        The real service confirms a reset by e-mail before it takes effect;
+        the fake applies it at once, which is the only simplification here.
+        Only invited team members can be retired: the vault creator's own
+        roster entry is static and would keep naming the retired identity.
+        """
+        with self._lock:
+            identity = self._identities.get(user_id)
+            if identity is None:
+                raise KeyError(user_id)
+            for vault in self._vaults.values():
+                if any(entry["user_id"] == user_id for entry in vault["roster"]):
+                    raise ValueError(f"user {user_id} has a static roster entry; retire an invited member")
+            self._retired_identities.append({**identity, "status": "retired", "grantable": False})
+            del self._identities[user_id]
+            self._fixture_keys.pop(user_id, None)
+            self._recovery_wraps.pop(user_id, None)
+            for device_id in [key for key, device in self._devices.items() if device.user_id == user_id]:
+                del self._devices[device_id]
+            for vault in self._vaults.values():
+                vault["grants"].pop(user_id, None)
+            return str(identity["identity_id"])
 
     def _identity(self, user_id: int) -> Optional[dict[str, Any]]:
         return self._identities.get(user_id)
@@ -890,10 +923,13 @@ class VaultCloud:
         wanted = {entry.get("identity_id") for entry in roster}
         wanted |= {version.get("creator_identity_id") for version in vault["versions"]}
         wanted |= {grant.get("granter_identity_id") for grant in vault["grants"].values()}
-        return {
-            identity["identity_id"]: self._public_identity(identity)
-            for identity in self._identities.values() if identity["identity_id"] in wanted
-        }
+        authored = set()
+        for item in self._items.get(vault["vault_id"], {}).values():
+            authored |= {item.get("author_identity_id"), item.get("wrapper_identity_id")}
+        # A retired identity is named wherever a version, grant or item still refers to it.
+        named = [row for row in self._retired_identities if row["identity_id"] in wanted | authored]
+        current = [identity for identity in self._identities.values() if identity["identity_id"] in wanted]
+        return {identity["identity_id"]: self._public_identity(identity) for identity in [*current, *named]}
 
     def _vault_payload(self, vault: dict[str, Any], user_id: int) -> dict[str, Any]:
         role = self._role(vault, user_id)
@@ -1102,6 +1138,32 @@ class VaultCloud:
                         roster["status"], roster["grant_status"] = "granted", "granted"
                 accepted.append({"recipient_user_id": recipient_user, "recipient_identity_id": recipient_id})
             return 200, {"accepted": accepted, "skipped": skipped}
+
+    def approve_recipient(self, vault_id: str, recipient: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
+        """``POST …/recipients/{user_id}/approve``: an owner or admin signs that they compared a member's identity.
+
+        Checked as the service checks it: the caller manages the vault, the
+        named identity is the recipient's current one with that fingerprint,
+        and the approval signature verifies under the caller's identity key.
+        """
+        with self._lock:
+            vault = self._vaults.get(vault_id)
+            approver = self._identity(user_id)
+            if vault is None or approver is None or self._role(vault, user_id) not in {"owner", "admin"}:
+                return 404, {"error": {"code": "not_found", "message": "Vault not found"}}
+            target = self._identity(int(recipient)) if recipient.isdigit() else None
+            fingerprint = _fingerprint(body.get("fingerprint"))
+            signature = _decode(body.get("approval_signature"), SIG_BYTES)
+            if (target is None or fingerprint is None or signature is None
+                    or target["identity_id"] != body.get("identity_id")
+                    or _fingerprint(target["fingerprint"]) != fingerprint):
+                return _refusal(422, "validation_failed", "Recipient identity does not match")
+            message = _lp("svn-vi-approve-v1", vault_id, int(recipient), target["identity_id"], fingerprint,
+                          approver["identity_id"])
+            if not _verify(_decode(approver["sig_public_key"], KEY_BYTES), message, signature):
+                return _refusal(422, "invalid_signature", "Approval signature did not verify")
+            vault.setdefault("approvals", {})[int(recipient)] = target["identity_id"]
+            return 200, {"approved": True, "recipient_user_id": int(recipient), "recipient_identity_id": target["identity_id"]}
 
     def rotate(self, vault_id: str, body: dict[str, Any], user_id: int) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -2076,6 +2138,13 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
         status, body = vault.add_grants(request.match_info["vault_id"], await json_body(request), device.user_id)
         return web.json_response(body, status=status)
 
+    async def recipient_approve(request: web.Request, device: Optional[_Device]) -> web.Response:
+        assert device is not None
+        status, body = vault.approve_recipient(
+            request.match_info["vault_id"], request.match_info["user_id"], await json_body(request), device.user_id,
+        )
+        return web.json_response(body, status=status)
+
     async def rotate(request: web.Request, device: Optional[_Device]) -> web.Response:
         assert device is not None
         status, body = vault.rotate(request.match_info["vault_id"], await json_body(request), device.user_id)
@@ -2348,6 +2417,7 @@ def add_routes(app: web.Application, store: ScenarioStore, vault: VaultCloud) ->
     router.add_put(f"{VAULTS}/{{vault_id}}/items/{{item_id}}", route(item_put))
     router.add_delete(f"{VAULTS}/{{vault_id}}/items/{{item_id}}", route(item_delete))
     router.add_post(f"{VAULTS}/{{vault_id}}/grants", route(grants))
+    router.add_post(f"{VAULTS}/{{vault_id}}/recipients/{{user_id}}/approve", route(recipient_approve))
     router.add_post(f"{VAULTS}/{{vault_id}}/rotate", route(rotate))
     router.add_get(f"{VAULTS}/{{vault_id}}/exposures", route(exposures))
     router.add_post(f"{VAULTS}/{{vault_id}}/exposures/{{exposure_id}}/resolve", route(exposure_resolve))
