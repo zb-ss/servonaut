@@ -8,8 +8,13 @@ from pathlib import Path
 import pytest
 
 from servonaut.utils.hetzner_recovery_acknowledgement import (
+    RELEASE_DISPOSITION,
+    RELEASE_PROOF_MODE,
+    acknowledgement_review,
     append_acknowledgement_refusal,
     append_disposition_audit,
+    operator_disposition,
+    verify_acknowledgement,
 )
 
 
@@ -81,3 +86,55 @@ def test_refusal_audit_with_unresolvable_home_still_returns(monkeypatch, caplog)
     append_acknowledgement_refusal("~/audit.jsonl", family="robot", operation=None, surface="cli")
     assert "Could not write the local Hetzner acknowledgement refusal audit." in caplog.text
     assert "Private path detail." not in caplog.text
+
+
+def _review(**extra):
+    return acknowledgement_review(
+        family="cloud", account="staging", operation="clone", target="web-1", marker="m" * 32,
+        receipt={"status": "unknown", "accepted": None}, proof_mode=RELEASE_PROOF_MODE, evidence={},
+        credential="fixture-credential", **extra,
+    )
+
+
+def test_confirmation_target_override_is_used_verbatim_and_signed():
+    phrase = "staging/clone/web-1/release-unverified"
+    review = _review(confirmation_target=phrase, confirmation_suffix="ignored")
+    assert review["confirmation_target"] == phrase
+    verify_acknowledgement(review, review, phrase)
+    other = acknowledgement_review(
+        family="cloud", account="staging", operation="clone", target="web-1", marker="m" * 32,
+        receipt={"status": "unknown", "accepted": None}, proof_mode=RELEASE_PROOF_MODE, evidence={},
+        credential="fixture-credential", prepared_at=review["prepared_at"],
+        confirmation_target=phrase + "-other",
+    )
+    assert other["verification"] != review["verification"]
+    with pytest.raises(ValueError, match="changed or did not match"):
+        verify_acknowledgement(review, other, phrase)
+    assert _review()["confirmation_target"].endswith("/acknowledge")
+
+
+def test_release_disposition_keeps_receipt_status_and_inactive_fence():
+    review = _review()
+    receipt = {"status": "unknown", "accepted": None}
+    released = operator_disposition(
+        review, receipt, surface="cli", provider_ids=[], disposition=RELEASE_DISPOSITION,
+    )
+    assert released["disposition"] == RELEASE_DISPOSITION
+    assert released["proof_mode"] == RELEASE_PROOF_MODE
+    assert released["fence_active"] is False and released["provider_status"] == "unknown"
+    assert operator_disposition(review, receipt, surface="tui", provider_ids=[])["disposition"] == (
+        "operator_acknowledged_unknown"
+    )
+    with pytest.raises(ValueError):
+        operator_disposition(review, receipt, surface="mcp", provider_ids=[], disposition=RELEASE_DISPOSITION)
+
+
+def test_refusal_row_carries_proof_mode_only_when_given(tmp_path):
+    path = tmp_path / "activity.jsonl"
+    append_acknowledgement_refusal(str(path), family="cloud", operation="clone", surface="mcp")
+    append_acknowledgement_refusal(
+        str(path), family="cloud", operation="clone", surface="mcp", proof_mode=RELEASE_PROOF_MODE,
+    )
+    plain, released = map(json.loads, path.read_text().splitlines())
+    assert "proof_mode" not in plain
+    assert released["proof_mode"] == RELEASE_PROOF_MODE

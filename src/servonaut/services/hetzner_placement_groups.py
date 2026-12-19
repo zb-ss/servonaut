@@ -254,6 +254,7 @@ class HetznerPlacementGroupOperations:
         from servonaut.services.hetzner_service import HetznerError
 
         journal = self._grouped_launch_journal()
+        receipt = None
         try:
             target = journal.find_launch(name.lower(), marker)
             if target is None:
@@ -261,9 +262,8 @@ class HetznerPlacementGroupOperations:
             receipt, group_id = target
             return self._observe_grouped_launch(journal, receipt, group_id)
         except ImageRecoveryCredentialUnverified:
-            raise HetznerError(
-                "Could not verify this project for the grouped launch. Use the original project connection."
-            ) from None
+            message = "Could not verify this project for the grouped launch. Use the original project connection."
+            raise HetznerError(message + (journal.release_hint(receipt) if receipt is not None else "")) from None
         except ImageRecoveryError:
             raise HetznerError(_pending_launch_message(name)) from None
 
@@ -277,11 +277,11 @@ class HetznerPlacementGroupOperations:
         result["group_id"] = group_id
         result["accepted"] = None if receipt["accepted"] is None else bool(receipt["accepted"])
         is_original = journal.is_original_credential(receipt)
-        if is_original and receipt["operator_disposition"] is not None:
-            return {
-                **result, "operator_disposition": journal.summary(receipt)["operator_disposition"],
-                "next_step": "The original launch outcome remains unverified. A later launch requires a fresh paid review.",
-            }
+        if receipt["operator_disposition"] is not None and (is_original or journal.is_released(receipt)):
+            next_step = "The original launch outcome remains unverified. A later launch requires a fresh paid review."
+            if not is_original:
+                return journal.released_status(receipt, next_step)
+            return {**result, "operator_disposition": journal.summary(receipt)["operator_disposition"], "next_step": next_step}
         if receipt["status"] == "failed" and receipt["resource_missing"]:
             if not is_original:
                 raise ImageRecoveryCredentialUnverified()

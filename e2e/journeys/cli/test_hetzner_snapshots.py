@@ -362,7 +362,7 @@ def test_lost_clone_stops_stock_launches_through_minted_identity_and_other_profi
     seed.config_path.write_text(json.dumps(raw), encoding="utf-8")
     for attempted in ((*stock, "--account", STAGING), clone):
         refused = cli(sandbox, *attempted)
-        assert refused.returncode != 0 and "could not be verified" in refused.stderr, refused.describe()
+        assert refused.returncode != 0 and "another project on this device" in refused.stderr, refused.describe()
         assert receipt["marker"] not in refused.stderr + refused.stdout
     updated = next(a for a in ConfigManager(config_path=seed.config_path).load().hetzner.accounts if a.label == STAGING)
     assert updated.recovery_project_id and updated.recovery_project_id != prev_identity
@@ -374,7 +374,7 @@ def test_lost_clone_stops_stock_launches_through_minted_identity_and_other_profi
         "launch-review", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA qa",
     )
     same_name = cli(sandbox, *stock, "--account", PRIMARY_LABEL, "--ssh-key", str(key["id"]))
-    assert same_name.returncode != 0 and "could not be verified" in same_name.stderr, same_name.describe()
+    assert same_name.returncode != 0 and "another project on this device" in same_name.stderr, same_name.describe()
     assert receipt["marker"] not in same_name.stderr + same_name.stdout
     independent = cli(sandbox, "hetzner", "create", "unrelated-server", "--yes", "--no-wait", "--json",
                       "--account", PRIMARY_LABEL, "--ssh-key", str(key["id"]))
@@ -443,7 +443,7 @@ def test_two_active_credentials_and_earlier_success_do_not_authorize_a_second_pa
         assert receipt['marker'] not in refused.stderr + refused.stdout
     if operation == 'clone':
         stock = cli(sandbox, 'hetzner', 'create', 'Lost-Server', '--account', alternate, '--yes', '--json')
-        assert stock.returncode != 0 and 'could not be verified' in stock.stderr, stock.describe()
+        assert stock.returncode != 0 and 'another project on this device' in stock.stderr, stock.describe()
     assert providers.mutations('hetzner') == before
 
     permitted = cli(sandbox, *snapshot(alternate, proof_server))
@@ -573,6 +573,76 @@ def test_pending_snapshot_reports_later_failure_without_recreating(journey, prov
     assert [(entry["account"], entry["api_path"]) for entry in providers.mutations("hetzner")] == [
         (STAGING, CREATE_PATH),
     ]
+
+
+def test_snapshot_release_after_token_rotation_keeps_paid_review(journey, providers, cli, servonaut_cmd):
+    from e2e.harness.terminal import run_in_terminal
+
+    sandbox = journey.new_sandbox()
+    seed = HomeSeeder(sandbox.home)
+    seed_projects(seed, providers)
+    marker, submitted = _interrupt_accepted_snapshot(journey, sandbox, providers, servonaut_cmd)
+    replacement = token_for("rotated-released-project")
+    providers.hetzner_projects.rotate_token(STAGING, replacement)
+    _replace_project_token(seed, replacement)
+
+    refused = cli(sandbox, *_CREATE_SNAPSHOT)
+    assert refused.returncode != 0, refused.describe()
+    assert STAGING in refused.stderr and "snapshot" in refused.stderr
+    assert "current token can't check" in refused.stderr, refused.describe()
+    assert marker not in refused.stdout and marker not in refused.stderr
+
+    phrase = f"{STAGING}/snapshot/{SERVER_ID}/release-unverified"
+    command = (*_SNAPSHOT_STATUS, "--marker", marker, "--release-unverified")
+    piped = cli(sandbox, *command, stdin=phrase + "\n")
+    assert piped.returncode == 4 and "interactive terminal" in piped.stderr
+    assert providers.mutations("hetzner") == [submitted]
+
+    terminal = run_in_terminal(
+        [*servonaut_cmd, *command], env=journey.child_env(sandbox), cwd=sandbox.base,
+        until=lambda output: "to release: " in output, keys=(phrase + "\n").encode(),
+        description="Release unverified snapshot hold",
+    )
+    require_armed(journey.armed_log, pid=terminal.pid)
+    assert terminal.returncode == 1
+    assert "can't check the outcome" in terminal.text and "Hetzner Console" in terminal.text
+    assert "released without provider evidence" in terminal.text
+    assert "operator_released_without_provider_evidence" in terminal.text
+
+    preview = cli(sandbox, "hetzner", "images", "create", SERVER_ID, "--description", "Next snapshot",
+                  "--account", STAGING, "--json")
+    assert preview.returncode == 3 and "separate monthly charge" in preview.stderr
+    assert providers.mutations("hetzner") == [submitted]
+
+
+def test_snapshot_release_is_refused_when_saved_ids_let_the_rotated_token_check(
+    journey, providers, cli, servonaut_cmd,
+):
+    from e2e.harness.terminal import TerminalTimeout, run_in_terminal
+
+    sandbox = journey.new_sandbox()
+    seed = HomeSeeder(sandbox.home)
+    seed_projects(seed, providers)
+    project = providers.hetzner_projects.get(STAGING)
+    project.script_next_snapshot(running_reads=None)
+    created = cli(sandbox, *_CREATE_SNAPSHOT)
+    assert created.returncode == 0, created.describe()
+    pending = json.loads(created.stdout)
+    assert pending["accepted"] is True and pending["image_id"]
+    replacement = token_for("rotated-checkable-project")
+    providers.hetzner_projects.rotate_token(STAGING, replacement)
+    _replace_project_token(seed, replacement)
+
+    command = (*_SNAPSHOT_STATUS, "--marker", pending["marker"], "--release-unverified")
+    with pytest.raises(TerminalTimeout) as refused:
+        run_in_terminal(
+            [*servonaut_cmd, *command], env=journey.child_env(sandbox), cwd=sandbox.base,
+            until=lambda output: "to release: " in output, keys=b"\n",
+            description="Release a snapshot the rotated token can check",
+        )
+    assert "can check this submission" in str(refused.value) and "snapshot-status" in str(refused.value)
+    assert "to release: " not in str(refused.value)
+    assert len(providers.mutations("hetzner")) == 1
 
 
 def test_snapshot_terminal_acknowledgement_holds_provider_outcome_unknown(journey, providers, cli, servonaut_cmd):
