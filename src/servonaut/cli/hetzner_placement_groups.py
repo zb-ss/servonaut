@@ -43,6 +43,9 @@ def add_placement_group_parsers(commands: argparse._SubParsersAction) -> None:
     launch_status.add_argument("--marker", help="Use a launch's original recovery marker when available.")
     launch_status.add_argument("--acknowledge", action="store_true",
                                help="Review and acknowledge an unresolved launch. Requires --marker.")
+    launch_status.add_argument("--release-unverified", action="store_true",
+                               help="Review and release an unresolved launch that the current token "
+                                    "cannot check. Requires --marker.")
     create = sub.add_parser("create", parents=[options, writes], help="Create a spread placement group.")
     create.add_argument("name", metavar="NAME")
     create.set_defaults(operation="create", argument_names=("name",))
@@ -129,10 +132,16 @@ def _apply_group_command(args: argparse.Namespace) -> int:
         print(json.dumps({**detail, "account": project}, indent=2))
         return _EXIT_SUCCESS
     if command == "launch-status":
-        if getattr(args, "acknowledge", False):
-            from servonaut.cli.hetzner_recovery_acknowledgement import acknowledge_locally
+        acknowledging = getattr(args, "acknowledge", False)
+        releasing = getattr(args, "release_unverified", False)
+        if acknowledging and releasing:
+            raise ValueError("Use either --acknowledge or --release-unverified.")
+        if acknowledging or releasing:
+            from servonaut.cli.hetzner_recovery_acknowledgement import acknowledge_locally, release_locally
 
-            result = acknowledge_locally(service, "grouped-launch", args.name, args.marker)
+            result = (release_locally if releasing else acknowledge_locally)(
+                service, "grouped-launch", args.name, args.marker,
+            )
             if result is None:
                 return _EXIT_DECLINED
         else:
@@ -140,7 +149,7 @@ def _apply_group_command(args: argparse.Namespace) -> int:
             result = _run_async(service.get_grouped_server_create_status(args.name, **options))
         print(json.dumps(grouped_server_recovery_receipt(project, args.name, result), indent=2))
         unresolved = result["status"] in {"unknown", "partial", "failed"} or (
-            getattr(args, "acknowledge", False) and result["status"] == "pending"
+            (acknowledging or releasing) and result["status"] == "pending"
         )
         return _EXIT_GENERIC_ERROR if unresolved else _EXIT_SUCCESS
     if command == "status":

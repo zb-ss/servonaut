@@ -15,6 +15,7 @@ from servonaut.services.hetzner_image_actions import (
     validate_positive_id,
     validate_reconciliation,
 )
+from servonaut.utils.hetzner_recovery_acknowledgement import RELEASE_DISPOSITION
 
 if TYPE_CHECKING:
     from servonaut.services.hetzner_service import HetznerService
@@ -87,6 +88,9 @@ def _add_status_parsers(commands: argparse._SubParsersAction) -> None:
     for mode in (snapshot_status_mode, clone, rebuild):
         mode.add_argument("--acknowledge", action="store_true",
                           help="Review and acknowledge an unresolved local receipt. Requires --marker.")
+        mode.add_argument("--release-unverified", action="store_true",
+                          help="Review and release an unresolved local receipt that the current token "
+                               "cannot check. Requires --marker.")
     for command in (snapshot, clone, rebuild):
         command.add_argument("--action-id", type=int, help="Provider action ID from the receipt.")
         command.add_argument("--marker", help="Recovery marker from the preview or receipt.")
@@ -207,7 +211,13 @@ def _print_receipt(receipt: dict[str, Any], as_json: bool) -> None:
     if "accepted" in receipt:
         accepted = {True: "Yes", False: "No", None: "Unknown"}[receipt["accepted"]]
         print(f"Provider acceptance: {accepted}")
-    if receipt.get("operator_disposition"):
+    disposition = receipt.get("operator_disposition")
+    # A credential that can't verify the receipt reads only the reduced summary, which has no operator_disposition.
+    if receipt.get("disposition") == RELEASE_DISPOSITION or (
+        disposition and disposition.get("disposition") == RELEASE_DISPOSITION
+    ):
+        print("Released locally without provider evidence. The provider outcome remains unknown.")
+    elif disposition:
         print("Locally acknowledged. The provider outcome remains unknown.")
     if receipt.get("next_step"):
         print(receipt["next_step"])
@@ -227,17 +237,22 @@ def run_image_action(args: argparse.Namespace) -> int:
         if args.account is not None and not args.account.strip():
             raise ValueError("Account label must not be empty.")
         account, service = _build_hetzner_project(args.account)
-        if getattr(args, "acknowledge", False):
-            from servonaut.cli.hetzner_recovery_acknowledgement import acknowledge_locally
+        acknowledging = getattr(args, "acknowledge", False)
+        releasing = getattr(args, "release_unverified", False)
+        if acknowledging and releasing:
+            raise ValueError("Use either --acknowledge or --release-unverified.")
+        if acknowledging or releasing:
+            from servonaut.cli.hetzner_recovery_acknowledgement import acknowledge_locally, release_locally
 
             extra_ids = (args.action_id, args.image_id)
             if command == "clone-status":
                 extra_ids += (args.server_id,)
             if any(identifier is not None for identifier in extra_ids):
-                raise ValueError("Use the original target and --marker to acknowledge this receipt.")
+                verb = "release" if releasing else "acknowledge"
+                raise ValueError(f"Use the original target and --marker to {verb} this receipt.")
             operation = command.removesuffix("-status")
             target = args.name if operation == "clone" else args.server_id
-            result = acknowledge_locally(service, operation, target, args.marker)
+            result = (release_locally if releasing else acknowledge_locally)(service, operation, target, args.marker)
             if result is None:
                 return _EXIT_DECLINED
         elif command.endswith("-status"):
@@ -265,6 +280,7 @@ def run_image_action(args: argparse.Namespace) -> int:
 
     _print_receipt(image_action_receipt(account, result), args.json)
     unresolved = result["status"] in {"unknown", "failed"} or (
-        getattr(args, "acknowledge", False) and result["status"] == "pending"
+        (getattr(args, "acknowledge", False) or getattr(args, "release_unverified", False))
+        and result["status"] == "pending"
     )
     return _EXIT_GENERIC_ERROR if unresolved else _EXIT_SUCCESS

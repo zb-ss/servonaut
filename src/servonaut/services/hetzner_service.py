@@ -58,6 +58,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from uuid import uuid4
 
+from servonaut.config.accounts import HETZNER
 from servonaut.config.hetzner_identity import HCLOUD_DEFAULT_TOKEN_PATH
 from servonaut.config.secrets import resolve_secret
 from servonaut.services.hetzner_load_balancers import HetznerLoadBalancerOperations
@@ -65,9 +66,11 @@ from servonaut.services.hetzner_disposable_cleanup import DISPOSABLE_SERVER_LABE
 from servonaut.services.hetzner_image_recovery import (
     ImageRecoveryCredentialUnverified,
     ImageRecoveryError,
+    ImageRecoveryHoldUnverified,
     ImageRecoveryJournal,
     ImageRecoveryPending,
     ImageRecoveryReviewExpired,
+    saved_id_proof_available,
 )
 from servonaut.services.hetzner_networks import HetznerNetworkOperations
 from servonaut.services.hetzner_grouped_launch_recovery import GROUPED_LAUNCH_LABEL, GroupedLaunchJournal
@@ -128,6 +131,10 @@ def image_user_labels(labels: Mapping[str, str] | None) -> dict[str, str] | None
 
 class HetznerError(Exception):
     """Base class for Hetzner-provider errors raised by this service."""
+
+
+class HetznerReadMismatch(HetznerError):
+    """A completed status read found a saved resource that does not match the receipt."""
 
 
 class HetznerNotConfiguredError(HetznerError):
@@ -1203,6 +1210,8 @@ class HetznerService(
             intent = self._placement_group_mac('hetzner-grouped-server-intent-v1', summary)
             journal = self._grouped_launch_journal()
             receipt = journal.prepare_launch(name.lower(), name, group_id, intent)
+        except ImageRecoveryHoldUnverified as exc:
+            raise HetznerError(f"{exc} {_pending_launch_message(name)}") from None
         except ImageRecoveryError:
             raise HetznerError(_pending_launch_message(name)) from None
         except HetznerError:
@@ -1352,6 +1361,8 @@ class HetznerService(
             claimed = placement.journal.claim(placement.receipt, placement.intent)
         except ImageRecoveryReviewExpired as exc:
             raise HetznerError(str(exc)) from None
+        except ImageRecoveryHoldUnverified as exc:
+            raise HetznerError(f"{exc} {_pending_launch_message(summary['name'])}") from None
         except ImageRecoveryError:
             raise HetznerError(_pending_launch_message(summary['name'])) from None
         if not claimed:
@@ -2075,6 +2086,7 @@ class HetznerService(
             CONFIG_DIR / f'hetzner-{resource_kind}-recovery', project, credential, aliases,
             aliases_current=aliases_current, resource_kind=resource_kind,
             identity_unverified=self._config.recovery_project_id != "" and project is None,
+            project_label=self._config.label.strip() or HETZNER,
         )
 
     @staticmethod
@@ -2126,7 +2138,7 @@ class HetznerService(
     async def list_pending_image_actions(self) -> list[dict]:
         """List submitted unresolved requests in the selected project."""
         def _read() -> list[dict]:
-            return self._journal_call(self._image_recovery_journal().pending)
+            return self._journal_call(self._image_recovery_journal().pending, include_unverified=True)
 
         return await asyncio.to_thread(_read)
 
@@ -2188,6 +2200,10 @@ class HetznerService(
 
         return await asyncio.to_thread(read)
 
+    _REBUILD_RELEASED_NEXT_STEP = (
+        "The original rebuild outcome remains unverified. A later rebuild requires its own fresh disk-impact review."
+    )
+
     def _find_rebuild_receipt(
         self, journal: ImageRecoveryJournal, server_id: int, *, image_id: int | None,
         marker: str | None, action_id: int | None = None,
@@ -2197,10 +2213,11 @@ class HetznerService(
         )
         if receipt is None:
             raise HetznerError("No local rebuild receipt matches this project and target.")
-        if not receipt['credential_verified']:
+        if not receipt['credential_verified'] and not journal.is_released(receipt):
             raise HetznerError(
                 "Could not verify this rebuild receipt with the current credential. "
                 "Check rebuild status using the original Hetzner project connection."
+                + journal.release_hint(receipt)
             )
         return receipt
 
@@ -2270,6 +2287,8 @@ class HetznerService(
 
         if receipt['status'] == 'prepared':
             raise HetznerError("This rebuild review has not been submitted.")
+        if journal.is_released(receipt) and not receipt['credential_verified']:
+            return journal.released_status(receipt, self._REBUILD_RELEASED_NEXT_STEP)
         result = journal.summary(receipt)
         if 'operator_disposition' in result:
             return self._explain_rebuild_result(result)
@@ -2324,9 +2343,7 @@ class HetznerService(
     @staticmethod
     def _explain_rebuild_result(result: dict) -> dict:
         if 'operator_disposition' in result:
-            result['next_step'] = (
-                "The original rebuild outcome remains unverified. A later rebuild requires its own fresh disk-impact review."
-            )
+            result['next_step'] = HetznerService._REBUILD_RELEASED_NEXT_STEP
             return result
         if result['status'] == 'unknown' and not result.get('error'):
             result['error'] = "Hetzner did not confirm the rebuild outcome."
@@ -2525,7 +2542,8 @@ class HetznerService(
             else:
                 have_fresh_image = latest['image_id'] is not None
                 latest = current
-                if 'operator_disposition' in latest:
+                # A rotated token reads only the reduced released summary, which carries no IDs to poll.
+                if 'operator_disposition' in latest or 'disposition' in latest:
                     completed = True
                     return None
                 if latest['status'] == 'failed':
@@ -2564,7 +2582,7 @@ class HetznerService(
             self._verify_action_target(action, 'create_image', 'server', server_id)
             action_image_id = self._action_resource_id(action, 'image')
             if image_id is not None and action_image_id not in (None, image_id):
-                raise HetznerError("Snapshot action belongs to another image.")
+                raise HetznerReadMismatch("Snapshot action belongs to another image.")
             if image_id is None:
                 image_id = action_image_id
         observed = self._find_snapshot_image(client, server_id, None, marker) if image_id is None else None
@@ -2615,7 +2633,7 @@ class HetznerService(
             if image.id != image_id or image.type != 'snapshot' or (
                 not trust_recorded_resource and not self._snapshot_matches(image, server_id, marker)
             ):
-                raise HetznerError("Image does not match this snapshot request.")
+                raise HetznerReadMismatch("Image does not match this snapshot request.")
             return image
         if marker is None:
             return None
@@ -2715,7 +2733,7 @@ class HetznerService(
     ) -> None:
         if (action.command != command
                 or cls._action_resource_id(action, resource_type) != resource_id):
-            raise HetznerError("Hetzner action does not belong to the requested resource.")
+            raise HetznerReadMismatch("Hetzner action does not belong to the requested resource.")
 
     @staticmethod
     def _action_error(action: Any) -> str | None:
@@ -2896,11 +2914,13 @@ class HetznerService(
                 raise HetznerError("No submitted Hetzner recovery receipt matches this project and target.")
         if receipt['status'] == 'prepared':
             raise HetznerError("This Hetzner request marker has not been submitted.")
+        if journal.is_released(receipt):
+            self._require_matching_receipt_ids(receipt, ids)
+            return self._released_image_summary(journal, receipt, operation)
         if not receipt['credential_verified']:
             resource_id = self._prove_image_recovery_receipt(receipt, read)
             self._journal_call(journal.verify_receipt_credential, receipt, resource_id)
-        if any(value is not None and receipt[key] not in (None, value) for key, value in ids.items()):
-            raise HetznerError("The supplied IDs do not match this Hetzner recovery receipt.")
+        self._require_matching_receipt_ids(receipt, ids)
         if receipt['operator_disposition'] is not None:
             return {
                 **journal.summary(receipt), 'image' if operation == 'create' else 'server': None,
@@ -2931,6 +2951,25 @@ class HetznerService(
         return self._remember_image_recovery_read(journal, receipt, result)
 
     @staticmethod
+    def _require_matching_receipt_ids(receipt: sqlite3.Row, ids: dict[str, int | None]) -> None:
+        if any(value is not None and receipt[key] not in (None, value) for key, value in ids.items()):
+            raise HetznerError("The supplied IDs do not match this Hetzner recovery receipt.")
+
+    @staticmethod
+    def _released_image_summary(journal: ImageRecoveryJournal, receipt: sqlite3.Row, operation: str) -> dict:
+        """Report a released hold without a provider read; unverified readers see only its state."""
+        next_step = (
+            "The hold was released without provider evidence. The original outcome remains unverified. "
+            "A later write requires its own fresh paid review."
+        )
+        if not receipt['credential_verified']:
+            return journal.released_status(receipt, next_step)
+        return {
+            **journal.summary(receipt), 'image' if operation == 'create' else 'server': None,
+            'error': None, 'next_step': next_step,
+        }
+
+    @staticmethod
     def _image_recovery_read_errors() -> tuple[type[Exception], ...]:
         from hcloud import APIException
         from requests.exceptions import RequestException
@@ -2941,9 +2980,9 @@ class HetznerService(
         snapshot = receipt['operation'] == 'create'
         field, resource = ('image_id', 'image') if snapshot else ('server_id', 'server')
         source = {} if snapshot else {'image_id': receipt['image_id']}
-        error = HetznerError(str(ImageRecoveryCredentialUnverified()))
+        error = HetznerError(str(ImageRecoveryCredentialUnverified()) + ImageRecoveryJournal.release_hint(receipt))
         resource_id = receipt[field]
-        if receipt['accepted'] != 1 or resource_id is None:
+        if not saved_id_proof_available(receipt):
             raise error
         try:
             # Filter in memory so the provider is never sent saved receipt IDs
@@ -3382,9 +3421,9 @@ class HetznerService(
             action_server_id = self._action_resource_id(action, 'server')
             incomplete_failure = (check_failure or known_failure) and action.status == 'error'
             if action.command != 'create_server' or (action_server_id is None and not incomplete_failure):
-                raise HetznerError("Hetzner action does not belong to a server create.")
+                raise HetznerReadMismatch("Hetzner action does not belong to a server create.")
             if action_server_id is not None and server_id not in (None, action_server_id):
-                raise HetznerError("Clone action belongs to another server.")
+                raise HetznerReadMismatch("Clone action belongs to another server.")
             server_id = action_server_id if action_server_id is not None else server_id
         expected_name = None if allow_renamed and marker is not None else name
         server = self._find_clone_server(
@@ -3396,7 +3435,7 @@ class HetznerService(
             source = server.image
             source_image_id = source.data_model.id if source is not None else None
             if not trust_recorded_resource and source_image_id is not None and image_id not in (None, source_image_id):
-                raise HetznerError("Clone belongs to another source image.")
+                raise HetznerReadMismatch("Clone belongs to another source image.")
             if observed is None and (not trust_recorded_resource or image_id is None):
                 image_id = source_image_id
         result = self._clone_receipt(
@@ -3427,7 +3466,7 @@ class HetznerService(
             if not _valid_provider_id(server.id) or server.id != server_id or (
                 not trust_recorded_resource and not self._clone_matches(server, name, marker)
             ):
-                raise HetznerError("Server does not match this clone request.")
+                raise HetznerReadMismatch("Server does not match this clone request.")
             return server
         if marker is None:
             return None
