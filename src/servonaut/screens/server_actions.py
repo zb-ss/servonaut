@@ -983,7 +983,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
         if not isinstance(vault_id, str) or vault_id not in offered_vaults:
             self._say("Choose a vault first.")
             return
-        vault_name = next((choice.get("label") or "" for choice in self._vault_choices if choice.get("vault_id") == vault_id), "")
+        chosen = next((choice for choice in self._vault_choices if choice.get("vault_id") == vault_id), {})
+        vault_name = chosen.get("label") or ""
         from servonaut.screens.vault_import_modal import VaultImportModal
 
         summary = await self.app.push_screen_wait(
@@ -992,6 +993,7 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 vault_id,
                 session_service=getattr(self.app, "bw_session_service", None),
                 vault_name=self.scrub_for_display(vault_name),
+                team_vault=chosen.get("kind") == "team",
             )
         )
         if not isinstance(summary, Mapping):

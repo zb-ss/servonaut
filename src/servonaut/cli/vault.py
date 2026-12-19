@@ -24,6 +24,7 @@ from typing import Any, Optional
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.display import (
+    TEAM_VAULT_KEY_NOTE,
     VAULT_KEY_ROTATED_FIRST,
     grant_summary,
     member_approval_lines,
@@ -903,6 +904,24 @@ def _print_key_usage(exc: VaultKeyInUse) -> None:
         print(f"Other members: {exc.other_servers} server(s) of {exc.other_members} member(s)", file=sys.stderr)
 
 
+async def _warn_if_team_vault(services: Any, vault_id: str) -> None:
+    """Tell the importer, on stderr, that members of a team vault can copy the key.
+
+    The kind comes from the vault list the command already reads. When it cannot
+    be read the import goes on without the note: the import itself would fail
+    on the same problem, and a note must never block an import.
+    """
+    try:
+        vaults = await _invoke(services, "list_vaults")
+    except Exception:
+        logger.debug("Could not read the vault list for the team-vault note", exc_info=True)
+        return
+    if not isinstance(vaults, (list, tuple)):
+        return
+    if any(isinstance(v, Mapping) and v.get("vault_id") == vault_id and v.get("kind") == "team" for v in vaults):
+        print(TEAM_VAULT_KEY_NOTE, file=sys.stderr)
+
+
 async def _import_key(services: Any, args: argparse.Namespace, output: bool, source: str, **kwargs: Any) -> int:
     """Import one key; a key the vault already holds is a skip, not a failure."""
     try:
@@ -1133,6 +1152,7 @@ async def _handle(args: argparse.Namespace) -> int:
         elif command == "delete":
             return await _delete_ssh_key(services, args, output)
         elif command == "import":
+            await _warn_if_team_vault(services, args.vault)
             if args.vault_import_command == "bitwarden":
                 from servonaut.services.bw_resolver import BwResolver
                 key_text, item_name = await asyncio.to_thread(BwResolver(session_getter=None).resolve_ssh_item, args.item)

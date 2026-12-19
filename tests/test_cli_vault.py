@@ -5,7 +5,7 @@ import argparse
 import base64
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -2258,3 +2258,75 @@ def test_cli_reports_the_client_text_for_servonaut_key_refusals(capsys, code, te
 
     err = capsys.readouterr().err
     assert text in err and "own wording" not in err
+
+
+class _KindImportService(_ImportService):
+    """An import service whose vault list says what kind of vault VAULT_ID is."""
+
+    def __init__(self, kind: str | None) -> None:
+        super().__init__()
+        self.kind = kind
+        self.events: list[str] = []
+
+    async def list_vaults(self):
+        self.events.append("list")
+        if self.kind is None:
+            raise RuntimeError("offline")
+        return [{"vault_id": VAULT_ID, "kind": self.kind}]
+
+    async def import_keys(self, **kwargs):
+        self.events.append("import")
+        return await super().import_keys(**kwargs)
+
+
+def _plain_key(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+
+    path = tmp_path / "id_ed25519"
+    path.write_bytes(Ed25519PrivateKey.generate().private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    return path
+
+
+def test_importing_into_a_team_vault_warns_on_stderr_before_the_import(tmp_path, capsys) -> None:
+    from servonaut.services.vault.display import TEAM_VAULT_KEY_NOTE
+
+    service = _KindImportService("team")
+    assert _run_import(service, "--path", str(_plain_key(tmp_path)), "--json") == 0
+    captured = capsys.readouterr()
+    assert TEAM_VAULT_KEY_NOTE in captured.err
+    assert "reveal and copy" in captured.err
+    assert TEAM_VAULT_KEY_NOTE not in captured.out
+    assert json.loads(captured.out)["imported"] is True
+    assert service.events == ["list", "import"]
+
+
+@pytest.mark.parametrize("kind", ["personal", None])
+def test_no_team_note_for_a_personal_vault_or_an_unreadable_vault_list(tmp_path, capsys, kind) -> None:
+    service = _KindImportService(kind)
+    assert _run_import(service, "--path", str(_plain_key(tmp_path))) == 0
+    assert "reveal and copy" not in capsys.readouterr().err
+    assert len(service.imported) == 1
+
+
+def test_bitwarden_import_into_a_team_vault_warns_before_the_item_is_read(capsys) -> None:
+    from servonaut.services.bw_resolver import BwResolver
+
+    service = _KindImportService("team")
+    seen: dict[str, str] = {}
+
+    def fake_resolve(_self, item):
+        seen["err_at_read"] = capsys.readouterr().err
+        return "fixture-key-text", "Fixture key"
+
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        with patch.object(BwResolver, "resolve_ssh_item", fake_resolve):
+            code = vault.handle_vault_command(
+                _parser().parse_args(["vault", "import", "bitwarden", "--vault", VAULT_ID, "--item", "bw-item"])
+            )
+    finally:
+        vault.set_vault_service_factory(None)
+    assert code == 0
+    assert "reveal and copy" in seen["err_at_read"]
+    assert service.imported[0]["source"] == "bitwarden"

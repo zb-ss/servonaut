@@ -56,7 +56,7 @@ from servonaut.services.vault.errors import (
     loggable_failure,
     vault_failure_reason,
 )
-from servonaut.services.vault.display import markup_literal, terminal_safe
+from servonaut.services.vault.display import TEAM_VAULT_KEY_NOTE, markup_literal, terminal_safe
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 
@@ -119,6 +119,9 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
     VaultImportModal.-dialog-minimal #vault_import_status { margin-top: 0; }
     VaultImportModal #vault_import_title { color: $accent; text-style: bold; }
     VaultImportModal #vault_import_intro { color: $text-muted; }
+    VaultImportModal #vault_import_team_note { color: $warning; height: auto; margin-top: 1; }
+    VaultImportModal.-dialog-tight #vault_import_team_note,
+    VaultImportModal.-dialog-minimal #vault_import_team_note { margin-top: 0; }
     VaultImportModal #vault_import_local,
     VaultImportModal #vault_import_bitwarden { width: 1fr; }
     VaultImportModal DialogContent { margin-top: 1; }
@@ -138,8 +141,10 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         initial_source: str | None = None,
         preselect_bw_item_id: str | None = None,
         allow_break_glass: bool = False,
+        team_vault: bool = False,
     ) -> None:
         super().__init__()
+        self._team_vault = bool(team_vault)
         self._service = service
         self._vault_id = vault_id
         self._vault_name = vault_name
@@ -261,6 +266,11 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
             return title
         return Content.assemble(title, "\n", literal(f"Vault: {self._vault_name}"))
 
+    def _team_note_widgets(self) -> list[Static]:
+        if not self._team_vault:
+            return []
+        return [Static(TEAM_VAULT_KEY_NOTE, id="vault_import_team_note")]
+
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         heading_widgets: list[Any] = [
@@ -269,6 +279,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
                 "Choose a source. Existing files and Bitwarden items are never deleted.",
                 id="vault_import_intro",
             ),
+            *self._team_note_widgets(),
             Horizontal(
                 Button(action_label("Local SSH files", "ctrl+l"), id="vault_import_local"),
                 Button(action_label("Bitwarden", "ctrl+o"), id="vault_import_bitwarden"),
