@@ -13,7 +13,10 @@ from textual.widgets import Button, DataTable, Footer, Select, Static
 
 from servonaut.config.accounts import HETZNER
 from servonaut.screens._compact_actions import sync_compact_buttons
-from servonaut.screens._hetzner_recovery_acknowledgement import acknowledge_cloud_receipt
+from servonaut.screens._hetzner_recovery_acknowledgement import (
+    acknowledge_cloud_receipt,
+    release_cloud_receipt,
+)
 from servonaut.screens._hetzner_image_write import (
     ImageWrite,
     check_image_write,
@@ -294,11 +297,13 @@ class HetznerImagesScreen(WorkspaceScreen):
             if selected is not None and is_current():
                 if isinstance(selected, tuple):
                     key, previous = choices[selected[0]]
-                    target = previous.acknowledgement_target
+                    releasing = selected[1] == "release"
+                    target = previous.release_target if releasing else previous.acknowledgement_target
                     if target is None:
                         return
-                    self._set_status("Preparing acknowledgement…")
-                    result = await acknowledge_cloud_receipt(self, service, *target, is_current)
+                    self._set_status("Preparing release review…" if releasing else "Preparing acknowledgement…")
+                    handler = release_cloud_receipt if releasing else acknowledge_cloud_receipt
+                    result = await handler(self, service, *target, is_current)
                     if result is None:
                         if is_current():
                             self._show_write_status(previous)

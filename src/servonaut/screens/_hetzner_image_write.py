@@ -13,12 +13,14 @@ from rich.markup import escape
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.hetzner_image_actions import prepare_image_action
+from servonaut.services.hetzner_image_recovery import ImageRecoveryHoldUnverified, saved_id_proof_available
 from servonaut.services.hetzner_service import (
     HetznerError,
     HetznerImageNotFoundError,
     HetznerImageRecoveryPendingError,
 )
 from servonaut.utils.hetzner_images import IMAGE_RECOVERY_OBSERVATIONS
+from servonaut.utils.hetzner_recovery_acknowledgement import RELEASE_DISPOSITION
 from servonaut.utils.markup import literal, single_line_text
 
 if TYPE_CHECKING:
@@ -54,13 +56,41 @@ class ImageWrite:
     @property
     def acknowledgement_target(self) -> tuple[str, int | str, str] | None:
         marker = self.result.get("marker")
-        if not marker or self.result.get("status") not in {"pending", "unknown"} or not self.unresolved:
+        if self.result.get("credential_verified") is False:
+            return None
+        status = self.result.get("status")
+        if not marker or status not in {"pending", "unknown"} or not self.unresolved:
             return None
         if self.operation == "clone":
             return "clone", self.arguments["name"], marker
         if self.operation in {"create", "rebuild"}:
             operation = "snapshot" if self.operation == "create" else "rebuild"
             return operation, self.arguments["server_id"], marker
+        return None
+
+    @property
+    def saved_id_check_available(self) -> bool:
+        """An unverified snapshot, clone or grouped launch whose saved ID the status check can read back."""
+        return self.result.get("credential_verified") is False and saved_id_proof_available(self.result)
+
+    @property
+    def release_target(self) -> tuple[str, int | str, str] | None:
+        """The typed local release target for a receipt the current token cannot check."""
+        marker = self.result.get("marker")
+        if self.result.get("credential_verified") is not False:
+            return None
+        status = self.result.get("status")
+        reconcilable = status == "failed" and self.result.get("requires_reconciliation") is True
+        if not marker or (status not in {"pending", "unknown"} and not reconcilable) or not self.unresolved:
+            return None
+        if self.operation == "create":
+            return "snapshot", self.arguments["server_id"], marker
+        if self.operation == "rebuild":
+            return "rebuild", self.arguments["server_id"], marker
+        if self.operation == "clone":
+            return "clone", self.arguments["name"], marker
+        if self.operation == "grouped_server_create":
+            return "grouped-launch", self.arguments["name"], marker
         return None
 
     @property
@@ -278,6 +308,10 @@ async def check_image_write(write: ImageWrite) -> ImageWrite:
         result = await service.get_clone_status(
             write.arguments["name"], server_id=receipt.get("server_id"), **lookup,
         )
+    elif write.operation == "grouped_server_create":
+        result = await service.get_grouped_server_create_status(
+            write.arguments["name"], marker=receipt.get("marker"),
+        )
     else:
         result = await _check_existing_image(write)
     reconciled = result.get("status") == "failed" and (
@@ -337,8 +371,14 @@ def redact_write_result(app: App, write: ImageWrite) -> str:
         "failed": "Hetzner reported a failure.",
         "unknown": "Outcome unknown. Use Check status before submitting again.",
     }.get(receipt.get("status"), "Outcome unknown. Check status.")
-    if (receipt.get("operator_disposition") or {}).get("fence_active") is False:
+    disposition = receipt.get("operator_disposition") or {}
+    if disposition.get("fence_active") is False:
         message = "Outcome unknown. Local hold acknowledged. Review any new operation separately."
+        if disposition.get("disposition") == RELEASE_DISPOSITION:
+            message = (
+                "Outcome unknown. Hold released without provider evidence. "
+                "Review any new operation separately."
+            )
     if receipt.get("status") == "failed" and write.unresolved:
         if receipt.get("requires_reconciliation"):
             message += " A resource may still exist. Check status before submitting again."
@@ -361,12 +401,24 @@ def redact_write_result(app: App, write: ImageWrite) -> str:
     return message
 
 
+def _demo_safe_hold_label(app: App, error: Exception, message: str) -> str:
+    """Swap the real project label in a hold refusal for the screens' demo stand-in.
+
+    The service re-raises the hold as a plain Hetzner error with the journal
+    exception still chained as its context, which carries the label.
+    """
+    hold = error.__context__
+    if not isinstance(hold, ImageRecoveryHoldUnverified) or not hold.project:
+        return message
+    return message.replace(f"project {hold.project}", f"project {shown_label(app, hold.project)}")
+
+
 def scrub_image_error(app: App, error: Exception) -> str:
     if isinstance(error, HetznerImageRecoveryPendingError):
         return "An earlier operation still needs a status check. Open Pending operations in Hetzner images."
     if not isinstance(error, (HetznerError, ValueError)):
         return "Hetzner could not complete this request."
-    message = str(error)
+    message = _demo_safe_hold_label(app, error, str(error))
     service = getattr(app, "redaction_service", None)
     if getattr(app, "demo_mode", False) and service is not None:
         message = service.scrub_stream(message)
