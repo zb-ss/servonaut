@@ -61,6 +61,7 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.widgets.dialogs import (
     DIALOG_MINIMAL,
     DIALOG_ROOMY,
+    DIALOG_VERTICAL_BREAKPOINTS,
     DialogActions, DialogBody, DialogContent, DialogFrame, DialogNotificationSpace,
 )
 from servonaut.widgets.secret_input import SecretInput
@@ -370,6 +371,7 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
     """Approve or skip one team member waiting for vault access; Skip is the default."""
 
     DEFAULT_CLASSES = "dialog-screen"
+    VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
 
     BINDINGS = [
         Binding("escape", "skip", "Skip", show=False),

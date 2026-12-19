@@ -48,6 +48,8 @@ A **Leak Guard** CI check scans each PR's diff, commit messages, title, and body
 
 If the guard flags a line that is a genuinely safe, vetted fixture (e.g. a documentation example key), add `leak-guard:allow` in a comment on that line to exempt it, or add the exact safe token to `.github/leak-allowlist.txt`.
 
+GitHub's noreply addresses (`users.noreply.github.com`), such as the one in a `Signed-off-by:` trailer, are not flagged: they are public aliases, not personal data.
+
 ## Release channels and notes
 
 Stable publishing requires a published, non-draft, non-prerelease GitHub release

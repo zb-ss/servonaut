@@ -17,7 +17,7 @@ from servonaut.styles import CSS_FILES
 from servonaut.styles.themes import SERVONAUT_THEMES
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame
 
-from tests._async_bounds import wait_until
+from tests._async_bounds import wait_for_layout, wait_until
 from tests._theme_sets import theme_chunks
 
 
@@ -698,3 +698,42 @@ def test_dialog_breakpoints_are_named_and_used_by_the_passphrase_modal() -> None
     assert PassphraseEnrolModal.VERTICAL_BREAKPOINTS is DIALOG_VERTICAL_BREAKPOINTS
     stylesheet = (Path(__file__).parents[1] / "src/servonaut/styles/components/dialogs.tcss").read_text()
     assert DIALOG_MINIMAL in stylesheet and DIALOG_TIGHT in stylesheet
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_vault_member_approval_modal_shows_requester_without_scrolling_at_100x30(changed: bool) -> None:
+    from servonaut.screens.vault import VaultMemberApprovalModal
+    from servonaut.widgets.dialogs import DIALOG_TIGHT, DIALOG_VERTICAL_BREAKPOINTS, DialogBody, DialogFrame
+
+    assert VaultMemberApprovalModal.VERTICAL_BREAKPOINTS is DIALOG_VERTICAL_BREAKPOINTS
+    vault_tcss = (Path(__file__).parents[1] / "src/servonaut/styles/screens/vault.tcss").read_text(encoding="utf-8")
+
+    class _Host(App[None]):
+        CSS = vault_tcss
+
+    entry = {
+        "display_name": "Alice Smith",
+        "email": "alice@example.com",
+        "role": "member",
+        "user_id": "u1",
+    }
+    sas = "12345 67890 12345 67890 12345 67890\n54321 09876 54321 09876 54321 09876"
+
+    app = _Host()
+    async with app.run_test(size=(100, 30)) as pilot:
+        modal = VaultMemberApprovalModal(entry, sas, changed, vault_name="prod-team")
+        await app.push_screen(modal)
+        await wait_until(lambda: app.screen is modal)
+        await wait_for_layout(modal)
+
+        assert modal.has_class(DIALOG_TIGHT)
+        frame = modal.query_one("#vault_member_modal", DialogFrame)
+        body = modal.query_one(DialogBody)
+        assert body.max_scroll_y == 0
+        assert frame.border_subtitle == ""
+        assert body.region.height >= body.virtual_size.height
+        # Every body child (vault name, requester details, changed-identity warning) fits inside body.
+        for child in body.children:
+            assert child.region.y >= body.region.y
+            assert child.region.y + child.region.height <= body.region.y + body.region.height
