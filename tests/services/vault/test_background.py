@@ -88,3 +88,63 @@ def test_listener_failure_still_releases_runtime():
     except RuntimeError:
         pass
     service.close.assert_called_once()
+
+VAULT_A = "11111111-1111-4111-8111-111111111111"
+VAULT_B = "22222222-2222-4222-8222-222222222222"
+VAULT_C = "33333333-3333-4333-8333-333333333333"
+
+
+def test_a_vault_id_that_is_not_a_canonical_uuid_is_never_logged(caplog):
+    from servonaut.services.vault import background
+
+    background._LOGGED_BLOCKED_VAULTS.clear()
+    with caplog.at_level("WARNING"):
+        for hostile in ("abc\nFAKE LOG LINE", "x" * 5000, 42, "ABCDEF00-0000-4000-8000-000000000000"):
+            background.log_blocked_vault(hostile)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "Vault a vault cannot be opened on this computer until a vault identity is approved."
+    ]
+    assert background._LOGGED_BLOCKED_VAULTS == {"a vault"}
+
+
+def test_a_closed_vault_is_logged_once_by_id_only(caplog):
+    from servonaut.services.vault import background
+
+    background._LOGGED_BLOCKED_VAULTS.clear()
+    runs = [{
+        "vault_blocked": True,
+        "vault": {"vault_id": VAULT_A, "name": "Secret Team Vault"},
+        "identity_approvals": {"pending": [{"safety_number": "12345 67890", "user_id": 3}]},
+    }]
+    with caplog.at_level("WARNING"):
+        background.log_blocked_vaults(runs)
+        background.log_blocked_vaults(runs)
+        background.log_blocked_vaults([{"vault_blocked": False, "vault": {"vault_id": VAULT_B}}])
+
+    assert [record.getMessage() for record in caplog.records] == [
+        f"Vault {VAULT_A} cannot be opened on this computer until a vault identity is approved."
+    ]
+
+
+def test_polling_passes_no_approval_and_logs_a_closed_vault(caplog):
+    from servonaut.services.vault import background
+
+    background._LOGGED_BLOCKED_VAULTS.clear()
+
+    async def scenario():
+        results = [{"vault_blocked": True, "vault": {"vault_id": VAULT_C}}]
+        service = SimpleNamespace(
+            unlock_existing_identity=MagicMock(return_value=True), process_grants=AsyncMock(return_value=results),
+            poll_interval_seconds=60,
+        )
+        task = asyncio.create_task(poll_vault(service, discovered=True))
+        while not service.process_grants.await_count:
+            await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        service.process_grants.assert_awaited_once_with(interactive=False)
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(scenario())
+    assert f"Vault {VAULT_C} cannot be opened" in caplog.text

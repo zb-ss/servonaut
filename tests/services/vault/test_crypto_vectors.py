@@ -284,3 +284,12 @@ def test_ssh_ca_vectors() -> None:
         assert previous.hex() == entry["entry_hash_hex"]
     krl = VECTORS["krl"]
     assert crypto.build_krl(ca_public, krl["krl_version"], krl["generated_date"], krl["revoked_serials"]).hex() == krl["krl_hex"]
+
+
+def test_a_longer_chain_must_contain_the_recorded_head() -> None:
+    records, pinned = _version_records()
+    first_hash = records[0]["record_hash"]
+
+    assert crypto.verify_version_chain(records, pinned, (1, first_hash)) == (2, records[1]["record_hash"])
+    with pytest.raises(crypto.IntegrityError, match="rolled back or forked"):
+        crypto.verify_version_chain(records, pinned, (1, b"\x00" * 32))

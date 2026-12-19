@@ -20,6 +20,7 @@ from .roster_pins import decode_b64
 from .team_vault_client import (
     TeamVaultClient,
     VaultItemNotTrustedError,
+    VaultItemSignerNotApproved,
     VaultStateError,
     _uuid,
     _positive_int,
@@ -323,8 +324,9 @@ class VaultItemService:
 
         # A member's replaced identity stays untrusted until its safety number is
         # approved; everything else follows the usual role rules.
-        pins = self._vaults._pins
-        if author is not None and not pins.is_unapproved_change(author) and role_ok(author, {"member", "admin", "owner"}):
+        active_ids = self._vaults._active_identity_ids(vault)
+        author_untrusted = author is not None and self._vaults.is_untrusted_signer(vault, author, active_ids)
+        if author is not None and not author_untrusted and role_ok(author, {"member", "admin", "owner"}):
             author_ok = crypto.verify(
                 decode_b64(author["sig_public_key"], "author.sig_public_key"),
                 crypto.item_content_message(
@@ -336,7 +338,8 @@ class VaultItemService:
         wrapper_id = str(item["wrapper_identity_id"])
         wrapper = by_identity.get(wrapper_id)
         wrapper_ok = False
-        if wrapper is not None and not pins.is_unapproved_change(wrapper) and role_ok(wrapper, {"admin", "owner"}):
+        wrapper_untrusted = wrapper is not None and self._vaults.is_untrusted_signer(vault, wrapper, active_ids)
+        if wrapper is not None and not wrapper_untrusted and role_ok(wrapper, {"admin", "owner"}):
             wrapper_ok = int(item["key_version"]) == int(vault["current_version"]) and crypto.verify(
                 decode_b64(wrapper["sig_public_key"], "wrapper.sig_public_key"),
                 crypto.item_wrap_message(
@@ -346,6 +349,8 @@ class VaultItemService:
                 decode_b64(item["wrap_signature"], "item.wrap_signature"),
             )
         if not author_ok and not wrapper_ok:
+            if author_untrusted or wrapper_untrusted:
+                raise VaultItemSignerNotApproved()
             raise VaultItemNotTrustedError("item has no trusted content or current admin wrap signature")
 
     def _verify_personal_item_trust(

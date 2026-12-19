@@ -25,6 +25,7 @@ from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.display import (
     VAULT_KEY_ROTATED_FIRST,
+    approval_question,
     grant_summary,
     member_approval_lines,
     ssh_rotation_failure,
@@ -264,15 +265,18 @@ def add_vault_parser(subparsers: Any) -> None:
     exposures.add_argument("--team", default=None, help="Team owning the selected shared servers.")
     exposures.add_argument("--server", action="append", default=[], help="Shared server ID to remediate; repeat for each host.")
     exposures.add_argument("--yes", action="store_true")
-    grants = commands.add_parser("grants", help="Process pending eligible member grants.")
+    grants = commands.add_parser("grants", help="Process member grants and approve changed vault identities.")
     grant_sub = grants.add_subparsers(dest="vault_grants_command", required=True)
     process = grant_sub.add_parser("process", help="Process grants for one vault or all readable vaults.")
     process.add_argument("--vault", default=None, help=_VAULT_HELP)
     process.add_argument(
         "--yes", action="store_true",
-        help="Do not ask: members who need your approval (safety number) stay pending.",
+        help="Do not ask: members and vault identities that need your approval (safety number) stay pending.",
     )
-    verify = commands.add_parser("verify-member", help="Display a member safety number for out-of-band comparison.")
+    verify = commands.add_parser(
+        "verify-member",
+        help="Display a member's safety number, and any earlier identities of theirs, for out-of-band comparison.",
+    )
     verify.add_argument("member")
 
     escrow = commands.add_parser("escrow", help="Set up or recover a sole-owner escrow key.")
@@ -582,11 +586,47 @@ def _confirm_sas(sas: str) -> bool:
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
+_NOTHING_APPROVED = (
+    "Nothing was approved. Run `servonaut vault grants process` in a terminal to compare safety numbers."
+)
+
+
+def _identities_waiting(processed: Any) -> bool:
+    """Whether any run still has a vault identity waiting for approval (never a failure)."""
+    runs = _plain(processed)
+    if not isinstance(runs, list):
+        return False
+    for run in runs:
+        if not isinstance(run, Mapping):
+            continue
+        approvals = run.get("identity_approvals")
+        if run.get("vault_blocked") is True or (isinstance(approvals, Mapping) and approvals.get("pending")):
+            return True
+    return False
+
+
+def _print_member(member: Mapping[str, Any]) -> None:
+    """Print the member's verified fields as before, then their earlier identities."""
+    _print({key: value for key, value in member.items() if key != "earlier_identities"}, json_output=False)
+    name = member.get("display_name") or f"user {member.get('user_id')}"
+    for earlier in member.get("earlier_identities") or []:
+        if earlier.get("approved_here") and earlier.get("safety_number"):
+            print(
+                f"Earlier identity of {terminal_safe(str(name))}: safety number {earlier['safety_number']} "
+                "(approved on this computer)"
+            )
+        else:
+            print(
+                f"Earlier identity of {terminal_safe(str(name))}: not approved on this computer, "
+                "so its safety number cannot be confirmed from here."
+            )
+
+
 def _confirm_member_sas(entry: Mapping[str, Any], safety_number: str, changed: bool) -> bool:
     """Ask on the terminal whether to let one team member's vault identity in; never by default."""
     for line in member_approval_lines(entry, safety_number, changed):
         print(terminal_safe(line), file=sys.stderr)
-    print("Approve this member? [y/N] ", end="", file=sys.stderr, flush=True)
+    print(approval_question(entry), end="", file=sys.stderr, flush=True)
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
@@ -1247,12 +1287,18 @@ async def _handle(args: argparse.Namespace) -> int:
             else:
                 # Nobody to ask (or --yes): they stay pending, never approved.
                 processed = await _invoke(services, "process_grants", vault_id=args.vault, interactive=not args.yes)
+                if _identities_waiting(processed):
+                    print(_NOTHING_APPROVED, file=sys.stderr)
             if output:
                 _print(processed, json_output=True)
             else:
                 print(grant_summary(_plain(processed)))
         elif command == "verify-member":
-            _print(await _invoke(services, "verify_member", member=args.member), json_output=output)
+            member = await _invoke(services, "verify_member", member=args.member)
+            if output:
+                _print(member, json_output=True)
+            else:
+                _print_member(_plain(member))
         elif command == "escrow":
             if args.vault_escrow_command == "setup":
                 _print(

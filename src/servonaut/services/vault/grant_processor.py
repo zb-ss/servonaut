@@ -59,6 +59,19 @@ class GrantProcessor:
     local safety-number check while strict verification is enabled.
     """
 
+    SKIPPED_STATUSES = frozenset({"awaiting_identity", "not_eligible", "awaiting_confirmation", "identity_compromised"})
+
+    @classmethod
+    def prompts_for(cls, entry: Any) -> bool:
+        """Whether the grant flow may ask about this roster entry's identity."""
+        if not isinstance(entry, Mapping):
+            return False
+        recipient = entry.get("identity")
+        return (
+            isinstance(recipient, Mapping) and recipient.get("grantable") is True
+            and str(entry.get("status", "")) not in cls.SKIPPED_STATUSES
+        )
+
     def __init__(self, vaults: TeamVaultClient, *, strict_verification: bool = False) -> None:
         self._vaults = vaults
         self._strict = strict_verification
@@ -88,12 +101,12 @@ class GrantProcessor:
                 # number is approved here.  Only the pin changes: no grant is sent.
                 if (
                     isinstance(recipient, Mapping) and recipient.get("grantable") is True
-                    and self._vaults._pins.is_unapproved_change(recipient)
+                    and self._vaults._pins.differs_from_current(recipient)
                     and self._declares_entry_user(entry, recipient)
                 ):
                     await self._confirm_changed_pin(entry, recipient, approval, pending)
                 continue
-            if status in {"awaiting_identity", "not_eligible", "awaiting_confirmation", "identity_compromised"}:
+            if status in self.SKIPPED_STATUSES:
                 continue
             if not isinstance(recipient, Mapping) or recipient.get("grantable") is not True:
                 continue
