@@ -730,8 +730,10 @@ async def test_vault_member_approval_modal_shows_requester_without_scrolling_at_
         assert modal.has_class(DIALOG_TIGHT)
         frame = modal.query_one("#vault_member_modal", DialogFrame)
         body = modal.query_one(DialogBody)
+        # The frame sets its scroll hint in a refresh after the layout, so the
+        # subtitle is still unset (None) for a moment on a busy machine.
+        await wait_until(lambda: frame.border_subtitle == "")
         assert body.max_scroll_y == 0
-        assert frame.border_subtitle == ""
         assert body.region.height >= body.virtual_size.height
         # Every body child (vault name, requester details, changed-identity warning) fits inside body.
         for child in body.children:
