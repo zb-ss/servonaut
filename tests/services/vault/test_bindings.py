@@ -58,8 +58,10 @@ def _signing_service():
     }}
     vaults = SimpleNamespace(
         _identity_store=SimpleNamespace(identity=identity),
-        _pins=SimpleNamespace(observe=lambda _binder: None),
+        _pins=SimpleNamespace(observe=lambda _binder: None, differs_from_current=lambda _binder: False),
         verify_vault=lambda _vault: None,
+        _active_identity_ids=lambda _vault: {_IDENTITY_ID},
+        is_untrusted_signer=lambda _vault, _binder: False,
     )
     return VaultBindingService(None, vaults), vault, identity, public
 

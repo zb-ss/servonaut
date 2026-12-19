@@ -112,7 +112,18 @@ class VaultBindingService:
         else:
             if not isinstance(binder, Mapping):
                 raise VaultStateError("credential binding signer identity is absent")
-            self._vaults._pins.observe(binder)
+            # Refused without writing a pin: a changed identity, an earlier one
+            # this computer never approved, and an identity that is no longer
+            # its user's current pin. An earlier identity that is still the
+            # user's current pin (a binding made before the owner's new
+            # identity was approved) verifies. A pin is written only for an
+            # identity on the current roster, after the signature is checked.
+            if self._vaults.is_untrusted_signer(vault, binder) or self._vaults._pins.differs_from_current(binder):
+                raise VaultStateError(
+                    "credential binding signer identity is not approved on this computer; compare its "
+                    "safety number and approve it with Process grants on the Vault screen "
+                    "or `servonaut vault grants process`"
+                )
             binder_signing_key = decode_b64(binder["sig_public_key"], "binder.sig_public_key")
         if vault.get("kind") == "team":
             roles = {
@@ -132,6 +143,8 @@ class VaultBindingService:
             decode_b64(binding["signature"], "binding.signature"),
         ):
             raise VaultStateError("credential binding signature is invalid")
+        if vault.get("kind") == "team" and binder_id in self._vaults._active_identity_ids(vault):
+            self._vaults._pins.observe(binder)
         return dict(binding)
 
     async def put_team_binding(self, team_slug: str, server_id: str, binding: Mapping[str, Any]) -> dict[str, Any]:

@@ -108,6 +108,94 @@ def member_label(entry: Mapping[str, Any]) -> str:
     return name or email or f"user {entry.get('user_id')}"
 
 
+class IdentityApprovalRequest(dict):
+    """A vault identity this computer is asked to approve, as the approval callback receives it.
+
+    Built by the client only: a roster entry from the service is a plain dict
+    and can never be an instance, so roster data cannot choose the wording or
+    the kind of the prompt.  ``retired`` marks an earlier identity of the user,
+    ``blocks_vault`` one that keeps the vault closed on this computer.
+    """
+
+    retired: bool = False
+    blocks_vault: bool = False
+    is_own_account: bool = False
+
+    def __init__(
+        self, *args: Any, retired: bool = False, blocks_vault: bool = False, is_own_account: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self.retired = retired
+        self.blocks_vault = blocks_vault
+        # Set by the client from this computer's own identity, never from service data.
+        self.is_own_account = is_own_account
+
+
+def approval_title(entry: Mapping[str, Any], changed: bool) -> str:
+    """The heading of an approval dialog."""
+    if isinstance(entry, IdentityApprovalRequest):
+        return "Approve an earlier vault identity?" if entry.retired else "Approve a changed vault identity?"
+    return "Changed identity: approve vault access?" if changed else "Approve vault access?"
+
+
+def approval_question(entry: Mapping[str, Any]) -> str:
+    """The yes/no question an approval prompt ends with."""
+    if isinstance(entry, IdentityApprovalRequest):
+        return "Approve this identity? [y/N] "
+    return "Approve this member? [y/N] "
+
+
+def _identity_request_lines(entry: IdentityApprovalRequest, safety_number: str) -> list[str]:
+    named = any(str(entry.get(key) or "").strip() for key in ("display_name", "name", "email"))
+    label = member_label(entry) if named else f"a former member (user {entry.get('user_id')})"
+    if entry.is_own_account:
+        label = "your own account"
+    if entry.retired:
+        lines = [f"An earlier vault identity of {label} was never approved on this computer."]
+    else:
+        lines = [f"{'Your own account' if entry.is_own_account else label} has a changed vault identity that needs your approval."]
+    if entry.blocks_vault:
+        lines.append(
+            "Until you approve it, this vault cannot be opened on this computer: this identity "
+            "rotated the vault key or granted your access."
+        )
+    else:
+        lines.append("Until you approve it, items saved with it cannot be read on this computer.")
+    own = entry.is_own_account
+    if entry.retired:
+        lines.append(
+            f"It is no longer {'your' if own else 'their'} current identity, so "
+            f"{'you' if own else 'they'} may not be able to show this number "
+            f"{'yourself' if own else 'themselves'}. A teammate whose computer already trusts it can read "
+            "it out with `servonaut vault verify-member`."
+        )
+        lines.append("Approving it also trusts vault versions and grants made with it.")
+    elif own:
+        lines.append(
+            "Your vault identity changed since this computer last saw it: it was created on another "
+            "computer, or Servonaut was set up again."
+        )
+    else:
+        lines.append(
+            "Their vault identity changed since this computer last saw it. Approve only if they "
+            "confirm they set Servonaut up again (a new computer, a reset): otherwise someone "
+            "else may be using their account."
+        )
+    lines.append(f"Safety number: {safety_number}")
+    if own:
+        lines.append("Approve it only if you created this identity on one of your own computers.")
+        if entry.retired:
+            lines.append("If you cannot compare it with the number on the computer that created it, leave it unapproved.")
+    elif entry.retired:
+        lines.append(
+            "Approve only if someone you trust confirms exactly this safety number over a channel you trust."
+        )
+    else:
+        lines.append("Approve only if they confirm exactly this safety number over a channel you trust.")
+    return lines
+
+
 def member_approval_lines(entry: Mapping[str, Any], safety_number: str, changed: bool) -> list[str]:
     """What an approver reads before a team member's vault identity is let into a vault.
 
@@ -115,6 +203,8 @@ def member_approval_lines(entry: Mapping[str, Any], safety_number: str, changed:
     not the one this computer saw before. Every value may come from another
     user: callers show the lines as inert text.
     """
+    if isinstance(entry, IdentityApprovalRequest):
+        return _identity_request_lines(entry, safety_number)
     role = str(entry.get("role") or "").strip()
     label = f"{member_label(entry)}{f' ({role})' if role else ''}"
     if changed and entry.get("status") == "granted":
@@ -145,9 +235,14 @@ def grant_summary(results: Any) -> str:
         entry for run in runs for entry in (run.get("pending_confirmation") or [])
         if isinstance(entry, Mapping)
     ]
-    standing = [sentence for run in runs if (sentence := access_standing(run))]
+    # Where members stand is only said for runs that processed grants: a run that
+    # only reviewed identities has not looked at who is waiting.
+    standing = [
+        sentence for run in runs if run.get("grants_processed") is not False and (sentence := access_standing(run))
+    ]
     standing += [terminal_safe(run["rotation_blocked"]) for run in runs if run.get("rotation_blocked")]
-    if not (granted or skipped or pending):
+    identity_sentences = _identity_sentences(runs)
+    if not (granted or skipped or pending or identity_sentences):
         return " ".join(["No one is waiting for access.", *standing])
     sentences = []
     if granted:
@@ -165,7 +260,37 @@ def grant_summary(results: Any) -> str:
         sentences.append(f"{_count(len(has_access), 'member has', 'members have')} a changed vault identity that needs approval.")
     if skipped:
         sentences.append(f"{_count(skipped, 'grant was', 'grants were')} not applied.")
-    return " ".join([*sentences, *standing])
+    return " ".join([*sentences, *identity_sentences, *standing])
+
+
+def _identity_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
+    """What the identity review of a grant run did: approved, kept waiting, or a vault left closed.
+
+    The keys are produced by the client for every run; a run without them
+    (older callers, hand-built results) simply says nothing here.
+    """
+    approved = waiting = 0
+    sentences = []
+    for run in runs:
+        outcome = run.get("identity_approvals")
+        outcome = outcome if isinstance(outcome, Mapping) else {}
+        approved += len([entry for entry in outcome.get("approved") or [] if isinstance(entry, Mapping)])
+        if run.get("vault_blocked") is True:
+            label = vault_owner_label(run)
+            # The label is a team or vault name: never change its letters, only capitalise our own words.
+            label = f"The {label[4:]}" if label.startswith("the vault") else label
+            sentences.append(f"{label} cannot be opened on this computer until a vault identity is approved.")
+        else:
+            waiting += len([entry for entry in outcome.get("pending") or [] if isinstance(entry, Mapping)])
+    head = []
+    if approved:
+        head.append(f"Approved {_count(approved, 'vault identity', 'vault identities')}.")
+    tail = []
+    if waiting:
+        verb = "vault identity still needs" if waiting == 1 else "vault identities still need"
+        what = "it signed" if waiting == 1 else "they signed"
+        tail.append(f"{waiting} {verb} your approval; what {what} stays untrusted on this computer.")
+    return [*head, *sentences, *tail]
 
 
 # Where a team vault's members stand, in the order they are said; statuses

@@ -148,6 +148,39 @@ old one, so a separate `servonaut vault rotate --vault VAULT_ID` is not needed
 first. Use `servonaut vault rotate` on its own to rotate the vault's
 encryption key without replacing a server key.
 
+## Approving a changed vault identity
+
+When an owner or admin resets their vault identity and then rotates the vault
+key or grants you access, the team vault may stay closed on your computer
+until you approve their new identity. The same applies to an earlier identity
+of a member that this computer never approved. Until then:
+
+- If the identity created a vault version or granted your access, the vault
+  stays closed here: its secrets and keys cannot be read or used, and Servonaut
+  points you to **Process grants** instead. The item list (without names),
+  exposures and `servonaut vault verify-member` still work, and so do other
+  vaults.
+- If it only saved some items, the vault opens and every other item reads
+  normally; the items saved with that identity stay unreadable and say so.
+
+Any member can approve, on their own computer: choose **Process grants**
+(`g`) on the Vault screen, or run `servonaut vault grants process` in a
+terminal. Each identity is shown with its safety number. Approve only after
+someone you trust confirms the same number over a channel you trust. Approving
+an earlier identity trusts what was made with it (items, vault versions and
+grants); it does not change who the member's current identity is. The
+`vault.auto_grant` setting does not limit this: it only decides whether an
+owner or admin shares vaults automatically.
+
+`--yes`, running without a terminal, and the background checks never approve
+anything: the vault is reported as waiting until you approve interactively.
+
+An earlier identity's owner can no longer show you its number, so ask a
+teammate whose computer already trusts it to run
+`servonaut vault verify-member MEMBER`. It shows the safety number of each
+earlier identity that their computer trusts; for one it does not trust, it says
+that the number cannot be confirmed from there.
+
 ## Emergency break-glass keys (team SSH CA)
 
 When SSH CA is enabled for a team, vault owners and admins can import one local

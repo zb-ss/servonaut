@@ -118,3 +118,32 @@ def test_the_grant_toast_is_scrubbed_in_demo_mode() -> None:
     ServonautApp._announce_vault_grants(host, [_granted(2)])
 
     assert "member@example.com" not in host.notify.call_args.args[0]
+
+
+_BLOCKED = "A team vault needs you to approve a vault identity. Open Vault and choose Process grants."
+
+
+def _blocked_run(vault_id: str = "v1") -> dict:
+    return {"accepted": [], "skipped": [], "pending_confirmation": [], "vault_blocked": True,
+            "vault": {"vault_id": vault_id}}
+
+
+def test_a_closed_vault_is_announced_once_per_vault_per_session() -> None:
+    from servonaut.app import ServonautApp
+
+    host = SimpleNamespace(notify=MagicMock(), demo_mode=False, _announced_blocked_vaults=set())
+    ServonautApp._announce_vault_grants(host, [_blocked_run("v1"), _blocked_run("v2")])
+    ServonautApp._announce_vault_grants(host, [_blocked_run("v1")])
+
+    assert host.notify.call_count == 2
+    host.notify.assert_called_with(_BLOCKED, title="Vault", severity="warning", timeout=10, markup=False)
+
+
+def test_runs_without_grants_or_a_closed_vault_make_no_toast() -> None:
+    from servonaut.app import ServonautApp
+
+    host = SimpleNamespace(notify=MagicMock(), demo_mode=False, _announced_blocked_vaults=set())
+    quiet = {"accepted": [], "skipped": [], "pending_confirmation": [], "vault_blocked": False,
+             "vault": {"vault_id": "v1"}}
+    ServonautApp._announce_vault_grants(host, [quiet, {"accepted": []}])
+    host.notify.assert_not_called()

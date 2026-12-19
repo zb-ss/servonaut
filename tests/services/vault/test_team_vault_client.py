@@ -10,7 +10,14 @@ from servonaut.services.vault import crypto
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.errors import vault_failure_reason
-from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultRotationBlockedError, VaultStateError
+from servonaut.services.vault.team_vault_client import (
+    PendingIdentity,
+    TeamVaultClient,
+    VaultIdentityApprovalNeeded,
+    VaultItemSignerNotApproved,
+    VaultRotationBlockedError,
+    VaultStateError,
+)
 
 
 class _State:
@@ -182,7 +189,7 @@ def test_version_signed_by_an_unconfirmed_member_fails_closed() -> None:
     assert not state.saved
 
 
-def test_unpinned_identity_outside_the_roster_still_fails_closed() -> None:
+def test_unpinned_identity_outside_the_roster_is_untrusted_but_does_not_fail_the_vault() -> None:
     owner = _identity(b"a" * 32, b"b" * 32, _OWNER_ID, 1, grantable=True)
     former = _identity(b"c" * 32, b"d" * 32, _UNCONFIRMED_ID, 2, grantable=True)
     vault = _team_vault(
@@ -190,10 +197,16 @@ def test_unpinned_identity_outside_the_roster_still_fails_closed() -> None:
         identities={_OWNER_ID: owner, _UNCONFIRMED_ID: former},
         roster_ids=[_OWNER_ID],
     )
-    client = TeamVaultClient(None, SimpleNamespace(identity=None), RosterPins(lambda: {}, lambda _value: None), _State())
+    pin_data: dict[str, str] = {}
+    pins = RosterPins(lambda: pin_data, lambda value: pin_data.update(value))
+    client = TeamVaultClient(None, SimpleNamespace(identity=None), pins, _State())
 
-    with pytest.raises(VaultStateError, match="never pinned"):
-        client.verify_vault(vault)
+    assert client.verify_vault(vault)[0] == 1
+    assert not pins.is_pinned(former)
+    assert client.pending_identities(vault) == [PendingIdentity(
+        user_id=2, identity_id=_UNCONFIRMED_ID, fingerprint=former["fingerprint"],
+        retired=True, blocks_vault=False,
+    )]
 
 
 @pytest.mark.asyncio
@@ -457,7 +470,7 @@ def test_item_signed_by_a_changed_identity_is_not_trusted_until_it_is_approved()
     service = VaultItemService(None, client)
     item = _member_item(vault, author=member, author_seed=b"e" * 32)
 
-    with pytest.raises(VaultStateError, match="no trusted content"):
+    with pytest.raises(VaultItemSignerNotApproved, match="not approved on this computer"):
         service.read_item(vault, item)
 
     client._pins.observe(member, confirm_changed=True)
@@ -768,7 +781,7 @@ def test_item_wrapped_by_an_unapproved_admin_is_refused_until_approved() -> None
     item["author_identity_id"] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"  # not in the identity map  leak-guard:allow
     service = VaultItemService(None, client)
 
-    with pytest.raises(VaultStateError, match="no trusted content"):
+    with pytest.raises(VaultItemSignerNotApproved, match="not approved on this computer"):
         service.read_item(vault, item)
 
     client._pins.observe(member, confirm_changed=True)
@@ -791,7 +804,11 @@ async def test_a_blocked_rotation_does_not_stop_the_approval_step() -> None:
     blocker = VaultRotationBlockedError("Key rotation did not run: example")
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
-        vaults=SimpleNamespace(get_vault=AsyncMock(return_value=vault)),
+        vaults=SimpleNamespace(
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            pending_identities=lambda _vault: [],
+        ),
+        identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
         rotation=SimpleNamespace(rotate=AsyncMock(side_effect=blocker)),
         grants=SimpleNamespace(process_auto_grants=AsyncMock(return_value=dict(run))),
         config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)),
@@ -803,9 +820,12 @@ async def test_a_blocked_rotation_does_not_stop_the_approval_step() -> None:
     assert results[0]["rotation_blocked"] == "Key rotation did not run: example"
     assert "Key rotation did not run: example" in grant_summary(results)
 
+    # With automatic grants off the run still exists (identity approvals run), so the refusal is shown on it.
     service.config.vault.auto_grant = False
-    with pytest.raises(VaultRotationBlockedError):
-        await VaultCommandService.process_grants(service, vault_id=vault["vault_id"])
+    service.grants.process_auto_grants.reset_mock()
+    results = await VaultCommandService.process_grants(service, vault_id=vault["vault_id"])
+    service.grants.process_auto_grants.assert_not_awaited()
+    assert results[0]["rotation_blocked"] == "Key rotation did not run: example"
 
 
 @pytest.mark.asyncio
@@ -829,7 +849,11 @@ async def test_a_blocked_rotation_runs_again_once_a_changed_identity_is_approved
 
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
-        vaults=SimpleNamespace(get_vault=AsyncMock(return_value=vault)),
+        vaults=SimpleNamespace(
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            pending_identities=lambda _vault: [],
+        ),
+        identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
         rotation=SimpleNamespace(rotate=rotate),
         grants=GrantProcessor(client),
         config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)),
@@ -866,7 +890,11 @@ async def test_a_rotation_still_blocked_after_an_approval_is_reported() -> None:
     rotate = AsyncMock(side_effect=blocker)
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
-        vaults=SimpleNamespace(get_vault=AsyncMock(return_value=vault)),
+        vaults=SimpleNamespace(
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            pending_identities=lambda _vault: [],
+        ),
+        identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
         rotation=SimpleNamespace(rotate=rotate),
         grants=SimpleNamespace(process_auto_grants=approving),
         config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)),
@@ -945,7 +973,11 @@ async def test_a_rotation_blocked_key_from_the_service_response_is_ignored() -> 
            "rotation_blocked": "server text"}
     service = SimpleNamespace(
         store=SimpleNamespace(identity=object()),
-        vaults=SimpleNamespace(get_vault=AsyncMock(return_value=vault)),
+        vaults=SimpleNamespace(
+            fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _vault: [],
+            pending_identities=lambda _vault: [],
+        ),
+        identity_review=SimpleNamespace(review=AsyncMock(return_value={"approved": [], "pending": []})),
         rotation=SimpleNamespace(rotate=AsyncMock()),
         grants=SimpleNamespace(process_auto_grants=AsyncMock(return_value=run)),
         config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)),
@@ -999,3 +1031,538 @@ def test_an_already_granted_member_is_not_said_to_wait_for_access() -> None:
         "1 member still needs approval before getting access. "
         "1 member has a changed vault identity that needs approval."
     )
+
+
+# --- identity approval: a vault closed by an identity this computer has not approved ---------------------------
+
+_ADMIN_NEW_ID = "55555555-5555-4555-8555-555555555555"
+_ADMIN_OLD_ID = _FORMER_ID
+_LOCAL_ID = "99999999-9999-4999-8999-999999999999"  # leak-guard:allow — neutral placeholder id
+_SEEDS = {
+    _OWNER_ID: (b"a" * 32, b"b" * 32, 1),
+    _ADMIN_NEW_ID: (b"e" * 32, b"f" * 32, 3),
+    _ADMIN_OLD_ID: (b"g" * 32, b"h" * 32, 3),
+    _LOCAL_ID: (b"i" * 32, b"j" * 32, 4),
+}
+
+
+class _Scenario(SimpleNamespace):
+    """A member's computer (user 4) looking at a vault an admin (user 3) may have closed."""
+
+
+def _closed_vault(*, version_creators=(_OWNER_ID,), granter=_OWNER_ID, admin_pin="former",
+                  extra_identities=(), roster_admin=True, grant_sig_seed=None):
+    identities = {
+        identity_id: _identity(seed, enc, identity_id, user_id, grantable=True)
+        for identity_id, (seed, enc, user_id) in _SEEDS.items()
+    }
+    if _ADMIN_OLD_ID not in version_creators and granter != _ADMIN_OLD_ID and _ADMIN_OLD_ID not in extra_identities:
+        del identities[_ADMIN_OLD_ID]
+    vault_id = "22222222-2222-4222-8222-222222222222"
+    scope = "team:33333333-3333-4333-8333-333333333333"
+    versions, previous, publics = [], crypto.ZERO_HASH, []
+    for number, creator in enumerate(version_creators, start=1):
+        public = crypto.x25519_public(bytes([number]) * 32)
+        publics.append(public)
+        message = crypto.version_message(vault_id, scope, number, public, previous, creator)
+        signature = crypto.sign(_SEEDS[creator][0], message)
+        previous = crypto.record_hash(message, signature)
+        versions.append({
+            "version": number, "public_key": base64.b64encode(public).decode(),
+            "prev_hash": base64.b64encode(versions and base64.b64decode(versions[-1]["record_hash"]) or crypto.ZERO_HASH).decode(),
+            "record_hash": base64.b64encode(previous).decode(), "creator_identity_id": creator,
+            "signature": base64.b64encode(signature).decode(),
+        })
+    roster = [{"user_id": 1, "role": "owner", "status": "granted", "identity": identities[_OWNER_ID], "display_name": "Owner"}]
+    if roster_admin:
+        roster.append({"user_id": 3, "role": "admin", "status": "granted", "identity": identities[_ADMIN_NEW_ID], "display_name": "Admin"})
+    roster.append({"user_id": 4, "role": "member", "status": "granted", "identity": identities[_LOCAL_ID], "display_name": "Me"})
+    local_seed, local_enc, _uid = _SEEDS[_LOCAL_ID]
+    top = len(versions)
+    sealed = crypto.seal(bytes([top]) * 32, crypto.x25519_public(local_enc))
+    grant_message = crypto.grant_message(
+        vault_id, scope, top, publics[-1], 4, _LOCAL_ID, bytes.fromhex(identities[_LOCAL_ID]["fingerprint"]),
+        sealed, granter,
+    )
+    vault = {
+        "vault_id": vault_id, "kind": "team", "scope": scope, "current_version": top, "versions": versions,
+        "identities": identities, "roster": roster,
+        "my_grant": {
+            "version": top, "sealed_private_key": base64.b64encode(sealed).decode(), "granter_identity_id": granter,
+            "signature": base64.b64encode(crypto.sign(grant_sig_seed or _SEEDS[granter][0], grant_message)).decode(),
+        },
+    }
+    pin_data: dict[str, str] = {}
+    pins = RosterPins(lambda: pin_data, lambda value: pin_data.update(value))
+    pins.observe(identities[_OWNER_ID])
+    if admin_pin == "former":
+        pins.observe(_identity(*_SEEDS[_ADMIN_OLD_ID][:2], _ADMIN_OLD_ID, 3, grantable=True))
+    elif admin_pin == "new":
+        pins.observe(identities[_ADMIN_NEW_ID])
+    local = SimpleNamespace(
+        identity_id=_LOCAL_ID, user_id=4, signing_seed=local_seed, encryption_secret_key=local_enc,
+        fingerprint=identities[_LOCAL_ID]["fingerprint"],
+    )
+    state = _State()
+    client = TeamVaultClient(None, SimpleNamespace(identity=local), pins, state)
+    return _Scenario(client=client, vault=vault, pins=pins, pin_data=pin_data, state=state, identities=identities)
+
+
+def _pending(scenario, identity_id):
+    return next(item for item in scenario.client.pending_identities(scenario.vault) if item.identity_id == identity_id)
+
+
+@pytest.mark.parametrize(
+    ("creators", "admin_pin", "retired"),
+    [
+        ((_OWNER_ID, _ADMIN_NEW_ID), "former", False),
+        ((_OWNER_ID, _ADMIN_OLD_ID), "new", True),
+        ((_OWNER_ID, _ADMIN_OLD_ID), "none", True),
+    ],
+)
+def test_a_version_created_by_an_unapproved_identity_needs_approval_and_records_nothing(creators, admin_pin, retired) -> None:
+    scenario = _closed_vault(version_creators=creators, admin_pin=admin_pin)
+    creator = creators[-1]
+    creator_fingerprint = scenario.identities[creator]["fingerprint"]
+
+    with pytest.raises(VaultIdentityApprovalNeeded) as needed:
+        scenario.client.verify_vault(scenario.vault)
+
+    assert isinstance(needed.value, VaultStateError)
+    assert [(item.identity_id, item.retired, item.blocks_vault) for item in needed.value.identities] == [(creator, retired, True)]
+    assert needed.value.vault_id == scenario.vault["vault_id"]
+    assert "Admin" not in str(needed.value) and "Owner" not in str(needed.value)
+    assert vault_failure_reason(needed.value) == str(needed.value)
+    assert not scenario.state.saved  # T6: no head was recorded
+    assert creator_fingerprint not in scenario.pin_data.values()  # nothing was pinned for the creator
+
+    scenario.client.approve_identity(scenario.vault, needed.value.identities[0])
+
+    assert scenario.client.verify_vault(scenario.vault)[0] == 2
+    assert scenario.state.saved
+    assert scenario.client.access_blockers(scenario.vault) == []
+
+
+def test_approving_an_earlier_identity_never_sets_or_changes_the_current_pin() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_OLD_ID), admin_pin="new")
+    current = scenario.pin_data["3"]
+
+    scenario.client.approve_identity(scenario.vault, _pending(scenario, _ADMIN_OLD_ID))
+
+    assert scenario.pin_data["3"] == current == scenario.identities[_ADMIN_NEW_ID]["fingerprint"]
+    assert scenario.pin_data[f"3:{scenario.identities[_ADMIN_OLD_ID]['fingerprint']}"]
+
+
+def test_approving_a_changed_current_identity_replaces_the_current_pin() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID), admin_pin="former")
+
+    scenario.client.approve_identity(scenario.vault, _pending(scenario, _ADMIN_NEW_ID))
+
+    assert scenario.pin_data["3"] == scenario.identities[_ADMIN_NEW_ID]["fingerprint"]
+
+
+@pytest.mark.parametrize("creator", [_ADMIN_NEW_ID, _ADMIN_OLD_ID])
+def test_a_rolled_back_or_forked_chain_by_an_unapproved_identity_is_an_integrity_error(creator) -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, creator), admin_pin="former" if creator == _ADMIN_NEW_ID else "new")
+    scenario.state.data["vault_heads"]["22222222-2222-4222-8222-222222222222"] = {
+        "version": 2, "record_hash": "00" * 32,
+    }
+
+    with pytest.raises(crypto.IntegrityError, match="rolled back or forked") as raised:
+        scenario.client.verify_vault(scenario.vault)
+
+    assert not isinstance(raised.value, VaultIdentityApprovalNeeded)
+    assert scenario.state.data["vault_heads"]["22222222-2222-4222-8222-222222222222"]["record_hash"] == "00" * 32
+    assert scenario.client.pending_identities(scenario.vault)  # still only listed, never trusted
+    assert scenario.identities[creator]["fingerprint"] not in scenario.pin_data.values()
+
+
+def test_an_invalid_version_signature_by_an_unapproved_identity_offers_nothing() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID))
+    forged = dict(scenario.vault["versions"][1])
+    forged["signature"] = base64.b64encode(b"\x00" * 64).decode()
+    scenario.vault["versions"] = [scenario.vault["versions"][0], forged]
+
+    with pytest.raises(crypto.IntegrityError, match="signature is invalid") as raised:
+        scenario.client.verify_vault(scenario.vault)
+
+    assert not isinstance(raised.value, VaultIdentityApprovalNeeded)
+    assert not scenario.state.saved
+
+
+def test_a_wrong_current_version_by_an_unapproved_identity_is_not_an_approval() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID))
+    scenario.vault["current_version"] = 5
+
+    with pytest.raises(VaultStateError, match="current version") as raised:
+        scenario.client.verify_vault(scenario.vault)
+
+    assert not isinstance(raised.value, VaultIdentityApprovalNeeded)
+
+
+def test_a_missing_creator_that_is_not_a_candidate_keeps_the_existing_error() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID))
+    scenario.identities[_ADMIN_NEW_ID]["grantable"] = False  # unconfirmed: never offered (T4)
+    scenario.vault["identities"][_ADMIN_NEW_ID] = dict(scenario.identities[_ADMIN_NEW_ID])
+
+    with pytest.raises(crypto.IntegrityError, match="creator is not pinned") as raised:
+        scenario.client.verify_vault(scenario.vault)
+
+    assert not isinstance(raised.value, VaultIdentityApprovalNeeded)
+    assert scenario.client.pending_identities(scenario.vault) == []
+
+
+@pytest.mark.parametrize("granter", [_ADMIN_NEW_ID, _ADMIN_OLD_ID])
+def test_a_grant_signed_by_an_unapproved_identity_needs_approval(granter) -> None:
+    scenario = _closed_vault(granter=granter, admin_pin="former" if granter == _ADMIN_NEW_ID else "new")
+
+    assert scenario.client.verify_vault(scenario.vault)[0] == 1  # the chain itself is fine
+    with pytest.raises(VaultIdentityApprovalNeeded) as needed:
+        scenario.client.open_my_grant(scenario.vault)
+
+    assert [(item.identity_id, item.retired, item.blocks_vault) for item in needed.value.identities] == [
+        (granter, granter == _ADMIN_OLD_ID, True),
+    ]
+    assert [item.identity_id for item in scenario.client.access_blockers(scenario.vault)] == [granter]
+
+    scenario.client.approve_identity(scenario.vault, needed.value.identities[0])
+
+    assert scenario.client.open_my_grant(scenario.vault) == b"\x01" * 32
+    assert scenario.client.access_blockers(scenario.vault) == []
+
+
+def test_a_grant_with_a_bad_signature_from_an_unapproved_signer_offers_nothing() -> None:
+    scenario = _closed_vault(granter=_ADMIN_NEW_ID, grant_sig_seed=b"z" * 32)
+
+    with pytest.raises(VaultStateError, match="grant signature is invalid") as raised:
+        scenario.client.open_my_grant(scenario.vault)
+
+    assert not isinstance(raised.value, VaultIdentityApprovalNeeded)
+    assert scenario.client.access_blockers(scenario.vault) == []  # left to the operation that needs the key
+
+
+def test_an_identity_stored_under_another_map_key_is_never_offered() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_OLD_ID), admin_pin="new")
+    other_key = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"  # leak-guard:allow
+    vault = dict(scenario.vault)
+    vault["identities"] = dict(vault["identities"])
+    vault["identities"][other_key] = vault["identities"].pop(_ADMIN_OLD_ID)
+
+    assert scenario.client.pending_identities(vault) == []
+    with pytest.raises(VaultStateError, match="invalid shape"):
+        scenario.client.verify_vault(vault)
+    assert not scenario.state.saved
+
+
+def test_a_roster_entry_for_another_user_never_makes_an_identity_offerable() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID))
+    scenario.vault["roster"][1] = {**scenario.vault["roster"][1], "user_id": 7}
+
+    assert scenario.client.pending_identities(scenario.vault) == []
+    with pytest.raises(crypto.IntegrityError, match="creator is not pinned") as raised:
+        scenario.client.verify_vault(scenario.vault)
+    assert not isinstance(raised.value, VaultIdentityApprovalNeeded)
+
+
+def test_a_roster_identity_with_another_fingerprint_is_never_offered() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID))
+    scenario.vault["roster"][1] = {
+        **scenario.vault["roster"][1],
+        "identity": {**scenario.vault["roster"][1]["identity"], "fingerprint": "ab" * 32},
+    }
+
+    assert scenario.client.pending_identities(scenario.vault) == []
+
+
+def test_two_roster_entries_with_one_identity_id_are_never_offered() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID))
+    scenario.vault["roster"].append(dict(scenario.vault["roster"][1]))
+
+    assert scenario.client.pending_identities(scenario.vault) == []
+
+
+def test_approve_identity_with_a_forged_fingerprint_or_an_unlisted_identity_writes_no_pin() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID))
+    real = _pending(scenario, _ADMIN_NEW_ID)
+    before = dict(scenario.pin_data)
+    forged = PendingIdentity(real.user_id, real.identity_id, "cd" * 32, real.retired, real.blocks_vault)
+    stranger = PendingIdentity(9, "dddddddd-dddd-4ddd-8ddd-dddddddddddd", real.fingerprint, True, False)  # leak-guard:allow
+
+    for attempt in (forged, stranger):
+        with pytest.raises(VaultStateError, match="not waiting for approval"):
+            scenario.client.approve_identity(scenario.vault, attempt)
+
+    assert scenario.pin_data == before
+
+
+def test_approve_identity_ignores_the_claimed_retired_flag() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID), admin_pin="former")
+    real = _pending(scenario, _ADMIN_NEW_ID)
+    claimed_retired = PendingIdentity(real.user_id, real.identity_id, real.fingerprint, True, True)
+
+    scenario.client.approve_identity(scenario.vault, claimed_retired)
+
+    # the response says it is a current identity, so the current pin is confirmed, not only a history key
+    assert scenario.pin_data["3"] == real.fingerprint
+
+
+def test_the_local_identity_is_never_listed_and_blockers_come_first() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_NEW_ID), admin_pin="former")
+    other_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"  # leak-guard:allow
+    scenario.vault["identities"][other_id] = _identity(b"k" * 32, b"l" * 32, other_id, 2, grantable=True)
+
+    listed = scenario.client.pending_identities(scenario.vault)
+
+    assert [(item.identity_id, item.blocks_vault) for item in listed] == [(_ADMIN_NEW_ID, True), (other_id, False)]
+    assert _LOCAL_ID not in {item.identity_id for item in listed}
+    assert listed[0].safety_number == crypto.safety_number(bytes.fromhex(listed[0].fingerprint))
+
+
+def test_the_pending_text_names_earlier_identities_separately_and_get_vault_stays_the_same() -> None:
+    from unittest.mock import AsyncMock
+
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _ADMIN_OLD_ID), admin_pin="new")
+    scenario.client._signed = AsyncMock(return_value=scenario.vault)
+
+    with pytest.raises(VaultIdentityApprovalNeeded, match="earlier vault identity"):
+        import asyncio
+
+        asyncio.run(scenario.client.get_vault(scenario.vault["vault_id"]))
+    assert not scenario.state.saved
+    assert asyncio.run(scenario.client.fetch_vault(scenario.vault["vault_id"])) is scenario.vault
+
+
+# --- items and rotation with an earlier identity ---------------------------------------------------------------
+
+@pytest.mark.parametrize("admin_pin", ["new", "none"])
+def test_an_item_signed_only_by_a_never_approved_earlier_identity_is_refused_until_approved(admin_pin) -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin=admin_pin)
+    item = _member_item(scenario.vault, author=scenario.identities[_ADMIN_OLD_ID], author_seed=_SEEDS[_ADMIN_OLD_ID][0])
+    service = VaultItemService(None, scenario.client)
+    scenario.client.verify_vault(scenario.vault)  # pins the active members on first use
+    before = dict(scenario.pin_data)
+
+    with pytest.raises(VaultItemSignerNotApproved):
+        service.read_item(scenario.vault, item)
+
+    scenario.client.approve_identity(scenario.vault, _pending(scenario, _ADMIN_OLD_ID))
+
+    assert service.read_item(scenario.vault, item)["value"] == "opaque"
+    assert scenario.pin_data.get("3") == before.get("3")
+
+
+def test_an_item_by_an_earlier_identity_with_a_current_wrap_by_a_trusted_admin_reads() -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin="new")
+    item = _item_wrapped_by(
+        scenario.vault,
+        _member_item(scenario.vault, author=scenario.identities[_ADMIN_OLD_ID], author_seed=_SEEDS[_ADMIN_OLD_ID][0]),
+        wrapper=scenario.identities[_OWNER_ID], wrapper_seed=_SEEDS[_OWNER_ID][0],
+    )
+
+    assert VaultItemService(None, scenario.client).read_item(scenario.vault, item)["value"] == "opaque"
+
+
+def test_an_item_by_a_pinned_former_identity_still_reads() -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin="former")
+    item = _member_item(scenario.vault, author=scenario.identities[_ADMIN_OLD_ID], author_seed=_SEEDS[_ADMIN_OLD_ID][0])
+
+    assert VaultItemService(None, scenario.client).read_item(scenario.vault, item)["value"] == "opaque"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admin_pin", ["new", "none"])
+async def test_rotation_refuses_an_item_signed_by_a_never_approved_earlier_identity(admin_pin) -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin=admin_pin)
+    item = _member_item(scenario.vault, author=scenario.identities[_ADMIN_OLD_ID], author_seed=_SEEDS[_ADMIN_OLD_ID][0])
+    rotation, _items = _rotation_with_items(scenario.client, item)
+    summaries = [_summary(item)]
+
+    with pytest.raises(VaultRotationBlockedError, match="written with an earlier identity of .* never approved") as blocked:
+        await rotation._trusted_items(scenario.vault, scenario.vault["vault_id"], summaries)
+    assert "servonaut vault grants process" in str(blocked.value)
+
+    scenario.client.approve_identity(scenario.vault, _pending(scenario, _ADMIN_OLD_ID))
+
+    assert await rotation._trusted_items(scenario.vault, scenario.vault["vault_id"], summaries) == summaries
+
+
+@pytest.mark.asyncio
+async def test_rotation_message_for_a_changed_current_identity_keeps_its_prefix_and_names_process_grants() -> None:
+    client, vault, member, _former = _owner_vault_with_reset_member("identity_changed")
+    item = _member_item(vault, author=member, author_seed=b"e" * 32)
+    rotation, _items = _rotation_with_items(client, item)
+
+    with pytest.raises(VaultRotationBlockedError, match="whose new identity is not approved on this computer") as blocked:
+        await rotation._trusted_items(vault, vault["vault_id"], [_summary(item)])
+    assert "Process grants" in str(blocked.value)
+
+
+def test_pins_alone_do_not_trust_an_unapproved_signer_in_is_untrusted_signer() -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin="none")
+
+    assert scenario.client.is_untrusted_signer(scenario.vault, scenario.identities[_ADMIN_OLD_ID]) is True
+    assert scenario.client.is_untrusted_signer(scenario.vault, scenario.identities[_OWNER_ID]) is False
+
+
+# --- review fixes: earlier-then-current identities, longer forks, bindings, response vault id ---------------
+
+def _record_head(scenario, version, record_hash):
+    scenario.state.data["vault_heads"][scenario.vault["vault_id"]] = {"version": version, "record_hash": record_hash}
+
+
+def test_a_longer_fork_of_the_recorded_chain_by_an_unapproved_identity_is_an_integrity_error() -> None:
+    scenario = _closed_vault(version_creators=(_OWNER_ID, _OWNER_ID, _ADMIN_NEW_ID), admin_pin="former")
+    _record_head(scenario, 2, "00" * 32)  # this computer saw another version 2
+
+    with pytest.raises(crypto.IntegrityError, match="rolled back or forked") as raised:
+        scenario.client.verify_vault(scenario.vault)
+
+    assert not isinstance(raised.value, VaultIdentityApprovalNeeded)
+    assert not scenario.state.saved
+
+
+def test_honest_growth_of_the_recorded_chain_is_accepted() -> None:
+    old = _closed_vault(version_creators=(_OWNER_ID, _OWNER_ID))
+    grown = _closed_vault(version_creators=(_OWNER_ID, _OWNER_ID, _OWNER_ID))
+    _record_head(grown, 2, base64.b64decode(old.vault["versions"][1]["record_hash"]).hex())
+
+    assert grown.client.verify_vault(grown.vault)[0] == 3
+
+
+def test_an_identity_approved_as_earlier_is_offered_as_changed_when_it_becomes_the_roster_identity() -> None:
+    import copy
+
+    scenario = _closed_vault(
+        version_creators=(_OWNER_ID, _ADMIN_NEW_ID), admin_pin="former", roster_admin=False,
+        extra_identities=(_ADMIN_OLD_ID,),
+    )
+    client, vault = scenario.client, scenario.vault
+    client.approve_identity(vault, _pending(scenario, _ADMIN_NEW_ID))  # approved off the roster: history key only
+    assert client.verify_vault(vault)[0] == 2
+    assert scenario.pin_data["3"] == scenario.identities[_ADMIN_OLD_ID]["fingerprint"]
+
+    on_roster = copy.deepcopy(vault)
+    on_roster["roster"].insert(1, {
+        "user_id": 3, "role": "admin", "status": "granted",
+        "identity": on_roster["identities"][_ADMIN_NEW_ID], "display_name": "Admin",
+    })
+    scenario.state.data["vault_heads"].clear()
+
+    with pytest.raises(crypto.IntegrityError) as raised:
+        client.verify_vault(on_roster)
+    assert isinstance(raised.value, VaultIdentityApprovalNeeded)
+    assert [(item.identity_id, item.retired) for item in raised.value.identities] == [(_ADMIN_NEW_ID, False)]
+    assert not scenario.state.saved or scenario.state.data["vault_heads"] == {}
+
+    client.approve_identity(on_roster, raised.value.identities[0])
+
+    assert scenario.pin_data["3"] == scenario.identities[_ADMIN_NEW_ID]["fingerprint"]
+    assert client.verify_vault(on_roster)[0] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_response_for_another_vault_is_refused() -> None:
+    from unittest.mock import AsyncMock
+
+    scenario = _closed_vault()
+    other = {**scenario.vault, "vault_id": "33333333-3333-4333-8333-333333333333"}
+    scenario.client._signed = AsyncMock(return_value=other)
+
+    with pytest.raises(VaultStateError, match="another vault"):
+        await scenario.client.fetch_vault(scenario.vault["vault_id"])
+    with pytest.raises(VaultStateError, match="another vault"):
+        await scenario.client.get_vault(scenario.vault["vault_id"])
+
+
+def _binding_for(scenario, binder_id, *, role="admin"):
+    from servonaut.services.vault.bindings import VaultBindingService, binding_scope
+
+    seed, _enc, _uid = _SEEDS[binder_id]
+    host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+    binding = {
+        "source": "servonaut_vault", "valid": True, "hostname": "host.example", "port": 22,
+        "login_user": "deploy", "vault_id": scenario.vault["vault_id"],
+        "vault_item_id": "88888888-8888-4888-8888-888888888888", "public_fingerprint": "SHA256:abc",  # leak-guard:allow — neutral placeholder id
+        "host_keys": [host_key], "binding_revision": 1, "binder_identity_id": binder_id,
+    }
+    message = crypto.binding_message(
+        binding_scope(scenario.vault, "shared_server:9", 4), "shared_server:9", "host.example", 22, "deploy",
+        binding["vault_id"], binding["vault_item_id"], "SHA256:abc", [host_key], 1, binder_id,
+    )
+    binding["signature"] = base64.b64encode(crypto.sign(seed, message)).decode()
+    for entry in scenario.vault["roster"]:
+        if entry["user_id"] == 3:
+            entry["role"] = role
+    return VaultBindingService(None, scenario.client), binding
+
+
+@pytest.mark.parametrize("admin_pin", ["new", "none"])
+def test_a_binding_signed_by_a_never_approved_earlier_identity_is_refused_and_pins_nothing(admin_pin) -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin=admin_pin)
+    service, binding = _binding_for(scenario, _ADMIN_OLD_ID)
+    scenario.client.verify_vault(scenario.vault)  # pins the active members on first use
+    before = dict(scenario.pin_data)
+
+    with pytest.raises(VaultStateError, match="not approved on this computer"):
+        service.verify_binding(binding, scenario.vault, target="shared_server:9", hostname="host.example", port=22)
+
+    assert scenario.pin_data == before
+
+
+def test_a_binding_made_before_its_admin_reset_verifies_until_the_new_identity_is_approved() -> None:
+    # This computer still trusts the admin's former identity, which signed the
+    # binding; the admin has since reset and is on the roster with a new one.
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin="former")
+    service, binding = _binding_for(scenario, _ADMIN_OLD_ID)
+    scenario.client.verify_vault(scenario.vault)
+    before = dict(scenario.pin_data)
+
+    service.verify_binding(binding, scenario.vault, target="shared_server:9", hostname="host.example", port=22)
+
+    assert scenario.pin_data == before
+
+
+def test_a_binding_by_a_former_identity_is_refused_once_the_new_identity_is_the_current_pin() -> None:
+    scenario = _closed_vault(extra_identities=(_ADMIN_OLD_ID,), admin_pin="former")
+    service, binding = _binding_for(scenario, _ADMIN_OLD_ID)
+    scenario.client.verify_vault(scenario.vault)
+    scenario.client.approve_identity(scenario.vault, _pending(scenario, _ADMIN_NEW_ID))
+    assert scenario.pin_data["3"] == scenario.identities[_ADMIN_NEW_ID]["fingerprint"]
+    before = dict(scenario.pin_data)
+
+    with pytest.raises(VaultStateError, match="not approved on this computer"):
+        service.verify_binding(binding, scenario.vault, target="shared_server:9", hostname="host.example", port=22)
+
+    assert scenario.pin_data == before
+
+
+def test_a_binding_with_an_invalid_signature_pins_nothing() -> None:
+    scenario = _closed_vault(admin_pin="none")
+    service, binding = _binding_for(scenario, _ADMIN_NEW_ID)
+    binding["signature"] = base64.b64encode(b"\x00" * 64).decode()
+    scenario.client.verify_vault = lambda *_args, **_kwargs: (1, b"")  # isolate what the binding itself pins
+
+    with pytest.raises(VaultStateError, match="signature is invalid"):
+        service.verify_binding(binding, scenario.vault, target="shared_server:9", hostname="host.example", port=22)
+
+    assert "3" not in scenario.pin_data
+
+
+def test_a_binding_refused_for_its_role_writes_no_pin() -> None:
+    scenario = _closed_vault(admin_pin="none")
+    service, binding = _binding_for(scenario, _ADMIN_NEW_ID, role="member")
+    scenario.client.verify_vault = lambda *_args, **_kwargs: (1, b"")  # isolate what the binding itself pins
+
+    with pytest.raises(VaultStateError, match="not a current team admin"):
+        service.verify_binding(binding, scenario.vault, target="shared_server:9", hostname="host.example", port=22)
+
+    assert "3" not in scenario.pin_data
+
+
+def test_a_binding_by_a_current_roster_admin_is_pinned_on_first_use_as_before() -> None:
+    scenario = _closed_vault(admin_pin="none")
+    service, binding = _binding_for(scenario, _ADMIN_NEW_ID)
+
+    service.verify_binding(binding, scenario.vault, target="shared_server:9", hostname="host.example", port=22)
+
+    assert scenario.pin_data["3"] == scenario.identities[_ADMIN_NEW_ID]["fingerprint"]

@@ -97,12 +97,30 @@ async def test_discover_updates_server_poll_interval() -> None:
 
 
 @pytest.mark.asyncio
-async def test_auto_grants_are_disabled_without_a_vault_read() -> None:
+async def test_without_a_local_identity_process_grants_reads_nothing() -> None:
     api = _Api({})
     service = VaultCommandService(api, SimpleNamespace(user_id=1), _config(auto_grant=False))
 
     assert await service.process_grants() == []
     assert api.called is False
+
+
+@pytest.mark.asyncio
+async def test_with_automatic_grants_off_the_vaults_are_read_for_identity_approval_but_no_grant_is_made() -> None:
+    service = VaultCommandService(_Api({}), SimpleNamespace(user_id=1), _config(auto_grant=False))
+    service.store = SimpleNamespace(identity=object())
+    vault = {"vault_id": "22222222-2222-4222-8222-222222222222", "my_role": "owner", "permissions": {"grant": True}}
+    service.vaults = SimpleNamespace(
+        list_vaults=AsyncMock(return_value=[{"vault_id": vault["vault_id"]}]),
+        fetch_vault=AsyncMock(return_value=vault), access_blockers=lambda _v: [], pending_identities=lambda _v: [],
+    )
+    service.grants = SimpleNamespace(process_auto_grants=AsyncMock())
+
+    runs = await service.process_grants()
+
+    service.vaults.fetch_vault.assert_awaited_once()
+    service.grants.process_auto_grants.assert_not_awaited()
+    assert runs[0]["vault_blocked"] is False and runs[0]["grants_processed"] is False
 
 
 @pytest.mark.asyncio

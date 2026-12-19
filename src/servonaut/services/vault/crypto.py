@@ -590,6 +590,7 @@ def verify_version_chain(records: Sequence[Mapping[str, Any]], identity_keys: Ma
     if not records:
         raise IntegrityError("vault version chain is empty")
     previous_hash = ZERO_HASH
+    hashes: list[bytes] = []
     for expected_version, record in enumerate(records, start=1):
         version = record.get("version")
         if isinstance(version, bool) or not isinstance(version, int):
@@ -608,7 +609,9 @@ def verify_version_chain(records: Sequence[Mapping[str, Any]], identity_keys: Ma
         if actual_hash != record["record_hash"]:
             raise IntegrityError("vault version record hash is invalid")
         previous_hash = actual_hash
+        hashes.append(actual_hash)
     head = (len(records), previous_hash)
-    if highest_seen is not None and (head[0] < highest_seen[0] or (head[0] == highest_seen[0] and head[1] != highest_seen[1])):
-        raise IntegrityError("vault version chain rolled back or forked")
+    if highest_seen is not None:
+        if head[0] < highest_seen[0] or hashes[highest_seen[0] - 1] != highest_seen[1]:
+            raise IntegrityError("vault version chain rolled back or forked")
     return head

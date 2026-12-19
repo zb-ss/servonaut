@@ -2260,6 +2260,148 @@ def test_cli_reports_the_client_text_for_servonaut_key_refusals(capsys, code, te
     assert text in err and "own wording" not in err
 
 
+# --- vault identity approval --------------------------------------------------------------------------------
+
+def _identity_request(*, retired: bool):
+    from servonaut.services.vault.display import IdentityApprovalRequest
+
+    return IdentityApprovalRequest(
+        user_id=3, display_name="Admin Three", role="admin", retired=retired, blocks_vault=True,
+    )
+
+
+def _identity_service(decisions: list, *, retired: bool = False, pending=None, blocked: bool = True) -> SimpleNamespace:
+    async def process_grants(*, vault_id=None, interactive=False, approval=None):
+        if approval is not None:
+            decisions.append(approval(_identity_request(retired=retired), "11111 22222", True))
+        else:
+            decisions.append(("not asked", interactive))
+        waiting = [{"user_id": 3, "identity_id": "x", "safety_number": "11111 22222",
+                    "retired": retired, "blocks_vault": True}]
+        return [{
+            "accepted": [], "skipped": [], "pending_confirmation": [],
+            "identity_approvals": {"approved": [], "pending": waiting if pending is None else pending},
+            "vault_blocked": blocked,
+        }]
+
+    return SimpleNamespace(process_grants=process_grants)
+
+
+@pytest.mark.parametrize("retired, title_line, last_line", [
+    (False, "has a changed vault identity that needs your approval.",
+     "Their vault identity changed since this computer last saw it."),
+    (True, "An earlier vault identity of", "Approve only if someone you trust confirms exactly this safety number"),
+])
+@pytest.mark.parametrize("answer, approved", [("y\n", True), ("yes\n", True), ("n\n", False), ("\n", False), ("sure\n", False)])
+def test_grants_process_asks_about_an_identity_and_approves_only_on_yes(
+    monkeypatch, capsys, retired, title_line, last_line, answer, approved,
+) -> None:
+    monkeypatch.setattr("sys.stdin", _Tty(answer))
+    decisions: list = []
+
+    assert _run_with(_identity_service(decisions, retired=retired), ["vault", "grants", "process"]) == 0
+
+    assert decisions == [approved]
+    err = capsys.readouterr().err
+    assert title_line in err and last_line in err
+    assert "Safety number: 11111 22222" in err
+    assert "Approve this identity? [y/N]" in err
+    assert "Approve this member?" not in err
+
+
+@pytest.mark.parametrize("argv, tty", [
+    (["vault", "grants", "process", "--yes"], True),
+    (["vault", "grants", "process"], False),
+])
+def test_grants_process_without_a_prompt_approves_nothing_prints_the_hint_and_exits_zero(
+    monkeypatch, capsys, argv, tty,
+) -> None:
+    stdin = _Tty("y\n", tty=tty)
+    monkeypatch.setattr("sys.stdin", stdin)
+    decisions: list = []
+
+    assert _run_with(_identity_service(decisions), argv) == 0
+
+    assert stdin.asked == 0 and decisions[0][0] == "not asked"
+    captured = capsys.readouterr()
+    assert (
+        "Nothing was approved. Run `servonaut vault grants process` in a terminal to compare safety numbers."
+        in captured.err
+    )
+    assert "cannot be opened on this computer until a vault identity is approved." in captured.out
+
+
+def test_grants_process_without_waiting_identities_prints_no_hint(monkeypatch, capsys) -> None:
+    monkeypatch.setattr("sys.stdin", _Tty("y\n", tty=False))
+
+    assert _run_with(_identity_service([], pending=[], blocked=False), ["vault", "grants", "process", "--yes"]) == 0
+
+    assert "Nothing was approved" not in capsys.readouterr().err
+
+
+def test_grants_process_json_carries_the_identity_keys(monkeypatch, capsys) -> None:
+    monkeypatch.setattr("sys.stdin", _Tty("y\n", tty=False))
+
+    assert _run_with(_identity_service([]), ["vault", "grants", "process", "--yes", "--json"]) == 0
+
+    run = json.loads(capsys.readouterr().out)[0]
+    assert run["vault_blocked"] is True
+    assert run["identity_approvals"]["pending"][0]["safety_number"] == "11111 22222"
+
+
+def test_verify_member_prints_the_approval_state_and_earlier_identities(capsys) -> None:
+    service = SimpleNamespace(verify_member=AsyncMock(return_value={
+        "user_id": 3, "display_name": "Admin Three", "safety_number": "11111 22222", "approved_here": False,
+        "earlier_identities": [
+            {"identity_id": "e", "safety_number": "33333 44444", "approved_here": True},
+            {"identity_id": "f", "safety_number": None, "approved_here": False},
+        ],
+    }))
+
+    assert _run_with(service, ["vault", "verify-member", "3"]) == 0
+
+    out = capsys.readouterr().out
+    assert "safety_number: 11111 22222" in out
+    assert "approved_here: False" in out
+    assert "Earlier identity of Admin Three: safety number 33333 44444 (approved on this computer)" in out
+    assert "Earlier identity of Admin Three: not approved on this computer, so its safety number cannot be confirmed from here." in out
+
+
+def test_item_names_of_a_closed_vault_print_the_reason_and_exit_one(capsys) -> None:
+    from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
+
+    class _Closed:
+        # As the real service: listing item metadata needs no vault key, reading the names does.
+        async def list_items(self, *, vault_id, include_deleted=False):
+            return {"data": []}
+
+        async def ssh_key_choices(self, *, vault_id, name_limit=None):
+            raise VaultIdentityApprovalNeeded(vault_id, [])
+
+        async def list_vaults(self):
+            return [{"vault_id": VAULT_ID, "name": "Personal", "kind": "personal"}]
+
+    assert _run_with(_Closed(), ["vault", "items", "--vault", VAULT_ID, "--names"]) == 1
+
+    err = capsys.readouterr().err
+    assert "cannot be opened on this computer yet" in err and "servonaut vault grants process" in err
+
+
+def test_verify_member_without_earlier_identities_prints_the_plain_rows_as_before(capsys) -> None:
+    service = SimpleNamespace(verify_member=AsyncMock(return_value={
+        "vault_id": VAULT_ID, "user_id": 3, "display_name": "Admin Three", "identity_id": "i-1",
+        "fingerprint": "ab" * 32, "safety_number": "11111 22222", "grantable": True, "approved_here": True,
+        "earlier_identities": [],
+    }))
+
+    assert _run_with(service, ["vault", "verify-member", "3"]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        f"vault_id: {VAULT_ID}", "user_id: 3", "display_name: Admin Three", "identity_id: i-1",
+        f"fingerprint: {'ab' * 32}", "safety_number: 11111 22222", "grantable: True", "approved_here: True",
+    ]
+
+
 class _KindImportService(_ImportService):
     """An import service whose vault list says what kind of vault VAULT_ID is."""
 

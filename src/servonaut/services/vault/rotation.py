@@ -89,7 +89,7 @@ class RotationService:
         re-wrapped from its list metadata, as is the signer's current role.
         """
         identities = vault.get("identities", {})
-        pins = self._vaults._pins
+        active_ids = self._vaults._active_identity_ids(vault)
         items: list[dict[str, Any]] = []
         for summary in metadata:
             if summary.get("deleted", False):
@@ -100,7 +100,7 @@ class RotationService:
             ]
             flagged = [
                 signer for signer in signers
-                if isinstance(signer, Mapping) and pins.is_unapproved_change(signer)
+                if isinstance(signer, Mapping) and self._vaults.is_untrusted_signer(vault, signer, active_ids)
             ]
             if not flagged:
                 items.append(summary)
@@ -110,11 +110,20 @@ class RotationService:
             try:
                 self._items.verify_item_trust(vault, item, require_current_role=False)
             except VaultItemNotTrustedError as exc:
-                raise VaultRotationBlockedError(
-                    f"Key rotation did not run: vault item {terminal_safe(item_id)} was written by "
-                    f"{self._member_name(vault, flagged[0])}, whose new identity is not approved on this "
-                    "computer. Approve their new safety number, then rotate again."
-                ) from exc
+                name = self._member_name(vault, flagged[0])
+                if flagged[0].get("identity_id") in active_ids:
+                    message = (
+                        f"Key rotation did not run: vault item {terminal_safe(item_id)} was written by "
+                        f"{name}, whose new identity is not approved on this computer. Approve their new "
+                        "safety number with Process grants or `servonaut vault grants process`, then rotate again."
+                    )
+                else:
+                    message = (
+                        f"Key rotation did not run: vault item {terminal_safe(item_id)} was written with an "
+                        f"earlier identity of {name} that this computer never approved. Approve its safety "
+                        "number with Process grants or `servonaut vault grants process`, then rotate again."
+                    )
+                raise VaultRotationBlockedError(message) from exc
             if int(item["revision"]) != int(summary["revision"]):
                 raise VaultStateError("item changed during rotation; retry")
             items.append(item)
@@ -184,7 +193,7 @@ class RotationService:
             if str(recipient.get("identity_id")) == own_id:
                 continue
             status = str(entry.get("status", ""))
-            changed = status == "identity_changed" or pins.is_unapproved_change(recipient)
+            changed = status == "identity_changed" or pins.differs_from_current(recipient)
             # A roster recipient awaiting approval, or whose identity differs
             # from its pin, is never sealed to merely because local strict
             # verification is disabled, and is not pinned before the approver
@@ -247,10 +256,11 @@ class RotationService:
             owner = identities.get(str(escrow["owner_identity_id"])) if isinstance(identities, Mapping) else None
             if not isinstance(owner, Mapping):
                 raise VaultStateError("trusted escrow owner identity is missing")
-            if self._vaults._pins.is_unapproved_change(owner):
+            if self._vaults.is_untrusted_signer(vault, owner):
                 raise VaultRotationBlockedError(
                     "Key rotation did not run: an escrow key belongs to a member whose new identity is "
-                    "not approved on this computer. Approve their new safety number, then rotate again."
+                    "not approved on this computer. Approve their new safety number with Process grants "
+                    "or `servonaut vault grants process`, then rotate again."
                 )
             enc_key = decode_b64(escrow["enc_public_key"], "escrow.enc_public_key")
             if not crypto.verify(decode_b64(owner["sig_public_key"], "owner.sig_public_key"), crypto.escrow_message(str(vault["vault_id"]), str(escrow["escrow_id"]), enc_key, str(escrow["label"]), str(escrow["owner_identity_id"])), decode_b64(escrow["signature"], "escrow.signature")):

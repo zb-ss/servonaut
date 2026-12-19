@@ -41,7 +41,7 @@ from .ca_certificates import certificate_entry, is_revocable, login_labels, memb
 from .ca_client import CertificateAuthorityClient
 from .ca_pins import CaPins
 from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, enrollment_error_code
-from .display import terminal_safe
+from .display import IdentityApprovalRequest, terminal_safe
 from .errors import (
     APP_KEY_NOT_SHOWN,
     NO_LOCAL_IDENTITY,
@@ -68,12 +68,13 @@ from .errors import (
     loggable_failure,
     vault_failure_reason,
 )
-from .grant_processor import GrantProcessor
+from .grant_processor import GrantProcessor, describe_run
+from .identity_review import IdentityReview, RunAnswers
 from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform
 from .identity_store import IdentityStore
 from .items import APP_KEY_TYPES, VaultItemService, clean_item_name
 from .local_state import LocalStateError, VaultLocalState
-from . import onboarding
+from . import background, onboarding
 from .personal_targets import CUSTOM_PROVIDER, instance_target, personal_target
 from .known_hosts import TeamKnownHosts
 from servonaut.services.shared_servers import own_twin, team_id_text
@@ -84,6 +85,7 @@ from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
 from .team_vault_client import (
     TeamVaultClient,
+    VaultIdentityApprovalNeeded,
     VaultRotationBlockedError,
     VaultIdentityMissingError,
     VaultStateError,
@@ -289,19 +291,104 @@ class KeyDeletion:
 
 
 class _ApprovalCounter:
-    """Wrap an approval callback and count the changed identities it approved."""
+    """Wrap an approval callback, count the identities it approved and share this run's answers.
+
+    A grant-flow question about an identity (status ``granted`` or
+    ``identity_changed``) is not asked again after the person declined it, or
+    after the review of the same vault approved it, but only for the same user,
+    identity id and safety number (and, for an approval, the same vault). A
+    member-access question (``awaiting_approval``) is always its own question:
+    it is neither answered by the review nor remembered when declined.
+    """
+
+    _REVIEW_COVERS = frozenset({"granted", "identity_changed"})
 
     def __init__(self, selected: Any) -> None:
         self._selected = selected
         self.changed_approved = 0
+        self.answers = RunAnswers()
+        self.vault_id = ""
 
     async def __call__(self, entry: Mapping[str, Any], safety_number: str, changed: bool) -> Any:
+        recipient = None if isinstance(entry, IdentityApprovalRequest) or not isinstance(entry, Mapping) else entry.get("identity")
+        identity_id = str(recipient.get("identity_id")) if isinstance(recipient, Mapping) else None
+        user_id = entry.get("user_id") if isinstance(entry, Mapping) else None
+        # Without an integer user id nothing is reused: the question is simply asked.
+        if identity_id is not None and isinstance(user_id, int) and not isinstance(user_id, bool):
+            if str(entry.get("status")) in self._REVIEW_COVERS:
+                if self.answers.declined(user_id, identity_id, safety_number):
+                    return False
+                if self.answers.approved_in(self.vault_id, user_id, identity_id, safety_number):
+                    return True  # the review of this vault just approved exactly this user, identity and number
+        else:
+            user_id = None
         accepted = self._selected(entry, safety_number, changed)
         if inspect.isawaitable(accepted):
             accepted = await accepted
+        if (
+            identity_id is not None and user_id is not None and not accepted
+            and str(entry.get("status")) in self._REVIEW_COVERS
+        ):
+            self.answers.record(self.vault_id, user_id, identity_id, safety_number, False)
         if accepted and changed:
             self.changed_approved += 1
         return accepted
+
+
+async def _process_vault_grants(
+    service: Any, vault: dict[str, Any], ask: Any, approvals: _ApprovalCounter,
+    blocked: dict[str, VaultRotationBlockedError],
+) -> dict[str, Any]:
+    approvals.vault_id = str(vault.get("vault_id"))
+    approved: list[dict[str, Any]] = []
+    waiting: list[dict[str, Any]] = []
+    blockers = service.vaults.access_blockers(vault)
+    while blockers:
+        outcome = await service.identity_review.review(vault, blockers, ask, approvals.answers)
+        approved += outcome["approved"]
+        waiting = outcome["pending"]
+        if not outcome["approved"]:
+            break
+        blockers = service.vaults.access_blockers(vault)
+    if blockers:
+        run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
+        run["identity_approvals"] = {"approved": approved, "pending": waiting}
+        run["vault_blocked"] = True
+        run["grants_processed"] = False
+        return run
+    is_administrator = vault.get("my_role") in {"owner", "admin"}
+    grant_flow = (
+        is_administrator and vault.get("permissions", {}).get("grant") is True
+        and service.config.vault.auto_grant is True
+    )
+    rest = [
+        item for item in service.vaults.pending_identities(vault)
+        if not (grant_flow and not item.retired and GrantProcessor.prompts_for(
+            next((
+                row for row in vault.get("roster", [])
+                if isinstance(row, Mapping) and row.get("user_id") == item.user_id
+            ), None)
+        ))
+    ]
+    outcome = await service.identity_review.review(vault, rest, ask, approvals.answers)
+    approved += outcome["approved"]
+    waiting = outcome["pending"]
+    rotation = vault.get("rotation", {})
+    if is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True:
+        try:
+            await service.rotation.rotate(str(vault["vault_id"]))
+        except VaultRotationBlockedError as exc:
+            exc.vault_id = str(vault["vault_id"])
+            blocked[exc.vault_id] = exc
+    if grant_flow:
+        run = await service.grants.process_auto_grants(vault, approval=ask)
+    else:
+        run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
+    # Set here, never taken from a service response, so what people are told is this client's own finding.
+    run["identity_approvals"] = {"approved": approved, "pending": waiting}
+    run["vault_blocked"] = False
+    run["grants_processed"] = bool(grant_flow)
+    return run
 
 
 async def _retry_blocked_rotations(rotation: Any, blocked: dict[str, VaultRotationBlockedError]) -> None:
@@ -349,6 +436,7 @@ class VaultCommandService:
         self.items = VaultItemService(api, self.vaults)
         self.app_keys = AppKeyItems(self.vaults, self.items, self.can_create_personal_vault)
         self.grants = GrantProcessor(self.vaults, strict_verification=settings.strict_verification)
+        self.identity_review = IdentityReview(self.vaults)
         self.rotation = RotationService(self.vaults, self.items, strict_verification=settings.strict_verification)
         self.bindings = VaultBindingService(api, self.vaults)
         # The user's own servers' bindings, reused briefly and paused after a refusal.
@@ -726,13 +814,18 @@ class VaultCommandService:
         vault_id = data.get("vault_id")
         if not isinstance(vault_id, str):
             return
-        vault = await self.vaults.get_vault(vault_id)
+        try:
+            vault = await self.vaults.get_vault(vault_id)
+        except VaultIdentityApprovalNeeded:
+            # Nothing is approved from a hint; say once that this vault waits.
+            background.log_blocked_vault(vault_id)
+            return
         if event_type == "vault.recipient_pending" and self.config.vault.auto_grant is True:
-            await self.process_grants(vault_id=vault_id, interactive=False)
+            background.log_blocked_vaults(await self.process_grants(vault_id=vault_id, interactive=False))
         # Rotation/exposure/enrolment events intentionally only refresh verified
         # state.  They never initiate SSH mutations or consume user consent.
         elif event_type == "vault.rotation_required":
-            await self.process_grants(vault_id=vault_id, interactive=False)
+            background.log_blocked_vaults(await self.process_grants(vault_id=vault_id, interactive=False))
         elif event_type in {"vault.rotated", "vault.grant_received", "vault.exposure_opened"}:
             _ = vault
 
@@ -1798,43 +1891,36 @@ class VaultCommandService:
         self, *, vault_id: str | None = None, interactive: bool = False,
         approval: Callable[[Mapping[str, Any], str, bool], Any] | None = None,
     ) -> list[dict[str, Any]]:
+        """Approve waiting vault identities, rotate when required and grant access, vault by vault.
+
+        Identity approvals run for every role and with ``vault.auto_grant`` off;
+        only the grants themselves need that setting.  A pin is written only when
+        the callback answers exactly ``True``: no callback and the no-prompt
+        callback never approve.  A vault that stays closed is reported with
+        ``vault_blocked`` and nothing else is done for it.
+        """
         if self.store.identity is None:
             return []
-        vaults = [await self.vaults.get_vault(vault_id)] if vault_id else [
-            await self.vaults.get_vault(row["vault_id"])
-            for row in await self.vaults.list_vaults()
+        ids = [vault_id] if vault_id else list(dict.fromkeys(
+            row["vault_id"] for row in await self.vaults.list_vaults()
             if isinstance(row.get("vault_id"), str)
-        ]
+        ))
+        fetched = [await self.vaults.fetch_vault(item) for item in ids]
+
         async def no_prompt(_entry: Mapping[str, Any], _sas: str, _changed: bool) -> bool:
             return False
-        administrators = [
-            vault for vault in vaults
-            if vault.get("my_role") in {"owner", "admin"}
-        ]
+        selected = approval if approval is not None else (no_prompt if interactive else None)
+        approvals = _ApprovalCounter(selected)
+        ask = approvals if selected else None
         # A rotation refused for an untrusted item signer must not stop the
         # approval step: approving that signer is how the refusal is cleared.
         blocked: dict[str, VaultRotationBlockedError] = {}
-        for vault in administrators:
-            rotation = vault.get("rotation", {})
-            if isinstance(rotation, Mapping) and rotation.get("required") is True:
-                try:
-                    await self.rotation.rotate(str(vault["vault_id"]))
-                except VaultRotationBlockedError as exc:
-                    exc.vault_id = str(vault["vault_id"])
-                    blocked[exc.vault_id] = exc
-        eligible = [vault for vault in administrators if vault.get("permissions", {}).get("grant") is True]
-        selected = approval if approval is not None else (no_prompt if interactive else None)
-        approvals = _ApprovalCounter(selected)
-        results = (
-            [
-                await self.grants.process_auto_grants(vault, approval=approvals if selected else None)
-                for vault in eligible
-            ]
-            if self.config.vault.auto_grant is True else []
-        )
+        runs: list[dict[str, Any]] = []
+        for vault in fetched:
+            runs.append(await _process_vault_grants(self, vault, ask, approvals, blocked))
         if approvals.changed_approved:
             await _retry_blocked_rotations(self.rotation, blocked)
-        for run in results:
+        for run in runs:
             # Only a refusal produced here is shown; a key in the service response is ignored.
             run.pop("rotation_blocked", None)
             run_vault_id = str((run.get("vault") or {}).get("vault_id"))
@@ -1842,7 +1928,7 @@ class VaultCommandService:
                 run["rotation_blocked"] = str(blocked.pop(run_vault_id))
         if blocked:
             raise next(iter(blocked.values()))
-        return results
+        return runs
 
     async def rotate(self, *, vault_id: str) -> dict[str, Any]:
         return await self.rotation.rotate(vault_id)
@@ -2179,11 +2265,16 @@ class VaultCommandService:
         # A native secret name is encrypted.  Discover it only by reading
         # items for vaults where this identity has a usable verified grant;
         # retain just its opaque identifiers, never the plaintext value.
+        closed: VaultIdentityApprovalNeeded | None = None
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
             if not isinstance(vault_id, str):
                 continue
-            vault = await self.vaults.get_vault(vault_id)
+            try:
+                vault = await self.vaults.get_vault(vault_id)
+            except VaultIdentityApprovalNeeded as exc:
+                closed = closed or exc
+                continue
             if not isinstance(vault.get("my_grant"), Mapping):
                 continue
             cursor: str | None = None
@@ -2212,6 +2303,8 @@ class VaultCommandService:
                     raise VaultStateError("vault item list cursor is invalid")
                 seen.add(next_cursor)
                 cursor = next_cursor
+        if closed is not None:
+            raise closed
         return None
 
     def _cache_verified_secret_item(self, vault_id: str, item_id: str, payload: Mapping[str, Any]) -> None:
@@ -2241,9 +2334,15 @@ class VaultCommandService:
             vault_id = summary.get("vault_id")
             if not isinstance(vault_id, str):
                 continue
-            vault = await self.vaults.get_vault(vault_id)
-            for entry in vault.get("roster", []):
-                if not isinstance(entry, Mapping) or not self._member_matches(entry, member):
+            vault = await self.vaults.fetch_vault(vault_id)
+            try:
+                self.vaults.verify_vault(vault)
+            except VaultIdentityApprovalNeeded:
+                pass  # a closed vault still lists its members: safety numbers come from self-signed identities
+            roster = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping)]
+            earlier = self._earlier_identities(vault)
+            for entry in roster:
+                if not self._member_matches(entry, member):
                     continue
                 identity = entry.get("identity")
                 if not isinstance(identity, Mapping):
@@ -2257,12 +2356,54 @@ class VaultCommandService:
                     "fingerprint": fingerprint.hex(),
                     "safety_number": crypto.safety_number(fingerprint),
                     "grantable": identity.get("grantable") is True,
+                    "approved_here": self.pins.is_pinned(identity) and not self.pins.differs_from_current(identity),
+                    "earlier_identities": earlier.get(entry.get("user_id"), []),
                 })
+            if member.isdigit():
+                # A user who only has earlier identities in this vault can still be read out by number.
+                rostered = {entry.get("user_id") for entry in roster}
+                for user_id, rows in earlier.items():
+                    if str(user_id) == member and user_id not in rostered:
+                        matches.append({
+                            "vault_id": vault_id, "user_id": user_id, "display_name": None,
+                            "identity_id": None, "fingerprint": None, "safety_number": None,
+                            "grantable": False, "approved_here": False, "earlier_identities": rows,
+                        })
         if not matches:
             raise ValueError("no verified vault member matches that selector")
-        if len(matches) != 1:
+        merged = self._merge_member_matches(matches)
+        if len(merged) != 1:
             raise ValueError("member selector is ambiguous; use the numeric user id")
-        return matches[0]
+        return merged[0]
+
+    @staticmethod
+    def _merge_member_matches(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """One match per user and identity: the same teammate in several vaults is not ambiguous.
+
+        A row that only has earlier identities (no current one in its vault)
+        joins the current-identity match of the same user.
+        """
+        groups: dict[tuple[Any, Any], dict[str, Any]] = {}
+        for match in (row for row in matches if row["fingerprint"] is not None):
+            group = groups.setdefault((match["user_id"], match["fingerprint"]), {**match, "earlier_identities": []})
+            group["earlier_identities"] = VaultCommandService._join_earlier(group, match)
+        for match in (row for row in matches if row["fingerprint"] is None):
+            same_user = [group for key, group in groups.items() if key[0] == match["user_id"]]
+            if len(same_user) == 1:
+                same_user[0]["earlier_identities"] = VaultCommandService._join_earlier(same_user[0], match)
+            elif not same_user:
+                group = groups.setdefault((match["user_id"], None), {**match, "earlier_identities": []})
+                group["earlier_identities"] = VaultCommandService._join_earlier(group, match)
+            else:
+                groups[(match["user_id"], "ambiguous")] = match
+        return list(groups.values())
+
+    @staticmethod
+    def _join_earlier(group: Mapping[str, Any], match: Mapping[str, Any]) -> list[dict[str, Any]]:
+        joined = {row["identity_id"]: row for row in group["earlier_identities"]}
+        for row in match["earlier_identities"]:
+            joined.setdefault(row["identity_id"], row)
+        return list(joined.values())
 
     async def import_keys(
         self,
@@ -2754,6 +2895,26 @@ class VaultCommandService:
             raise VaultStateError("approval device commitment does not match")
         identity = current_identity(self.store)
         return crypto.sas(pin.device_id, identity.fingerprint_raw, sig, enc, nonce, approver_nonce)
+
+    def _earlier_identities(self, vault: Mapping[str, Any]) -> dict[Any, list[dict[str, Any]]]:
+        """Verified identities in the vault that are no longer a member's current one, by user id."""
+        identities = vault.get("identities", {})
+        if not isinstance(identities, Mapping):
+            return {}
+        active = self.vaults._active_identity_ids(vault)
+        found: dict[Any, list[dict[str, Any]]] = {}
+        for key, identity in identities.items():
+            if not isinstance(identity, Mapping) or str(identity.get("identity_id")) != str(key) or str(key) in active:
+                continue
+            fingerprint = self.pins.verify_identity(identity)
+            approved_here = self.pins.is_pinned(identity)
+            # A number this computer does not trust is never read out from here.
+            found.setdefault(identity.get("user_id"), []).append({
+                "identity_id": str(key),
+                "safety_number": crypto.safety_number(fingerprint) if approved_here else None,
+                "approved_here": approved_here,
+            })
+        return found
 
     @staticmethod
     def _member_matches(entry: Mapping[str, Any], selector: str) -> bool:

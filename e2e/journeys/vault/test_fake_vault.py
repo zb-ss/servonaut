@@ -103,6 +103,36 @@ def test_seeded_team_is_a_client_verifiable_version_chain_with_a_real_grant(fake
     assert len(client.open_my_grant(payload)) == 32
 
 
+def test_fake_retiring_an_identity_drops_its_access_but_keeps_naming_it_where_it_signed(fake_cloud):
+    cloud = fake_cloud.vault
+    cloud.seed_identity(4242)
+    cloud.seed_identity(4243)
+    old = cloud.seed_identity(4244)["identity"]["identity_id"]
+    vault_id = cloud.seed_team(4242, 4243)["vault_id"]
+    vault = cloud._vaults[vault_id]
+    # Something the user's identity wrote, and a grant it holds.
+    cloud._items[vault_id]["note"] = {"item_id": "note", "author_identity_id": old, "wrapper_identity_id": old}
+    vault["grants"][4244] = {"granter_identity_id": old, "version": 1}
+
+    # The vault creator's roster entry is static, so only invited members can be retired.
+    with pytest.raises(ValueError):
+        cloud.retire_identity(4243)
+    with pytest.raises(KeyError):
+        cloud.retire_identity(4999)
+
+    assert cloud.retire_identity(4244) == old
+    payload = cloud._vault_payload(vault, 4242)
+    assert payload["identities"][old]["status"] == "retired" and payload["identities"][old]["grantable"] is False
+    assert 4244 not in vault["grants"] and cloud.devices(4244) == []
+    assert cloud._identity(4244) is None and 4244 not in cloud._recovery_wraps
+
+    # A fresh identity is a different one; the retired one is named only while something refers to it.
+    new = cloud.seed_identity(4244)["identity"]["identity_id"]
+    assert new != old
+    del cloud._items[vault_id]["note"]
+    assert old not in cloud._vault_payload(vault, 4242)["identities"]
+
+
 def test_fake_ca_issues_a_real_certificate_for_a_registered_device_key(fake_cloud):
     persona = fake_cloud.vault.seed_identity(fake_cloud.entitlements()["user_id"])
     access, _ = fake_cloud.tokens()

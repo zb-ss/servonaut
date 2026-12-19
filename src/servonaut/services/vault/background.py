@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import uuid
 from collections.abc import Callable
 from typing import Any, Optional
 
@@ -26,6 +27,41 @@ def log_blocked_rotation(vault_id: str | None) -> None:
         return
     _LOGGED_BLOCKED_ROTATIONS.add(vault_id)
     logger.warning("Key rotation did not run for vault %s: an item signer's changed identity is not approved.", vault_id)
+
+
+# Vault ids already reported as waiting for an identity approval (T9: ids only).
+_LOGGED_BLOCKED_VAULTS: set[str] = set()
+
+
+def _is_canonical_uuid(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def log_blocked_vault(vault_id: Any) -> None:
+    """Log once per vault that it needs an identity approval; the text names no member, item or number."""
+    # The id comes from an unverified response: only a canonical UUID is logged or remembered
+    # by itself; anything else shares one fixed placeholder, so the set stays small.
+    label = vault_id if _is_canonical_uuid(vault_id) else "a vault"
+    if label in _LOGGED_BLOCKED_VAULTS:
+        return
+    _LOGGED_BLOCKED_VAULTS.add(label)
+    logger.warning("Vault %s cannot be opened on this computer until a vault identity is approved.", label)
+
+
+def log_blocked_vaults(results: Any) -> None:
+    """Log the closed vaults a ``process_grants`` result list reports."""
+    if not isinstance(results, list):
+        return
+    for run in results:
+        if isinstance(run, dict) and run.get("vault_blocked") is True:
+            vault = run.get("vault")
+            vault_id = vault.get("vault_id") if isinstance(vault, dict) else None
+            log_blocked_vault(None if vault_id is None else str(vault_id))
 
 
 def log_blocked_rotations(results: Any) -> None:
@@ -63,6 +99,7 @@ async def poll_vault(
             if service.unlock_existing_identity():
                 results = await service.process_grants(interactive=False)
                 log_blocked_rotations(results)
+                log_blocked_vaults(results)
                 if on_results is not None:
                     reported = on_results(results)
                     if inspect.isawaitable(reported):

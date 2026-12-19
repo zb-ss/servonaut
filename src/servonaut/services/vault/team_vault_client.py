@@ -10,6 +10,7 @@ import logging
 import secrets
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
@@ -39,6 +40,61 @@ class VaultRotationBlockedError(VaultStateError, VaultUserError):
     """
 
     vault_id: str | None = None
+
+
+@dataclass(frozen=True)
+class PendingIdentity:
+    """A vault identity this computer has not approved, found in a verified vault response."""
+
+    user_id: int
+    identity_id: str
+    fingerprint: str
+    retired: bool
+    blocks_vault: bool
+
+    @property
+    def safety_number(self) -> str:
+        return crypto.safety_number(bytes.fromhex(self.fingerprint))
+
+
+_APPROVAL_HINT = (
+    "Compare its safety number and approve it with Process grants on the Vault screen "
+    "or `servonaut vault grants process`"
+)
+_APPROVAL_NEEDED_CURRENT = (
+    "this vault cannot be opened on this computer yet: a member's changed vault identity rotated "
+    "the vault key or granted your access, and it is not approved here. " + _APPROVAL_HINT
+)
+_APPROVAL_NEEDED_EARLIER = (
+    "this vault cannot be opened on this computer yet: an earlier vault identity of a member rotated "
+    "the vault key or granted your access, and this computer never approved it. " + _APPROVAL_HINT
+)
+
+
+class VaultIdentityApprovalNeeded(VaultStateError, VaultUserError):
+    """The vault is closed on this computer until the listed identities are approved; the text is safe to show.
+
+    The message names no member, only what to do.
+    """
+
+    def __init__(self, vault_id: str, identities: Any) -> None:
+        self.vault_id = vault_id
+        self.identities: tuple[PendingIdentity, ...] = tuple(identities)
+        if any(not identity.retired for identity in self.identities):
+            super().__init__(_APPROVAL_NEEDED_CURRENT)
+        else:
+            super().__init__(_APPROVAL_NEEDED_EARLIER)
+
+
+class VaultItemSignerNotApproved(VaultItemNotTrustedError, VaultUserError):
+    """An item was saved with a vault identity this computer has not approved; the text is safe to show."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this item was saved with a vault identity that is not approved on this computer; "
+            "compare its safety number and approve it with Process grants on the Vault screen "
+            "or `servonaut vault grants process`"
+        )
 
 
 class VaultIdentityMissingError(VaultStateError, VaultUserError):
@@ -132,13 +188,145 @@ class TeamVaultClient:
             seen.add(next_cursor)
             cursor = next_cursor
 
+    async def fetch_vault(self, vault_id: str) -> dict[str, Any]:
+        """The signed GET only: the response is not verified."""
+        _uuid(vault_id, "vault_id")
+        vault = await self._signed("GET", f"/api/v1/vaults/{vault_id}")
+        if str(vault.get("vault_id")) != vault_id:
+            raise VaultStateError("vault response names another vault")
+        return vault
+
     async def get_vault(
         self, vault_id: str, *, confirm_changed_identities: bool = False
     ) -> dict[str, Any]:
-        _uuid(vault_id, "vault_id")
-        vault = await self._signed("GET", f"/api/v1/vaults/{vault_id}")
+        vault = await self.fetch_vault(vault_id)
         self.verify_vault(vault, confirm_changed_identities=confirm_changed_identities)
         return vault
+
+    def _active_identity_ids(self, vault: Mapping[str, Any]) -> set[str]:
+        """Identity ids of the current roster plus the unlocked local identity."""
+        active = {
+            str(entry.get("identity", {}).get("identity_id"))
+            for entry in vault.get("roster", [])
+            if isinstance(entry, Mapping) and isinstance(entry.get("identity"), Mapping)
+        }
+        local_identity = getattr(self._identity_store, "identity", None)
+        if local_identity is not None:
+            active.add(str(_value(local_identity, "identity_id")))
+        return active
+
+    def _candidates(self, vault: Mapping[str, Any]) -> dict[str, tuple[PendingIdentity, Mapping[str, Any]]]:
+        """Identities that may be offered for approval.  Pure: writes no pin, records nothing."""
+        identities = vault.get("identities", {})
+        if not isinstance(identities, Mapping):
+            return {}
+        active = self._active_identity_ids(vault)
+        local_identity = getattr(self._identity_store, "identity", None)
+        local_id = str(_value(local_identity, "identity_id")) if local_identity is not None else None
+        creators = {
+            str(version.get("creator_identity_id"))
+            for version in vault.get("versions", []) if isinstance(version, Mapping)
+        }
+        grant = vault.get("my_grant")
+        granter = str(grant.get("granter_identity_id")) if isinstance(grant, Mapping) else None
+        found: dict[str, tuple[PendingIdentity, Mapping[str, Any]]] = {}
+        for key, identity in identities.items():
+            if not isinstance(identity, Mapping):
+                continue
+            fingerprint = self._pins.verify_identity(identity)
+            if str(identity.get("identity_id")) != str(key) or str(key) == local_id:
+                continue
+            if str(key) in active:
+                if not self._is_offered_current(vault, str(key), identity):
+                    continue
+                if not self._pins.differs_from_current(identity):
+                    continue
+                retired = False
+            else:
+                if self._pins.is_pinned(identity):
+                    continue
+                retired = True
+            found[str(key)] = (
+                PendingIdentity(
+                    user_id=int(identity["user_id"]),
+                    identity_id=str(key),
+                    fingerprint=fingerprint.hex(),
+                    retired=retired,
+                    blocks_vault=str(key) in creators or str(key) == granter,
+                ),
+                identity,
+            )
+        return found
+
+    @staticmethod
+    def _is_offered_current(vault: Mapping[str, Any], identity_id: str, identity: Mapping[str, Any]) -> bool:
+        """A current identity is offered only when exactly one roster entry agrees with the identity map."""
+        if identity.get("grantable") is not True:
+            return False
+        matching = [
+            entry for entry in vault.get("roster", [])
+            if isinstance(entry, Mapping) and isinstance(entry.get("identity"), Mapping)
+            and str(entry["identity"].get("identity_id")) == identity_id
+        ]
+        if len(matching) != 1:
+            return False
+        entry = matching[0]
+        embedded = entry["identity"]
+        return (
+            entry.get("user_id") == identity.get("user_id")
+            and str(embedded.get("fingerprint")) == str(identity.get("fingerprint"))
+            and embedded.get("grantable") is True
+        )
+
+    def pending_identities(self, vault: Mapping[str, Any]) -> list[PendingIdentity]:
+        """Identities waiting for approval, those that close the vault first."""
+        pending = [item for item, _identity in self._candidates(vault).values()]
+        return sorted(pending, key=lambda item: (not item.blocks_vault, item.user_id, item.identity_id))
+
+    def is_untrusted_signer(
+        self, vault: Mapping[str, Any], identity: Mapping[str, Any], active_ids: set[str] | None = None
+    ) -> bool:
+        """Whether what *identity* signed is not trusted here: a changed current identity or an unapproved earlier one."""
+        if self._pins.is_unapproved_change(identity):
+            return True
+        active = self._active_identity_ids(vault) if active_ids is None else active_ids
+        return str(identity.get("identity_id")) not in active and not self._pins.is_pinned(identity)
+
+    def approve_identity(self, vault: Mapping[str, Any], pending: PendingIdentity) -> None:
+        """Pin an identity after the person approved it, re-derived from the vault response.
+
+        Only the identity the response itself lists as waiting is pinned, and only
+        when its fingerprint is the one that was shown.
+        """
+        found = self._candidates(vault).get(str(pending.identity_id))
+        if found is None or found[0].fingerprint != pending.fingerprint:
+            raise VaultStateError("identity is not waiting for approval")
+        current, identity = found
+        if current.retired:
+            self._pins.approve_retired(identity)
+        else:
+            self._pins.observe(identity, confirm_changed=True)
+
+    def access_blockers(self, vault: Mapping[str, Any]) -> list[PendingIdentity]:
+        """Identities that keep this vault closed on this computer; real integrity faults propagate."""
+        try:
+            self.verify_vault(vault)
+        except VaultIdentityApprovalNeeded as exc:
+            return list(exc.identities)
+        if isinstance(vault.get("my_grant"), Mapping):
+            try:
+                self.open_my_grant(vault)
+            except VaultIdentityApprovalNeeded as exc:
+                return list(exc.identities)
+            except Exception as exc:  # the operation that needs the key reports it
+                logger.debug("Vault grant could not be opened: %s", type(exc).__name__)
+        return []
+
+    def _blocking(self, vault: Mapping[str, Any], identity_ids: set[str] | None = None) -> list[PendingIdentity]:
+        found = [item for item, _identity in self._candidates(vault).values() if item.blocks_vault]
+        if identity_ids is not None:
+            found = [item for item in found if item.identity_id in identity_ids]
+        return sorted(found, key=lambda item: (item.user_id, item.identity_id))
 
     def verify_vault(
         self, vault: Mapping[str, Any], *, confirm_changed_identities: bool = False
@@ -154,14 +342,8 @@ class TeamVaultClient:
         identities = vault.get("identities", {})
         if not vault_id or not scope or not isinstance(versions, list) or not isinstance(identities, Mapping):
             raise VaultStateError("vault is missing its verifiable state")
-        active_identity_ids = {
-            str(entry.get("identity", {}).get("identity_id"))
-            for entry in vault.get("roster", [])
-            if isinstance(entry, Mapping) and isinstance(entry.get("identity"), Mapping)
-        }
+        active_identity_ids = self._active_identity_ids(vault)
         local_identity = getattr(self._identity_store, "identity", None)
-        if local_identity is not None:
-            active_identity_ids.add(str(_value(local_identity, "identity_id")))
         signing_keys: dict[str, bytes] = {}
         for identity_id, identity in identities.items():
             if not isinstance(identity, Mapping):
@@ -194,7 +376,11 @@ class TeamVaultClient:
                     continue
             elif not self._pins.is_pinned(identity):
                 if not is_active:
-                    raise VaultStateError("historical vault identity was never pinned")
+                    # An earlier identity this computer never approved stays
+                    # untrusted: it signs no chain version, grant or item here.
+                    if str(identity.get("identity_id")) != str(identity_id):
+                        raise VaultStateError("vault identity has an invalid shape")
+                    continue
                 # A current member whose identity is not grantable yet
                 # (unconfirmed) or any more (compromised) is neither pinned
                 # nor trusted to sign the chain, but must not block the vault
@@ -231,11 +417,45 @@ class TeamVaultClient:
         highest = None
         if isinstance(previous, Mapping):
             highest = (_positive_int(previous["version"], "stored vault version"), bytes.fromhex(str(previous["record_hash"])))
+        missing = {record["creator_identity_id"] for record in records} - signing_keys.keys()
+        if missing:
+            self._raise_approval_needed(vault, vault_id, records, signing_keys, highest, missing)
         head = crypto.verify_version_chain(records, signing_keys, highest)
         if _positive_int(vault.get("current_version"), "vault.current_version") != head[0]:
             raise VaultStateError("vault current version does not match its signed chain")
         self._state.record_vault_head(vault_id, head[0], head[1].hex())
         return head
+
+    def _raise_approval_needed(
+        self,
+        vault: Mapping[str, Any],
+        vault_id: str,
+        records: list[dict[str, Any]],
+        signing_keys: Mapping[str, bytes],
+        highest: tuple[int, bytes] | None,
+        missing: set[str],
+    ) -> None:
+        """Raise the approval error when approving the creators is all that is missing; else do nothing.
+
+        The chain is checked provisionally with the candidates' keys, which live
+        only in a local dict: nothing is recorded or pinned.  Any real fault
+        (forked, rolled back, bad signature) raises exactly as it would without
+        the candidates.
+        """
+        candidates = self._candidates(vault)
+        if not missing <= candidates.keys():
+            return
+        provisional = {
+            **signing_keys,
+            **{
+                identity_id: decode_b64(identity["sig_public_key"], "sig_public_key")
+                for identity_id, (_pending, identity) in candidates.items() if identity_id in missing
+            },
+        }
+        head = crypto.verify_version_chain(records, provisional, highest)
+        if _positive_int(vault.get("current_version"), "vault.current_version") != head[0]:
+            raise VaultStateError("vault current version does not match its signed chain")
+        raise VaultIdentityApprovalNeeded(vault_id, self._blocking(vault))
 
     @staticmethod
     def _matches_local_identity(identity: Mapping[str, Any], local_identity: Any) -> bool:
@@ -281,6 +501,7 @@ class TeamVaultClient:
             raise VaultStateError("grant references an unknown vault version")
         granter_id = str(grant["granter_identity_id"])
         granter = identities.get(granter_id)
+        needs_approval = False
         if vault.get("kind") == "personal":
             local_identity = current_identity(self._identity_store)
             if granter_id != str(_value(local_identity, "identity_id")):
@@ -290,7 +511,11 @@ class TeamVaultClient:
             if not isinstance(granter, Mapping):
                 raise VaultStateError("grant signer identity is missing")
             if not self._pins.is_pinned(granter):
-                raise VaultStateError("grant signer identity is not pinned")
+                if granter_id not in self._candidates(vault):
+                    raise VaultStateError("grant signer identity is not pinned")
+                # The signature is still checked below with the granter's own
+                # key; only a valid one is reported as waiting for approval.
+                needs_approval = True
             granter_key = decode_b64(granter["sig_public_key"], "granter.sig_public_key")
         sealed = decode_b64(grant["sealed_private_key"], "grant.sealed_private_key")
         version_key = decode_b64(version["public_key"], "version.public_key")
@@ -305,6 +530,8 @@ class TeamVaultClient:
             decode_b64(grant["signature"], "grant.signature"),
         ):
             raise VaultStateError("vault grant signature is invalid")
+        if needs_approval:
+            raise VaultIdentityApprovalNeeded(str(vault["vault_id"]), self._blocking(vault, {granter_id}))
         return crypto.open_grant(
             sealed, identity_encryption_public(identity), identity_encryption_secret(identity), version_key
         )

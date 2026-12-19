@@ -97,6 +97,23 @@ class RosterPins:
             self._save(pins)
         return fingerprint
 
+    def approve_retired(self, identity: Mapping[str, Any]) -> bytes:
+        """Explicitly approve an earlier identity of a user, by its history key only.
+
+        What the identity signed is trusted afterwards, but it does not become
+        the user's current identity: the current pin ``"{user_id}"`` is neither
+        created nor replaced.
+        """
+        fingerprint = self.verify_identity(identity)
+        user_id = str(self._user_id(identity))
+        encoded = fingerprint.hex()
+        pins = dict(self._load())
+        key = f"{user_id}:{encoded}"
+        if pins.get(key) != encoded:
+            pins[key] = encoded
+            self._save(pins)
+        return fingerprint
+
     def is_pinned(self, identity: Mapping[str, Any]) -> bool:
         """Return whether a verified identity matches its local pin."""
         fingerprint = self.verify_identity(identity)
@@ -115,6 +132,15 @@ class RosterPins:
         """
         has_pin = self._load().get(str(self._user_id(identity))) is not None
         return has_pin and not self.is_pinned(identity)
+
+    def differs_from_current(self, identity: Mapping[str, Any]) -> bool:
+        """Return whether the user has a current pin and it is not this identity.
+
+        Unlike :meth:`is_unapproved_change` a history key does not count: an
+        earlier identity that was approved is still not the user's current one.
+        """
+        current = self._load().get(str(self._user_id(identity)))
+        return current is not None and current != self.verify_identity(identity).hex()
 
     @staticmethod
     def _user_id(identity: Mapping[str, Any]) -> int:
