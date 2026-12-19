@@ -266,7 +266,9 @@ async def test_narrow_vault_keeps_metadata_visible_and_scrolls_clear_actions() -
         assert last.has_focus
         await wait_until(lambda: action_scroll.region.contains_region(last.region))
         assert action_scroll.scroll_y > 0
-        assert app.get_widget_at(*last.content_region.center)[0] is last
+        # The screen maps widgets to cells on its next refresh after the scroll,
+        # so on a busy machine the scroll container is still what sits there.
+        await wait_until(lambda: app.get_widget_at(*last.content_region.center)[0] is last)
 
 
 @pytest.mark.asyncio
