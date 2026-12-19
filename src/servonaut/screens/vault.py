@@ -44,10 +44,11 @@ from servonaut.services.api_client import ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
 from servonaut.services.vault import onboarding
 from servonaut.services.vault.display import (
-    VAULT_KEY_ROTATED_FIRST, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
+    VAULT_KEY_ROTATED_FIRST, approval_title, device_status_label, grant_summary, markup_literal, member_approval_lines, member_status_label, role_label,
     ssh_rotation_failure,
     strip_terminal_controls, terminal_safe,
 )
+from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
 from servonaut.services.vault.errors import (
     APP_KEY_NOT_SHOWN, VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure, vault_failure_reason,
 )
@@ -384,6 +385,7 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
     ) -> None:
         super().__init__()
         self._vault_name = vault_name
+        self._entry = entry
         self._lines = member_approval_lines(entry, safety_number, changed)
         self._safety_number = safety_number
         self._changed = changed
@@ -391,7 +393,7 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
-        title = "Changed identity: approve vault access?" if self._changed else "Approve vault access?"
+        title = approval_title(self._entry, self._changed)
         body = [
             Static(Text(scrub_for_demo(self.app, line)))
             for line in self._lines if not line.startswith("Safety number:")
@@ -1492,6 +1494,18 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         """Redact rendered server/user metadata while preserving local state."""
         return _hide_device_name(self.app, scrub_for_demo(self.app, value), self._device_name)
 
+    def _report_vault_failure(self, lead: str, exc: BaseException) -> None:
+        """Tell the user why a vault read failed; a vault waiting for an identity approval says what to do."""
+        if isinstance(exc, VaultIdentityApprovalNeeded):
+            message = (
+                "This vault cannot be opened on this computer until a vault identity is approved. "
+                "Choose Process grants (g) to compare its safety number."
+            )
+            self._status(message)
+            self.app.notify(message, severity="warning", markup=False)
+            return
+        self.app.notify(f"{lead} ({vault_failure_reason(exc)}).", severity="error", markup=False)
+
     def _status(self, message: str) -> None:
         self._status_raw = message
         self.query_one("#vault_status", Static).update(markup_literal(self.scrub_for_display(message)))
@@ -2533,7 +2547,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                     service, vault_id, include_break_glass=has_break_glass,
                 )
         except Exception as exc:
-            self.app.notify(f"Could not load item metadata ({vault_failure_reason(exc)}).", severity="error", markup=False)
+            self._report_vault_failure("Could not load item metadata", exc)
             return
         if not self._load_is_current(vault_id):
             return
@@ -2559,6 +2573,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             if include_break_glass:
                 kwargs["include_break_glass"] = True
             choices = await _invoke(service, "ssh_key_choices", **kwargs)
+        except VaultIdentityApprovalNeeded:
+            # A vault closed until an identity is approved is not a name
+            # problem: the caller says what to do instead of listing items.
+            raise
         except Exception as exc:
             return {}, vault_failure_reason(exc)
         names: dict[str, Optional[str]] = {}
@@ -2599,7 +2617,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 async with self._busy('Decrypting the item…'):
                     revealed = await _invoke(service, "show_item", vault_id=self._selected_vault_id, item_id=item_id, reveal=True)
             except Exception as exc:
-                self.app.notify(f"Could not reveal item ({vault_failure_reason(exc)}).", severity="error", markup=False)
+                self._report_vault_failure("Could not reveal item", exc)
                 return
             if not isinstance(revealed, Mapping):
                 self.app.notify("The selected item cannot be revealed.", severity="warning", markup=False)
@@ -3185,7 +3203,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy('Loading exposures…'):
                 exposures = await _invoke(service, "list_exposures", vault_id=vault_id)
         except Exception as exc:
-            self.app.notify(f"Could not load exposures ({vault_failure_reason(exc)}).", severity="error", markup=False)
+            self._report_vault_failure("Could not load exposures", exc)
             return
         if not self._load_is_current(vault_id):
             return
@@ -3907,7 +3925,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy("Loading the vault's members…"):
                 vault = await _invoke(service, "get_vault", vault_id=vault_id)
         except Exception as exc:
-            self.app.notify(f"Could not load vault roster ({vault_failure_reason(exc)}).", severity="error", markup=False)
+            self._report_vault_failure("Could not load vault roster", exc)
             return
         if not self._load_is_current(vault_id):
             return

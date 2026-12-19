@@ -737,3 +737,36 @@ async def test_vault_member_approval_modal_shows_requester_without_scrolling_at_
         for child in body.children:
             assert child.region.y >= body.region.y
             assert child.region.y + child.region.height <= body.region.y + body.region.height
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retired", [False, True])
+@pytest.mark.parametrize("blocks_vault", [False, True])
+async def test_vault_identity_approval_modal_shows_requester_and_number_at_100x30(retired: bool, blocks_vault: bool) -> None:
+    from servonaut.screens.vault import VaultMemberApprovalModal
+    from servonaut.services.vault.display import IdentityApprovalRequest
+    from servonaut.widgets.dialogs import DialogBody
+
+    vault_tcss = (Path(__file__).parents[1] / "src/servonaut/styles/screens/vault.tcss").read_text(encoding="utf-8")
+
+    class _Host(App[None]):
+        CSS = vault_tcss
+
+    entry = IdentityApprovalRequest(
+        {"user_id": 8, "display_name": "Alice Smith", "email": "alice@example.com", "role": "member"},
+        retired=retired, blocks_vault=blocks_vault,
+    )
+    sas = "12345 67890 12345 67890 12345 67890\n54321 09876 54321 09876 54321 09876"
+    app = _Host()
+    async with app.run_test(size=(100, 30)):
+        modal = VaultMemberApprovalModal(entry, sas, True, vault_name="prod-team")
+        await app.push_screen(modal)
+        await wait_until(lambda: app.screen is modal)
+        await wait_for_layout(modal)
+
+        body = modal.query_one(DialogBody)
+        assert body.max_scroll_y == 0
+        text = " ".join(str(child.render()) for child in body.children)
+        assert "Alice Smith" in text
+        sas_widget = modal.query_one("#vault_member_sas")
+        assert sas_widget.region.bottom <= 30 and "54321 09876" in str(sas_widget.render())

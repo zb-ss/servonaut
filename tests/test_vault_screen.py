@@ -1191,6 +1191,189 @@ async def test_grants_ask_about_a_member_with_a_changed_identity(size, button, a
         await wait_until(lambda: summary in _status_text(screen))
 
 
+_IDENTITY_SAS = "12345 67890 13579"
+
+
+class _IdentityService(_OnboardingService):
+    """A member's vault that stays closed until one vault identity is approved."""
+
+    def __init__(self, *, retired: bool, blocks_vault: bool = True) -> None:
+        super().__init__(vaults=[{
+            "vault_id": "team-v", "kind": "team", "name": "Ops", "my_role": "member",
+            "my_grant": {"version": 1}, "counts": {"items": 1, "open_exposures": 0},
+        }])
+        self.retired = retired
+        self.blocks_vault = blocks_vault
+        self.decisions: list[bool] = []
+
+    async def process_grants(self, *, vault_id=None, interactive=False, approval=None):
+        from servonaut.services.vault.display import IdentityApprovalRequest
+
+        request = IdentityApprovalRequest(
+            {"user_id": 8, "display_name": "Member Two", "email": "member@example.com"},
+            retired=self.retired, blocks_vault=self.blocks_vault,
+        )
+        decided = await approval(request, _IDENTITY_SAS, True)
+        self.decisions.append(decided)
+        entry = {"user_id": 8, "identity_id": "x", "safety_number": _IDENTITY_SAS,
+                 "retired": self.retired, "blocks_vault": self.blocks_vault}
+        vault = {"vault_id": "team-v", "name": "Ops"}
+        empty = {"accepted": [], "skipped": [], "pending_confirmation": [], "vault": vault}
+        if decided:
+            return [{**empty, "identity_approvals": {"approved": [entry], "pending": []}, "vault_blocked": False}]
+        return [{**empty, "identity_approvals": {"approved": [], "pending": [entry]},
+                 "vault_blocked": self.blocks_vault}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+@pytest.mark.parametrize("retired, title, wording", [
+    (False, "Approve a changed vault identity?", "has a changed vault identity that needs your approval."),
+    (True, "Approve an earlier vault identity?", "was never approved on this computer."),
+])
+@pytest.mark.parametrize("button, approved, summary", [
+    ("#vault_member_approve", True, "Approved 1 vault identity."),
+    ("#vault_member_skip", False, "cannot be opened on this computer until a vault identity is approved."),
+])
+async def test_grants_ask_about_a_vault_identity(size, retired, title, wording, button, approved, summary) -> None:
+    from servonaut.screens.vault import VaultMemberApprovalModal
+
+    service = _IdentityService(retired=retired)
+    app = _StyledVaultHost(service)
+
+    async with app.run_test(size=size) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
+        screen.action_grants()
+        await wait_until(lambda: isinstance(app.screen, VaultMemberApprovalModal))
+        modal = app.screen
+        await wait_until(lambda: bool(modal.query("#vault_member_skip")) and app.focused is not None)
+        await wait_for_layout(modal)
+        text = " ".join(str(widget.render()) for widget in modal.query(Static))
+        heading = " ".join(str(w.render()) for w in modal.query("DialogFrame Static"))
+        assert title in heading
+        assert wording in text
+        assert "this vault cannot be opened on this computer" in text
+        assert _IDENTITY_SAS in text
+        assert app.focused is modal.query_one("#vault_member_skip", Button)
+        approve = modal.query_one("#vault_member_approve", Button)
+        assert approve.region.bottom <= size[1] and approve.region.right <= size[0]
+        await pilot.click(button)
+        await wait_until(lambda: service.decisions == [approved])
+        await wait_until(lambda: summary in _status_text(screen))
+
+
+@pytest.mark.asyncio
+async def test_escape_skips_a_vault_identity_and_demo_mode_keeps_its_number() -> None:
+    from servonaut.screens.vault import VaultMemberApprovalModal
+    from servonaut.services.redaction_service import RedactionService
+
+    service = _IdentityService(retired=False)
+    app = _StyledVaultHost(service)
+    app.demo_mode = True
+    app.redaction_service = RedactionService()
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
+        screen.action_grants()
+        await wait_until(lambda: isinstance(app.screen, VaultMemberApprovalModal))
+        modal = app.screen
+        await wait_until(lambda: bool(modal.query("#vault_member_skip")))
+        text = " ".join(str(widget.render()) for widget in modal.query(Static))
+        assert "member@example.com" not in text
+        assert _IDENTITY_SAS in text
+        await pilot.press("escape")
+        await wait_until(lambda: service.decisions == [False])
+
+
+class _ClosedVaultService(_OnboardingService):
+    """Every read of the selected vault fails the way a vault waiting for an identity approval does."""
+
+    def __init__(self, failure: Exception) -> None:
+        super().__init__(vaults=[{
+            "vault_id": "team-v", "kind": "team", "name": "Ops", "my_role": "member",
+            "my_grant": {"version": 1}, "counts": {"items": 1, "open_exposures": 0},
+        }])
+        self.failure = failure
+
+    async def list_items(self, **_kwargs):
+        raise self.failure
+
+    async def get_vault(self, **_kwargs):
+        raise self.failure
+
+    async def list_exposures(self, **_kwargs):
+        raise self.failure
+
+
+_CLOSED_STATUS = (
+    "This vault cannot be opened on this computer until a vault identity is approved. "
+    "Choose Process grants (g) to compare its safety number."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+@pytest.mark.parametrize("action", ["action_roster"])  # get_vault verifies; item and exposure listings never raise this
+async def test_reading_a_closed_vault_says_to_process_grants(size, action) -> None:
+    from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
+
+    app = _StyledVaultHost(_ClosedVaultService(VaultIdentityApprovalNeeded("team-v", ())))
+    notices: list[tuple] = []
+    async with app.run_test(size=size, notifications=True) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
+        original = app.notify
+        app.notify = lambda *a, **k: (notices.append((a, k)), original(*a, **k))[1]
+        getattr(screen, action)()
+        await wait_until(lambda: _CLOSED_STATUS in _status_text(screen))
+        assert any(k.get("severity") == "warning" and a[0] == _CLOSED_STATUS for a, k in notices)
+
+
+class _ClosedVaultMetadataService(_ClosedVaultService):
+    """As the real service: item metadata lists without the vault key, reading key names opens the vault."""
+
+    async def list_items(self, **_kwargs):
+        return {"data": [{"item_id": "item-1", "type": "ssh_key", "revision": 1}]}
+
+    async def ssh_key_choices(self, **_kwargs):
+        raise self.failure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_items_of_a_closed_vault_are_not_listed_as_unnamed_keys(size) -> None:
+    from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
+
+    app = _StyledVaultHost(_ClosedVaultMetadataService(VaultIdentityApprovalNeeded("team-v", ())))
+    async with app.run_test(size=size, notifications=True):
+        screen = app.screen
+        await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
+        screen.action_items()
+        await wait_until(lambda: _CLOSED_STATUS in _status_text(screen))
+        assert screen._table_mode != "items"
+        assert "could not be read" not in _status_text(screen)
+
+
+@pytest.mark.asyncio
+async def test_other_read_failures_keep_their_toast() -> None:
+    from servonaut.services.vault.errors import VaultUserError
+
+    app = _StyledVaultHost(_ClosedVaultService(VaultUserError("the vault service is down")))
+    notices: list[tuple] = []
+    async with app.run_test(size=(160, 50), notifications=True) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
+        original = app.notify
+        app.notify = lambda *a, **k: (notices.append((a, k)), original(*a, **k))[1]
+        screen.action_items()
+        await wait_until(lambda: bool(notices))
+        assert notices[-1][0][0] == "Could not load item metadata (the vault service is down)."
+        assert notices[-1][1]["severity"] == "error"
+        assert _CLOSED_STATUS not in _status_text(screen)
+
+
 @pytest.mark.asyncio
 async def test_escape_skips_a_member_waiting_for_approval() -> None:
     from servonaut.screens.vault import VaultMemberApprovalModal

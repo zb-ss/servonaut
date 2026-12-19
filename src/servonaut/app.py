@@ -274,6 +274,8 @@ class ServonautApp(App):
     # finishes after the first screen is already on display.
     vault_available = reactive(False)
     vault_update_required = reactive(False)
+    # Vault ids already announced as waiting for an identity approval this session.
+    _announced_blocked_vaults: set[str]
     remote_audit_service = None
     findings_service = None  # proactive-monitoring thin client (paid, gated)
     gcp_service = None
@@ -371,6 +373,7 @@ class ServonautApp(App):
         install_terminal_output_filter()
         install_markup_backstop()
         super().__init__(**kwargs)
+        self._announced_blocked_vaults = set()
         install_shared_parse_cache(self.stylesheet)
         widen_parse_cache(self.stylesheet)
         from servonaut import get_version
@@ -1501,6 +1504,17 @@ class ServonautApp(App):
 
         for line in granted_access_lines(results):
             self.notify(scrub_for_demo(self, line), title="Access granted", timeout=10, markup=False)
+        runs = [run for run in results if isinstance(run, dict)] if isinstance(results, list) else []
+        for run in runs:
+            vault = run.get("vault") if isinstance(run.get("vault"), dict) else {}
+            vault_id = str(vault.get("vault_id") or run.get("vault_id") or "")
+            if run.get("vault_blocked") is not True or vault_id in self._announced_blocked_vaults:
+                continue
+            self._announced_blocked_vaults.add(vault_id)
+            self.notify(
+                scrub_for_demo(self, "A team vault needs you to approve a vault identity. Open Vault and choose Process grants."),
+                title="Vault", severity="warning", timeout=10, markup=False,
+            )
 
     async def _run_vault_background(self) -> None:
         """Discover native Vault support and process verified grant hints."""
