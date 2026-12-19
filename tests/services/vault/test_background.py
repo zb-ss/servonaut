@@ -99,7 +99,7 @@ def test_a_vault_id_that_is_not_a_canonical_uuid_is_never_logged(caplog):
 
     background._LOGGED_BLOCKED_VAULTS.clear()
     with caplog.at_level("WARNING"):
-        for hostile in ("abc\nFAKE LOG LINE", "x" * 5000, 42, "ABCDEF00-0000-4000-8000-000000000000"):
+        for hostile in ("abc\nFAKE LOG LINE", "x" * 5000, 42, "ABCDEF00-0000-4000-8000-000000000000"):  # leak-guard:allow — neutral placeholder id
             background.log_blocked_vault(hostile)
 
     assert [record.getMessage() for record in caplog.records] == [

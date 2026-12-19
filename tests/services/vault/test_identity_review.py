@@ -523,7 +523,7 @@ async def test_one_key_pair_self_signed_for_two_users_does_not_carry_an_approval
 
     client, vault, member, _former = _owner_vault_with_reset_member("identity_changed")
     member_id = member["identity_id"]
-    admin_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    admin_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"  # leak-guard:allow — neutral placeholder id
     admin = _identity(b"p" * 32, b"q" * 32, admin_id, 5, grantable=True)
     client._pins.observe(admin)
     first = copy.deepcopy(vault)

@@ -1037,7 +1037,7 @@ def test_an_already_granted_member_is_not_said_to_wait_for_access() -> None:
 
 _ADMIN_NEW_ID = "55555555-5555-4555-8555-555555555555"
 _ADMIN_OLD_ID = _FORMER_ID
-_LOCAL_ID = "99999999-9999-4999-8999-999999999999"
+_LOCAL_ID = "99999999-9999-4999-8999-999999999999"  # leak-guard:allow — neutral placeholder id
 _SEEDS = {
     _OWNER_ID: (b"a" * 32, b"b" * 32, 1),
     _ADMIN_NEW_ID: (b"e" * 32, b"f" * 32, 3),
@@ -1482,7 +1482,7 @@ def _binding_for(scenario, binder_id, *, role="admin"):
     binding = {
         "source": "servonaut_vault", "valid": True, "hostname": "host.example", "port": 22,
         "login_user": "deploy", "vault_id": scenario.vault["vault_id"],
-        "vault_item_id": "88888888-8888-4888-8888-888888888888", "public_fingerprint": "SHA256:abc",
+        "vault_item_id": "88888888-8888-4888-8888-888888888888", "public_fingerprint": "SHA256:abc",  # leak-guard:allow — neutral placeholder id
         "host_keys": [host_key], "binding_revision": 1, "binder_identity_id": binder_id,
     }
     message = crypto.binding_message(
