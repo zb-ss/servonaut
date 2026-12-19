@@ -781,6 +781,15 @@ approval first (a changed vault identity, for example), showing their name,
 role and safety number; answer `y` only after they confirm the same safety
 number. Without a terminal, or with `--yes`, such members stay pending.
 
+Any member can run `grants process` to approve a changed or earlier vault
+identity that keeps a team vault closed on this computer; it shows the
+identity's safety number and asks `Approve this identity? [y/N]`. Without a
+terminal, or with `--yes`, nothing is approved and the command says so; it
+still exits 0. `verify-member MEMBER` also lists the member's earlier
+identities, with the safety number of each one this computer trusts, so a
+teammate whose computer trusts it can read one out. See
+[Approving a changed vault identity](team-vault-binding.md#approving-a-changed-vault-identity).
+
 The exposure rotation command installs and proves the replacement on every
 selected host, then removes the old key. When every host completes, the
 item's open exposures are resolved as rotated, with a note naming the hosts;

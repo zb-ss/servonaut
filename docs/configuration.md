@@ -632,7 +632,7 @@ key. Those values are stored separately with operating-system key protection.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `vault.auto_grant` | bool | Lets an eligible administrator process pending automatic grants. The team vault policy still decides whether approval is required. |
+| `vault.auto_grant` | bool | Lets an eligible administrator process pending automatic grants. The team vault policy still decides whether approval is required. It does not gate approving a changed or earlier vault identity, which any member can do with Process grants. |
 | `vault.strict_verification` | bool | Requires a local safety-number confirmation before a new or changed member identity receives a vault grant. |
 | `vault.allow_file_key_store` | bool | Allows the explicitly weaker, mode-restricted local device-key fallback when no trusted OS keyring is available. Keep this disabled unless headless operation requires it. Also what lets a computer without a keychain open the vault-held Memory Sync and config sync keys. |
 | `vault.poll_after_seconds` | int | Poll interval used when a live vault-event connection is unavailable. |
