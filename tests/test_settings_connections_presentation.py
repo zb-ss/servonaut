@@ -100,7 +100,10 @@ def _exposed(app: _ConnectionsHost, widget: Widget) -> bool:
 async def _expose(app, pilot: Pilot, widget: Widget, scroll_target: Widget | None = None) -> None:
     """Scroll as a user would, then wait until the control is really exposed."""
     target = scroll_target or widget
-    target.scroll_visible(animate=False)
+    # Immediately: a deferred scroll can still be pending when the control
+    # already counts as exposed (its centre shows, its edge is cut off), and
+    # it then moves the control under the click that follows.
+    target.scroll_visible(animate=False, immediate=True)
     await pilot.pause()
 
     def exposed_after_scrolling() -> bool:
@@ -114,18 +117,35 @@ async def _expose(app, pilot: Pilot, widget: Widget, scroll_target: Widget | Non
     await wait_until(exposed_after_scrolling)
 
 
+async def _queued_scrolls_done(app: _ConnectionsHost, pilot: Pilot) -> None:
+    """Let the scrolls already asked for finish moving the controls.
+
+    A focus change queues its scroll for the next message, and that scroll
+    waits for the next refresh before it moves anything, sometimes animated.
+    The screen runs refresh callbacks in order, so one refresh after the
+    queue has drained lets every earlier scroll start.
+    """
+    await pilot.pause()
+    await app.screen.wait_for_refresh()
+    await pilot.wait_for_scheduled_animations()
+
+
 async def _click(app: _ConnectionsHost, pilot: Pilot, widget: Widget) -> None:
     if isinstance(widget, Button):
         await wait_until(lambda: not widget.has_class("-active"))
+    # An earlier scroll could otherwise move the control under the click.
+    await _queued_scrolls_done(app, pilot)
     await _expose(app, pilot, widget)
-    assert await pilot.click(widget)
+    # Click the centre, the cell _exposed checked (Pilot aims at the corner).
+    region = widget.region
+    assert await pilot.click(widget, offset=(region.width // 2, region.height // 2))
 
 
 async def _tab_to(app: _ConnectionsHost, pilot: Pilot, widget: Widget) -> None:
     for _ in range(len(app.screen.focus_chain) + 1):
         if app.focused is widget:
             # Native focus schedules animated scrolling; wait for it to expose the control.
-            await pilot.wait_for_scheduled_animations()
+            await _queued_scrolls_done(app, pilot)
             await wait_until(lambda: _exposed(app, widget))
             assert _exposed(app, widget)
             return
@@ -251,7 +271,7 @@ async def test_inline_invalid_profile_or_rule_focuses_visible_field_without_comm
         await _click(app, pilot, panel.query_one(f"#btn_{kind}_save", Button))
         await wait_until(lambda: app.focused is field)
         # Native focus schedules animated scrolling; geometry needs its final frame.
-        await pilot.wait_for_scheduled_animations()
+        await _queued_scrolls_done(app, pilot)
         assert app.focused is field
         assert _exposed(app, field) and panel.query_one(f"#{kind}_form").display
         assert not panel.is_dirty()
