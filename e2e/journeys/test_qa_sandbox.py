@@ -175,6 +175,37 @@ def _references(current: dict) -> dict[str, dict]:
     return {entry["reference"]: entry for entry in current["fleet"]}
 
 
+def _fleet_settled(screen: str) -> bool:
+    """Whether the fleet list has no provider refresh running.
+
+    Each refresh is marked as running when the list opens, before its first
+    row is drawn, and one that ends adds its rows and clears the refresh line.
+    """
+    return "Refreshing" not in screen and "Loading servers" not in screen
+
+
+# How long the screen text must stay the same to count as settled. A change
+# can take a second update to finish drawing: when a refresh ends, its line
+# goes first and the side panel is laid out again on a later update.
+_QUIET = 1.0
+
+
+async def _settled_screen(page, predicate, desc: str, timeout: float = 20.0) -> str:
+    """The screen once *predicate* holds and its text has stopped changing."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    last, since = None, loop.time()
+    while True:
+        screen = await _screen(page)
+        now, text = loop.time(), _without_relative_ages(screen)
+        if text != last:
+            last, since = text, now
+        elif predicate(screen) and now - since >= _QUIET:
+            return screen
+        assert now < deadline, f"timed out waiting for {desc}:\n{screen}"
+        await asyncio.sleep(0.05)
+
+
 @pytest.mark.needs_browser
 @pytest.mark.asyncio
 @pytest.mark.timeout(JOURNEY_TIMEOUT)
@@ -232,7 +263,9 @@ async def test_every_surface_from_up_to_down(qa_sandbox, desktop):
         # widget while the terminal is unfocused, and the fleet table's Enter
         # shortcut then shows instead of `o`. Settle it, unfocused, first.
         await page.page.evaluate("() => document.activeElement.blur()")
-        screen = await _screen_until(page, lambda text: "⏎ Actions" in text, "footer without focus")
+        screen = await _settled_screen(
+            page, lambda text: "⏎ Actions" in text and _fleet_settled(text), "fleet loaded, footer without focus"
+        )
         assert len(screen.splitlines()) == started["rows"] and "cache-1" in screen
 
         # Running the snippet again changes nothing and says why.
