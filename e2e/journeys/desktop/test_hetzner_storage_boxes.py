@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.e2e_pr, pytest.mark.needs_browser, pytest.mark.asyncio
 
 async def _choose(page, app, value):
     t = app.tui
-    await t.wait_for_screen("BoxChoiceDialog")
+    dialog = await t.wait_for_screen("BoxChoiceDialog")
     select = t.on_screen("#box_choice_select", Select)
     parts = _select_parts(select)
     target = parts.values.index(value)
@@ -27,6 +27,9 @@ async def _choose(page, app, value):
     await page.press("Enter")
     await t.wait_until(lambda: select.value == value, desc="choice selected")
     await click_widget(page, app, t.on_screen("#btn_box_continue"))
+    # Another choice can follow at once, under the same screen name: wait for
+    # this one to close so the next wait cannot match it on its way out.
+    await t.wait_until(lambda: dialog not in t.app.screen_stack, desc="choice dialog closed")
 
 
 async def test_desktop_rollback_shows_the_newer_snapshot_and_cancels_before_any_write(desktop, seed, providers):
