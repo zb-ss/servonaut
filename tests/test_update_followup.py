@@ -122,10 +122,10 @@ def test_ineligible_stale_stage_never_checks_index(install, route, monkeypatch, 
         time.sleep(0.2)
 
     monkeypatch.setattr(launch, "_verify", check)
-    started = time.monotonic()
+    # _verify is the launcher's only index check: no call means no check.
+    # (A wall-clock bound here failed on a loaded runner, so it is not used.)
     assert route("--mcp") == ("launcher" if barrier == "pinned" else CURRENT)
     assert not calls
-    assert time.monotonic() - started < 0.18
 
 
 def test_unreachable_stale_stage_checks_only_once_per_window(install, route, monkeypatch):
@@ -140,9 +140,7 @@ def test_unreachable_stale_stage_checks_only_once_per_window(install, route, mon
     monkeypatch.setattr(launch, "_verify", offline)
     monkeypatch.setattr(launch, "schedule", lambda *_args: queued.append(True))
     assert route("--mcp") == CURRENT
-    started = time.monotonic()
     assert route("--mcp") == CURRENT
-    assert time.monotonic() - started < 0.18
     assert calls == [True]
     assert queued
     record = store.read("state.json")["generations"][READY]

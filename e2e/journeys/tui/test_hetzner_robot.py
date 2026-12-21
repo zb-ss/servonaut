@@ -109,9 +109,7 @@ async def test_robot_settings_test_connection_hides_existing_login(tui, seed, pr
     async with tui(size=(100, 30)) as t:
         await t.show_navigation()
         assert not t.nav_reachable("nav_hetzner_robot")
-        await t.nav("nav_settings")
-        t.screen.show_panel("hetzner")
-        await t.wait_for_settings_panel("hetzner")
+        await _open_settings_panel(t, "hetzner")
         edit = t.on_screen("#btn_hetzner-robot_account_edit")
         edit.scroll_visible(animate=False, immediate=True)
         await t.click(edit)
@@ -159,9 +157,7 @@ async def test_robot_account_removed_before_setup_compose_can_go_back(tui, seed,
     config.hetzner_robot.enabled = False
     seed.config(hetzner=config.hetzner, hetzner_robot=config.hetzner_robot)
     async with tui(size=(100, 30)) as t:
-        await t.nav("nav_settings")
-        t.screen.show_panel("hetzner")
-        await t.wait_for_settings_panel("hetzner")
+        await _open_settings_panel(t, "hetzner")
         t.app.config_manager.get().hetzner_robot.accounts.clear()
         t.app.push_screen(RobotAccountScreen(AccountRow(STAGING, 0)))
         await t.wait_for_screen("RobotAccountScreen")
@@ -170,6 +166,15 @@ async def test_robot_account_removed_before_setup_compose_can_go_back(tui, seed,
         assert len(t.screen.query("#robot_test_connection")) == 0
         await t.press("escape")
         await t.wait_for_screen("SettingsScreen")
+
+
+async def _open_settings_panel(t, panel_id: str) -> None:
+    await t.nav("nav_settings")
+    # Settings opens its first panel when it mounts: a panel asked for before
+    # then is replaced by that one.
+    await t.wait_for_screen("SettingsScreen")
+    t.screen.show_panel(panel_id)
+    await t.wait_for_settings_panel(panel_id)
 
 
 async def _pick_next_account(t, label: str) -> None:
