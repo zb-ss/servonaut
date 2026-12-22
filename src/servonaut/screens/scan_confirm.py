@@ -7,6 +7,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr, trn
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -21,7 +22,7 @@ class GlobalScanConfirmModal(ModalScreen[bool]):
 
     DEFAULT_CLASSES = "dialog-screen"
     AUTO_FOCUS = "#scan_confirm_cancel"
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=False)]
 
     DEFAULT_CSS = """
     GlobalScanConfirmModal #scan_confirm_modal {
@@ -52,21 +53,22 @@ class GlobalScanConfirmModal(ModalScreen[bool]):
         self._target_count = max(0, int(target_count))
 
     def compose(self) -> ComposeResult:
-        noun = "server" if self._target_count == 1 else "servers"
+        warning = trn(
+            "This will connect over SSH to {count} server and run your default "
+            "directory listings plus any matching keyword scan commands.",
+            "This will connect over SSH to {count} servers and run your default "
+            "directory listings plus any matching keyword scan commands.",
+            count=self._target_count,
+        )
+        title = tr("Scan all running servers")
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Scan all running servers[/bold]", id="scan_confirm_title"),
-            body=DialogBody(
-                Static(
-                    f"This will connect over SSH to {self._target_count} {noun} and run "
-                    "your default directory listings plus any matching keyword scan commands.",
-                    id="scan_confirm_text",
-                )
-            ),
+            heading=Static(f"[bold]{title}[/bold]", id="scan_confirm_title"),
+            body=DialogBody(Static(warning, id="scan_confirm_text")),
             actions=DialogActions(
-                Button("Cancel", id="scan_confirm_cancel"),
-                Button("Run scan", variant="primary", id="scan_confirm_run"),
+                Button(tr("Cancel"), id="scan_confirm_cancel"),
+                Button(tr("Run scan"), variant="primary", id="scan_confirm_run"),
             ),
             size="compact",
             severity="warning",

@@ -1563,6 +1563,8 @@ class ConfigManager:
         # Anything but a real boolean reads as the default (colours on).
         if not isinstance(config_dict.get('console_colours'), bool):
             config_dict['console_colours'] = True
+        if not isinstance(config_dict.get('language'), str):
+            config_dict['language'] = "en"
         config_dict['scan_rules'] = scan_rules
         config_dict['connection_profiles'] = connection_profiles
         config_dict['connection_rules'] = connection_rules
