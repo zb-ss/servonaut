@@ -35,6 +35,7 @@ from servonaut.services.ssh_host_keys import (
     identity_file_args,
     trusted_host_keys,
 )
+from servonaut.providers import ProviderDescriptor, descriptor_for
 from servonaut.services.ssh_ref_keying import read_ref, ref_target
 from servonaut.utils.instance_resolver import is_aws_row
 from servonaut.utils.ssh_utils import run_ssh
@@ -144,6 +145,19 @@ _TRANSITIONAL_POWER_STATES = frozenset({
     "pending", "starting", "initializing", "stopping", "rebuilding", "migrating", "deleting",
 })
 _TERMINATED_POWER_STATES = frozenset({"terminated", "shutting-down", "deleting"})
+
+# The providers whose start, stop and reboot calls this screen knows how to make.
+_POWER_FAMILIES = ("aws", "hetzner")
+
+
+def _power_descriptor(row: Mapping) -> Optional[ProviderDescriptor]:
+    """The provider of *row* when this screen can power it, else None."""
+    descriptor = descriptor_for(row)
+    if descriptor is None or descriptor.id not in _POWER_FAMILIES:
+        return None
+    if not any(capability.startswith("power.") for capability in descriptor.capabilities):
+        return None
+    return descriptor
 
 
 def _is_terminated_power_state(state: object) -> bool:
@@ -1472,11 +1486,11 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                     classes="sa-section",
                 ),
             )
-        elif self._instance.get("is_shared") is not True and (
-            self._instance.get("is_hetzner") is True or is_aws_row(self._instance)
-        ) and not _is_terminated_power_state(self._instance.get("state")):
+        elif (
+            power := _power_descriptor(self._instance)
+        ) is not None and not _is_terminated_power_state(self._instance.get("state")):
             is_hetzner = self._instance.get("is_hetzner") is True
-            provider_title = "Hetzner" if is_hetzner else "AWS"
+            provider_title = power.title
             can_start, can_stop, can_reboot, start_tip, stop_tip, reboot_tip = (
                 self._power_button_states()
             )
@@ -1699,7 +1713,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         identity: list[Content] = []
         network: list[Content] = []
         state: Content = self._colorize_state(self._instance.get("state", "unknown"))
-        provider = field("provider", "AWS")
+        provider = field("provider", "AWS" if is_aws_row(self._instance) else "Unknown")
         facts: list[str] = []
         if self._instance.get("is_shared") is True:
             team = field("team_name", "")
@@ -3143,11 +3157,24 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             return
         if self._instance.get("is_shared") is True:
             return
+        if self._refuse_without_power_actions():
+            return
         self.run_worker(
             self._run_power_action(op),
             group="sa_power_lifecycle",
             exclusive=True,
         )
+
+    def _refuse_without_power_actions(self) -> bool:
+        """True (and the user is told) when this server cannot be powered from here."""
+        if _power_descriptor(self._instance) is not None:
+            return False
+        self.app.notify(
+            "Power actions are not available for this server.",
+            severity="warning",
+            markup=False,
+        )
+        return True
 
     def _power_poll_bounds(self) -> tuple[float, float]:
         """Return clamped ``(interval_seconds, timeout_seconds)`` from app configuration."""
@@ -3180,7 +3207,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         """Refresh once in background when a card opens or resumes mid-transition."""
         if self.is_being_dismantled() or self._instance.get("is_shared") is True:
             return
-        if not (self._instance.get("is_hetzner") is True or is_aws_row(self._instance)):
+        if _power_descriptor(self._instance) is None:
             return
         state = str(self._instance.get("state") or "").strip().lower()
         if state not in _TRANSITIONAL_POWER_STATES:
@@ -3303,6 +3330,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         return state
 
     async def _run_power_action(self, op: str) -> None:
+        if self._refuse_without_power_actions():
+            return
         spec = _POWER_ACTION_SPECS[op]
         is_hetzner = self._instance.get("is_hetzner") is True
         provider_label = "Hetzner Cloud" if is_hetzner else "AWS EC2"
