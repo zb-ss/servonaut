@@ -39,6 +39,7 @@ from servonaut.config.schema import (
     DEFAULT_HOST_KEY_CHECKING,
     normalize_host_key_checking,
 )
+from servonaut.providers.descriptors import is_aws_row
 from servonaut.runtime import data_root_for_home
 
 logger = logging.getLogger(__name__)
@@ -535,7 +536,10 @@ def _instance_provider(instance: dict) -> Optional[str]:
         return "hetzner"
     if instance.get("is_ovh"):
         return "ovh"
-    if _AWS_INSTANCE_ID_RE.fullmatch(str(instance.get("id") or "")):
+    # A team's share of an EC2 instance keeps the alias its key is stored under.
+    if (
+        instance.get("is_shared") is True or is_aws_row(instance)
+    ) and _AWS_INSTANCE_ID_RE.fullmatch(str(instance.get("id") or "")):
         return "aws"
     return None
 

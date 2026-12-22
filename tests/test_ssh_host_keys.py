@@ -518,6 +518,21 @@ class TestHostKeyAlias:
     def test_custom_and_unknown_servers_keep_their_host_name(self, instance):
         assert host_key_alias(instance) is None
 
+    @pytest.mark.parametrize("instance, alias", [
+        ({**AWS_INSTANCE, "provider": "aws"}, AWS_ALIAS),
+        ({"id": "hetzner-robot-v2-0123456789abcdef0123-7", "region": "FSN1-DC14",
+          "provider": "hetzner-robot", "is_hetzner_robot": True},
+         "hetzner-robot:FSN1-DC14:hetzner-robot-v2-0123456789abcdef0123-7"),
+        # A team's share of an EC2 instance keeps the alias its key is stored under.
+        ({**AWS_INSTANCE, "provider": "Team Ops", "is_shared": True}, AWS_ALIAS),
+    ])
+    def test_stored_aliases_do_not_move(self, instance, alias):
+        assert host_key_alias(instance) == alias
+
+    @pytest.mark.parametrize("label", ["gcp", "azure", "examplecloud"])
+    def test_another_providers_ec2_shaped_id_is_not_pinned_as_aws(self, label):
+        assert host_key_alias({**AWS_INSTANCE, "provider": label}) is None
+
     def test_alias_comes_first_among_per_host_options(self, known_hosts):
         profile = ConnectionProfile(name="p", extra_ssh_options=["HostKeyAlias=override"])
         extras = ConnectionService(_config_manager()).get_extra_options(AWS_INSTANCE, profile)

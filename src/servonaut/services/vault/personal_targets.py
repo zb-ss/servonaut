@@ -13,6 +13,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from servonaut.providers.descriptors import is_aws_row
 from servonaut.utils.validation import validate_instance_id, validate_provider
 
 CUSTOM_PROVIDER = "custom"
@@ -43,12 +44,16 @@ def personal_target(provider: str, instance_id: str) -> tuple[str, str]:
 def instance_provider(instance: Mapping[str, Any]) -> str:
     """The provider an inventory row is bound under, before validation.
 
-    AWS rows carry no ``provider`` key, so an absent one means ``aws``: the
-    same keying the Bitwarden references and the MCP tools use.
+    AWS rows carry no ``provider`` key, so an EC2 instance without one is
+    ``aws``: the same keying the Bitwarden references use. Any other row that
+    names no provider gets ``""``, which validation refuses.
     """
     if instance.get("is_custom") is True:
         return CUSTOM_PROVIDER
-    return str(instance.get("provider") or "aws")
+    label = str(instance.get("provider") or "")
+    if label:
+        return label
+    return "aws" if is_aws_row(instance) else ""
 
 
 def instance_target(instance: Mapping[str, Any]) -> tuple[str, str]:
