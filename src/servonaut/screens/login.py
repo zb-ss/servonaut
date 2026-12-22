@@ -55,8 +55,6 @@ _LOCAL_SIGN_OUT_HINT = (
 # from the set and it will start rendering in both places automatically.
 _UNRELEASED_FEATURES = {
     "premium_ai",
-    "gcp_provider",
-    "azure_provider",
     "team_workspaces",
 }
 
