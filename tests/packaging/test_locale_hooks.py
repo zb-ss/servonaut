@@ -1,4 +1,9 @@
-"""Every translation catalogue in the package reaches the frozen builds."""
+"""Every translation catalogue in the package reaches the frozen builds.
+
+The build hooks list the data files they collect and drop the rest without an
+error. No catalogue ships yet, so they do not list any; the first one has to
+add ``locale/**/*.mo`` to both hooks and refresh the recorded build baselines.
+"""
 
 from __future__ import annotations
 
@@ -34,13 +39,10 @@ def test_shipped_catalogues_are_collected(launcher: str) -> None:
     assert _uncollected_catalogues(package, _included_patterns(launcher)) == set()
 
 
-@pytest.mark.parametrize("launcher", _LAUNCHERS)
-def test_the_check_sees_a_catalogue(tmp_path: Path, launcher: str) -> None:
+def test_the_check_sees_a_catalogue(tmp_path: Path) -> None:
     catalogue = tmp_path / "locale" / "xx" / "LC_MESSAGES" / "servonaut.mo"
     catalogue.parent.mkdir(parents=True)
     catalogue.write_bytes(b"")
-    patterns = _included_patterns(launcher)
 
-    assert _uncollected_catalogues(tmp_path, patterns) == set()
-    without = [pattern for pattern in patterns if not pattern.startswith("locale/")]
-    assert _uncollected_catalogues(tmp_path, without) == {catalogue}
+    assert _uncollected_catalogues(tmp_path, ["*.tcss"]) == {catalogue}
+    assert _uncollected_catalogues(tmp_path, ["*.tcss", "locale/**/*.mo"]) == set()

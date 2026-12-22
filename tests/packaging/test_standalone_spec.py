@@ -859,7 +859,6 @@ def test_spec_and_hooks_are_narrow_and_console_onedir_only() -> None:
     assert "*.css" in hooks["hook-servonaut.py"]
     assert "*.tcss" in hooks["hook-servonaut.py"]
     assert "data/*.txt" in hooks["hook-servonaut.py"]
-    assert "locale/**/*.mo" in hooks["hook-servonaut.py"]
     assert (_REPOSITORY_ROOT / "src" / "servonaut" / "memory_screen.tcss").is_file()
     assert (
         _REPOSITORY_ROOT / "src" / "servonaut" / "data" / "chat_system_prompt.txt"
@@ -889,13 +888,7 @@ def test_servonaut_hook_collects_only_dynamic_settings_panels() -> None:
     assert calls == [
         (
             "data",
-            (
-                "servonaut",
-                [
-                    "*.css", "*.tcss", "styles/**/*.tcss", "styles/cache.json",
-                    "data/*.txt", "locale/**/*.mo",
-                ],
-            ),
+            ("servonaut", ["*.css", "*.tcss", "styles/**/*.tcss", "styles/cache.json", "data/*.txt"]),
         ),
         ("submodules", "servonaut.screens.settings.panels"),
     ]
