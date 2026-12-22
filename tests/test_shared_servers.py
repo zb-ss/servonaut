@@ -443,6 +443,28 @@ def test_server_memory_probes_use_the_team_login():
     assert command.get("port") == 2222
 
 
+def test_a_team_record_that_names_no_provider_keeps_its_aws_bastion_rule():
+    """The vault connects from the team's own record, which has no provider."""
+    from servonaut.config.schema import AppConfig, ConnectionProfile, ConnectionRule
+    from servonaut.services.connection_service import ConnectionService, server_connection
+
+    config = AppConfig(
+        connection_profiles=[ConnectionProfile(
+            name="bastion", bastion_host="bastion.example.com", bastion_user="ec2-user",
+        )],
+        connection_rules=[ConnectionRule(
+            name="aws", match_conditions={"provider": "AWS"}, profile_name="bastion",
+        )],
+    )
+    service = ConnectionService(SimpleNamespace(get=lambda: config))
+    record = {**_server(instance_id="i-0123456789abcdef0"), "is_shared": True, "team_slug": "ops"}
+
+    connection = server_connection(record, service, _ssh_service(), "ec2-user")
+
+    assert connection["profile"].name == "bastion"
+    assert "bastion.example.com" in " ".join(connection["proxy_args"])
+
+
 def test_a_provider_listed_for_the_first_time_goes_before_the_team_servers():
     app = _app([])
     replace_instances(app, None, [_own()])

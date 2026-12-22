@@ -21,6 +21,8 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, List, Optional, Sequence
 
+from servonaut.providers import descriptors
+
 # Row keys (kept in sync with servonaut.services.accounts.fleet).
 _ACCOUNT_KEY = "account"
 _QUALIFIED_KEY = "account_qualified"
@@ -32,9 +34,6 @@ _PROVIDER_TITLES = {
     "hetzner-robot": "Hetzner Robot",
 }
 
-# The flags a server row of each non-AWS source carries. EC2 rows carry
-# none, so a row with none of them is an AWS instance.
-NON_AWS_FLAGS = ("is_custom", "is_ovh", "is_hetzner", "is_hetzner_robot", "is_shared")
 _ROBOT_INSTANCE_ID_RE = re.compile(r"hetzner-robot-(?:v2-)?[0-9a-f]{20}-[1-9][0-9]{0,18}")
 
 
@@ -44,8 +43,8 @@ def is_robot_instance_id(instance_id: str) -> bool:
 
 
 def is_aws_row(row: dict) -> bool:
-    """Whether *row* is an EC2 instance (no other source's flag)."""
-    return not any(row.get(flag) for flag in NON_AWS_FLAGS)
+    """Whether *row* is an EC2 instance."""
+    return descriptors.is_aws_row(row)
 
 
 class AmbiguousInstanceError(LookupError):
@@ -59,20 +58,6 @@ class AmbiguousInstanceError(LookupError):
             f"{reference!r} matches {len(self.candidates)} servers: {options}. "
             f"Use one of these references or an instance ID."
         )
-
-
-def _provider(row: dict) -> str:
-    if row.get("is_shared") is True:
-        return "shared"
-    if row.get("is_custom"):
-        return "custom"
-    if row.get("is_ovh"):
-        return "ovh"
-    if row.get("is_hetzner_robot"):
-        return "hetzner-robot"
-    if row.get("is_hetzner"):
-        return "hetzner"
-    return "aws"
 
 
 def display_name(row: dict) -> str:
@@ -122,14 +107,14 @@ def describe_candidate(row: dict, candidates: Sequence[dict] = ()) -> str:
     """``prod/web-1 (i-0abc, AWS)`` for an ambiguity message."""
     ref = candidate_reference(row, candidates)
     instance_id = str(row.get("id") or "")
-    provider = _provider(row)
-    title = _PROVIDER_TITLES.get(provider, provider)
+    provider = descriptors.row_family(row)
+    title = _PROVIDER_TITLES.get(provider) or str(row.get("provider") or "").strip() or provider
     details = ", ".join(part for part in (instance_id if instance_id != ref else "", title) if part)
     return f"{ref} ({details})" if details else ref
 
 
 def _key(row: dict) -> tuple:
-    return (_provider(row), str(row.get("id") or ""), str(row.get(_ACCOUNT_KEY) or ""))
+    return (descriptors.row_family(row), str(row.get("id") or ""), str(row.get(_ACCOUNT_KEY) or ""))
 
 
 def match_instances(reference: str, rows: Iterable[dict]) -> List[dict]:

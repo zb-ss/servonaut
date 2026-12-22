@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Callable, Collection, Dict, Iterable, List, Optional
 
+from servonaut.providers.descriptors import title_for
 from servonaut.screens._demo_resolve import row_source
 
 ALL = "all"
@@ -28,14 +29,7 @@ STATE_LABELS: Dict[str, str] = {
 
 # Provider filter values, in the order the chips and the ``p`` key go through.
 PROVIDERS = ("aws", "ovh", "hetzner", "hetzner-robot", "custom", "shared")
-PROVIDER_LABELS: Dict[str, str] = {
-    "aws": "AWS",
-    "ovh": "OVH",
-    "hetzner": "Hetzner",
-    "hetzner-robot": "Hetzner Robot",
-    "custom": "Custom",
-    "shared": "Team",
-}
+PROVIDER_LABELS: Dict[str, str] = {provider: title_for(provider) for provider in PROVIDERS}
 
 
 def row_state(row: dict) -> str:
@@ -53,12 +47,13 @@ def provider_label(row: dict) -> str:
     """What the Provider column shows: AWS, OVH or Hetzner by name, otherwise the row's own label.
 
     A custom or team server keeps the label its owner gave it ("Custom" or
-    "Team" when it has none).
+    "Team" when it has none), as does a server of an unrecognised provider
+    ("Unknown" when it has none).
     """
     group = row_provider(row)
     if group in ("aws", "ovh", "hetzner", "hetzner-robot"):
         return PROVIDER_LABELS[group]
-    return str(row.get("provider") or "").strip() or PROVIDER_LABELS.get(group, group)
+    return str(row.get("provider") or "").strip() or title_for(group)
 
 
 @dataclass(frozen=True)
@@ -125,7 +120,8 @@ def facets(rows: Iterable[dict], active: FleetFilter, *, shared_ids: Collection[
             states[row_state(row)] += 1
         if active.passes_state(row):
             prov = row_provider(row)
-            providers[prov] += 1
+            # An unrecognised provider has no chip, so it has no key yet.
+            providers[prov] = providers.get(prov, 0) + 1
             if prov != "shared" and id(row) in shared_ids:
                 providers["shared"] += 1
     return FleetFacets(total=len(rows), states=states, providers=providers)

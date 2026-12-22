@@ -41,6 +41,7 @@ from servonaut.config.accounts import (
     primary_label,
 )
 from servonaut.config.hetzner_identity import effective_project_id
+from servonaut.providers.descriptors import SHARED, UNKNOWN, row_family
 from servonaut.services.accounts.aws_account import AWSAccountContext
 from servonaut.services.accounts.fleet import ACCOUNT_KEY, AccountBinding, AccountFleet
 
@@ -72,11 +73,24 @@ class AccountUnavailableError(UnknownAccountError):
 
 
 def row_provider(row: Dict[str, Any]) -> str:
-    """Return the provider that owns the instance row."""
+    """Return the provider that owns the instance row, or ``UNKNOWN``."""
     for flag, provider in _ROW_FLAGS:
         if row.get(flag):
             return provider
-    return AWS
+    family = row_family(row)
+    # A shared row with no other flag mirrors an EC2 instance.
+    return AWS if family == SHARED else family
+
+
+def _account_provider(row: Dict[str, Any]) -> str:
+    """The provider whose accounts can act on *row*."""
+    provider = row_provider(row)
+    if provider == CUSTOM:
+        raise ValueError("Custom servers have no provider account")
+    if provider == UNKNOWN:
+        name = row.get("name") or row.get("id") or "this server"
+        raise UnknownAccountError(f"The provider of {name} is not recognised")
+    return provider
 
 
 @dataclass
@@ -438,19 +452,16 @@ class AccountRegistry:
 
         Raises:
             UnknownAccountError: The row names an account that no longer
-                exists (removed from settings since the row was listed).
+                exists (removed from settings since the row was listed),
+                or the row's provider is not recognised.
             ValueError: The row is a custom server (no provider API).
         """
-        provider = row_provider(row)
-        if provider == CUSTOM:
-            raise ValueError("Custom servers have no provider account")
+        provider = _account_provider(row)
         return self.service(provider, row.get(ACCOUNT_KEY) or None)
 
     def account_for(self, row: Dict[str, Any]) -> AccountRef:
         """The account a server row belongs to (see :meth:`service_for`)."""
-        provider = row_provider(row)
-        if provider == CUSTOM:
-            raise ValueError("Custom servers have no provider account")
+        provider = _account_provider(row)
         return self.account(provider, row.get(ACCOUNT_KEY) or None)
 
     def aws_context(self, account: Optional[str] = None) -> AWSAccountContext:
