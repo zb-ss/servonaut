@@ -4,7 +4,9 @@ Every surface that turns a user- or agent-supplied reference into a server
 (TUI, CLI, MCP tools, AI chat, relay) resolves it here, so the contract is
 defined once and tested once:
 
-- an instance id always wins (ids are unique within a provider);
+- an instance id wins (ids are unique within a provider). A registered
+  provider chooses the text of its ids, so such an id never wins over another
+  server's name: both are reported as ambiguous;
 - ``<account>/<name>`` or ``<account>/<id>`` picks a server of one account
   (account labels are unique across providers; a primary account's default
   label is the provider name, so ``hetzner/web-1`` always works);
@@ -96,10 +98,15 @@ def candidate_reference(row: dict, candidates: Sequence[dict] = ()) -> str:
     ``account/name`` when that picks this row alone; the instance id when
     another candidate has the same ``account/name`` (two servers of one
     account sharing a name, e.g. an auto-scaling group).
+    A registered provider's row is named ``account/id`` when neither of those
+    picks it alone.
     """
     ref = qualified_reference(row)
     if sum(1 for other in candidates if qualified_reference(other) == ref) > 1:
-        return str(row.get("id") or ref)
+        ref = str(row.get("id") or ref)
+    qualifier = _qualifier(row)
+    if qualifier and is_contract_row(row) and len(match_instances(ref, candidates)) > 1:
+        return f"{qualifier}/{row.get('id')}"
     return ref
 
 
@@ -117,10 +124,29 @@ def _key(row: dict) -> tuple:
     return (descriptors.row_family(row), str(row.get("id") or ""), str(row.get(_ACCOUNT_KEY) or ""))
 
 
+def is_contract_row(row: dict) -> bool:
+    """Whether *row* belongs to a registered provider."""
+    descriptor = descriptors.descriptor_for(row)
+    return descriptor is not None and not descriptor.legacy
+
+
+def with_hidden_names(by_id: Sequence[dict], rows: Iterable[dict], needle: str) -> List[dict]:
+    """The id matches *by_id*, plus the servers an id must not hide.
+
+    When a registered provider's row is among them, every row of *rows* named
+    *needle* (lower case) is returned too.
+    """
+    matches = list(by_id)
+    if any(is_contract_row(row) for row in matches):
+        matches.extend(row for row in rows if str(row.get("name") or "").lower() == needle)
+    return _unique(matches)
+
+
 def match_instances(reference: str, rows: Iterable[dict]) -> List[dict]:
     """Every row *reference* could mean (see the module docstring).
 
-    Returns only the id matches when there are any. Otherwise returns the
+    Returns the id matches when there are any (see :func:`with_hidden_names`
+    for a registered provider's ids). Otherwise returns the
     union of ``account/...`` matches and plain name matches, so a custom
     server literally named ``prod/web-1`` and account ``prod``'s ``web-1``
     are both reported rather than one silently shadowing the other.
@@ -132,7 +158,7 @@ def match_instances(reference: str, rows: Iterable[dict]) -> List[dict]:
 
     by_id = [row for row in rows if str(row.get("id") or "").lower() == needle]
     if by_id:
-        return _unique(by_id)
+        return with_hidden_names(by_id, rows, needle)
 
     matches: List[dict] = []
     if "/" in needle:

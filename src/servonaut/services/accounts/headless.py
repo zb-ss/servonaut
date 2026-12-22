@@ -26,7 +26,8 @@ from datetime import datetime
 from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, PROVIDER_TITLES, AccountRef
+from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, AccountRef
+from servonaut.providers.descriptors import registered, title_for
 from servonaut.services.accounts.fleet import ACCOUNT_KEY, AccountFleet, tag_rows
 from servonaut.services.accounts.registry import (
     AccountRegistry,
@@ -37,8 +38,10 @@ from servonaut.services.accounts.registry import (
 from servonaut.utils.instance_resolver import (
     CUSTOM_QUALIFIER,
     AmbiguousInstanceError,
+    is_contract_row,
     match_instances,
     resolve_unique,
+    with_hidden_names,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,6 +56,16 @@ _ACCOUNT_NOUNS = {HETZNER: "project"}
 # Custom servers are listed after AWS and before the other clouds, as in the
 # TUI instance list.
 _LOOKUP_ORDER = (AWS, CUSTOM_QUALIFIER, OVH, HETZNER, HETZNER_ROBOT)
+
+
+def listed_providers() -> Tuple[str, ...]:
+    """:data:`PROVIDERS` followed by the registered contract providers."""
+    return (*PROVIDERS, *(descriptor.id for descriptor in registered()))
+
+
+def lookup_order() -> Tuple[str, ...]:
+    """The order a server reference is looked up in, registered providers last."""
+    return (*_LOOKUP_ORDER, *(descriptor.id for descriptor in registered()))
 
 
 def build_account_registry(config_manager: Any) -> AccountRegistry:
@@ -99,7 +112,10 @@ def row_account_key(row: Mapping[str, Any]) -> str:
 
 def unknown_account_error(registry: Optional[AccountRegistry], label: str) -> UnknownAccountError:
     """The error for a label that names no account, listing the ones that exist."""
-    known = [ref.label for p in PROVIDERS for ref in (registry.accounts(p) if registry else [])]
+    known = [
+        ref.label for p in listed_providers()
+        for ref in (registry.accounts(p) if registry else [])
+    ]
     listing = f" Accounts: {', '.join(known)}" if known else ""
     return UnknownAccountError(f"No account named {label!r}.{listing}")
 
@@ -229,7 +245,10 @@ class CachedFleet:
         hetzner: Any = None,
         hetzner_robot: Any = None,
     ) -> None:
-        """Args: one inventory per provider (``get_cached_instances()``), None when unused."""
+        """Args: one inventory per provider (``get_cached_instances()``), None when unused.
+
+        The registered providers' inventories come from :meth:`from_registry`.
+        """
         self._custom = custom_server_service
         self._inventories = {AWS: aws, OVH: ovh, HETZNER: hetzner, HETZNER_ROBOT: hetzner_robot}
         self._registry: Optional[AccountRegistry] = None
@@ -244,6 +263,9 @@ class CachedFleet:
             hetzner_robot=registry.fleet(HETZNER_ROBOT),
         )
         fleet._registry = registry
+        fleet._inventories.update(
+            {descriptor.id: registry.fleet(descriptor.id) for descriptor in registered()}
+        )
         return fleet
 
     @classmethod
@@ -254,7 +276,8 @@ class CachedFleet:
         return cls.from_registry(registry, custom_server_service)
 
     def instances(self) -> List[dict]:
-        """AWS, custom, OVH, then Hetzner servers (the instance list's order)."""
+        """AWS, custom, OVH, Hetzner, then registered providers' servers
+        (the instance list's order)."""
         rows: List[dict] = []
         aws = self._inventories[AWS]
         if aws is not None:
@@ -266,15 +289,16 @@ class CachedFleet:
             rows.extend(self._custom.list_as_instances())
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not load custom server instances: %s", exc)
-        for provider in (OVH, HETZNER, HETZNER_ROBOT):
-            inventory = self._inventories[provider]
+        others = (descriptor.id for descriptor in registered())
+        for provider in (OVH, HETZNER, HETZNER_ROBOT, *others):
+            inventory = self._inventories.get(provider)
             if inventory is None:
                 continue
             try:
                 rows.extend(inventory.get_cached_instances())
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
-                    "Could not load %s cached instances: %s", PROVIDER_TITLES[provider], exc,
+                    "Could not load %s cached instances: %s", title_for(provider), exc,
                 )
         return rows
 
@@ -312,8 +336,9 @@ class CachedFleet:
         is not read again meanwhile. The listings run together, within
         ``account_check_timeout_seconds``.
 
-        Nothing is read for an id a cached row has or a ``custom/...``
-        reference; ``<account>/...`` reads only that account. Nor is an
+        Nothing is read for the id of a cached built-in provider's or custom
+        row, or for a ``custom/...`` reference; ``<account>/...`` reads only
+        that account. Nor is an
         account nothing is set up for on this machine (AWS without
         credentials, checked offline); it gets a note only when the
         reference points at it (``<account>/...`` or an EC2 instance id).
@@ -327,8 +352,8 @@ class CachedFleet:
         only = qualifier_account(self._registry, needle)
         notes: List[str] = []
         listings: List[Tuple[Any, bool]] = []
-        for provider in PROVIDERS:
-            inventory = self._inventories[provider]
+        for provider in listed_providers():
+            inventory = self._inventories.get(provider)
             for binding in _never_listed(inventory, only):
                 if _has_credentials(binding.service):
                     listings.append((binding, inventory.multi))
@@ -368,7 +393,7 @@ class CachedFleet:
         if registry is None:
             return []
         notes = []
-        for provider in PROVIDERS:
+        for provider in listed_providers():
             for ref in registry.configured_accounts(provider):
                 reason = registry.unavailable_reason(ref)
                 if reason:
@@ -447,7 +472,7 @@ class InstanceDirectory:
         except Exception as exc:  # noqa: BLE001 - an unreachable provider hides no one
             logger.warning(
                 "Refreshing the %s inventory failed: %s",
-                PROVIDER_TITLES.get(provider, provider), exc,
+                title_for(provider), exc,
             )
             return self.cached_provider_rows(provider)
 
@@ -510,10 +535,18 @@ class InstanceDirectory:
             return []
 
     async def all_instances(self) -> List[dict]:
-        """AWS, custom, OVH, then Hetzner servers, refreshed when stale."""
+        """Every provider's servers in :func:`lookup_order`, refreshed when stale.
+
+        A registered provider that cannot be listed counts with its cached
+        servers: its failure must not hide every other provider's. The
+        inventory's ``last_fetch_error`` still says what went wrong. A
+        built-in provider with nothing to fall back on raises.
+        """
+        added = {descriptor.id for descriptor in registered()}
         rows: List[dict] = []
-        for provider in _LOOKUP_ORDER:
-            rows.extend(await self.provider_rows(provider))
+        for provider in lookup_order():
+            read = self._rows_or_cache if provider in added else self.provider_rows
+            rows.extend(await read(provider))
         return rows
 
     async def find(self, reference: str) -> Optional[dict]:
@@ -554,7 +587,7 @@ class InstanceDirectory:
 
         rows: List[dict] = []
         matched = False
-        for provider in _LOOKUP_ORDER:
+        for provider in lookup_order():
             if provider == CUSTOM_QUALIFIER:
                 batch = custom
             elif matched:
@@ -625,9 +658,14 @@ async def _read_account(binding: Any, qualified: bool) -> List[dict]:
 
 
 def _names_cached_id(reference: str, rows: List[dict]) -> bool:
-    """True when *reference* is the exact id of a cached row (ids always win)."""
+    """True when *reference* is the id of a cached row and that settles it.
+
+    A registered provider's id does not: a server never listed here may have
+    it as its name.
+    """
     wanted = reference.lower()
-    return any(str(row.get("id") or "").lower() == wanted for row in rows)
+    matches = [row for row in rows if str(row.get("id") or "").lower() == wanted]
+    return bool(matches) and not any(is_contract_row(row) for row in matches)
 
 
 def _is_custom_reference(reference: str) -> bool:
@@ -990,7 +1028,7 @@ def _first_line(text: str) -> str:
 def _not_checked(ref: AccountRef, what: str, reference: str, *, some: bool = False) -> str:
     """``Note: Hetzner project 'staging' could not be listed (...); its servers ...``."""
     noun = _ACCOUNT_NOUNS.get(ref.provider, "account")
-    title = PROVIDER_TITLES.get(ref.provider, ref.provider)
+    title = title_for(ref.provider)
     servers = "some of its servers" if some else "its servers"
     return f"Note: {title} {noun} {ref.label!r} {what}; {servers} were not checked for {reference!r}"
 
@@ -999,7 +1037,7 @@ def _read_done(provider: str, read: _AccountRead, future: asyncio.Future) -> Non
     if future.cancelled() or future.exception() is None:
         return
     read.retry_at = time.monotonic() + read.retry_seconds
-    title = PROVIDER_TITLES.get(provider, provider)
+    title = title_for(provider)
     logger.warning(
         "Listing %s account %r failed; its servers are left out of name "
         "lookups for now: %s", title, read.binding.ref.label, future.exception(),
@@ -1045,7 +1083,7 @@ class TargetNotFoundError(LookupError):
         self.provider = provider
         self.reference = reference
         self.labels = list(labels)
-        title = PROVIDER_TITLES.get(provider, provider)
+        title = title_for(provider)
         super().__init__(
             f"No {title} server {reference!r} in any account ({', '.join(self.labels)})."
         )
@@ -1063,10 +1101,15 @@ class ProviderTarget:
 
     @property
     def native_id(self) -> str:
-        """The provider id to call the API with (the row's id when known)."""
-        if self.row is not None and self.row.get("id"):
-            return str(self.row["id"])
-        return self.reference
+        """The provider id to call the API with (the row's id when known).
+
+        A registered provider's row keeps it under ``native_id``; its ``id``
+        is the app's own.
+        """
+        if self.row is None:
+            return self.reference
+        key = "native_id" if is_contract_row(self.row) else "id"
+        return str(self.row.get(key) or self.reference)
 
 
 async def _target_rows(fleet: Any, owner: Optional[AccountRef] = None) -> List[dict]:
@@ -1141,7 +1184,7 @@ async def resolve_provider_target(
         TargetNotFoundError: Several accounts, none of which lists the
             reference, and none was named.
     """
-    title = PROVIDER_TITLES.get(provider, provider)
+    title = title_for(provider)
     wanted = registry.account(provider, account) if account else None
     fleet = registry.fleet(provider)
     # A bare name or id with several accounts refreshes every account: which
@@ -1158,7 +1201,9 @@ async def resolve_provider_target(
     needle = (reference or "").strip()
     lower = needle.lower()
     matches = [r for r in in_scope(every_row) if str(r.get("id") or "").lower() == lower]
-    if not matches:
+    if matches:
+        matches = with_hidden_names(matches, in_scope(every_row), lower)
+    else:
         label, sep, rest = needle.partition("/")
         if sep and label and rest:
             if label.lower() == CUSTOM_QUALIFIER:
@@ -1168,7 +1213,7 @@ async def resolve_provider_target(
             ref = registry.find_account(label, include_unavailable=True)
             if ref is not None and ref.provider != provider:
                 raise UnknownAccountError(
-                    f"{ref.label!r} is a {PROVIDER_TITLES.get(ref.provider, ref.provider)} "
+                    f"{ref.label!r} is a {title_for(ref.provider)} "
                     f"account, not a {title} account"
                 )
             if ref is not None:
@@ -1181,7 +1226,9 @@ async def resolve_provider_target(
                 needle, lower = rest, rest.lower()
         scoped = in_scope(every_row)
         matches = [r for r in scoped if str(r.get("id") or "").lower() == lower]
-        if not matches:
+        if matches:
+            matches = with_hidden_names(matches, scoped, lower)
+        else:
             matches = [r for r in scoped if str(r.get("name") or "").lower() == lower]
 
     if len(matches) > 1:

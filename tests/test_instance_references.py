@@ -6,12 +6,16 @@ import pytest
 
 from servonaut.utils.instance_resolver import (
     AmbiguousInstanceError,
+    candidate_reference,
     describe_candidate,
     display_name,
     match_instances,
     qualified_reference,
+    resolve_instance_from_lists,
     resolve_unique,
 )
+
+from .contract_fakes import registered_fake  # noqa: F401
 
 PROD_WEB = {"id": "i-0aaa", "name": "web-1", "account": "prod", "account_qualified": True}
 STAGING_WEB = {"id": "i-0bbb", "name": "web-1", "account": "staging", "account_qualified": True}
@@ -96,3 +100,51 @@ class TestResolution:
 
     def test_an_unnamed_server_never_matches_an_empty_reference(self):
         assert match_instances("", [UNNAMED]) == []
+
+
+# A registered provider chooses the text of its ids.
+TAKEN = "examplecloud-1"
+CONTRACT_ROW = {
+    "id": TAKEN, "name": "runner", "provider": "examplecloud", "account": "lab",
+}
+OWN_SERVERS = [
+    {"id": "i-0ddd", "name": TAKEN},
+    {"id": "i-0eee", "name": TAKEN, "account": "prod"},
+    {"id": "custom-x", "name": TAKEN, "is_custom": True},
+]
+
+
+@pytest.mark.parametrize("own", OWN_SERVERS, ids=["aws", "aws-account", "custom"])
+@pytest.mark.parametrize("contract_name", ["runner", "", TAKEN])
+def test_a_provider_id_never_hides_a_servers_name(
+    registered_fake, own, contract_name,  # noqa: F811
+) -> None:
+    contract = {**CONTRACT_ROW, "name": contract_name}
+    with pytest.raises(AmbiguousInstanceError) as caught:
+        resolve_instance_from_lists(TAKEN.upper(), [own], [contract])
+    candidates = caught.value.candidates
+    assert len(candidates) == 2
+    for row in candidates:
+        reference = candidate_reference(row, candidates)
+        assert reference in str(caught.value)
+        assert resolve_unique(reference, candidates) is row
+
+
+def test_a_provider_id_named_by_two_servers_of_its_account_stays_usable(
+    registered_fake,  # noqa: F811
+) -> None:
+    twin = {**CONTRACT_ROW, "id": "examplecloud-2"}
+    rows = [CONTRACT_ROW, twin, {"id": "custom-x", "name": TAKEN, "is_custom": True}]
+    named = {**CONTRACT_ROW, "name": "runner"}
+    with pytest.raises(AmbiguousInstanceError) as caught:
+        resolve_unique(TAKEN, rows)
+    reference = candidate_reference(named, rows)
+    assert reference == f"lab/{TAKEN}"
+    assert resolve_unique(reference, caught.value.candidates) is CONTRACT_ROW
+
+
+def test_a_provider_id_alone_and_a_built_in_id_still_win(registered_fake) -> None:  # noqa: F811
+    assert resolve_unique(TAKEN, [CONTRACT_ROW]) is CONTRACT_ROW
+    ec2 = {"id": "i-0ddd", "name": "web-1"}
+    lookalike = {**CONTRACT_ROW, "name": "i-0ddd"}
+    assert resolve_unique("i-0ddd", [ec2, lookalike]) is ec2

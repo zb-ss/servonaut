@@ -4,19 +4,46 @@ A row is recognised positively: by the flag its source puts on it, by its
 provider label, or by the shape of its id. A row that matches none of these
 is ``UNKNOWN``, so nothing provider-specific is ever done to it by default.
 
+The families built into the app are a fixed table. Further providers that
+implement the contract (:mod:`servonaut.providers.contract`) are added at run
+time with :func:`register_provider`.
+
 This module imports the standard library only, so that any layer can use it.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Any, FrozenSet, Mapping, Optional, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
+
+if TYPE_CHECKING:
+    from servonaut.providers.contract import ProviderBackend
 
 UNKNOWN = "unknown"
 AWS = "aws"
 SHARED = "shared"
 
+# The shape of a family id. Here rather than in the contract module because
+# registration checks it and this module imports nothing of the app.
+FAMILY_RE = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+FAMILY_MAX_LENGTH = 32
+
 _POWER = ("power.start", "power.stop", "power.reboot")
+# What a registered provider may declare.
+_CAPABILITIES = frozenset(("list", "state", *_POWER, "tools"))
+_TITLE_MAX_LENGTH = 64
 
 
 @dataclass(frozen=True)
@@ -77,6 +104,100 @@ NEVER_REGISTERED: FrozenSet[str] = frozenset((
 BUILTIN_ONLY: FrozenSet[str] = frozenset(("gcp", "azure"))
 
 
+@dataclass(frozen=True)
+class ProviderAccount:
+    """One account of a registered provider, as its registration supplies it."""
+
+    label: str
+    # Builds the backend that talks to this account.
+    backend: Callable[[], "ProviderBackend"]
+    # Credential values, removed from every message before it is shown.
+    secrets: Tuple[str, ...] = ()
+
+
+AccountsSource = Callable[[Any], Sequence[ProviderAccount]]
+
+
+@dataclass(frozen=True)
+class _Registration:
+    descriptor: ProviderDescriptor
+    accounts: AccountsSource
+
+
+_REGISTERED: Dict[str, _Registration] = {}
+
+
+def register_provider(
+    descriptor: ProviderDescriptor, *, accounts: AccountsSource, builtin: bool = False,
+) -> None:
+    """Add a provider that implements the contract.
+
+    Args:
+        descriptor: The new family; its rows carry no flag, only ``provider``.
+        accounts: Called with the app config; returns the accounts to list,
+            the primary one first.
+        builtin: True only for backends shipped with the app, which may take
+            the names in ``BUILTIN_ONLY``.
+
+    Raises:
+        ValueError: The family or its descriptor is not acceptable.
+    """
+    family = descriptor.id
+    if len(family) > FAMILY_MAX_LENGTH or not re.fullmatch(FAMILY_RE, family):
+        raise ValueError(f"Provider family {family!r} is not a valid name")
+    if family in NEVER_REGISTERED:
+        raise ValueError(f"Provider family {family!r} is reserved")
+    if family in BUILTIN_ONLY and not builtin:
+        raise ValueError(f"Provider family {family!r} is reserved for the app")
+    if family in _REGISTERED:
+        raise ValueError(f"Provider family {family!r} is already registered")
+    # A server id is "<family>-<native id>", so no family may begin another.
+    for other in (*NEVER_REGISTERED, *BUILTIN_ONLY, *_REGISTERED):
+        if family.startswith(f"{other}-") or other.startswith(f"{family}-"):
+            raise ValueError(f"Provider family {family!r} clashes with {other!r}")
+    if descriptor.row_flag is not None:
+        raise ValueError(f"Provider family {family!r} cannot have a row flag")
+    if "list" not in descriptor.capabilities:
+        raise ValueError(f"Provider family {family!r} must be able to list servers")
+    if set(descriptor.capabilities) - _CAPABILITIES:
+        raise ValueError(f"Provider family {family!r} declares an unknown capability")
+    if descriptor.legacy:
+        raise ValueError(f"Provider family {family!r} cannot be marked as built in")
+    if descriptor.aliases:
+        raise ValueError(f"Provider family {family!r} cannot have aliases")
+    title = descriptor.title
+    if not (
+        isinstance(title, str)
+        and title.strip()
+        and len(title) <= _TITLE_MAX_LENGTH
+        and title.isprintable()
+    ):
+        raise ValueError(
+            f"Provider family {family!r} needs a printable title of at most "
+            f"{_TITLE_MAX_LENGTH} characters"
+        )
+    _REGISTERED[family] = _Registration(descriptor, accounts)
+
+
+def unregister_provider(family: str) -> None:
+    """Remove a registered provider (for tests and test harnesses)."""
+    _REGISTERED.pop(family, None)
+
+
+def registered() -> Tuple[ProviderDescriptor, ...]:
+    """The registered providers, in the order they were added."""
+    return tuple(entry.descriptor for entry in _REGISTERED.values())
+
+
+def accounts_source(family: str) -> AccountsSource:
+    """The function that lists a registered provider's accounts.
+
+    Raises:
+        KeyError: *family* is not registered.
+    """
+    return _REGISTERED[family].accounts
+
+
 def row_family(row: Mapping[str, Any]) -> str:
     """The id of the family *row* belongs to, or ``UNKNOWN``."""
     # A team's shared row keeps the flags of the server it mirrors.
@@ -88,7 +209,9 @@ def row_family(row: Mapping[str, Any]) -> str:
     label = str(row.get("provider") or "").strip().lower()
     if label:
         # A label naming a flagged family, without its flag, is not trusted.
-        return AWS if label in _AWS_LABELS else UNKNOWN
+        if label in _AWS_LABELS:
+            return AWS
+        return label if label in _REGISTERED else UNKNOWN
     # EC2 rows carry neither flag nor label, only the instance id.
     return AWS if str(row.get("id") or "").startswith("i-") else UNKNOWN
 
@@ -109,7 +232,8 @@ def descriptor_for(
 ) -> Optional[ProviderDescriptor]:
     """The descriptor of a row or a family id; None when it is not known."""
     family = row_or_family if isinstance(row_or_family, str) else row_family(row_or_family)
-    return _BY_ID.get(family)
+    entry = _REGISTERED.get(family)
+    return entry.descriptor if entry is not None else _BY_ID.get(family)
 
 
 def title_for(row_or_family: Union[str, Mapping[str, Any]]) -> str:
@@ -125,4 +249,4 @@ def title_for(row_or_family: Union[str, Mapping[str, Any]]) -> str:
 
 def families() -> Tuple[str, ...]:
     """Every known family id. For membership tests, not an order to list by."""
-    return tuple(_BY_ID)
+    return (*_BY_ID, *_REGISTERED)

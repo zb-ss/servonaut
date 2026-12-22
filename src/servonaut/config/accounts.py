@@ -70,7 +70,7 @@ class AccountRef:
     @property
     def title(self) -> str:
         """``"Hetzner · staging"`` style name for messages."""
-        return f"{PROVIDER_TITLES.get(self.provider, self.provider)} · {self.label}"
+        return f"{title_for(self.provider)} · {self.label}"
 
 
 @dataclass(frozen=True)

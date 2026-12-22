@@ -13,6 +13,11 @@ it for:
 The primary account of each provider is built exactly like before extra
 accounts existed, so a config without extra accounts behaves as it always
 did.
+
+Providers registered through the contract (see
+:mod:`servonaut.providers.descriptors`) supply their own accounts; each one
+is served by a :class:`~servonaut.providers.cached.CachedProvider` and used
+like any other.
 """
 
 from __future__ import annotations
@@ -31,17 +36,29 @@ from servonaut.config.accounts import (
     AccountRef,
     account_cache_path,
     account_problems,
+    all_account_refs,
     aws_accounts,
     aws_enabled,
     describe_account_problems,
     hetzner_accounts,
     hetzner_robot_accounts,
+    label_problem,
     ovh_accounts,
     ovh_cache_path,
     primary_label,
 )
 from servonaut.config.hetzner_identity import effective_project_id
-from servonaut.providers.descriptors import SHARED, UNKNOWN, row_family
+from servonaut.providers.descriptors import (
+    SHARED,
+    UNKNOWN,
+    ProviderAccount,
+    ProviderDescriptor,
+    accounts_source,
+    registered,
+    row_family,
+    title_for,
+)
+from servonaut.providers.scrub import scrub, secret_values
 from servonaut.services.accounts.aws_account import AWSAccountContext
 from servonaut.services.accounts.fleet import ACCOUNT_KEY, AccountBinding, AccountFleet
 
@@ -134,6 +151,8 @@ class _ProviderAccounts:
     # Every account the config sets up (valid label and settings), whether
     # or not it can connect right now.
     configured: List[AccountRef] = field(default_factory=list)
+    # A registered contract provider's accounts.
+    contract: bool = False
 
 
 @dataclass
@@ -206,6 +225,7 @@ class AccountRegistry:
         self._build_hetzner(state, skipped)
         self._build_ovh(state, skipped)
         self._build_hetzner_robot(state, skipped)
+        self._build_contract(state)
         self._state = state
 
     def cached_aws_servers(self) -> int:
@@ -331,6 +351,23 @@ class AccountRegistry:
             accounts.settings[ref.key] = effective
             accounts.services[ref.key] = service
 
+    def _build_contract(self, state: _RegistryState) -> None:
+        """The accounts of every registered provider.
+
+        Runs after the built-in providers, so an account that already has a
+        label keeps it.
+        """
+        taken = {ref.key for ref in all_account_refs(state.config)}
+        for descriptor in registered():
+            # Filled while building, so a failure's message can be scrubbed.
+            secrets: List[str] = []
+            try:
+                _build_registered(state, descriptor, taken, secrets)
+            except Exception as exc:  # noqa: BLE001 - one provider never breaks another
+                logger.warning(
+                    "%s is not available: %s", descriptor.title, _failure_reason(exc, secrets),
+                )
+
     # ------------------------------------------------------------------
     # Accounts
     # ------------------------------------------------------------------
@@ -357,6 +394,17 @@ class AccountRegistry:
         """Every account the config sets up for *provider*, usable or not."""
         return list(self._state.provider(provider).configured)
 
+    def registered_account_labels(self) -> List[str]:
+        """Labels of the registered providers' accounts, usable or not.
+
+        No config section lists them, so whatever hides account labels has
+        to be told about them.
+        """
+        return [
+            ref.label for accounts in self._state.providers.values() if accounts.contract
+            for ref in accounts.configured
+        ]
+
     def unavailable_reason(self, ref: AccountRef) -> Optional[str]:
         """Why a configured account cannot be used, or None when it can."""
         return self._state.unavailable.get(f"{ref.provider}:{ref.key}")
@@ -373,7 +421,7 @@ class AccountRegistry:
 
     def has_multiple_accounts(self) -> bool:
         """True when any provider has more than one configured account."""
-        return any(self.is_multi(p) for p in (AWS, HETZNER, OVH, HETZNER_ROBOT))
+        return any(self.is_multi(p) for p in _listed_providers(self._state))
 
     def account(self, provider: str, label: Optional[str] = None) -> AccountRef:
         """The account of *provider* named *label* (None = default account).
@@ -404,7 +452,7 @@ class AccountRegistry:
         if not wanted:
             return None
         state = self._state
-        for provider in (AWS, HETZNER, OVH, HETZNER_ROBOT):
+        for provider in _listed_providers(state):
             accounts = state.provider(provider)
             refs = accounts.configured if include_unavailable else accounts.refs
             for ref in refs:
@@ -603,10 +651,108 @@ class AccountRegistry:
         }
         fleet = AccountFleet(
             provider, bindings, qualified=len(accounts.configured) > 1,
-            unavailable=unavailable,
+            unavailable=unavailable, report_repeats=accounts.contract,
         )
         state.fleets[provider] = fleet
         return fleet
+
+
+# ---------------------------------------------------------------------------
+# Registered providers
+# ---------------------------------------------------------------------------
+
+
+def _failure_reason(exc: Exception, secrets: List[str]) -> str:
+    """Why *exc* was raised, safe to show and log."""
+    try:
+        text = str(exc)
+    except Exception:  # noqa: BLE001 - an exception class we did not write
+        text = ""
+    return scrub(text or type(exc).__name__, secrets)
+
+
+def _account_setup_failed(title: str, label: str, reason: str) -> str:
+    return "The {title} account {label!r} could not be set up: {reason}".format(
+        title=title, label=label, reason=reason,
+    )
+
+
+def _build_registered(
+    state: _RegistryState,
+    descriptor: ProviderDescriptor,
+    taken: set[str],
+    secrets: List[str],
+) -> None:
+    """Add one registered provider's accounts to *state*.
+
+    An account whose backend cannot be built is unavailable on its own. Every
+    account's secrets are added to *secrets* before anything else is read.
+
+    Raises:
+        Exception: The registration's account list cannot be used; nothing of
+            the provider is added.
+    """
+    from servonaut.providers.cached import CachedProvider
+    from servonaut.services.cache_service import CacheService
+
+    family = descriptor.id
+    entries: List[ProviderAccount] = list(accounts_source(family)(state.config))
+    for entry in entries:
+        if isinstance(entry, ProviderAccount):
+            secrets.extend(secret_values(entry.secrets))
+    if not all(isinstance(entry, ProviderAccount) for entry in entries):
+        raise TypeError("Its account list holds an entry that is not a provider account.")
+    labels = [(entry.label or "").strip() for entry in entries]
+
+    accounts = _ProviderAccounts(contract=True)
+    unavailable: List[tuple[AccountRef, str]] = []
+    claimed: set[str] = set()
+    base_path = str(Path(CacheService.CACHE_PATH).with_name(f"{family}_cache.json"))
+    for index, (entry, label) in enumerate(zip(entries, labels)):
+        ref = AccountRef(family, label, index == 0)
+        problem = label_problem(label)
+        if problem is None and ref.key in taken | claimed:
+            problem = f"account label {label!r} is already used by another account"
+        if problem is not None:
+            # A label repeated within the provider has no identity of its own.
+            if any(ref.key == other.key for other in accounts.configured):
+                state.problems.append(f"{descriptor.title} account is skipped: {problem}")
+                continue
+            accounts.configured.append(ref)
+            unavailable.append((ref, problem))
+            continue
+        claimed.add(ref.key)
+        accounts.configured.append(ref)
+        try:
+            # Keyed by label for every account, the first one too: an account
+            # that moves to the front must not read another's servers.
+            service = CachedProvider(
+                family, entry.backend(),
+                cache_path=Path(account_cache_path(base_path, ref.key)),
+                cache_ttl_seconds=state.config.cache_ttl_seconds,
+                capabilities=descriptor.capabilities, secrets=entry.secrets,
+            )
+        except Exception as exc:  # noqa: BLE001 - one account never breaks another
+            reason = _failure_reason(exc, secrets)
+            problem = _account_setup_failed(descriptor.title, label, reason)
+            logger.warning("Account configuration: %s", problem)
+            state.problems.append(problem)
+            unavailable.append((ref, reason))
+            continue
+        accounts.refs.append(ref)
+        accounts.services[ref.key] = service
+        accounts.settings[ref.key] = entry
+
+    taken.update(claimed)
+    state.providers[family] = accounts
+    for ref, reason in unavailable:
+        _mark_unavailable(state, ref, reason)
+
+
+def _listed_providers(state: _RegistryState) -> tuple[str, ...]:
+    """Every provider with accounts in *state*, the built-in ones first."""
+    contract = (name for name, accounts in state.providers.items() if accounts.contract)
+    return (AWS, HETZNER, OVH, HETZNER_ROBOT, *contract)
 
 
 # ---------------------------------------------------------------------------
@@ -621,7 +767,7 @@ def _mark_unavailable(state: _RegistryState, ref: AccountRef, reason: str) -> No
 
 def _account(state: _RegistryState, provider: str, label: Optional[str]) -> AccountRef:
     """See :meth:`AccountRegistry.account`."""
-    title = PROVIDER_TITLES.get(provider, provider)
+    title = title_for(provider)
     accounts = state.provider(provider)
     refs = accounts.refs
     if not label:
@@ -667,7 +813,7 @@ def _no_usable_account(state: _RegistryState, provider: str) -> UnknownAccountEr
     A configured provider says why each account cannot connect, so a single
     account keeps its setup hint (for Hetzner: where the token is read from).
     """
-    title = PROVIDER_TITLES.get(provider, provider)
+    title = title_for(provider)
     configured = state.provider(provider).configured
     if not configured:
         return UnknownAccountError(f"{title} is not configured")

@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from servonaut.config.accounts import AccountRef
 from servonaut.services.load_progress import LoadProgress
@@ -59,6 +59,14 @@ def tag_rows(
     return tagged
 
 
+def _same_server(row: dict, other: dict) -> bool:
+    """Whether two rows with one id describe one server."""
+    return all(
+        row.get(key) == other.get(key)
+        for key in ("name", "public_ip", "private_ip", "hostname")
+    )
+
+
 class AccountFleet:
     """All accounts of one provider behind a single-service-like surface."""
 
@@ -69,6 +77,7 @@ class AccountFleet:
         *,
         qualified: Optional[bool] = None,
         unavailable: Optional[Dict[str, str]] = None,
+        report_repeats: bool = False,
     ):
         """Merge *bindings* (the usable accounts) into one inventory.
 
@@ -79,6 +88,9 @@ class AccountFleet:
                 account keeps its servers named while the other one is down.
             unavailable: Configured accounts that cannot connect, by label,
                 with the reason; every refresh reports them.
+            report_repeats: Whether a refresh also reports servers left out
+                because an earlier account listed the same id. For providers
+                whose ids are only required to be unique, not known to be.
         """
         if not bindings:
             raise ValueError(f"AccountFleet for {provider} needs at least one account")
@@ -94,6 +106,10 @@ class AccountFleet:
         # Accounts whose servers were already listed by an earlier account
         # (the same account configured twice): {later label: earlier label}.
         self.duplicate_accounts: Dict[str, str] = {}
+        self._report_repeats = report_repeats
+        # Servers left out for a repeated id, by (later, earlier) account,
+        # not counting duplicate accounts.
+        self._repeats: Dict[Tuple[str, str], int] = {}
         self._account_ids: Dict[str, str] = {}
         # Accounts that have answered in the refresh now running.
         self._answered: set[str] = set()
@@ -211,7 +227,12 @@ class AccountFleet:
         # Some accounts refreshed cleanly while others failed: the fleet
         # mixes fresh rows with cached (or missing) ones.
         self.last_fetch_partial = partial or (bool(errors) and clean > 0)
-        return self._dedupe(rows)
+        kept = self._dedupe(rows)
+        if self._report_repeats and self._repeats:
+            errors.extend(self._repeat_messages())
+            self.last_fetch_error = "; ".join(errors)
+            self.last_fetch_partial = True
+        return kept
 
     async def _fetch_one(self, binding: AccountBinding, force_refresh: bool) -> List[dict]:
         try:
@@ -239,6 +260,18 @@ class AccountFleet:
     def _labelled(self, binding: AccountBinding, message: str) -> str:
         return f"{binding.ref.label}: {message}" if self.multi else message
 
+    def _repeat_messages(self) -> List[str]:
+        messages = []
+        for (later, earlier), count in self._repeats.items():
+            template = (
+                "{label}: 1 server has the same id as a server of {earlier} and is not listed"
+                if count == 1 else
+                "{label}: {count} servers have the same id as servers of {earlier} "
+                "and are not listed"
+            )
+            messages.append(template.format(label=later, count=count, earlier=earlier))
+        return messages
+
     def _dedupe(self, rows: List[dict]) -> List[dict]:
         """Drop rows whose id an earlier account already listed.
 
@@ -248,12 +281,20 @@ class AccountFleet:
         same account configured twice (two AWS profiles for one account).
         Two accounts may legitimately share some servers (two OVH accounts
         with access to one Public Cloud project), which is not reported.
+
+        With ``report_repeats``, ids are not known to be unique, so an account
+        is a duplicate only when each of its servers is the same server as one
+        of a single earlier account: id, name, addresses and hostname.
         """
         seen: Dict[str, str] = {}
+        first_rows: Dict[str, dict] = {}
+        # Accounts with a repeated id that stands for another server.
+        distinct: set[str] = set()
         kept: List[dict] = []
         repeated_from: Dict[str, str] = {}
         rows_of: Dict[str, int] = {}
         repeats_of: Dict[str, int] = {}
+        pairs: Dict[Tuple[str, str], int] = {}
         for row in rows:
             instance_id = str(row.get("id") or "")
             owner = row.get(ACCOUNT_KEY, "")
@@ -262,14 +303,24 @@ class AccountFleet:
                 if seen[instance_id] != owner:
                     repeats_of[owner] = repeats_of.get(owner, 0) + 1
                     repeated_from.setdefault(owner, seen[instance_id])
+                    pair = (owner, seen[instance_id])
+                    pairs[pair] = pairs.get(pair, 0) + 1
+                    if not _same_server(row, first_rows[instance_id]):
+                        distinct.add(owner)
                 continue
             if instance_id:
                 seen[instance_id] = owner
+                first_rows[instance_id] = row
             kept.append(row)
         duplicates = {
             owner: earlier for owner, earlier in repeated_from.items()
             if repeats_of.get(owner) == rows_of.get(owner)
         }
+        if self._report_repeats:
+            duplicates = {
+                owner: earlier for owner, earlier in duplicates.items()
+                if owner not in distinct and sum(pair[0] == owner for pair in pairs) == 1
+            }
         if duplicates and duplicates != self.duplicate_accounts:
             for later, earlier in duplicates.items():
                 logger.warning(
@@ -278,4 +329,7 @@ class AccountFleet:
                     self.provider, later, earlier,
                 )
         self.duplicate_accounts = duplicates
+        self._repeats = {
+            pair: count for pair, count in pairs.items() if pair[0] not in duplicates
+        }
         return kept
