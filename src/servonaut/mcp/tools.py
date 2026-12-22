@@ -26,6 +26,7 @@ from servonaut.mcp.hetzner_load_balancers import HetznerLoadBalancerTools
 from servonaut.mcp.hetzner_dns import HetznerDNSTools
 from servonaut.mcp.hetzner_storage_boxes import HetznerStorageBoxTools
 from servonaut.mcp.hetzner_robot import RobotTools
+from servonaut.providers import descriptor_for
 from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.mcp.db_staging import (
     DEFAULT_MAX_TOKENS as DEFAULT_STAGING_MAX_TOKENS,
@@ -9235,7 +9236,13 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         # Only a config in the site's own AWS account can protect it; with
         # several accounts and the site's unknown, no config is guessed.
         site_account = acl.get("account")
-        if (
+        # A ban config cannot protect a server of a provider not built in.
+        family = acl.get("family")
+        descriptor = descriptor_for(family) if family else None
+        unprotected = bool(family) and not (descriptor and descriptor.legacy)
+        if unprotected:
+            webacl_note += "; the site's provider is not recognised, so no ban config applies"
+        elif (
             site_account is None and self._accounts is not None
             and self._accounts.is_multi('aws')
         ):
@@ -9284,7 +9291,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 "if it trusts forwarded IPs."
             ),
         )
-        self._audit.log('block_ip', args, out, False, 'no_aws_layer')
+        reason = 'unknown_provider' if unprotected else 'no_aws_layer'
+        self._audit.log('block_ip', args, out, False, reason)
         return out
 
     def _format_block_ip(self, site, ip, action, layer, applied, detail,
