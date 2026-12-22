@@ -14,6 +14,7 @@ import os
 import re
 from typing import Any, Optional
 
+from servonaut.providers import descriptor_for, families
 from servonaut.services.memory.redaction import default_redactor
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,9 @@ _NAME_SUFFIXES = [
 _PUBLIC_PROVIDERS = frozenset({
     "aws", "ec2", "amazon", "gcp", "azure", "hetzner", "hetzner-robot", "ovh", "ovhcloud",
     "digitalocean", "custom",
-})
+}) | frozenset(
+    name for family in families() for name in (family, *descriptor_for(family).aliases)
+)
 # What any other provider label becomes. Only custom servers carry a label
 # of their own choosing, and it may name a company; they are custom servers
 # whatever the label says, so the stand-in keeps that category.

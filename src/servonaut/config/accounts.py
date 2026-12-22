@@ -27,6 +27,7 @@ from servonaut.config.schema import (
     OVHAccount,
     OVHConfig,
 )
+from servonaut.providers import title_for
 
 if TYPE_CHECKING:
     from servonaut.config.schema import AppConfig
@@ -38,7 +39,9 @@ OVH = "ovh"
 PROVIDERS: Tuple[str, ...] = (AWS, HETZNER, OVH)
 
 # Display names used in messages ("Hetzner · staging: ...").
-PROVIDER_TITLES: Dict[str, str] = {AWS: "AWS", HETZNER: "Hetzner", OVH: "OVH", HETZNER_ROBOT: "Hetzner Robot"}
+PROVIDER_TITLES: Dict[str, str] = {
+    provider: title_for(provider) for provider in (AWS, HETZNER, OVH, HETZNER_ROBOT)
+}
 
 LABEL_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,%d}$" % (ACCOUNT_LABEL_MAX_LENGTH - 1)

@@ -21,6 +21,7 @@ from importlib.metadata import version as pkg_version
 
 logger = logging.getLogger(__name__)
 
+from servonaut.providers import is_aws_row
 from servonaut.services.memory.redaction import default_redactor, scan_for_secrets
 from servonaut.services.api_client import APIError
 from servonaut.services.report_scrubber import InventoryScrubber
@@ -272,7 +273,10 @@ class BugReportService:
         if consent.include_anonymous_telemetry:
             provider_counts: Dict[str, int] = {}
             for inst in instances:
-                provider = str(inst.get("provider", "aws")).lower()
+                # EC2 rows carry no label; any other unlabelled row is not AWS.
+                provider = str(
+                    inst.get("provider") or ("aws" if is_aws_row(inst) else "custom")
+                ).lower()
                 if provider not in _KNOWN_PROVIDERS:
                     provider = "custom"
                 provider_counts[provider] = provider_counts.get(provider, 0) + 1
