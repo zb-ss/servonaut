@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from servonaut.providers import families
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.memory.status import STOPPED_REASON, is_stopped_instance
@@ -1294,7 +1295,7 @@ def _cmd_purge(args: Any, memory_service: Any) -> int:
         # we may not have it — the store's clear() falls through to
         # provider="custom" which only matches the custom dir.  Iterate
         # over every provider sub-directory to be thorough.
-        for provider in ("aws", "custom", "ovh", "gcp", "azure"):
+        for provider in dict.fromkeys(("aws", "custom", "ovh", "gcp", "azure", *families())):
             try:
                 memory_service.clear(iid, modules=None, provider=provider)
             except Exception as exc:  # noqa: BLE001
