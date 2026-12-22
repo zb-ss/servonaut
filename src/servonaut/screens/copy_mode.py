@@ -7,6 +7,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static, TextArea
 
+from servonaut.i18n import tr, trn
 from servonaut.utils.platform_utils import copy_to_clipboard
 from servonaut.widgets.dialogs import (
     DialogActions, DialogContent, DialogFrame, DialogNotificationSpace,
@@ -21,8 +22,8 @@ class CopyModeScreen(ModalScreen[None]):
     """
 
     BINDINGS = [
-        Binding("escape", "close", "Close", show=True),
-        Binding("y", "copy", "Copy", show=True),
+        Binding("escape", "close", tr("Close"), show=True),
+        Binding("y", "copy", tr("Copy"), show=True),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -39,7 +40,7 @@ class CopyModeScreen(ModalScreen[None]):
     }
     """
 
-    def __init__(self, text: str, title: str = "Copy mode") -> None:
+    def __init__(self, text: str, title: str = tr("Copy mode")) -> None:
         super().__init__()
         self._text = text
         self._title = title
@@ -48,7 +49,8 @@ class CopyModeScreen(ModalScreen[None]):
         yield DialogNotificationSpace()
         frame = DialogFrame(
             heading=Static(
-                "Select text with mouse | [bold]y[/bold] Copy selection | [bold]Esc[/bold] Close",
+                # TRANSLATORS: "y" and "Esc" are key names; leave them as they are.
+                tr("Select text with mouse | [bold]y[/bold] Copy selection | [bold]Esc[/bold] Close"),
                 id="copy-mode-hint",
                 classes="dialog-muted",
             ),
@@ -56,8 +58,8 @@ class CopyModeScreen(ModalScreen[None]):
                 TextArea(self._text, id="copy-mode-text", read_only=True, soft_wrap=True),
             ),
             actions=DialogActions(
-                Button("Close", id="copy-mode-close"),
-                Button("Copy", variant="primary", id="copy-mode-copy"),
+                Button(tr("Close"), id="copy-mode-close"),
+                Button(tr("Copy"), variant="primary", id="copy-mode-copy"),
             ),
             size="fill",
             id="copy-mode-container",
@@ -75,12 +77,25 @@ class CopyModeScreen(ModalScreen[None]):
         text = selected if selected else self._text
 
         if copy_to_clipboard(text):
-            label = "selection" if selected else "all content"
-            lines = len(text.splitlines())
-            self.app.notify(f"Copied {label} ({lines} lines)")
+            self.app.notify(self._copied_message(text, bool(selected)))
         else:
             self.app.copy_to_clipboard(text)
-            self.app.notify("Copied (via terminal)")
+            self.app.notify(tr("Copied (via terminal)"))
+
+    @staticmethod
+    def _copied_message(text: str, is_selection: bool) -> str:
+        lines = len(text.splitlines())
+        if is_selection:
+            return trn(
+                "Copied selection ({count} line)",
+                "Copied selection ({count} lines)",
+                count=lines,
+            )
+        return trn(
+            "Copied all content ({count} line)",
+            "Copied all content ({count} lines)",
+            count=lines,
+        )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()

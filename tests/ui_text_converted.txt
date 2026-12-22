@@ -1,0 +1,4 @@
+# Files whose text on screen is translated, relative to src/servonaut.
+# tests/test_ui_text.py checks each of them.
+screens/copy_mode.py
+screens/scan_confirm.py

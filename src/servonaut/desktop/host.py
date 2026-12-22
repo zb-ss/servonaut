@@ -131,6 +131,11 @@ class DesktopHost:
 
     def _default_app_factory(self, transport: DesktopDriverTransport) -> App[Any]:
         """Construct real ServonautApp with the bounded desktop driver."""
+        # Screens translate text as they load, so this runs before the app import.
+        from servonaut.i18n import install_configured_language
+
+        install_configured_language(None)
+
         from servonaut.app import ServonautApp
 
         driver_cls = desktop_driver_class(transport)

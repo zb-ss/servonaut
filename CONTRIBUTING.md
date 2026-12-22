@@ -466,6 +466,59 @@ text comes from the theme:
 - The screenshot tests and the TUI end-to-end journeys fail on either mistake
   (`e2e/harness/markup_guard.py`).
 
+## Text on screen
+
+Text the interface shows goes through `servonaut.i18n`, which is built on the
+standard `gettext`. Only English ships today. CLI, MCP and relay output stays
+English and is not translated, because scripts, agents and logs read it. For
+the same reason, do not call these functions in code under `services/`, `mcp/`,
+`cli/` or in providers: agents and programs read that text too.
+
+```python
+from servonaut.i18n import tr, trc, trn
+from servonaut.utils.markup import escape_markup
+
+tr("Run scan")
+tr("Connect to {server}", server=escape_markup(name))
+trn("{count} server selected", "{count} servers selected", count=total)
+trc("verb", "Copy")  # for a word that is unclear on its own
+```
+
+- Translate whole sentences. Never join translated pieces and never insert a
+  translated word into a sentence; write one message per case.
+- For a message that is filled in later (a table of texts, say), store a small
+  function instead of a template:
+  `lambda server: tr("Start sent to {server}.", server=server)`.
+- Pass values by name. Only `{name}` is replaced (`{{` and `}}` give braces);
+  format specs and `.format()` do not work, so format a value before passing it.
+- A translation must keep every tag, bracket and backslash exactly as in the
+  English text; only their order may change. One that does not is ignored.
+- Use `trn` for plurals, never `"s" if count != 1 else ""`.
+- Compare ids, not labels: a label changes with the language.
+- The functions do not escape. Pass outside values (server names, error text)
+  through `escape_markup` from `servonaut.utils.markup` when the message is
+  read as markup.
+- Where a plain `Text` or `Content` object will do, prefer it to markup: wrap
+  the message with `inert_text` (`Text(inert_text(message))`), or use `cell`
+  and `literal` from the same module, which are never parsed.
+- The message itself is a plain string literal, not an f-string or a variable.
+- To tell a translator something, write a comment starting `TRANSLATORS:`
+  above the message.
+- The language is chosen once at start-up, so `tr()` also works in `BINDINGS`
+  and module-level tables.
+
+When a screen or widget is fully converted, add its path (relative to
+`src/servonaut`) to `tests/ui_text_converted.txt`; `tests/test_ui_text.py` then
+checks it for untranslated text. A string that is not shown to anyone can be
+marked `# not-ui: <reason>` on its line.
+
+To see which text is translated, start the app with the generated test
+language; anything without accents and `⟦ ⟧` around it was missed:
+
+```bash
+SERVONAUT_LANGUAGE=x-test servonaut
+```
+
 ## Screenshot tests
 
 `tests/snapshots/` renders the main screens with the real app and its real

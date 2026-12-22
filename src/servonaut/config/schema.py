@@ -2068,6 +2068,8 @@ class AppConfig:
         keyword_store_path: Path to keyword store file
         theme: Colour theme name, any registered Textual theme (default:
             servonaut). Legacy ``dark``/``light`` read as the Servonaut pair.
+        language: Language of the interactive interface, read once at start-up
+            (default: en). ``SERVONAUT_LANGUAGE`` overrides it.
         files_sort: The order of each Files pane, by side (``local`` and
             ``remote``), as "<column> <direction>" such as "modified
             descending". A missing or unreadable entry means Name ascending.
@@ -2102,6 +2104,7 @@ class AppConfig:
     command_history_path: str = "~/.servonaut/command_history.json"
     max_command_history: int = 50
     theme: str = "servonaut"
+    language: str = "en"
     # Local-only UI preference, written once when the Files screen closes.
     # Additive: an absent key reads as {} (Name ascending), so no migration.
     files_sort: Dict[str, str] = field(default_factory=dict)

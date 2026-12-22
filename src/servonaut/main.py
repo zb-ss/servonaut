@@ -1953,6 +1953,12 @@ def _main() -> None:
 
     _setup_logging(debug=args.debug)
 
+    # Only the interactive screens are translated. The CLI, --mcp and relay stay
+    # English on purpose: scripts, agents and audit logs read that text.
+    # Screens translate text as they load, so this runs before the app import.
+    from servonaut.i18n import install_configured_language
+    install_configured_language(Path(args.config) if args.config else None)
+
     from servonaut.app import ServonautApp
     from servonaut.runtime import detect_runtime
     from servonaut.utils.native_stderr import redirect_native_stderr
