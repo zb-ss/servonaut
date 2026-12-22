@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +11,7 @@ import pytest
 from servonaut.config.manager import ConfigManager
 from servonaut.i18n import active_language, install_configured_language
 from servonaut.i18n import _startup
+from tests.i18n._language_step import state_at_language_step
 
 
 def _config(tmp_path: Path, data: object) -> Path:
@@ -74,49 +72,16 @@ def test_config_loading_falls_back(tmp_path: Path, stored: dict, loaded: str) ->
     assert config.default_username == "deploy"
 
 
-# Run in a fresh interpreter: what matters is which interface modules are
-# loaded when the language step runs, and they all are in a used test process.
-_RECORD = """
-import json, sys
-from unittest.mock import MagicMock
-import servonaut.i18n
-
-def record(config_path):
-    loaded = sorted(
-        name for name in sys.modules
-        if name == "servonaut.app"
-        or name.startswith(("servonaut.screens.", "servonaut.widgets."))
-    )
-    print(json.dumps({"config": config_path and str(config_path), "loaded": loaded}))
-    raise SystemExit(0)
-
-servonaut.i18n.install_configured_language = record
-"""
 _TERMINAL = """
 from servonaut.main import main
 sys.argv = ["servonaut", "--config", sys.argv[1]]
 main()
 """
-_DESKTOP = """
-from servonaut.desktop.host import DesktopHost
-DesktopHost._default_app_factory(MagicMock(), MagicMock())
-"""
 
 
-@pytest.mark.parametrize(("start", "forwards_config"), [(_TERMINAL, True), (_DESKTOP, False)],
-                         ids=["terminal", "desktop"])
-def test_language_is_installed_before_any_interface_module(
-    tmp_path: Path, start: str, forwards_config: bool,
-) -> None:
-    config = tmp_path / "config.json"
-    source = Path(__file__).resolve().parents[2] / "src"
-    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
-           "PYTHONPATH": str(source)}
-    completed = subprocess.run(
-        [sys.executable, "-c", _RECORD + start, str(config)],
-        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
-    )
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.strip(), "the language step was never reached"
-    seen = json.loads(completed.stdout.splitlines()[-1])
-    assert seen == {"config": str(config) if forwards_config else None, "loaded": []}
+def test_language_is_installed_before_any_interface_module(tmp_path: Path) -> None:
+    """The desktop start path has the same test in ``tests/desktop``."""
+    config = str(tmp_path / "config.json")
+    assert state_at_language_step(_TERMINAL, tmp_path, config) == {
+        "config": config, "loaded": [],
+    }
