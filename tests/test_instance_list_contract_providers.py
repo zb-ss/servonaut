@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
 from textual.widgets import Input, Static
+from textual.worker import WorkerState
 
 from servonaut.config.schema import ConnectionProfile, ConnectionRule
 from servonaut.providers.contract import ErrorCode, ProviderError
@@ -25,7 +27,9 @@ from servonaut.providers.descriptors import (
 from servonaut.providers.rows import record_to_row
 from servonaut.screens.instance_list import FleetChip, InstanceListScreen
 from servonaut.services.accounts import AccountRegistry
-from servonaut.widgets.fleet_values import instance_values
+from servonaut.utils.platform_utils import CopyOutcome
+from servonaut.widgets import fleet_values
+from servonaut.widgets.fleet_values import ValueRow, instance_values
 from servonaut.widgets.instance_table import InstanceTable
 from tests.test_workflow_polish_regressions import _make_offline_app
 
@@ -449,3 +453,153 @@ def test_the_value_list_names_the_provider_by_its_title(registered_fake) -> None
     # A custom server may carry any label; it is shown as typed.
     custom = {"id": "custom-1", "is_custom": True, "provider": "examplecloud"}
     assert instance_values(custom)["provider"] == "examplecloud"
+
+
+@pytest.mark.asyncio
+async def test_a_new_refresh_replaces_the_one_still_listing(
+    tmp_path, registered_fake,  # noqa: F811
+) -> None:
+    import asyncio
+
+    aws = FakeAws()
+    app = _app(tmp_path, aws=aws)
+    async with _running(app) as pilot:
+        gate, started, cancelled = asyncio.Event(), [], []
+        lab = registered_fake.backends["lab"]
+        listing = lab.list_servers
+
+        async def held():
+            started.append(None)
+            try:
+                await gate.wait()
+            except asyncio.CancelledError:
+                cancelled.append(None)
+                raise
+            return await listing()
+
+        lab.list_servers = held
+        app.toasts.clear()
+        aws_calls = aws.calls
+        for attempt in range(3):
+            app.screen.action_refresh()
+            await _until(pilot, lambda: len(started) == attempt + 1)
+        await _until(pilot, lambda: len(cancelled) == 2)
+        # The newest refresh still owns the load.
+        assert FAMILY in app.screen._load_workers
+        assert app.screen._load.active
+
+        gate.set()
+        await _until(pilot, lambda: _idle(app))
+        assert app.toasts.count(f"{TITLE} refreshed: 2 instances") == 1
+        assert _names(app)[-2:] == BOTH
+        assert aws.calls > aws_calls
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_refresh_that_had_finished_changes_nothing(
+    tmp_path, registered_fake,  # noqa: F811
+) -> None:
+    app = _app(tmp_path)
+    async with _running(app):
+        screen = app.screen
+        app.toasts.clear()
+        screen._begin_load(FAMILY)
+        screen._load_workers[FAMILY] = newer = SimpleNamespace()
+        replaced = SimpleNamespace(
+            name=f"provider_refresh:{FAMILY}", is_finished=True, error=None,
+            result=[record_to_row(FAMILY, record("999", "stale-1"))],
+        )
+
+        screen.on_worker_state_changed(
+            SimpleNamespace(worker=replaced, state=WorkerState.SUCCESS),
+        )
+
+        assert _names(app) == BOTH
+        assert app.toasts == []
+        assert screen._load.active
+        assert screen._load_workers[FAMILY] is newer
+        del screen._load_workers[FAMILY]
+
+
+LAB_HOST = "web-1.lab.example"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES)
+async def test_a_server_with_only_a_host_name_shows_and_is_found_by_it(
+    tmp_path, registered_fake, size, monkeypatch,  # noqa: F811
+) -> None:
+    copied = []
+    monkeypatch.setattr(
+        fleet_values, "copy_text",
+        lambda _app, text: copied.append(text) or CopyOutcome.COPIED,
+    )
+    app = _app(tmp_path)
+    async with _running(app, size) as pilot:
+        app.screen.query_one("#search_input", Input).value = "web-1.lab"
+        await _until(pilot, lambda: _names(app) == [("web-1", "lab")])
+
+        table = app.screen.query_one(InstanceTable)
+        table.focus()
+        await pilot.pause()
+        wide = app.screen.query_one("#fleet_inspector").display
+        if wide:
+            header = app.screen.query_one("#fleet_inspector_header", Static)
+            assert f"{TITLE} · {LAB_HOST}" in str(header.render())
+        form = "list" if wide else "line"
+        row = app.screen.query_one(f"#fleet_value_{form}_hostname", ValueRow)
+        assert row.display
+        assert (row.label, row.value) == ("Hostname" if wide else "Host", LAB_HOST)
+
+        # The keys walk onto the new value and copy it.
+        app.screen.action_copy_value()
+        await pilot.pause()
+        step = "down" if wide else "right"
+        for _ in range(len(fleet_values.VALUE_FIELDS)):
+            if app.screen.focused is row:
+                break
+            await pilot.press(step)
+        assert app.screen.focused is row
+        await pilot.press("enter")
+        assert copied == [LAB_HOST]
+
+
+def test_only_a_registered_providers_row_lists_a_hostname(registered_fake) -> None:  # noqa: F811
+    row = record_to_row(FAMILY, record("202", "web-1", hostname=LAB_HOST))
+    assert instance_values(row)["hostname"] == LAB_HOST
+    for other in (
+        {"id": "custom-1", "is_custom": True, "hostname": LAB_HOST},
+        {"id": "s-1", "is_shared": True, "hostname": LAB_HOST},
+    ):
+        assert "hostname" not in instance_values(other)
+
+
+@pytest.mark.asyncio
+async def test_an_unusable_account_is_reported_once_until_asked_again(tmp_path) -> None:
+    register_provider(
+        ProviderDescriptor(FAMILY, TITLE, CAPABILITIES),
+        accounts=lambda _config: [ProviderAccount("prod", _broken_backend)],
+    )
+    try:
+        app = _app(tmp_path)
+
+        def warnings() -> int:
+            return sum(
+                toast.startswith(f"{TITLE} account prod is not available:")
+                for toast in app.toasts
+            )
+
+        async with _running(app) as pilot:
+            assert warnings() == 1
+            for _ in range(2):
+                previous = app.screen
+                app.switch_screen(InstanceListScreen())
+                await _until(pilot, lambda: app.screen is not previous and _idle(app))
+                await pilot.pause()
+            assert warnings() == 1
+
+            app.screen.action_refresh()
+            await _until(pilot, lambda: _idle(app))
+            assert warnings() == 2
+    finally:
+        unregister_provider(FAMILY)

@@ -7,9 +7,10 @@ import time
 from datetime import timedelta
 import logging
 from typing import Any, Dict, List, Optional, Tuple
+from weakref import WeakKeyDictionary
 
 from rich.cells import cell_len
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.content import Content
 from textual.css.query import NoMatches
@@ -85,6 +86,10 @@ def _sentence(text: str) -> str:
 
 # A registered provider's load worker is named after its family.
 _PROVIDER_WORKER_PREFIX = "provider_refresh:"
+
+# The (provider, account, reason) of each unusable account an app session has
+# been told about: the screen is rebuilt on every visit, the notice is not.
+_REPORTED_UNAVAILABLE: WeakKeyDictionary[App, set[tuple[str, str, str]]] = WeakKeyDictionary()
 
 
 def _refresh_error(provider: str, reason: str) -> str:
@@ -935,16 +940,23 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             name="hetzner_robot_refresh", group="hetzner_robot_refresh", exclusive=True, exit_on_error=False,
         )
 
-    def _fetch_registered_providers(self) -> None:
+    def _fetch_registered_providers(self, *, asked: bool = False) -> None:
         """Refresh every registered provider's instances in background."""
         for descriptor in registered():
-            self._fetch_registered_instances(descriptor.id)
+            self._fetch_registered_instances(descriptor.id, asked=asked)
 
-    def _fetch_registered_instances(self, family: str) -> None:
-        """Refresh every account of one registered provider via worker."""
+    def _fetch_registered_instances(self, family: str, *, asked: bool = False) -> None:
+        """Refresh every account of one registered provider via worker.
+
+        A refresh still listing the same provider is replaced.
+
+        Args:
+            family: The registered provider.
+            asked: The user asked for this refresh.
+        """
         inventory = self.app.provider_inventory(family)
         if inventory is None:
-            self._report_unavailable_accounts(family)
+            self._report_unavailable_accounts(family, asked=asked)
             return
         self._begin_load(family)
         self._expect_team_memory_load(family)
@@ -952,17 +964,22 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         self._run_load(
             family, inventory.fetch_instances_cached(force_refresh=True),
             # Its own group: an exclusive AWS restart must not cancel it.
-            name=name, group=name, exclusive=False, exit_on_error=False,
+            name=name, group=name, exclusive=True, exit_on_error=False,
         )
 
-    def _report_unavailable_accounts(self, family: str) -> None:
-        """Say why a registered provider with no usable account lists nothing."""
+    def _report_unavailable_accounts(self, family: str, *, asked: bool) -> None:
+        """Say why a registered provider with no usable account lists nothing.
+
+        Said once per app session unless the user asked for the refresh.
+        """
+        reported = _REPORTED_UNAVAILABLE.setdefault(self.app, set())
         accounts = getattr(self.app, "accounts", None)
         if accounts is None:
             return
         for ref in accounts.configured_accounts(family):
             reason = accounts.unavailable_reason(ref)
-            if reason:
+            if reason and (asked or (family, ref.label, reason) not in reported):
+                reported.add((family, ref.label, reason))
                 self.app.notify(
                     _account_unavailable(title_for(family), ref.label, reason),
                     severity="warning",
@@ -971,6 +988,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _registered_fleet_loaded(self, family: str, worker: Worker) -> None:
         """List what a registered provider's worker found, or report why it failed."""
+        if self._load_workers.get(family) is not worker:
+            # A newer refresh replaced this one after it had finished.
+            self._release_team_memory_hold()
+            return
         provider = title_for(family)
         if worker.error:
             self._release_team_memory_hold()
@@ -1713,8 +1734,12 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _forget_finished_load_worker(self, event: Worker.StateChanged) -> None:
         """A load's worker ended: it no longer owns the provider's load."""
+        # Not on a queued PENDING or RUNNING event: a fast worker is already
+        # finished when that is handled, and its result is still to come.
+        if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
+            return
         key = self._load_key(event.worker.name)
-        if key is not None and event.worker.is_finished and self._load_workers.get(key) is event.worker:
+        if key is not None and self._load_workers.get(key) is event.worker:
             del self._load_workers[key]
 
     def _record_load_outcome(self, event: Worker.StateChanged) -> None:
@@ -1727,6 +1752,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._record_cancelled(key)
             return
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
+            return
+        replaced = self._load_workers.get(key) is not event.worker
+        if replaced and event.worker.name.startswith(_PROVIDER_WORKER_PREFIX):
             return
         if key == "shared":
             self._load.drop("shared")
@@ -1866,7 +1894,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         name = display_name(instance) or str(instance.get("id") or "Unnamed")
         provider = provider_label(instance)
-        address = str(instance.get("public_ip") or instance.get("private_ip") or instance.get("host") or "—")
+        address = str(
+            instance.get("public_ip") or instance.get("private_ip") or instance.get("host")
+            or ssh_hints(instance).hostname or "—"
+        )
         # Server-sourced text is content, never markup: a name written like a
         # markup link must neither crash the screen nor run an action.
         parts: list[Any] = [
@@ -2069,7 +2100,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         self._fetch_ovh_instances()
         self._fetch_hetzner_instances()
         self._fetch_hetzner_robot_instances()
-        self._fetch_registered_providers()
+        self._fetch_registered_providers(asked=True)
         self._fetch_shared_servers()
 
     def action_focus_search(self) -> None:

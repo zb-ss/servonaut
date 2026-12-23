@@ -111,6 +111,10 @@ class PowerAdapter:
             return state in {"stopped", "off"} or self.is_terminated(state)
         return action in ("start", "reboot") and state == "running"
 
+    def reads_on_open(self, state: str) -> bool:
+        """Whether a card showing *state* asks the provider for the state now."""
+        return state in self.moving_states
+
     def keep_polling(self, action: str, state: Optional[str]) -> bool:
         if self.settled(action, state):
             return False
@@ -323,6 +327,16 @@ class ContractPowerAdapter(PowerAdapter):
     def normalize(self, raw: object) -> Optional[str]:
         # "unknown" means the provider could not say, so it is read again.
         return raw if raw in SERVER_STATES and raw != "unknown" else None
+
+    def reads_on_open(self, state: str) -> bool:
+        return state == "unknown" or super().reads_on_open(state)
+
+    def button_states(self, state: object) -> Dict[str, Tuple[bool, str]]:
+        # A state nobody reported rules nothing out: the provider decides.
+        if str(state or "").strip().lower() == "unknown":
+            unreported = "The provider did not report the state of this server."
+            return dict.fromkeys(self.actions, (True, unreported))
+        return super().button_states(state)
 
     def consequence(self, action: str, server: str) -> Optional[str]:
         # A provider added at run time is always asked about, a start included.

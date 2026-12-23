@@ -244,3 +244,18 @@ def test_a_connector_cannot_supply_confirmation_text(monkeypatch) -> None:
         adapter = power_adapter(_app(), _CONTRACT_ROW)
 
     assert type(adapter) is ContractPowerAdapter
+
+
+def test_only_a_registered_provider_acts_on_an_unreported_state() -> None:
+    with fake_provider():
+        contract = power_adapter(_app(), _CONTRACT_ROW)
+
+    assert contract.reads_on_open("unknown") and contract.reads_on_open("pending")
+    assert contract.button_states("unknown") == dict.fromkeys(
+        ("start", "stop", "reboot"),
+        (True, "The provider did not report the state of this server."),
+    )
+    for row in (_EC2_ROW, _HETZNER_ROW):
+        builtin = power_adapter(_app(), row)
+        assert not builtin.reads_on_open("unknown")
+        assert {allowed for allowed, _ in builtin.button_states("unknown").values()} == {False}

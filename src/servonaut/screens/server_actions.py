@@ -1310,6 +1310,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         self._live_on = False
         self._sampling = False
         self._findings_count = 0
+        # An unreported state is asked for once per card (see the read below).
+        self._unreported_state_read = False
         # Whether the cards show their short form (two facts, no blank row).
         self._short_cards = False
         # Markup source of #server_info, so later additions (reverse DNS)
@@ -3126,14 +3128,14 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         )
 
     def _maybe_sync_transitional_power_state(self) -> None:
-        """Refresh once in background when a card opens or resumes mid-transition."""
+        """Read the state once when a card opens or resumes without a settled one."""
         if self.is_being_dismantled() or self._instance.get("is_shared") is True:
             return
         adapter = self._power_adapter()
         if adapter is None or not adapter.reads_state:
             return
         state = str(self._instance.get("state") or "").strip().lower()
-        if state not in adapter.moving_states:
+        if not adapter.reads_on_open(state):
             return
         if self._holding_power_buttons():
             return
@@ -3142,6 +3144,12 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             for w in self.workers
         ):
             return
+        # A moving state is read again on every return; an unreported one only
+        # when the card opens, which both mounting and resuming announce.
+        if state not in adapter.moving_states:
+            if self._unreported_state_read:
+                return
+            self._unreported_state_read = True
         self.run_worker(
             self._sync_transitional_power_state_once(),
             group="sa_power_sync",

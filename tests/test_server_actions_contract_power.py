@@ -200,3 +200,69 @@ async def test_a_built_in_providers_sentence_reaches_the_question(monkeypatch) -
             await click_action(pilot, "#btn_power_confirm_no")
     finally:
         unregister_provider("gcp")
+
+
+UNREPORTED = "The provider did not report the state of this server."
+
+
+def _assert_all_available(screen) -> None:
+    buttons = list(screen.query("#sa-provider ActionButton"))
+    assert [button.id for button in buttons] == [
+        "btn_power_start", "btn_power_stop", "btn_power_reboot",
+    ]
+    for button in buttons:
+        assert not button.disabled
+        assert button.tooltip == UNREPORTED
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_state_is_read_once_when_the_card_opens() -> None:
+    with fake_provider(servers=_servers("unknown")) as fake:
+        backend = fake.backends["prod"]
+        backend.states = ["running"]
+        async with _server_actions("unknown") as (_app, screen, pilot):
+            await wait_until(lambda: screen._instance["state"] == "running")
+            await pilot.pause()
+
+            assert backend.state_calls == ["101"]
+            assert screen.query_one("#btn_power_start", ActionButton).disabled
+            assert not screen.query_one("#btn_power_stop", ActionButton).disabled
+
+
+@pytest.mark.asyncio
+async def test_a_state_that_stays_unknown_rules_no_action_out() -> None:
+    with fake_provider(servers=_servers("unknown")) as fake:
+        backend = fake.backends["prod"]
+        async with _server_actions("unknown") as (app, screen, pilot):
+            await wait_until(lambda: bool(backend.state_calls))
+            await pilot.pause()
+            assert backend.state_calls == ["101"]
+            _assert_all_available(screen)
+
+            backend.states = ["unknown", "stopped"]
+            with patch.object(screen, "_power_poll_bounds", return_value=(0.0, 10.0)):
+                await _press(pilot, "#btn_power_stop")
+                assert "This server will shut down" in await _question(app)
+                await click_action(pilot, "#btn_power_confirm_yes")
+                await wait_until(lambda: "Stopped web-1." in _notices(app))
+
+            assert backend.power_calls == [("101", PowerAction.STOP)]
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_state_nothing_can_read_leaves_the_actions_available() -> None:
+    capabilities = frozenset(("list", "power.start", "power.stop", "power.reboot"))
+    with fake_provider(capabilities, _servers("unknown")) as fake:
+        backend = fake.backends["prod"]
+        async with _server_actions("unknown") as (app, screen, pilot):
+            await wait_until(lambda: bool(screen.query("#btn_power_reboot")))
+            await pilot.pause()
+            _assert_all_available(screen)
+
+            await _press(pilot, "#btn_power_reboot")
+            await _question(app)
+            await click_action(pilot, "#btn_power_confirm_yes")
+            await wait_until(lambda: "Reboot sent to web-1." in _notices(app))
+
+            assert backend.power_calls == [("101", PowerAction.REBOOT)]
+            assert backend.state_calls == []

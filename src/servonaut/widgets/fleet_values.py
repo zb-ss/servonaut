@@ -15,6 +15,7 @@ from textual.widget import Widget
 from textual.widgets import Static
 
 from servonaut.providers.descriptors import title_for
+from servonaut.providers.rows import ssh_hints
 from servonaut.utils.instance_resolver import display_name, is_contract_row
 from servonaut.utils.markup import literal
 from servonaut.utils.platform_utils import CopyOutcome, copy_text
@@ -31,6 +32,7 @@ VALUE_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("name", "Name", "Name"),
     ("public_ip", "Public IP", "IP"),
     ("private_ip", "Private IP", "Priv"),
+    ("hostname", "Hostname", "Host"),
     ("region", "Region", "Region"),
     ("type", "Type", "Type"),
     ("id", "ID", "ID"),
@@ -67,6 +69,9 @@ def instance_values(instance: Optional[dict]) -> dict[str, str]:
             )
         elif key == "provider" and is_contract_row(instance):
             value = title_for(instance)
+        elif key == "hostname":
+            # Only a registered provider's row: other rows keep their own list.
+            value = ssh_hints(instance).hostname
         else:
             value = instance.get(key)
         if value not in (None, ""):
