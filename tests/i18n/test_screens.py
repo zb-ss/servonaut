@@ -198,16 +198,58 @@ def _left_in_english(shown: dict) -> list[tuple[str, str]]:
     return [entry for entry in left if entry[1]]
 
 
+_CODE = re.compile(r'"[^"]*"|\S*[/:_@=$<>\d-]\S*')
+_ENGLISH = re.compile(r"(?<![^\s(⟦])[A-Za-z]{3,}(?=[.,;:!?)]*(?:\s|⟧|$))")
+
+
+# Keys, commands, product names and codes that stay the same inside a sentence, by child.
+_KNOWN_INSIDE = {
+    "_vault_child": {"AttributeError", "local"},
+    "_hetzner_child": {"hetzner", "servonaut"},
+    "_hetzner_dialogs_child": {"rollback"},
+    "_cloud_child": {"Enter", "Name", "debian", "ubuntu", "ovh", "Public", "Cloud", "PERMIT", "TCP"},
+    "_chat_child": {"servonaut"},
+}
+
+
+def _english_inside(shown: dict) -> set[str]:
+    """English words inside the translated texts: a word that was put into a sentence as a value."""
+    known = sorted({*shown["values"], *shown["service_words"]}, key=len, reverse=True)
+    found: set[str] = set()
+    for groups in shown["dialogs"].values():
+        for text in (text for texts in groups.values() for text in texts):
+            for value in known:
+                text = text.replace(value, "0")
+            for part in _inside(_CODE.sub("", text)):
+                found.update(_ENGLISH.findall(part))
+    return found
+
+
+def _inside(text: str) -> list[str]:
+    """The translated parts of *text*, each with the parts inside it."""
+    parts, start, depth = [], 0, 0
+    for place, char in enumerate(text):
+        if char == "⟦":
+            start, depth = (start if depth else place), depth + 1
+        elif char == "⟧" and depth:
+            depth -= 1
+            if not depth:
+                parts.append(text[start:place + 1])
+    return parts
+
+
 # The child process ends itself after 240 seconds (see _run_child).
 @pytest.mark.timeout(250)
 @pytest.mark.parametrize(("child", "screens"), [
     ("_vault_child", 40), ("_memory_child", 35), ("_hetzner_child", 25), ("_hetzner_dialogs_child", 130),
     ("_cloud_child aws1", 15), ("_cloud_child aws2", 15), ("_cloud_child ovh1", 15), ("_cloud_child ovh2", 15),
-    ("_cloud_child ovh3", 15), ("_cloud_child ovh4", 15),
+    ("_cloud_child ovh3", 15), ("_cloud_child ovh4", 15), ("_team_ai_child teams1", 50),
+    ("_team_ai_child teams2", 50), ("_team_ai_child teams3", 25), ("_team_ai_child ai", 30), ("_chat_child", 65),
 ])
 def test_screens_of_an_area_are_translated_completely(tmp_path: Path, child: str, screens: int) -> None:
     module, *arguments = child.split()
     shown = _run_child(module, tmp_path, "x-test", *arguments)
     assert len(shown["dialogs"]) > screens
     assert _left_in_english(shown) == []
+    assert _english_inside(shown) <= _KNOWN_INSIDE.get(module, set())
     assert shown["warnings"] == []
