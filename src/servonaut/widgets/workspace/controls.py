@@ -11,6 +11,7 @@ from textual.containers import Horizontal
 from textual.css.query import NoMatches
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr, trn
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.sidebar import Sidebar
 
@@ -26,18 +27,20 @@ class WorkspaceControls(Horizontal):
         self._workspace_context = context
 
     def compose(self) -> ComposeResult:
-        navigation = LinkButton("Hide navigation", id="workspace_navigation")
+        navigation = LinkButton(tr("Hide navigation"), id="workspace_navigation")
         navigation.can_focus = False
         yield navigation
         yield Static(self._workspace_context, id="workspace_context", markup=False)
-        transfers = LinkButton("Transfers", id="workspace_transfers")
+        transfers = LinkButton(tr("Transfers"), id="workspace_transfers")
         transfers.can_focus = False
         transfers.display = False
         yield transfers
-        chat = LinkButton("Open chat", id="workspace_chat")
+        chat = LinkButton(tr("Open chat"), id="workspace_chat")
         chat.can_focus = False
         yield chat
-        end = LinkButton("End chat", id="workspace_chat_end", tooltip="End chat and stop its reply · F3")
+        end = LinkButton(
+            tr("End chat"), id="workspace_chat_end", tooltip=tr("End chat and stop its reply · F3")
+        )
         end.can_focus = False
         end.disabled = True
         yield end
@@ -79,7 +82,7 @@ class WorkspaceControls(Horizontal):
         label = transfers_label(manager.summary())
         if button.label.plain != label:
             button.label = label
-        button.tooltip = "Open Files with the transfer queue"
+        button.tooltip = tr("Open Files with the transfer queue")
 
     def set_context(self, context: str) -> None:
         """Refresh the literal screen context without replacing its controls."""
@@ -99,25 +102,34 @@ class WorkspaceControls(Horizontal):
             context = self.query_one("#workspace_context", Static)
         except NoMatches:
             return  # A sibling may still be mounting, or children are leaving.
-        navigation_action = "Hide navigation" if sidebar.display else "Show navigation"
+        if sidebar.display:
+            navigation_action = tr("Hide navigation")
+            navigation_hint = tr("Hide navigation · Shift+F6 to focus")
+        else:
+            navigation_action = tr("Show navigation")
+            navigation_hint = tr("Show navigation · Shift+F6 to focus")
         if navigation.label.plain != navigation_action:
             navigation.label = navigation_action
         navigation.set_class(sidebar.display, "--pane-open")
-        navigation.tooltip = f"{navigation_action} · Shift+F6 to focus"
+        navigation.tooltip = navigation_hint
         panel = next(iter(self.screen.query("#chat-panel")), None)
         chat_open = panel is not None and not panel._collapsed
-        chat_action = (
-            ("Collapse chat" if chat_open else "Restore chat") if panel else "Open chat"
-        )
+        if not panel:
+            chat_action, chat_hint = tr("Open chat"), tr("Open chat · F2 / Ctrl+G")
+        elif chat_open:
+            chat_action, chat_hint = tr("Collapse chat"), tr("Collapse chat · F2 / Ctrl+G")
+        else:
+            chat_action, chat_hint = tr("Restore chat"), tr("Restore chat · F2 / Ctrl+G")
         if chat.label.plain != chat_action:
             chat.label = chat_action
         chat.set_class(chat_open, "--pane-open")
-        chat.tooltip = f"{chat_action} · F2 / Ctrl+G"
+        chat.tooltip = chat_hint
         end.disabled = panel is None
         end.styles.visibility = "visible" if panel is not None else "hidden"
-        context.update(self._workspace_context + (
-            " · Chat replying…" if panel is not None and panel._thinking else ""
-        ))
+        context.update(
+            tr("{context} · Chat replying…", context=self._workspace_context)
+            if panel is not None and panel._thinking else self._workspace_context
+        )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -146,8 +158,28 @@ _ARROWS = {
 def transfers_label(summary) -> str:
     """'↑ 2 transfers · 71%  Show' for the status control."""
     count = summary.running + summary.queued
-    noun = "transfer" if count == 1 else "transfers"
     arrow = _ARROWS.get(summary.direction or "mixed", "↕")
-    percent = "" if summary.percent is None else f" · {summary.percent}%"
-    held = " · paused" if getattr(summary, "paused", False) and summary.queued else ""
-    return f"{arrow} {count} {noun}{percent}{held}  Show"
+    percent = summary.percent
+    held = getattr(summary, "paused", False) and summary.queued
+    if percent is None and not held:
+        return trn(
+            "{arrow} {count} transfer  Show", "{arrow} {count} transfers  Show",
+            count=count, arrow=arrow,
+        )
+    if percent is None:
+        return trn(
+            "{arrow} {count} transfer · paused  Show",
+            "{arrow} {count} transfers · paused  Show",
+            count=count, arrow=arrow,
+        )
+    if not held:
+        return trn(
+            "{arrow} {count} transfer · {percent}%  Show",
+            "{arrow} {count} transfers · {percent}%  Show",
+            count=count, arrow=arrow, percent=percent,
+        )
+    return trn(
+        "{arrow} {count} transfer · {percent}% · paused  Show",
+        "{arrow} {count} transfers · {percent}% · paused  Show",
+        count=count, arrow=arrow, percent=percent,
+    )

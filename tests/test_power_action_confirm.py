@@ -16,10 +16,13 @@ from textual.app import App
 from textual.content import Content
 from textual.widgets import Button, DataTable, Static
 
+from servonaut.screens import aws_manager, hetzner_manager, ovh_manager, server_actions
 from servonaut.screens.aws_manager import AWSManagerScreen
 from servonaut.screens.hetzner_manager import HetznerManagerScreen
 from servonaut.screens.ovh_manager import OVHManagerScreen
 from servonaut.screens.power_confirm import (
+    _PROGRESS,
+    _WORDING,
     PowerActionConfirmModal,
     confirm_and_run_power_action,
 )
@@ -609,3 +612,12 @@ async def test_enter_on_the_default_focus_cancels() -> None:
         await pilot.press("enter")
         await pilot.pause()
     assert app.results == [False]
+
+
+def test_every_power_action_of_the_managers_has_its_own_words() -> None:
+    """An action missing from the tables would show its English name in every language."""
+    for manager in (aws_manager, hetzner_manager, ovh_manager):
+        assert {action for action, _ in manager._CONFIRM_POWER.values()} <= set(_WORDING)
+        assert {text.in_progress for text in manager._POWER_TEXT.values()} <= set(_PROGRESS)
+    asked = [spec for spec in server_actions._POWER_ACTION_SPECS.values() if spec["confirm"]]
+    assert {spec["action"] for spec in asked} <= set(_WORDING)

@@ -14,6 +14,7 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._demo_resolve import display_text
 from servonaut.utils.markup import literal
@@ -36,9 +37,9 @@ class BackupConfirmModal(ModalScreen[bool]):
     """Yes/No modal for restore confirmation."""
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("y", "confirm", "Yes", show=False),
-        Binding("n", "cancel", "No", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("y", "confirm", tr("Yes"), show=False),
+        Binding("n", "cancel", tr("No"), show=False),
     ]
 
     AUTO_FOCUS = "#btn_bkp_no"
@@ -51,13 +52,13 @@ class BackupConfirmModal(ModalScreen[bool]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "[bold $text-accent]Restore local backup[/bold $text-accent]",
+                tr("[bold $text-accent]Restore local backup[/bold $text-accent]"),
                 id="bkp_confirm_title",
             ),
             body=DialogBody(Static(self._message, id="bkp_confirm_message")),
             actions=DialogActions(
-                Button("Restore", variant="primary", id="btn_bkp_yes"),
-                Button("Cancel", id="btn_bkp_no"),
+                Button(tr("Restore"), variant="primary", id="btn_bkp_yes"),
+                Button(tr("Cancel"), id="btn_bkp_no"),
                 id="bkp_confirm_buttons",
             ),
             id="bkp_confirm_container",
@@ -88,9 +89,9 @@ class BackupRestoreScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 88
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "restore", "Restore", show=True),
-        Binding("f5", "refresh", "Refresh", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "restore", tr("Restore"), show=True),
+        Binding("f5", "refresh", tr("Refresh"), show=True),
     ]
 
     def __init__(self) -> None:
@@ -99,29 +100,33 @@ class BackupRestoreScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Local backups")
+        yield WorkspaceControls(tr("Local backups"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield VerticalScroll(
                 Container(
-                    Static("[bold $text-accent]Local config backups[/bold $text-accent]", id="backups_header"),
+                    Static(tr("[bold $text-accent]Local config backups[/bold $text-accent]"), id="backups_header"),
                     id="backups_context",
                 ),
                 Horizontal(
                     VerticalScroll(
                         Static(
-                            "[dim]Every time the config is saved (settings edit, sync pull, "
-                            "setup wizard…) the previous version is snapshotted here. The "
-                            f"{MAX_BACKUPS} most recent are kept, plus the copies taken before "
-                            f"the last {MAX_UPGRADE_BACKUPS} config format upgrades.[/dim]",
+                            tr(
+                                "[dim]Every time the config is saved (settings edit, sync pull, "
+                                "setup wizard…) the previous version is snapshotted here. The "
+                                "{kept} most recent are kept, plus the copies taken before "
+                                "the last {upgrades} config format upgrades.[/dim]",
+                                kept=MAX_BACKUPS,
+                                upgrades=MAX_UPGRADE_BACKUPS,
+                            ),
                             id="backups_hint",
                         ),
                         Static("", id="backups_status"),
                         Container(
-                            Static("Selected backup", classes="backup-panel-heading"),
+                            Static(tr("Selected backup"), classes="backup-panel-heading"),
                             ActionRow(
-                                ActionButton("Restore", "r", role="primary", id="btn_bkp_restore"),
-                                ActionButton("Refresh", "F5", id="btn_bkp_refresh"),
+                                ActionButton(tr("Restore"), "r", role="primary", id="btn_bkp_restore"),
+                                ActionButton(tr("Refresh"), "F5", id="btn_bkp_refresh"),
                                 keep_hints=True,
                                 id="backups_actions",
                             ),
@@ -130,8 +135,8 @@ class BackupRestoreScreen(WorkspaceScreen):
                         id="backups_tools",
                     ),
                     Container(
-                        Static("Local backup history", classes="backup-panel-heading"),
-                        Static("Loading local backup history…", id="backups_empty"),
+                        Static(tr("Local backup history"), classes="backup-panel-heading"),
+                        Static(tr("Loading local backup history…"), id="backups_empty"),
                         RedrawnTable(id="backups_table", zebra_stripes=True, cursor_type="row"),
                         id="backups_records",
                     ),
@@ -149,7 +154,14 @@ class BackupRestoreScreen(WorkspaceScreen):
     def on_mount(self) -> None:
         sync_compact_buttons(self)
         table = self.query_one("#backups_table", DataTable)
-        table.add_columns("#", "Timestamp", "Kind", "Size", "Custom servers", "OVH enabled")
+        table.add_columns(
+            "#",
+            tr("Timestamp"),
+            trc("column heading", "Kind"),
+            trc("column heading", "Size"),
+            tr("Custom servers"),
+            tr("OVH enabled"),
+        )
         self._refresh()
 
     # ------------------------------------------------------------------
@@ -159,25 +171,30 @@ class BackupRestoreScreen(WorkspaceScreen):
     def _refresh(self) -> None:
         cm = getattr(self.app, "config_manager", None)
         if cm is None:
-            self._set_status("[$text-error]Config manager unavailable.[/$text-error]")
+            self._set_status(tr("[$text-error]Config manager unavailable.[/$text-error]"))
             return
         try:
             self._backups = cm.list_backups()
         except Exception as exc:
             logger.error("Failed to list backups: %s", exc)
             self._set_status(
-                literal(display_text(self.app, f"Failed to list backups: {exc}"), "$text-error")
+                literal(
+                    display_text(self.app, tr("Failed to list backups: {error}", error=exc)),
+                    "$text-error",
+                )
             )
             return
         self._render_table()
         n = len(self._backups)
         if n == 0:
             self._set_status(
-                "[dim]No backups yet. Backups are created automatically "
-                "whenever the config is saved.[/dim]"
+                tr(
+                    "[dim]No backups yet. Backups are created automatically "
+                    "whenever the config is saved.[/dim]"
+                )
             )
         else:
-            self._set_status(f"[dim]{n} backup{'s' if n != 1 else ''}.[/dim]")
+            self._set_status(trn("[dim]{count} backup.[/dim]", "[dim]{count} backups.[/dim]", count=n))
 
     def _render_table(self) -> None:
         table = self.query_one("#backups_table", DataTable)
@@ -190,7 +207,7 @@ class BackupRestoreScreen(WorkspaceScreen):
                 describe_backup(entry),
                 self._format_size(entry["size_bytes"]),
                 str(summary.get("custom_servers_count", "?")),
-                "yes" if summary.get("ovh_enabled") else "no",
+                trc("answer", "yes") if summary.get("ovh_enabled") else trc("answer", "no"),
                 key=str(entry["path"]),
             )
 
@@ -217,12 +234,11 @@ class BackupRestoreScreen(WorkspaceScreen):
         path: Path = entry["path"]
         ts = self._format_timestamp(entry["timestamp"])
         summary = self._summarize(path)
-        detail = (
-            f"[bold]{ts}[/bold] ({describe_backup(entry)})\n"
-            f"Custom servers: {summary.get('custom_servers_count', '?')}\n"
-            f"OVH enabled: {'yes' if summary.get('ovh_enabled') else 'no'}\n\n"
-            "Your current config will itself be backed up before the restore, "
-            "so you can undo."
+        detail = self._restore_detail(
+            ts,
+            describe_backup(entry),
+            summary.get("custom_servers_count", "?"),
+            bool(summary.get("ovh_enabled")),
         )
         self.app.push_screen(
             BackupConfirmModal(message=detail),
@@ -238,13 +254,13 @@ class BackupRestoreScreen(WorkspaceScreen):
         try:
             cm.restore_backup(path)
             self.notify(
-                "Config restored. Restart Servonaut to ensure everything picks up the change.",
+                tr("Config restored. Restart Servonaut to ensure everything picks up the change."),
                 severity="information",
             )
             self._refresh()
         except Exception as exc:
             logger.error("Restore failed: %s", exc)
-            self.notify(f"Restore failed: {exc}", severity="error", markup=False)
+            self.notify(tr("Restore failed: {error}", error=exc), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -254,7 +270,7 @@ class BackupRestoreScreen(WorkspaceScreen):
         table = self.query_one("#backups_table", DataTable)
         row = table.cursor_row
         if row is None or row < 0 or row >= len(self._backups):
-            self.notify("Select a backup first.", severity="warning")
+            self.notify(tr("Select a backup first."), severity="warning")
             return None
         return self._backups[row]
 
@@ -266,6 +282,30 @@ class BackupRestoreScreen(WorkspaceScreen):
             empty.display = not self._backups
         except Exception:
             pass
+
+    @staticmethod
+    def _restore_detail(time: str, kind: str, servers: Any, ovh_enabled: bool) -> str:
+        if ovh_enabled:
+            return tr(
+                "[bold]{time}[/bold] ({kind})\n"
+                "Custom servers: {servers}\n"
+                "OVH enabled: yes\n\n"
+                "Your current config will itself be backed up before the restore, "
+                "so you can undo.",
+                time=time,
+                kind=kind,
+                servers=servers,
+            )
+        return tr(
+            "[bold]{time}[/bold] ({kind})\n"
+            "Custom servers: {servers}\n"
+            "OVH enabled: no\n\n"
+            "Your current config will itself be backed up before the restore, "
+            "so you can undo.",
+            time=time,
+            kind=kind,
+            servers=servers,
+        )
 
     @staticmethod
     def _summarize(path: Path) -> Dict[str, Any]:
@@ -292,7 +332,7 @@ class BackupRestoreScreen(WorkspaceScreen):
     @staticmethod
     def _format_size(n: int) -> str:
         if n < 1024:
-            return f"{n} B"
+            return tr("{size} B", size=n)
         if n < 1024 * 1024:
-            return f"{n / 1024:.1f} KB"
-        return f"{n / (1024 * 1024):.1f} MB"
+            return tr("{size} KB", size=f"{n / 1024:.1f}")
+        return tr("{size} MB", size=f"{n / (1024 * 1024):.1f}")

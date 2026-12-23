@@ -24,6 +24,7 @@ from textual.message import Message
 from textual.timer import Timer
 from textual.widgets import Checkbox, Input, Label, RichLog
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.services.ssh_stream import (
     FLUSH_INTERVAL,
     MAX_LINES_PER_FLUSH,
@@ -66,11 +67,11 @@ _KIND_STYLES = {
     "plain": "",
     "prompt": "bold",
     "ok": "green",
-    "error": "bold red",
+    "error": "bold red",  # not-ui: a style
     "muted": "dim",
 }
-_MATCH_STYLE = "black on yellow"
-_CURRENT_MATCH_STYLE = "bold black on dark_orange"
+_MATCH_STYLE = "black on yellow"  # not-ui: a style
+_CURRENT_MATCH_STYLE = "bold black on dark_orange"  # not-ui: a style
 
 
 class ConsoleTab(Vertical):
@@ -129,9 +130,9 @@ class ConsoleTab(Vertical):
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="console-filter-bar"):
-            yield Label("Filter", classes="console-filter-label")
-            yield Input(placeholder="text to find", classes="console-filter-input")
-            yield Checkbox("only matching lines", classes="console-filter-only")
+            yield Label(trc("field label", "Filter"), classes="console-filter-label")
+            yield Input(placeholder=tr("text to find"), classes="console-filter-input")
+            yield Checkbox(tr("only matching lines"), classes="console-filter-only")
             yield Label("", classes="console-filter-count")
         yield RichLog(
             highlight=False,
@@ -277,9 +278,12 @@ class ConsoleTab(Vertical):
             )
         dropped = getattr(controller, "dropped", 0)
         if isinstance(dropped, int) and dropped > self._reported_dropped:
-            items.insert(
-                0, (f"… {dropped - self._reported_dropped} earlier lines were dropped", "muted", _NO_SPANS),
+            notice = trn(
+                "… {count} earlier line was dropped",
+                "… {count} earlier lines were dropped",
+                count=dropped - self._reported_dropped,
             )
+            items.insert(0, (notice, "muted", _NO_SPANS))
             self._reported_dropped = dropped
         if items:
             self._append_many(items)
@@ -328,7 +332,8 @@ class ConsoleTab(Vertical):
         duration = controller.duration or 0.0
         by_user = controller.stopped_by_user
         self._ended_text = (
-            "stopped" if by_user else f"ended · exit {code if code is not None else '?'}"
+            tr("stopped") if by_user
+            else tr("ended · exit {code}", code=code if code is not None else "?")
         )
         self._update_status()
         self._changed()
@@ -535,14 +540,14 @@ class ConsoleTab(Vertical):
 
         text = self.visible_text()
         if not text:
-            self.notify("Nothing to copy", severity="warning")
+            self.notify(tr("Nothing to copy"), severity="warning")
             return
         count = text.count("\n") + 1
         if copy_to_clipboard(text):
-            self.notify(f"Copied {count} lines")
+            self.notify(trn("Copied {count} line", "Copied {count} lines", count=count))
         else:
             self.app.copy_to_clipboard(text)
-            self.notify("Copied (via terminal)")
+            self.notify(tr("Copied (via terminal)"))
 
     def refresh_after_demo_toggle(self) -> None:
         """Re-scrub the buffer and re-render (demo mode switched)."""
@@ -636,18 +641,20 @@ class ConsoleTab(Vertical):
         parts: List[str] = []
         if controller is not None and controller.running:
             if controller.paused:
-                parts.append(f"{PAUSE_MARK} paused")
+                parts.append(tr("{mark} paused", mark=PAUSE_MARK))
             else:
                 # A log path can name a host or a site: demo mode redacts it.
                 # (Imported here: the screens package imports this widget.)
                 from servonaut.screens._demo_resolve import display_text
 
-                verb = "running" if self.kind == "run" else "streaming"
-                parts.append(
-                    f"● {verb} {single_line_text(display_text(self.app, self.full_path))}".rstrip(),
-                )
+                path = single_line_text(display_text(self.app, self.full_path))
+                # Only a log tab has a path; a command's tab has none.
+                if self.kind == "run":
+                    parts.append(tr("● running"))
+                else:
+                    parts.append(tr("● streaming {path}", path=path) if path else tr("● streaming"))
             # The Stop key is bound but has no button: say it where the run shows.
-            parts.append("Ctrl+C stops")
+            parts.append(tr("Ctrl+C stops"))
         elif self._ended_text:
             parts.append(self._ended_text)
         hidden = self._filter.hidden_text(self.lines) if self._only_matching else ""

@@ -15,6 +15,7 @@ from textual.binding import Binding
 from textual.containers import Container, Grid, Horizontal, ScrollableContainer, Vertical
 from textual.screen import ModalScreen
 
+from servonaut.i18n import tr, trc
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -41,7 +42,7 @@ from servonaut.screens._demo_resolve import (
 )
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
 from servonaut.services.ssh_ref_keying import read_ref, ref_target
-from servonaut.utils.markup import cell
+from servonaut.utils.markup import cell, message_content
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
@@ -53,9 +54,9 @@ class _CustomRenameConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     DEFAULT_CLASSES = "dialog-screen"
     AUTO_FOCUS = "#custom_rename_cancel"
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=False),
         # Focus stays on Cancel; the key is the deliberate way to go ahead.
-        Binding("y", "press_button('custom_rename_confirm')", "Rename anyway", show=False),
+        Binding("y", "press_button('custom_rename_confirm')", tr("Rename anyway"), show=False),
     ]
     DEFAULT_CSS = """
     _CustomRenameConfirmModal #custom_rename_modal {
@@ -97,10 +98,14 @@ class _CustomRenameConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
             new_shown = self._new_name
             items = list(self._consequences)
         lines = [
-            f"Renaming {old_shown} to {new_shown} migrates local key overrides, "
-            "memory opt-outs, custom log paths, DB scan roots, and keyword results.",
+            tr(
+                "Renaming {old_name} to {new_name} migrates local key overrides, "
+                "memory opt-outs, custom log paths, DB scan roots, and keyword results.",
+                old_name=old_shown,
+                new_name=new_shown,
+            ),
             "",
-            "These linked references will not follow automatically:",
+            tr("These linked references will not follow automatically:"),
             *[f"  • {item}" for item in items],
         ]
         return Text("\n".join(lines))
@@ -116,7 +121,7 @@ class _CustomRenameConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Confirm server rename[/bold]", id="custom_rename_title"),
+            heading=Static(tr("[bold]Confirm server rename[/bold]"), id="custom_rename_title"),
             body=DialogBody(
                 Static(
                     self._body_text(redacted=bool(self.app.demo_mode and self.app.redaction_service)),
@@ -124,8 +129,11 @@ class _CustomRenameConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
                 )
             ),
             actions=DialogActions(
-                Button("Cancel", id="custom_rename_cancel"),
-                Button(action_label("Rename anyway", "y"), variant="primary", id="custom_rename_confirm"),
+                Button(tr("Cancel"), id="custom_rename_cancel"),
+                Button(
+                    action_label(tr("Rename anyway"), "y"),
+                    variant="primary", id="custom_rename_confirm",
+                ),
             ),
             severity="warning",
             size="compact",
@@ -153,16 +161,16 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 80
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("n", "add_server", "Add", show=True),
-        Binding("e", "edit_server", "Edit", show=True),
-        Binding("d", "remove_server", "Remove", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("n", "add_server", tr("Add"), show=True),
+        Binding("e", "edit_server", tr("Edit"), show=True),
+        Binding("d", "remove_server", tr("Remove"), show=True),
         # The form keeps the keyboard, so Save is a ctrl+ key; the post-save
         # keys only act while their buttons are shown.
-        Binding("ctrl+s", "press_button('btn_save_server')", "Save", show=True),
-        Binding("o", "press_button('btn_custom_open_server')", "Open server", show=True),
-        Binding("u", "press_button('btn_custom_bind_vault')", "Bind vault key", show=True),
-        Binding("S", "press_button('btn_custom_share_team')", "Share with team", show=True),
+        Binding("ctrl+s", "press_button('btn_save_server')", tr("Save"), show=True),
+        Binding("o", "press_button('btn_custom_open_server')", tr("Open server"), show=True),
+        Binding("u", "press_button('btn_custom_bind_vault')", tr("Bind vault key"), show=True),
+        Binding("S", "press_button('btn_custom_share_team')", tr("Share with team"), show=True),
     ]
 
     DEFAULT_CSS = """
@@ -222,29 +230,38 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
     def compose(self) -> ComposeResult:
         """Keep the saved inventory and connection editor visually distinct."""
         yield SafeHeader()
-        yield WorkspaceControls("Custom servers")
+        yield WorkspaceControls(tr("Custom servers"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="custom_servers_workspace", classes="workspace-content"):
                 with ScrollableContainer(id="custom_servers_container"):
-                    yield Static("Custom servers", id="custom_servers_header")
+                    yield Static(tr("Custom servers"), id="custom_servers_header")
                     yield Static(
-                        "Your SSH hosts, available alongside cloud servers in Instances.",
+                        tr("Your SSH hosts, available alongside cloud servers in Instances."),
                         id="custom_servers_intro",
                     )
                     with Container(id="custom_servers_records"):
                         with Horizontal(id="custom_servers_toolbar"):
-                            yield Static("Saved hosts", classes="custom-section-title")
+                            yield Static(tr("Saved hosts"), classes="custom-section-title")
                             with ActionRow(classes="add_row"):
-                                yield ActionButton("Add server", "n", short="Add", role="primary", id="btn_add_server")
-                                yield ActionButton("Edit selected", "e", short="Edit", id="btn_edit_server")
                                 yield ActionButton(
-                                    "Remove selected", "d", short="Remove", role="error", id="btn_remove_server"
+                                    tr("Add server"), "n", short=tr("Add"), role="primary",
+                                    id="btn_add_server",
                                 )
-                                yield ActionButton("Back", "esc", id="btn_back")
+                                yield ActionButton(
+                                    tr("Edit selected"), "e", short=tr("Edit"), id="btn_edit_server"
+                                )
+                                yield ActionButton(
+                                    tr("Remove selected"), "d", short=tr("Remove"), role="error",
+                                    id="btn_remove_server",
+                                )
+                                yield ActionButton(tr("Back"), "esc", id="btn_back")
                         yield RedrawnTable(id="custom_servers_table")
                         yield Static(
-                            "Use the arrow keys to choose a host: Enter opens it, e edits. Scroll sideways for all connection fields.",
+                            tr(
+                                "Use the arrow keys to choose a host: Enter opens it, e edits. "
+                                "Scroll sideways for all connection fields."
+                            ),
                             classes="custom-record-note",
                         )
                     yield BusyIndicator(id="custom_busy")
@@ -252,55 +269,61 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
                         yield Static("", id="custom_post_save_text", markup=False)
                         with Horizontal(classes="custom_post_save_actions"):
                             yield Button(
-                                action_label("Open server", "o"), variant="primary", compact=True,
+                                action_label(tr("Open server"), "o"), variant="primary", compact=True,
                                 id="btn_custom_open_server",
                             )
-                            yield Button(action_label("Bind vault key", "u"), compact=True, id="btn_custom_bind_vault")
-                            yield Button(action_label("Share with team", "S"), compact=True, id="btn_custom_share_team")
+                            yield Button(
+                                action_label(tr("Bind vault key"), "u"), compact=True,
+                                id="btn_custom_bind_vault",
+                            )
+                            yield Button(
+                                action_label(tr("Share with team"), "S"), compact=True,
+                                id="btn_custom_share_team",
+                            )
                     with Container(id="add_form"):
-                        yield Static("Server details", classes="custom-section-title")
-                        yield Static("Connection", classes="custom-form-group-title")
+                        yield Static(tr("Server details"), classes="custom-section-title")
+                        yield Static(tr("Connection"), classes="custom-form-group-title")
                         with Grid(classes="custom-field-grid"):
                             with Vertical(classes="custom-field"):
-                                yield Label("Name")
-                                yield Input(placeholder="web-1", id="input_name")
+                                yield Label(tr("Name"))
+                                yield Input(placeholder="web-1", id="input_name")  # not-ui: example value
                             with Vertical(classes="custom-field"):
-                                yield Label("Host or IP address")
+                                yield Label(tr("Host or IP address"))
                                 yield Input(placeholder="192.168.1.1", id="input_host")
                             with Vertical(classes="custom-field"):
-                                yield Label("Username")
-                                yield Input(placeholder="root", id="input_username")
+                                yield Label(tr("Username"))
+                                yield Input(placeholder="root", id="input_username")  # not-ui: account name
                             with Vertical(classes="custom-field"):
-                                yield Label("SSH key path (optional)")
+                                yield Label(tr("SSH key path (optional)"))
                                 yield Select(
                                     [],
-                                    prompt="Pick a local SSH key (optional)…",
+                                    prompt=tr("Pick a local SSH key (optional)…"),
                                     allow_blank=True,
                                     id="select_custom_ssh_key",
                                 )
-                                yield Input(placeholder="~/.ssh/id_rsa", id="input_ssh_key")
+                                yield Input(placeholder="~/.ssh/id_rsa", id="input_ssh_key")  # not-ui: file path
                             with Vertical(classes="custom-field"):
-                                yield Label("SSH port")
+                                yield Label(tr("SSH port"))
                                 yield Input(placeholder="22", id="input_port")
-                        yield Static("Organization", classes="custom-form-group-title")
+                        yield Static(tr("Organization"), classes="custom-form-group-title")
                         with Grid(classes="custom-field-grid"):
                             with Vertical(classes="custom-field"):
-                                yield Label("Provider")
-                                yield Input(placeholder="Hosting provider", id="input_provider")
+                                yield Label(tr("Provider"))
+                                yield Input(placeholder=tr("Hosting provider"), id="input_provider")
                             with Vertical(classes="custom-field"):
-                                yield Label("Group")
-                                yield Input(placeholder="web-servers", id="input_group")
-                        yield Static("Advanced SSH", classes="custom-form-group-title")
-                        yield Label("Extra SSH options, one KEY=VALUE per line")
+                                yield Label(tr("Group"))
+                                yield Input(placeholder="web-servers", id="input_group")  # not-ui: example value
+                        yield Static(tr("Advanced SSH"), classes="custom-form-group-title")
+                        yield Label(tr("Extra SSH options, one KEY=VALUE per line"))
                         yield TextArea("", id="input_extra_ssh_options", classes="extra_ssh_options")
                         yield Static(
-                            "Passed to ssh -o. Example: HostKeyAlgorithms=+ssh-rsa for legacy hosts.",
+                            tr("Passed to ssh -o. Example: HostKeyAlgorithms=+ssh-rsa for legacy hosts."),
                             classes="note",
                         )
                 yield BusyIndicator(id="custom_save_busy")
                 with ActionRow(id="add_form_actions"):
-                    yield ActionButton("Save", "ctrl+s", role="primary", id="btn_save_server")
-                    yield ActionButton("Cancel", "esc", id="btn_cancel_form")
+                    yield ActionButton(tr("Save"), "ctrl+s", role="primary", id="btn_save_server")
+                    yield ActionButton(tr("Cancel"), "esc", id="btn_cancel_form")
         yield Footer()
 
     def _cannot_populate_table(self) -> bool:
@@ -365,7 +388,7 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
             if os.name != "nt" and callable(check_perms) and Path(str(raw_key)).expanduser().exists():
                 try:
                     if not check_perms(str(raw_key)):
-                        label = f"{shown} (insecure permissions: expected 0600)"
+                        label = tr("{path} (insecure permissions: expected 0600)", path=shown)
                 except Exception:
                     pass
             options.append((label, shown))
@@ -376,7 +399,10 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         """Configure DataTable columns."""
         table = self.query_one("#custom_servers_table", DataTable)
         table.cursor_type = "row"
-        table.add_columns("Name", "Host", "Port", "Username", "Key", "Provider", "Group")
+        table.add_columns(
+            tr("Name"), tr("Host"), tr("Port"), tr("Username"),
+            trc("table column: SSH key", "Key"), tr("Provider"), tr("Group"),
+        )
 
     def _populate_table(self, select_name: Optional[str] = None) -> None:
         """Populate DataTable with current custom servers.
@@ -464,8 +490,10 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
             # The form is bound to the real record; pre-filling it would put
             # the raw host, key path and SSH options on screen.
             self.app.notify(
-                "Editing is disabled in demo mode — the form would show "
-                "the real values. Press ctrl+shift+d to turn demo mode off.",
+                tr(
+                    "Editing is disabled in demo mode — the form would show "
+                    "the real values. Press ctrl+shift+d to turn demo mode off."
+                ),
                 severity="warning",
             )
             return
@@ -523,7 +551,10 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
                 try:
                     if not check_perms(event.value):
                         self.app.notify(
-                            f"{event.value} has overly open permissions; run chmod 600 on it.",
+                            tr(
+                                "{path} has overly open permissions; run chmod 600 on it.",
+                                path=event.value,
+                            ),
                             severity="warning",
                             markup=False,
                         )
@@ -568,9 +599,11 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         row = self.query_one("#custom_servers_table", DataTable).cursor_row
         servers = self.app.custom_server_service.list_servers()
         if row < 0 or row >= len(servers):
-            self.app.notify("No server selected", severity="warning")
+            self.app.notify(tr("No server selected"), severity="warning")
             return
-        self._open_server_page(servers[row].name, missing="This server is not loaded in Instances yet.")
+        self._open_server_page(
+            servers[row].name, missing=tr("This server is not loaded in Instances yet.")
+        )
 
     def action_edit_server(self) -> None:
         """Show form to edit the selected server."""
@@ -578,7 +611,7 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         row = table.cursor_row
         servers = self.app.custom_server_service.list_servers()
         if row < 0 or row >= len(servers):
-            self.app.notify("No server selected", severity="warning")
+            self.app.notify(tr("No server selected"), severity="warning")
             return
         self._show_form(servers[row])
 
@@ -589,7 +622,7 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         servers = self.app.custom_server_service.list_servers()
 
         if row < 0 or row >= len(servers):
-            self.app.notify("No server selected", severity="warning")
+            self.app.notify(tr("No server selected"), severity="warning")
             return
 
         name = servers[row].name
@@ -597,10 +630,6 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         if self.app.demo_mode and self.app.redaction_service:
             # The toast is on screen too: show the same fake name as the row.
             shown = self.app.redaction_service.redact_name(name)
-        from textual.content import Content
-
-        from servonaut.utils.markup import literal
-
         from servonaut.screens.snapshot_manager import ConfirmModal
 
         def _confirmed(result: Optional[bool]) -> None:
@@ -609,14 +638,22 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.custom_server_service.remove_server(name):
                 self._populate_table()
                 self._refresh_app_instances()
-                self.app.notify(f"Removed server: {shown}", severity="information", markup=False)
+                self.app.notify(
+                    tr("Removed server: {server}", server=shown),
+                    severity="information", markup=False,
+                )
             else:
-                self.app.notify(f"Server '{shown}' not found", severity="error", markup=False)
+                self.app.notify(
+                    tr("Server '{server}' not found", server=shown), severity="error", markup=False
+                )
 
         self.app.push_screen(
             ConfirmModal(
-                "Remove custom server",
-                Content.assemble("Remove ", literal(shown, "bold"), " from your custom servers?"),
+                tr("Remove custom server"),
+                message_content(
+                    tr("Remove [bold]{server}[/bold] from your custom servers?", server="${server}"),
+                    server=shown,
+                ),
                 danger=True,
             ),
             _confirmed,
@@ -637,12 +674,12 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         ]
 
         if not name:
-            self.app.notify("Name is required", severity="error")
+            self.app.notify(tr("Name is required"), severity="error")
             self.query_one("#input_name", Input).focus()
             return
 
         if not host:
-            self.app.notify("Host is required", severity="error")
+            self.app.notify(tr("Host is required"), severity="error")
             self.query_one("#input_host", Input).focus()
             return
 
@@ -651,7 +688,7 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
             if not (1 <= port <= 65535):
                 raise ValueError()
         except ValueError:
-            self.app.notify("Port must be a number between 1 and 65535", severity="error")
+            self.app.notify(tr("Port must be a number between 1 and 65535"), severity="error")
             self.query_one("#input_port", Input).focus()
             return
 
@@ -662,7 +699,11 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         if editing_name is None:
             if isinstance(svc.get_server(name), CustomServer):
                 self.app.notify(
-                    f"Custom server '{name}' already exists. Select it and press Edit to modify it.",
+                    tr(
+                        "Custom server '{server}' already exists. "
+                        "Select it and press Edit to modify it.",
+                        server=name,
+                    ),
                     severity="error",
                     markup=False,
                 )
@@ -670,7 +711,10 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
         elif editing_name != name:
             if isinstance(svc.get_server(name), CustomServer):
-                self.app.notify(f"Custom server '{name}' already exists", severity="error", markup=False)
+                self.app.notify(
+                    tr("Custom server '{server}' already exists", server=name),
+                    severity="error", markup=False,
+                )
                 self.query_one("#input_name", Input).focus()
                 return
 
@@ -750,25 +794,29 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         config = config_manager.get() if config_manager is not None else None
         if config is not None:
             broken_conn = [
-                rule.name or "(unnamed rule)"
+                rule.name or tr("(unnamed rule)")
                 for rule in (getattr(config, "connection_rules", None) or [])
                 if matches_conditions(old_dict, rule.match_conditions)
                 and not matches_conditions(new_dict, rule.match_conditions)
             ]
             if broken_conn:
-                consequences.append(
-                    f"Connection rules ({', '.join(broken_conn)}) match '{old_name}' and will stop matching."
-                )
+                consequences.append(tr(
+                    "Connection rules ({rules}) match '{server}' and will stop matching.",
+                    rules=', '.join(broken_conn),
+                    server=old_name,
+                ))
             broken_scan = [
-                rule.name or "(unnamed rule)"
+                rule.name or tr("(unnamed rule)")
                 for rule in (getattr(config, "scan_rules", None) or [])
                 if matches_conditions(old_dict, rule.match_conditions)
                 and not matches_conditions(new_dict, rule.match_conditions)
             ]
             if broken_scan:
-                consequences.append(
-                    f"Scan rules ({', '.join(broken_scan)}) match '{old_name}' and will stop matching."
-                )
+                consequences.append(tr(
+                    "Scan rules ({rules}) match '{server}' and will stop matching.",
+                    rules=', '.join(broken_scan),
+                    server=old_name,
+                ))
             keyed_names = {old_name.casefold(), old_id.casefold()}
             db_matches = [
                 prof.name or prof.instance
@@ -776,19 +824,22 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
                 if str(getattr(prof, "instance", "")).casefold() in keyed_names
             ]
             if db_matches:
-                consequences.append(
-                    f"Database profiles ({', '.join(db_matches)}) target '{old_name}' and must be updated."
-                )
+                consequences.append(tr(
+                    "Database profiles ({profiles}) target '{server}' and must be updated.",
+                    profiles=', '.join(db_matches),
+                    server=old_name,
+                ))
 
         shared_teams = [
-            str(row.get("team_name") or row.get("team_slug") or "team")
+            str(row.get("team_name") or row.get("team_slug") or trc("unnamed team", "team"))
             for row in (team_rows(self.app) or [])
             if str(row.get("instance_id") or "") == old_id
         ]
         if shared_teams:
-            consequences.append(
-                f"Team shared server entries in {', '.join(shared_teams)} keep their original server record."
-            )
+            consequences.append(tr(
+                "Team shared server entries in {teams} keep their original server record.",
+                teams=', '.join(shared_teams),
+            ))
         return consequences
 
     async def _confirm_and_commit_rename(
@@ -806,7 +857,7 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
             "public_ip": old_server.host if old_server else new_server.host,
             "private_ip": old_server.host if old_server else new_server.host,
         }
-        with self._save_busy.running("Checking linked SSH keys…", hold=("#btn_save_server",)):
+        with self._save_busy.running(tr("Checking linked SSH keys…"), hold=("#btn_save_server",)):
             linked_keys = [
                 await self._vault_rename_consequence(old_row),
                 await self._bw_ref_rename_consequence(old_row),
@@ -827,7 +878,10 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         """The warning for a personal Vault key binding, which is keyed by the server's name."""
         old_name = old_row["name"]
         vault_svc = getattr(self.app, "vault_command_service", None)
-        unknown = f"Any personal Vault key binding for '{old_name}' won't follow; rebind after renaming."
+        unknown = tr(
+            "Any personal Vault key binding for '{server}' won't follow; rebind after renaming.",
+            server=old_name,
+        )
         if not callable(getattr(vault_svc, "personal_binding", None)):
             return unknown if getattr(self.app, "vault_available", False) else None
         try:
@@ -835,7 +889,10 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception:  # noqa: BLE001 - unreadable is not the same as unbound
             return unknown if getattr(self.app, "vault_available", False) else None
         if isinstance(binding, Mapping) and binding:
-            return f"The personal Vault key binding for '{old_name}' won't follow; rebind after renaming."
+            return tr(
+                "The personal Vault key binding for '{server}' won't follow; rebind after renaming.",
+                server=old_name,
+            )
         return None
 
     async def _bw_ref_rename_consequence(self, old_row: Mapping[str, Any]) -> Optional[str]:
@@ -853,10 +910,17 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
             if isinstance(exc, APIError) and exc.status == 402:
                 return None  # the plan has no SSH refs
             logger.debug("SSH ref lookup before a rename failed: %s", type(exc).__name__)
-            return f"Any Bitwarden SSH key ref for '{old_name}' won't follow; set it again after renaming."
+            return tr(
+                "Any Bitwarden SSH key ref for '{server}' won't follow; "
+                "set it again after renaming.",
+                server=old_name,
+            )
         if stored is None:
             return None
-        return f"The Bitwarden SSH key ref for '{old_name}' won't follow; set it again after renaming."
+        return tr(
+            "The Bitwarden SSH key ref for '{server}' won't follow; set it again after renaming.",
+            server=old_name,
+        )
 
     def _migrate_local_rename_state(self, old_name: str, new_name: str) -> None:
         """Move local-only state keyed by *old_name* / ``custom-<old_name>``."""
@@ -934,7 +998,9 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         shown = name
         if self.app.demo_mode and self.app.redaction_service:
             shown = self.app.redaction_service.redact_name(name)
-        self.app.notify(f"Saved server: {shown}", severity="information", markup=False)
+        self.app.notify(
+            tr("Saved server: {server}", server=shown), severity="information", markup=False
+        )
 
     def _show_post_save_row(self, name: str) -> None:
         self._last_saved_name = name
@@ -947,7 +1013,7 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         )
         can_vault = bool(getattr(self.app, "vault_available", False) and getattr(self.app, "vault_command_service", None) is not None)
         self.query_one("#custom_post_save_text", Static).update(
-            "Server saved. Choose your next step:"
+            tr("Server saved. Choose your next step:")
         )
         self.query_one("#btn_custom_bind_vault", Button).display = can_vault
         share_btn = self.query_one("#btn_custom_share_team", Button)
@@ -1014,7 +1080,8 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _open_saved_server(self) -> None:
         self._open_server_page(
-            self._last_saved_name or "", missing="Saved server row is not loaded in Instances yet.",
+            self._last_saved_name or "",
+            missing=tr("Saved server row is not loaded in Instances yet."),
         )
 
     def _open_server_page(self, name: str, *, missing: str) -> None:
@@ -1029,11 +1096,11 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
     def _bind_saved_server_vault(self) -> None:
         service = getattr(self.app, "vault_command_service", None)
         if service is None:
-            self.app.notify("Vault services are unavailable.", severity="warning", markup=False)
+            self.app.notify(tr("Vault services are unavailable."), severity="warning", markup=False)
             return
         row = self._saved_real_row()
         if row is None:
-            self.app.notify("Save the server first, or bind from Instances.", severity="warning")
+            self.app.notify(tr("Save the server first, or bind from Instances."), severity="warning")
             return
 
         async def _flow() -> None:
@@ -1046,19 +1113,19 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
                 await apply_vault_binding(self.app, service, row, values)
             except Exception as exc:
                 self.app.notify(
-                    f"Vault key binding failed: {format_vault_bind_error(exc)}",
+                    tr("Vault key binding failed: {error}", error=format_vault_bind_error(exc)),
                     severity="error",
                     markup=False,
                 )
                 return
-            self.app.notify("Vault key bound.", markup=False)
+            self.app.notify(tr("Vault key bound."), markup=False)
 
         self.run_worker(_flow(), group="vault", exclusive=True)
 
     def _share_saved_server_team(self) -> None:
         if self._busy.holds("#btn_custom_share_team"):
             self.app.notify(
-                "Sharing this server with a team is still in progress: wait for it to finish.",
+                tr("Sharing this server with a team is still in progress: wait for it to finish."),
                 severity="warning",
                 markup=False,
             )
@@ -1066,10 +1133,10 @@ class CustomServersScreen(ButtonKeysMixin, WorkspaceScreen):
         team_svc = getattr(self.app, "team_service", None)
         row = self._saved_real_row()
         if team_svc is None:
-            self.app.notify("Team services are unavailable.", severity="warning")
+            self.app.notify(tr("Team services are unavailable."), severity="warning")
             return
         if row is None:
-            self.app.notify("Save the server first before sharing it.", severity="warning")
+            self.app.notify(tr("Save the server first before sharing it."), severity="warning")
             return
 
         from servonaut.screens._team_share import share_server_with_team_flow

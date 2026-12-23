@@ -10,6 +10,7 @@ from textual.containers import Container, Horizontal, Vertical
 from textual.widgets import Footer, Static, Button, DataTable, TextArea
 from textual.worker import Worker
 
+from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape, inert_text
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -26,8 +27,8 @@ class ScanResultsScreen(WorkspaceScreen):
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("s", "scan_now", "Scan now", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("s", "scan_now", tr("Scan now"), show=True),
     ]
 
     AUTO_FOCUS = "#scan_button"
@@ -48,18 +49,21 @@ class ScanResultsScreen(WorkspaceScreen):
     def compose(self) -> ComposeResult:
         """Compose the scan results and complete selected-match reader."""
         yield SafeHeader()
-        yield WorkspaceControls("Keyword scan")
+        yield WorkspaceControls(tr("Keyword scan"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="scan_container", classes="workspace-content"):
                 yield Static(
-                    f"[bold $text-accent]Scan Results[/bold $text-accent]\n"
-                    f"Instance: {escape(str(display_name(self._instance) or self._instance.get('id')))}",
+                    tr(
+                        "[bold $text-accent]Scan Results[/bold $text-accent]\n"
+                        "Instance: {instance}",
+                        instance=escape(str(display_name(self._instance) or self._instance.get('id'))),
+                    ),
                     id="scan_banner"
                 )
                 with Vertical(id="results_container"):
                     yield Horizontal(
-                        Button("Trigger new scan", variant="primary", id="scan_button"),
+                        Button(tr("Trigger new scan"), variant="primary", id="scan_button"),
                         Static("", id="scan_status"),
                         id="scan_controls",
                     )
@@ -69,7 +73,7 @@ class ScanResultsScreen(WorkspaceScreen):
                             id="scan_results_panel",
                         )
                         yield TextArea(
-                            "Select a keyword match to read its complete content.",
+                            tr("Select a keyword match to read its complete content."),
                             read_only=True,
                             soft_wrap=True,
                             id="scan_match_detail",
@@ -78,22 +82,24 @@ class ScanResultsScreen(WorkspaceScreen):
 
     def on_mount(self) -> None:
         """Load cached scan results when mounted."""
-        self.query_one("#scan_results_panel").border_title = "Keyword matches"
-        self.query_one("#scan_match_detail", TextArea).border_title = "Selected match · complete text"
+        self.query_one("#scan_results_panel").border_title = tr("Keyword matches")
+        self.query_one("#scan_match_detail", TextArea).border_title = tr(
+            "Selected match · complete text"
+        )
         self._setup_table()
         self._load_cached_results()
 
     def _setup_table(self) -> None:
         """Setup DataTable columns and styling."""
         table = self.query_one("#results_table", DataTable)
-        table.add_columns("Source", "Content", "Timestamp")
+        table.add_columns(tr("Source"), tr("Content"), tr("Timestamp"))
         table.cursor_type = "row"
 
     def _load_cached_results(self) -> None:
         """Load cached scan results from keyword store."""
         instance_id = self._store_key()
         if not instance_id:
-            self.app.notify("Invalid instance ID", severity="error")
+            self.app.notify(tr("Invalid instance ID"), severity="error")
             return
 
         self._results = self.app.keyword_store.get_results(instance_id)
@@ -101,10 +107,14 @@ class ScanResultsScreen(WorkspaceScreen):
         if self._results:
             self._populate_table()
             status = self.query_one("#scan_status", Static)
-            status.update(f"[$text-success]Loaded {len(self._results)} cached results[/$text-success]")
+            status.update(trn(
+                "[$text-success]Loaded {count} cached result[/$text-success]",
+                "[$text-success]Loaded {count} cached results[/$text-success]",
+                count=len(self._results),
+            ))
         else:
             status = self.query_one("#scan_status", Static)
-            status.update("[$text-warning]No scan results. Run a scan first.[/$text-warning]")
+            status.update(tr("[$text-warning]No scan results. Run a scan first.[/$text-warning]"))
 
     def _populate_table(self) -> None:
         """Populate DataTable with scan results."""
@@ -117,7 +127,7 @@ class ScanResultsScreen(WorkspaceScreen):
             return x
 
         for result in self._results:
-            source = _s(result.get('source', 'Unknown'))
+            source = _s(result.get('source', tr('Unknown')))
             content = result.get('content', '')
             timestamp = result.get('timestamp', '')
 
@@ -145,13 +155,16 @@ class ScanResultsScreen(WorkspaceScreen):
         """Keep the complete selected result selectable without table truncation."""
         detail = self.query_one("#scan_match_detail", TextArea)
         if not 0 <= index < len(self._results):
-            detail.load_text("Select a keyword match to read its complete content.")
+            detail.load_text(tr("Select a keyword match to read its complete content."))
             return
         match = self._results[index]
-        source = str(match.get("source", "Unknown"))
+        source = str(match.get("source", tr("Unknown")))
         timestamp = str(match.get("timestamp", ""))
         content = str(match.get("content", ""))
-        document = inert_text(f"Source: {source}\nTimestamp: {timestamp}\n\n{content}")
+        document = inert_text(tr(
+            "Source: {source}\nTimestamp: {timestamp}\n\n{content}",
+            source=source, timestamp=timestamp, content=content,
+        ))
         if self.app.demo_mode and self.app.redaction_service:
             document = self.app.redaction_service.scrub_stream(document)
         detail.load_text(document)
@@ -169,13 +182,21 @@ class ScanResultsScreen(WorkspaceScreen):
         """Trigger a new scan for this instance."""
         status = self.query_one("#scan_status", Static)
         if not is_scannable(self._instance):
-            state = escape(str(self._instance.get('state') or 'not running'))
-            status.update(
-                f"[$text-warning]Instance is {state}; only running servers can be scanned.[/$text-warning]"
-            )
+            state = self._instance.get('state')
+            if state:
+                status.update(tr(
+                    "[$text-warning]Instance is {state}; only running servers can be scanned."
+                    "[/$text-warning]",
+                    state=escape(str(state)),
+                ))
+            else:
+                status.update(tr(
+                    "[$text-warning]Instance is not running; only running servers can be scanned."
+                    "[/$text-warning]"
+                ))
             return
-        status.update("[$text-warning]Scanning server...[/$text-warning]")
-        self.app.notify("Starting server scan...", severity="information")
+        status.update(tr("[$text-warning]Scanning server...[/$text-warning]"))
+        self.app.notify(tr("Starting server scan..."), severity="information")
 
         # exit_on_error=False: an unreachable server is reported in
         # on_worker_state_changed, it must not take the app down.
@@ -221,14 +242,21 @@ class ScanResultsScreen(WorkspaceScreen):
                         # ssh's own message names the real host and user;
                         # demo mode shows only the reason category.
                         error_msg = error.describe(redact=bool(self.app.demo_mode))
-                        label = "Could not connect"
+                        status.update(tr(
+                            "[$text-error]Could not connect:[/$text-error] {error}",
+                            error=escape(error_msg),
+                        ))
+                        message = tr("Could not connect: {error}", error=error_msg)
                         severity = "warning"
                     else:
                         error_msg = self._scrub(str(error))
-                        label = "Scan failed"
+                        status.update(tr(
+                            "[$text-error]Scan failed:[/$text-error] {error}",
+                            error=escape(error_msg),
+                        ))
+                        message = tr("Scan failed: {error}", error=error_msg)
                         severity = "error"
-                    status.update(f"[$text-error]{label}:[/$text-error] {escape(error_msg)}")
-                    self.app.notify(f"{label}: {error_msg}", severity=severity, markup=False)
+                    self.app.notify(message, severity=severity, markup=False)
                 else:
                     results = event.worker.result or []
                     self._results = results
@@ -241,11 +269,24 @@ class ScanResultsScreen(WorkspaceScreen):
                     # Refresh both reading surfaces even when the scan is empty.
                     self._populate_table()
                     if results:
-                        status.update(f"[$text-success]Scan completed: {len(results)} results found[/$text-success]")
-                        self.app.notify(f"Scan completed: {len(results)} results", severity="information")
+                        status.update(trn(
+                            "[$text-success]Scan completed: {count} result found[/$text-success]",
+                            "[$text-success]Scan completed: {count} results found[/$text-success]",
+                            count=len(results),
+                        ))
+                        self.app.notify(
+                            trn(
+                                "Scan completed: {count} result",
+                                "Scan completed: {count} results",
+                                count=len(results),
+                            ),
+                            severity="information",
+                        )
                     else:
-                        status.update("[$text-warning]Scan completed: No matches found[/$text-warning]")
-                        self.app.notify("Scan completed: No matches found", severity="information")
+                        status.update(tr(
+                            "[$text-warning]Scan completed: No matches found[/$text-warning]"
+                        ))
+                        self.app.notify(tr("Scan completed: No matches found"), severity="information")
 
     def action_back(self) -> None:
         """Navigate back to previous screen."""

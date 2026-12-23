@@ -25,6 +25,7 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import action_label
@@ -45,7 +46,7 @@ _UNDO_COMPACT_BELOW_ROWS = 30
 
 #: Shown when the preview carries no usable undo plan. Silence would
 #: read as "reversible" — say so explicitly instead.
-NO_REVERT_TEXT = "no clean revert — this cannot be undone automatically"
+NO_REVERT_TEXT = tr("no clean revert — this cannot be undone automatically")
 
 
 def preview_command_lines(preview: Dict[str, Any]) -> list:
@@ -58,11 +59,11 @@ def preview_command_lines(preview: Dict[str, Any]) -> list:
     """
     command = preview.get("command")
     if not isinstance(command, dict):
-        return ["(no command payload in preview)"]
+        return [tr("(no command payload in preview)")]
     human = command.get("human")
     if isinstance(human, str) and human:
         return human.splitlines() or [human]
-    lines = [f"type: {command.get('verb') or command.get('type', '?')}"]
+    lines = [tr("type: {type}", type=command.get('verb') or command.get('type', '?'))]
     args = command.get("args")
     if isinstance(args, dict):
         for key in sorted(args):
@@ -91,11 +92,11 @@ class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """Preview + typed-RUN confirmation for one remediation action."""
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
         # ctrl+ keys: the typed field has focus, so a printable key would be typed.
         # Execute is disabled until RUN is typed, so its key does nothing before.
-        Binding("ctrl+r", "press_button('remediation_confirm_run')", "Execute", show=False),
-        Binding("ctrl+t", "press_button('remediation_confirm_dry_run')", "Dry run", show=False),
+        Binding("ctrl+r", "press_button('remediation_confirm_run')", tr("Execute"), show=False),
+        Binding("ctrl+t", "press_button('remediation_confirm_dry_run')", tr("Dry run"), show=False),
     ]
 
     AUTO_FOCUS = "#remediation_confirm_input"
@@ -125,20 +126,22 @@ class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         p = self._preview
         label = str(
             self._label or p.get("label") or p.get("action")
-            or p.get("verb") or "Remediation",
+            or p.get("verb") or tr("Remediation"),
         )
-        risk = str(p.get("exec_risk") or p.get("risk_tier") or "unknown")
-        reversible = "reversible" if p.get("reversible") else "not reversible"
-        mode = (
-            Content.assemble(
-                Content.styled("DRY RUN", "bold $text-accent"),
-                " — nothing changes on the box",
+        risk = str(p.get("exec_risk") or p.get("risk_tier") or "")
+        if not risk:
+            risk_line = (
+                tr("unknown risk · reversible") if p.get("reversible")
+                else tr("unknown risk · not reversible")
             )
+        elif p.get("reversible"):
+            risk_line = tr("{risk} risk · reversible", risk=risk)
+        else:
+            risk_line = tr("{risk} risk · not reversible", risk=risk)
+        mode = Content.from_markup(
+            tr("[bold $text-accent]DRY RUN[/bold $text-accent] — nothing changes on the box")
             if self._dry_run
-            else Content.assemble(
-                Content.styled("LIVE EXECUTION", "bold $text-error"),
-                " — this mutates the server",
-            )
+            else tr("[bold $text-error]LIVE EXECUTION[/bold $text-error] — this mutates the server")
         )
         command_block = literal("\n".join(preview_command_lines(p)))
         expires = str(p.get("expires_at") or "")
@@ -150,7 +153,7 @@ class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
                 Content.assemble(
                     literal(label, "bold"),
                     "\n",
-                    literal(f"{risk} risk · {reversible}", "dim"),
+                    literal(risk_line, "dim"),
                     "\n\n",
                     mode,
                 ),
@@ -159,11 +162,11 @@ class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
             body=DialogBody(
                 Static(
                     Content.assemble(
-                        Content.styled("Exact command (server-signed):", "bold"),
+                        Content.styled(tr("Exact command (server-signed):"), "bold"),
                         "\n",
                         command_block,
                         "\n\n",
-                        literal(f"Preview token expires: {expires}", "dim"),
+                        literal(tr("Preview token expires: {expires}", expires=expires), "dim"),
                     ),
                     id="remediation_confirm_command",
                 ),
@@ -172,7 +175,7 @@ class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
             # Outside the scroll on purpose: a long command must not
             # push the undo path out of view at confirm time.
             status=Vertical(
-                Static("[dim]Undo, if needed:[/dim]"),
+                Static(tr("[dim]Undo, if needed:[/dim]")),
                 DialogBody(
                     Static(
                         literal(revert_line, "dim"),
@@ -181,13 +184,13 @@ class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
                     classes="remediation-undo",
                 ),
                 Input(
-                    placeholder=f"Type {CONFIRM_PHRASE} to arm Execute",
+                    placeholder=tr("Type {phrase} to arm Execute", phrase=CONFIRM_PHRASE),
                     id="remediation_confirm_input",
                 ),
             ),
             actions=DialogActions(
                 Button(
-                    action_label("Execute", "ctrl+r"), id="remediation_confirm_run",
+                    action_label(tr("Execute"), "ctrl+r"), id="remediation_confirm_run",
                     variant="primary" if self._dry_run else "error",
                     disabled=True,
                 ),
@@ -195,11 +198,11 @@ class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
                     []
                     if self._dry_run
                     else [Button(
-                        action_label("Dry run first", "ctrl+t"), id="remediation_confirm_dry_run",
+                        action_label(tr("Dry run first"), "ctrl+t"), id="remediation_confirm_dry_run",
                         variant="default",
                     )]
                 ),
-                Button("Cancel", id="remediation_confirm_cancel"),
+                Button(tr("Cancel"), id="remediation_confirm_cancel"),
                 id="remediation_confirm_buttons",
             ),
             id="remediation_confirm_container",
@@ -230,7 +233,7 @@ class RemediationConfirmModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
             ).value.strip()
             if typed != CONFIRM_PHRASE:
                 self.app.notify(
-                    f"Type {CONFIRM_PHRASE} to confirm execution.",
+                    tr("Type {phrase} to confirm execution.", phrase=CONFIRM_PHRASE),
                     severity="warning",
                 )
                 return

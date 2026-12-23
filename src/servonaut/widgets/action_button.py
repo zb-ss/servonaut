@@ -45,7 +45,7 @@ HINT_STYLE = "$text-muted 60%"
 # fill. The fill is a tint of the text colour laid over whatever is behind the
 # button, so it shows in every theme and in every state of the button.
 _CAP_FILL = "$foreground 15%"
-_CAP_KEY = f"$text on {_CAP_FILL}"
+_CAP_KEY = f"$text on {_CAP_FILL}"  # not-ui: a style
 
 
 # On a filled button the cap is the theme's own background, so it stands out from the fill.
@@ -55,7 +55,7 @@ _CAP_FILLED_KEY = "$text on $background"
 
 # A disabled button keeps its cap, dimmed: a weaker fill and a muted key.
 _CAP_DISABLED_FILL = "$foreground 11%"
-_CAP_DISABLED_KEY = f"{HINT_STYLE} on {_CAP_DISABLED_FILL}"
+_CAP_DISABLED_KEY = f"{HINT_STYLE} on {_CAP_DISABLED_FILL}"  # not-ui: a style
 
 
 def keycap_parts(
@@ -69,7 +69,7 @@ def keycap_parts(
     disabled one reversed and dim.
     """
     if ansi:
-        style = "dim reverse" if disabled else "reverse"
+        style = "dim reverse" if disabled else "reverse"  # not-ui: a style
         return [(" ", style), (key, style), (" ", style)]
     if disabled:
         return [

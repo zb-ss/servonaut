@@ -10,6 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
+from servonaut.i18n import tr
 from servonaut.screens._demo_resolve import display_text
 from servonaut.utils.markup import literal, single_line_text
 from servonaut.widgets.dialogs import (
@@ -22,7 +23,7 @@ from servonaut.widgets.dialogs import (
 class ChoiceMenuModal(ModalScreen[Optional[str]]):
     """Dismisses with the chosen option id, or None on Esc."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
     AUTO_FOCUS = "#choice_list"
 
     def __init__(self, title: str, options: List[Tuple[str, str]]) -> None:

@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import textwrap
 from typing import List, Sequence
 
+from rich.cells import cell_len
 from textual.content import Content
 from textual.widget import Widget
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import literal
 
 # What the user can do while the list fills; the last line of the widget.
-FOOTNOTE = "Rows appear as each provider answers. Esc stops the providers still loading."
+FOOTNOTE = tr("Rows appear as each provider answers. Esc stops the providers still loading.")
 # For an area too narrow for one line of the footnote.
-SHORT_FOOTNOTE = "Esc stops the providers still loading."
+SHORT_FOOTNOTE = tr("Esc stops the providers still loading.")
 
 # Widths of the cells of one placeholder row (index, name, state, provider,
 # region); the pattern repeats with a different length each row so the
@@ -47,10 +48,9 @@ def skeleton_lines(width: int, height: int, footnote: str = FOOTNOTE) -> Sequenc
     The footnote is kept whole or left out, and its short form replaces it
     where the long one would take a second line; rows (a few at most) fill what remains.
     """
-    if footnote == FOOTNOTE and len(footnote) > width:
+    if footnote == FOOTNOTE and cell_len(footnote) > width:
         footnote = SHORT_FOOTNOTE
-    wrapped = textwrap.wrap(footnote, max(width, 1))
-    note = [literal(line, "$text-muted") for line in wrapped]
+    note = literal(footnote, "$text-muted").wrap(max(width, 1))
     if len(note) >= height:
         note = []
     rows = [_row(width, number) for number in range(min(max(height - len(note), 0), _MAX_ROWS))]

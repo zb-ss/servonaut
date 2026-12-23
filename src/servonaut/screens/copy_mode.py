@@ -7,7 +7,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static, TextArea
 
-from servonaut.i18n import tr, trn
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.platform_utils import copy_to_clipboard
 from servonaut.widgets.dialogs import (
     DialogActions, DialogContent, DialogFrame, DialogNotificationSpace,
@@ -23,7 +23,7 @@ class CopyModeScreen(ModalScreen[None]):
 
     BINDINGS = [
         Binding("escape", "close", tr("Close"), show=True),
-        Binding("y", "copy", tr("Copy"), show=True),
+        Binding("y", "copy", trc("verb", "Copy"), show=True),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -59,7 +59,7 @@ class CopyModeScreen(ModalScreen[None]):
             ),
             actions=DialogActions(
                 Button(tr("Close"), id="copy-mode-close"),
-                Button(tr("Copy"), variant="primary", id="copy-mode-copy"),
+                Button(trc("verb", "Copy"), variant="primary", id="copy-mode-copy"),
             ),
             size="fill",
             id="copy-mode-container",

@@ -12,7 +12,8 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
-from servonaut.utils.markup import inert_text, literal
+from servonaut.i18n import tr
+from servonaut.utils.markup import inert_text, message_content
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -36,9 +37,9 @@ class ConfirmActionScreen(ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "action_cancel", "Cancel", show=True),
-        Binding("ctrl+e", "toggle_preview_demo", "Demo mode", priority=True),
-        Binding("ctrl+shift+d", "toggle_preview_demo", "Demo mode", show=False, priority=True),
+        Binding("escape", "action_cancel", tr("Cancel"), show=True),
+        Binding("ctrl+e", "toggle_preview_demo", tr("Demo mode"), priority=True),
+        Binding("ctrl+shift+d", "toggle_preview_demo", tr("Demo mode"), show=False, priority=True),
     ]
 
     def __init__(
@@ -80,9 +81,9 @@ class ConfirmActionScreen(ModalScreen[bool]):
         button_variant = "error" if self._severity == "danger" else "warning"
 
         severity_text = (
-            "This action CANNOT be undone."
+            tr("This action CANNOT be undone.")
             if self._severity == "danger"
-            else "Please review carefully before proceeding."
+            else tr("Please review carefully before proceeding.")
         )
 
         consequence_widgets: List[Static] = [
@@ -106,7 +107,7 @@ class ConfirmActionScreen(ModalScreen[bool]):
                     id="modal_description",
                     classes="dialog-description",
                 ),
-                Static("This will:", id="consequences_label"),
+                Static(tr("This will:"), id="consequences_label"),
                 *consequence_widgets,
             ),
             status=Vertical(
@@ -116,15 +117,16 @@ class ConfirmActionScreen(ModalScreen[bool]):
                     classes="dialog-emphasis",
                 ),
                 Static(
-                    Content.assemble(
-                        'Type "', literal(self._confirm_text, "bold"), '" to confirm:',
+                    message_content(
+                        tr('Type "[bold]{text}[/bold]" to confirm:', text="${text}"),
+                        text=self._confirm_text,
                     ),
                     id="confirm_prompt",
                 ),
                 Input(placeholder=inert_text(self._confirm_text), id="confirm_input"),
             ),
             actions=DialogActions(
-                Button("Cancel", variant="default", id="btn_cancel"),
+                Button(tr("Cancel"), variant="default", id="btn_cancel"),
                 Button(
                     self._action_label,
                     variant=button_variant,

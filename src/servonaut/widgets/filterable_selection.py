@@ -28,6 +28,8 @@ from textual.widget import Widget
 from textual.widgets import Button, Input, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
+from servonaut.i18n import tr, trc
+
 
 @dataclass(frozen=True)
 class SelectionRow:
@@ -54,7 +56,7 @@ class SortOrder:
     label: str
 
 
-LISTED = SortOrder("", "Listed order")
+LISTED = SortOrder("", tr("Listed order"))
 
 
 _DIGEST_PREFIX = re.compile(r"\b(?:SHA\d+|MD5):", re.IGNORECASE)
@@ -88,13 +90,16 @@ def sort_rows(rows: Sequence[SelectionRow], key: str) -> List[SelectionRow]:
 
 
 def count_text(selected: int, total: int, shown: int) -> str:
-    return f"{selected} selected of {total} ({shown} shown)"
+    return tr(
+        "{selected} selected of {total} ({shown} shown)",
+        selected=selected, total=total, shown=shown,
+    )
 
 
 PICKER_BINDINGS = (
-    Binding("ctrl+f,slash", "picker_focus_filter", "Filter", show=False),
-    Binding("ctrl+a", "picker_select_shown", "Select all", show=False),
-    Binding("ctrl+n", "picker_clear_shown", "Select none", show=False),
+    Binding("ctrl+f,slash", "picker_focus_filter", trc("verb", "Filter"), show=False),
+    Binding("ctrl+a", "picker_select_shown", tr("Select all"), show=False),
+    Binding("ctrl+n", "picker_clear_shown", tr("Select none"), show=False),
 )
 
 
@@ -209,7 +214,7 @@ class FilterableSelection(Vertical):
         prefix = self._prefix
         with Horizontal(classes="fs-search-row"):
             yield _FilterInput(
-                placeholder="Type to filter  (Ctrl+F or /)",
+                placeholder=tr("Type to filter  (Ctrl+F or /)"),
                 compact=True,
                 id=f"{prefix}_search",
                 classes="fs-search",
@@ -217,14 +222,14 @@ class FilterableSelection(Vertical):
             yield Static("", id=f"{prefix}_count", classes="fs-count", markup=False)
         with Horizontal(classes="fs-toolbar"):
             all_button = Button(
-                "Select all", compact=True, id=f"{prefix}_all",
+                tr("Select all"), compact=True, id=f"{prefix}_all",
             )
-            all_button.tooltip = "Select every row shown (Ctrl+A)"
+            all_button.tooltip = tr("Select every row shown (Ctrl+A)")
             yield all_button
             none_button = Button(
-                "Select none", compact=True, id=f"{prefix}_none",
+                tr("Select none"), compact=True, id=f"{prefix}_none",
             )
-            none_button.tooltip = "Clear every row shown (Ctrl+N)"
+            none_button.tooltip = tr("Clear every row shown (Ctrl+N)")
             yield none_button
             has_orders = len(self._orders) > 1
             sort_button = Button(
@@ -319,7 +324,7 @@ class FilterableSelection(Vertical):
     # -- rendering -------------------------------------------------------
 
     def _sort_label(self) -> str:
-        return f"Sort: {self._orders[self._order_index].label}"
+        return tr("Sort: {order}", order=self._orders[self._order_index].label)
 
     def _update_count(self) -> None:
         if not self._ready:

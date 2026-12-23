@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as escape
 
 from textual.app import ComposeResult
@@ -28,7 +29,7 @@ class CommandPickerModal(ModalScreen[str]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
     ]
 
     def __init__(
@@ -52,22 +53,22 @@ class CommandPickerModal(ModalScreen[str]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Vertical(
-                Static("[bold $text-accent]Command picker[/bold $text-accent]", id="picker_header"),
+                Static(tr("[bold $text-accent]Command picker[/bold $text-accent]"), id="picker_header"),
                 Static(
-                    "Type to filter, Enter to select, Escape to cancel",
+                    tr("Type to filter, Enter to select, Escape to cancel"),
                     id="picker_hint",
                 ),
             ),
             body=DialogContent(
-                Input(placeholder="Search commands...", id="picker_search"),
+                Input(placeholder=tr("Search commands..."), id="picker_search"),
                 OptionList(id="picker_list"),
                 id="picker_body",
             ),
             status=Static(
-                "Selecting a command fills the prompt. Press Enter there to execute it.",
+                tr("Selecting a command fills the prompt. Press Enter there to execute it."),
                 id="picker_selection_hint",
             ),
-            actions=DialogActions(Button("Cancel", id="picker_cancel")),
+            actions=DialogActions(Button(tr("Cancel"), id="picker_cancel")),
             id="picker_container",
             size="large",
         )
@@ -115,7 +116,7 @@ class CommandPickerModal(ModalScreen[str]):
 
         # Saved commands section
         if filtered_saved:
-            all_options.append(Option("── Saved commands ──", disabled=True))
+            all_options.append(Option(tr("── Saved commands ──"), disabled=True))
             for entry in filtered_saved:
                 option_id = f"saved:{entry['name']}"
                 self._option_map[option_id] = entry['command']
@@ -132,7 +133,7 @@ class CommandPickerModal(ModalScreen[str]):
 
         # Recent commands section
         if filtered_recent:
-            all_options.append(Option("── Recent commands ──", disabled=True))
+            all_options.append(Option(tr("── Recent commands ──"), disabled=True))
             for i, cmd in enumerate(filtered_recent):
                 option_id = f"recent:{i}"
                 self._option_map[option_id] = cmd
@@ -140,9 +141,9 @@ class CommandPickerModal(ModalScreen[str]):
 
         if not filtered_saved and not filtered_recent:
             if query:
-                all_options.append(Option("  (no matches)", disabled=True))
+                all_options.append(Option(tr("  (no matches)"), disabled=True))
             else:
-                all_options.append(Option("  (no commands yet)", disabled=True))
+                all_options.append(Option(tr("  (no commands yet)"), disabled=True))
 
         # Single DOM operation
         self.query_one("#picker_list", OptionList).set_options(all_options)
@@ -182,7 +183,7 @@ class SaveCommandModal(ModalScreen[str]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
     ]
 
     def __init__(self, command: str) -> None:
@@ -198,25 +199,25 @@ class SaveCommandModal(ModalScreen[str]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "[bold $text-accent]Save command[/bold $text-accent]",
+                tr("[bold $text-accent]Save command[/bold $text-accent]"),
                 id="save_header",
             ),
             body=DialogBody(
                 Static(
-                    f"[dim]Command:[/dim] {escape(self._command)}",
+                    tr("[dim]Command:[/dim] {command}", command=escape(self._command)),
                     id="save_command_preview",
                 ),
             ),
             status=Vertical(
-                Label("Saved command name", id="save_name_label"),
+                Label(tr("Saved command name"), id="save_name_label"),
                 Input(
-                    placeholder="Enter a name for this command...",
+                    placeholder=tr("Enter a name for this command..."),
                     id="save_name_input",
                 ),
             ),
             actions=DialogActions(
-                Button("Cancel", id="save_cancel"),
-                Button("Save", variant="primary", id="save_submit"),
+                Button(tr("Cancel"), id="save_cancel"),
+                Button(tr("Save"), variant="primary", id="save_submit"),
             ),
             id="save_container",
             size="compact",
@@ -237,7 +238,7 @@ class SaveCommandModal(ModalScreen[str]):
         if name:
             self.dismiss(name)
         else:
-            self.notify("Name cannot be empty", severity="warning")
+            self.notify(tr("Name cannot be empty"), severity="warning")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "save_cancel":
