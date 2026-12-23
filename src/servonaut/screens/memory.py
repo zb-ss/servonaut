@@ -1093,7 +1093,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     f"{tr('Last probed')}\n{probed_at_detail}"
                 )
                 table.add_row(
-                    module_name,
+                    cell(module_name),
                     "",
                     "",
                     "",
@@ -1923,6 +1923,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     editor=argv[0],
                 ),
                 severity="error",
+                markup=False,
             )
             return
         except OSError as exc:
