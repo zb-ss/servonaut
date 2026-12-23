@@ -48,6 +48,8 @@ _DISTRIBUTIONS = (
     "mcp",
     "ovh",
     "hcloud",
+    "google-auth",
+    "azure-identity",
     "boto3",
     "botocore",
     "cryptography",
@@ -514,6 +516,8 @@ def _probe_sdks() -> None:
     _probe_mcp_sdk()
     _probe_ovh_metadata()
     _probe_hcloud_sdk()
+    _probe_google_auth()
+    _probe_azure_identity()
     _probe_botocore_sdk()
     probe_boto3_resources()
     if "ovh" in sys.modules:
@@ -560,6 +564,33 @@ def _probe_hcloud_sdk() -> None:
             raise ValueError
     except Exception:
         raise _SelftestFailure("diagnostic-sdk-hcloud") from None
+
+
+def _probe_google_auth() -> None:
+    """Load every Google sign-in module the app uses, without any request.
+
+    A token credential is built from a placeholder: looking up the machine's
+    login would ask the metadata server.
+    """
+    try:
+        import google.auth
+        import google.auth.exceptions
+        import google.auth.transport.requests
+        import google.oauth2.credentials
+        import google.oauth2.service_account
+
+        if google.oauth2.credentials.Credentials(token="artifact-neutral-token").token is None:
+            raise ValueError
+    except Exception:
+        raise _SelftestFailure("diagnostic-sdk-google-auth") from None
+
+
+def _probe_azure_identity() -> None:
+    """Load the Azure sign-in library; building a credential would probe the host."""
+    try:
+        import azure.identity  # noqa: F401
+    except Exception:
+        raise _SelftestFailure("diagnostic-sdk-azure-identity") from None
 
 
 def _probe_botocore_sdk() -> None:

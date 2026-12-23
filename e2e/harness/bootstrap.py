@@ -51,7 +51,7 @@ GUARD_MODULE = "_servonaut_e2e_netguard"
 # What the suite and the QA sandbox need beyond the application's own
 # dependencies (the e2e and provider extras), and how to get it.
 REQUIRED_MODULES = ("moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh")
-INSTALL_HINT = "pip install -e '.[test,e2e,hetzner,ovh]'"
+INSTALL_HINT = "pip install -e '.[test,e2e,hetzner,ovh,gcp,azure]'"
 
 # Port 9 (discard) on loopback: nothing listens, so any request that was not
 # pointed at a fake is refused at once instead of reaching a real service.

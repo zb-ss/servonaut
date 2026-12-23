@@ -124,6 +124,11 @@ e2e = [
 mcp = ["mcp>=1.30.0,<2"]
 ovh = ["ovh"]
 hetzner = ["hcloud>=2.0"]
+# The sign-in libraries of Google Cloud and Azure. Only sign-in comes from
+# them; API calls use httpx. The `requests` extra is the transport google-auth
+# needs to fetch tokens.
+gcp = ["google-auth[requests]>=2.40"]
+azure = ["azure-identity>=1.20"]
 # Local speech-to-text for voice input. sounddevice needs the PortAudio
 # system library, so this stays optional rather than a hard requirement.
 # numpy is listed explicitly because the capture buffer and the model
@@ -150,6 +155,8 @@ all = [
     "mcp>=1.30.0,<2",
     "ovh",
     "hcloud>=2.0",
+    "google-auth[requests]>=2.40",
+    "azure-identity>=1.20",
     "keyring>=24",
     # faster-whisper requires onnxruntime, which publishes no build for
     # Python 3.15 yet; without the marker the whole extra fails to resolve

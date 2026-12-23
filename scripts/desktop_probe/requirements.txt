@@ -1,5 +1,5 @@
 # Isolated development environment only; deliberately excludes voice.
--e .[test,mcp,ovh,hetzner]
+-e .[test,mcp,ovh,hetzner,gcp,azure]
 textual==8.2.8
 textual-serve==1.1.3
 pywebview==6.2.1
