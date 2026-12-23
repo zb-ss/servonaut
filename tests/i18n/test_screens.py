@@ -18,7 +18,7 @@ _WARNING = (
 )
 
 
-def _run_child(module: str, home: Path, language: str | None) -> dict:
+def _run_child(module: str, home: Path, language: str | None, *arguments: str) -> dict:
     env = {
         key: value for key, value in os.environ.items() if key != "SERVONAUT_LANGUAGE"
     }
@@ -29,7 +29,7 @@ def _run_child(module: str, home: Path, language: str | None) -> dict:
     if language:
         env["SERVONAUT_LANGUAGE"] = language
     completed = subprocess.run(
-        [sys.executable, "-m", f"tests.i18n.{module}"],
+        [sys.executable, "-m", f"tests.i18n.{module}", *arguments],
         cwd=_ROOT, env=env, capture_output=True, text=True, timeout=240,
     )
     assert completed.returncode == 0, completed.stderr
@@ -198,11 +198,16 @@ def _left_in_english(shown: dict) -> list[tuple[str, str]]:
     return [entry for entry in left if entry[1]]
 
 
+# The child process ends itself after 240 seconds (see _run_child).
+@pytest.mark.timeout(250)
 @pytest.mark.parametrize(("child", "screens"), [
     ("_vault_child", 40), ("_memory_child", 35), ("_hetzner_child", 25), ("_hetzner_dialogs_child", 130),
+    ("_cloud_child aws1", 15), ("_cloud_child aws2", 15), ("_cloud_child ovh1", 15), ("_cloud_child ovh2", 15),
+    ("_cloud_child ovh3", 15), ("_cloud_child ovh4", 15),
 ])
 def test_screens_of_an_area_are_translated_completely(tmp_path: Path, child: str, screens: int) -> None:
-    shown = _run_child(child, tmp_path, "x-test")
+    module, *arguments = child.split()
+    shown = _run_child(module, tmp_path, "x-test", *arguments)
     assert len(shown["dialogs"]) > screens
     assert _left_in_english(shown) == []
     assert shown["warnings"] == []
