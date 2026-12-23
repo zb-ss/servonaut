@@ -54,6 +54,7 @@ from servonaut.services.plan_labels import PRICING_URL
 from servonaut.utils.instance_resolver import (
     AmbiguousInstanceError,
     display_name,
+    is_aws_row,
     resolve_unique,
 )
 from servonaut.utils.markup import literal
@@ -1447,15 +1448,6 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
     #: one needs a value a person chooses from the ones the offer lists.
     _FILLABLE_PARAMS = frozenset({"method"})
 
-    #: Flags a provider service stamps on its instance dicts. AWS stamps
-    #: none of them, so any one of these means "not an EC2 instance".
-    _NON_AWS_INSTANCE_FLAGS = ("is_custom", "is_ovh", "is_hetzner", "is_shared")
-
-    #: ``provider`` values that still mean EC2. AWS instances carry no
-    #: ``provider`` key at all; the others are belt-and-braces for
-    #: hand-written or future entries.
-    _AWS_PROVIDER_NAMES = frozenset({"", "aws", "ec2", "amazon"})
-
     def _find_finding_instance(self) -> Optional[Dict[str, Any]]:
         """Locate the finding's instance in the merged fleet list.
 
@@ -1494,8 +1486,8 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         in_account = self.app.ip_ban_service.configs_for_account(owner.label)
         return [c for c in configs if c in in_account], owner.label
 
-    @classmethod
-    def _is_aws_instance(cls, instance: Optional[Dict[str, Any]]) -> bool:
+    @staticmethod
+    def _is_aws_instance(instance: Optional[Dict[str, Any]]) -> bool:
         """Whether AWS control-plane banning can shield this instance.
 
         A provider flag wins over ``provider``: a custom server the user
@@ -1503,12 +1495,7 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         (no instance id or region to resolve a WAF/SG/NACL against), so
         it belongs on the on-box path.
         """
-        if not isinstance(instance, dict):
-            return False
-        if any(instance.get(flag) for flag in cls._NON_AWS_INSTANCE_FLAGS):
-            return False
-        provider = str(instance.get("provider") or "").strip().lower()
-        return provider in cls._AWS_PROVIDER_NAMES
+        return isinstance(instance, dict) and is_aws_row(instance)
 
     @staticmethod
     def _declared_params(remediation: Dict[str, Any]) -> List[Dict[str, Any]]:

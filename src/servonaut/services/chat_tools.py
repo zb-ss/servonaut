@@ -87,6 +87,9 @@ POWER_TOOLS = frozenset({
     "ovh_reboot_instance",
     "ovh_start_instance",
     "ovh_stop_instance",
+    "server_reboot",
+    "server_start",
+    "server_stop",
 })
 
 

@@ -119,7 +119,13 @@ def inventory(app: Any, provider: str) -> Any:
         found = app.provider_inventory(provider)
         if found is not None:
             return found
-    return getattr(app, _ALIASES[provider], None)
+    return _default_service(app, provider)
+
+
+def _default_service(app: Any, provider: str) -> Any:
+    """The app's default-account service of *provider*; None when it has none."""
+    alias = _ALIASES.get(provider)
+    return getattr(app, alias, None) if alias else None
 
 
 def account_ref(app: Any, provider: str, account: Optional[str] = None) -> Optional[AccountRef]:
@@ -143,7 +149,7 @@ def account_service(app: Any, provider: str, account: Optional[str] = None) -> A
     """
     registry = registry_for(app, provider)
     if registry is None:
-        return getattr(app, _ALIASES[provider], None)
+        return _default_service(app, provider)
     ref = account_ref(app, provider, account)
     return registry.service(provider, ref.label)
 

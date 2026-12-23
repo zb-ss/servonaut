@@ -5,21 +5,31 @@ import ipaddress
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from servonaut.utils.instance_resolver import is_contract_row
+
 # The address a share form chose for a server (see share_address).
 SHARE_ADDRESS = "share_address"
 
 
 def server_address(server: Mapping[str, Any]) -> str:
-    """The destination offered by a local server, or saved with a shared one."""
+    """The destination offered by a local server, or saved with a shared one.
+
+    A registered provider's server is offered at the address the app connects
+    to: its host name is the provider's hint for a server with no address.
+    """
+    if is_contract_row(server):
+        return str(server.get("public_ip") or server.get("private_ip") or server.get("hostname") or "")
     return str(server.get("hostname") or server.get("host") or server.get("public_ip") or server.get("private_ip") or "")
 
 
 def address_choices(server: Mapping[str, Any]) -> tuple[str, str]:
     """``(public, private)`` for a server of your own with two different addresses, else ``("", "")``.
 
-    A server that names its host, and a team's server, have one address.
+    A team's server has one address, and so does a server that names its host,
+    unless the name is only a registered provider's hint.
     """
-    if server.get("is_shared") is True or server.get("hostname") or server.get("host"):
+    named = not is_contract_row(server) and (server.get("hostname") or server.get("host"))
+    if server.get("is_shared") is True or named:
         return "", ""
     public = str(server.get("public_ip") or "").strip()
     private = str(server.get("private_ip") or "").strip()

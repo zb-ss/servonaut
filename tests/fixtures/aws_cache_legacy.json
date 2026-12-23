@@ -1,0 +1,36 @@
+{
+  "timestamp_utc": "2026-01-15T10:30:00+00:00",
+  "timestamp": "2026-01-15T10:30:00",
+  "instances": [
+    {
+      "id": "i-0123456789abcdef0",
+      "name": "web-1",
+      "type": "t3.micro",
+      "state": "running",
+      "public_ip": "1.1.1.1",
+      "private_ip": "10.0.0.11",
+      "region": "us-east-1",
+      "key_name": "web-key"
+    },
+    {
+      "id": "i-0fedcba987654321f",
+      "name": "db-1",
+      "type": "r6g.large",
+      "state": "stopped",
+      "public_ip": null,
+      "private_ip": "10.0.0.12",
+      "region": "eu-west-1",
+      "key_name": null
+    },
+    {
+      "id": "i-1a2b3c4d",
+      "name": "",
+      "type": "m1.small",
+      "state": "terminated",
+      "public_ip": "9.9.9.9",
+      "private_ip": "192.168.1.20",
+      "region": "us-west-2",
+      "key_name": "old-key"
+    }
+  ]
+}

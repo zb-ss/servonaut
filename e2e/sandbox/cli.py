@@ -20,6 +20,7 @@ ${XDG_STATE_HOME:-~/.local/state}/servonaut-qa/current.json.
 EPILOG = """\
 examples:
   python -m e2e.sandbox up --scenario multi-account &
+  python -m e2e.sandbox up --scenario contract-provider &
   python -m e2e.sandbox status
   python -m e2e.sandbox run -- servonaut hetzner list
   python -m e2e.sandbox accept-invite member@example.com   # up --teams

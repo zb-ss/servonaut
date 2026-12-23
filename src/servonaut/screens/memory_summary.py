@@ -326,7 +326,7 @@ class AIEnhanceConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
 
     def on_select_changed(self, event: Select.Changed) -> None:
         """Keep the disclosure aligned with the currently selected provider."""
-        if event.select.id != "ai-enhance-provider" or event.value is Select.BLANK:
+        if event.select.id != "ai-enhance-provider" or event.value is Select.NULL:
             return
         self.query_one("#ai-enhance-disclosure", Static).update(
             self._disclosure_text(str(event.value))
@@ -340,7 +340,7 @@ class AIEnhanceConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         if event.button.id != "ai-enhance-confirm":
             return
         selected = self.query_one("#ai-enhance-provider", Select).value
-        if selected is Select.BLANK:
+        if selected is Select.NULL:
             return
         provider_name = str(selected)
         if provider_name not in self._provider_names:
