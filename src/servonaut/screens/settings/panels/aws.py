@@ -270,7 +270,7 @@ class AwsPanel(SettingsPanel):
             s3_region_sel = self.query_one("#aws_s3_region", Select)
             s3_region = (
                 AWS_S3_DEFAULT_REGION
-                if s3_region_sel.value is Select.BLANK
+                if s3_region_sel.value is Select.NULL
                 else str(s3_region_sel.value)
             )
             return {
@@ -314,7 +314,7 @@ class AwsPanel(SettingsPanel):
         s3_region_sel = self.query_one("#aws_s3_region", Select)
         s3_region = (
             AWS_S3_DEFAULT_REGION
-            if s3_region_sel.value is Select.BLANK
+            if s3_region_sel.value is Select.NULL
             else str(s3_region_sel.value)
         )
 

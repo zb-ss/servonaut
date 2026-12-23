@@ -3,7 +3,8 @@
 One instance per test process (session scope); journeys call :meth:`reset`
 between tests. It serves stand-ins for the Hetzner Cloud API under
 ``/hetzner/v1`` and the OVHcloud API under ``/ovh`` (``/ovh/1.0`` for
-``ovh-eu``). Each provider has a primary account and can have more, each
+``ovh-eu``). A made-up provider behind the provider contract is served under
+``/contract/v1`` (see ``contract.py``). Each provider has a primary account and can have more, each
 answering its own credentials (:meth:`add_hetzner_project`,
 :meth:`add_ovh_account`). Every request is logged with credentials redacted
 and with the label of the account it reached, and an unknown route answers
@@ -28,7 +29,7 @@ from typing import Any, Optional
 from aiohttp import web
 
 from e2e.harness.fake_cloud.log import RequestLog, redact
-from e2e.harness.fake_providers import hetzner, hetzner_robot, hetzner_storage_boxes, ovh
+from e2e.harness.fake_providers import contract, hetzner, hetzner_robot, hetzner_storage_boxes, ovh
 from e2e.harness.fake_providers.accounts import ACCOUNT
 
 _START_TIMEOUT_SECONDS = 15
@@ -51,6 +52,7 @@ class FakeProviders:
         self.storage_box_projects = hetzner_storage_boxes.BoxProjects(self.hetzner_projects)
         self.robot_accounts = hetzner_robot.RobotAccounts()
         self.ovh_accounts = ovh.OvhAccounts()
+        self.contract = contract.ContractAccounts()
         # The primary accounts, which single-account journeys seed directly.
         self.hetzner = self.hetzner_projects.primary
         self.ovh = self.ovh_accounts.primary
@@ -89,6 +91,10 @@ class FakeProviders:
     def robot_url(self) -> str:
         return f"{self.url}{hetzner_robot.PREFIX}"
 
+    @property
+    def contract_url(self) -> str:
+        return f"{self.url}{contract.PREFIX}"
+
     def ovh_endpoint_url(self, endpoint: str) -> str:
         """Base URL of the python-ovh endpoint name *endpoint* (``ovh-ca``, ...)."""
         return f"{self.url}{ovh.endpoint_prefix(endpoint)}"
@@ -126,6 +132,7 @@ class FakeProviders:
         self.storage_box_projects.reset()
         self.robot_accounts.reset()
         self.ovh_accounts.reset()
+        self.contract.reset()
         self._log.clear()
         with self._hold_lock:
             self._post_response_holds.clear()
@@ -149,7 +156,7 @@ class FakeProviders:
     ) -> list[dict]:
         """Logged requests, oldest first.
 
-        *provider* is ``"hetzner"`` or ``"ovh"``; *path* is a regular
+        *provider* is ``"hetzner"``, ``"ovh"`` or ``"contract"``; *path* is a regular
         expression matched in full against the path below the provider's
         base URL (``/servers/42/actions/reboot``, ``/vps``); *account* is the
         label of the account a request reached (a refused request has none).
@@ -199,6 +206,7 @@ class FakeProviders:
         hetzner_storage_boxes.add_routes(app, self.storage_box_projects)
         hetzner_robot.add_routes(app, self.robot_accounts)
         ovh.add_routes(app, self.ovh_accounts)
+        contract.add_routes(app, self.contract)
         return app
 
     @staticmethod
@@ -210,6 +218,8 @@ class FakeProviders:
             return "hetzner-storage", None, path[len(hetzner_storage_boxes.PREFIX):] or "/"
         if path == hetzner_robot.PREFIX or path.startswith(hetzner_robot.PREFIX + "/"):
             return hetzner_robot.PROVIDER, None, path[len(hetzner_robot.PREFIX):] or "/"
+        if path.startswith(contract.PREFIX + "/"):
+            return contract.PROVIDER, None, path[len(contract.PREFIX):]
         ovh_path = ovh.split_path(path)
         if ovh_path is not None:
             return "ovh", *ovh_path

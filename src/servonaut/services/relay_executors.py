@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, TYPE_CHECKING
 
 from servonaut.mcp.guards import log_path_problem
 from servonaut.models.relay_messages import CommandRequest, CommandResponse, CommandType
+from servonaut.providers.descriptors import registered
 from servonaut.services.accounts.headless import InstanceDirectory
 from servonaut.services.accounts.registry import UnknownAccountError
 from servonaut.services.api_client import ClientUpdateRequiredError, find_client_update_required
@@ -460,7 +461,8 @@ class RelayExecutors:
     def _inventories(self) -> Dict:
         """Each provider's inventory: every account when accounts are known."""
         if self._accounts is not None:
-            return {p: self._accounts.fleet(p) for p in ('aws', 'ovh', 'hetzner')}
+            names = ('aws', 'ovh', 'hetzner', *(d.id for d in registered()))
+            return {p: self._accounts.fleet(p) for p in names}
         return {'aws': self._aws_service}
 
     async def _find_instance(self, identifier: str) -> Optional[Dict]:

@@ -16,6 +16,8 @@ from servonaut.config.schema import AppConfig, ConnectionProfile, CustomServer
 from servonaut.screens.team_management import TeamManagementScreen
 from servonaut.screens.team_share_confirm import ShareServersConfirmModal
 from servonaut.services.redaction_service import RedactionService
+from servonaut.services.team_sharing import address_choices, server_address, share_payload
+from tests.contract_fakes import registered_fake  # noqa: F401
 from servonaut.widgets.action_button import label_words
 from tests.test_team_management_screen import (
     _WrapperApp,
@@ -468,3 +470,21 @@ class TestPullFormLayout:
                 button.scroll_visible(animate=False)
                 await pilot.pause()
                 assert form.content_region.contains_region(button.region), (button_id, form.content_region, button.region)
+
+
+async def test_a_registered_providers_server_is_shared_at_the_address_the_app_uses(
+    registered_fake,  # noqa: F811
+):
+    row = {
+        "id": "examplecloud-101", "name": "web-1", "provider": "examplecloud",
+        "public_ip": "9.9.9.9", "private_ip": "10.0.0.11", "hostname": "node7.internal",
+    }
+    assert server_address(row) == "9.9.9.9"
+    assert share_payload(row)["hostname"] == "9.9.9.9"
+    assert address_choices(row) == ("9.9.9.9", "10.0.0.11")
+    assert server_address({**row, "public_ip": None}) == "10.0.0.11"
+    nameless = {**row, "public_ip": None, "private_ip": None}
+    assert server_address(nameless) == "node7.internal"
+    assert address_choices(nameless) == ("", "")
+    # A saved team server still names its destination by its host name.
+    assert server_address({**row, "is_shared": True}) == "node7.internal"

@@ -21,8 +21,11 @@ def test_vault_journey_teardown_stops_unclosed_agent(e2e_ctx, ending, status, ke
     repo = REPO_ROOT
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo), str(repo / "src")]),
            "SERVONAUT_E2E_KEEP": str(int(keep))}
+    # No cache: an interrupted run writes it before the journey ends, and creating
+    # the cache folder in a fresh checkout counts as leaving the sandbox.
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", f"e2e/probes/agent_lifecycle.py::test_{ending}", "-q", "-s"],
+        [sys.executable, "-m", "pytest", f"e2e/probes/agent_lifecycle.py::test_{ending}", "-q", "-s",
+         "-p", "no:cacheprovider"],
         cwd=repo, env=env, capture_output=True, text=True, timeout=90, check=False,
     )
     line = next((line for line in result.stdout.splitlines() if line.startswith("AGENT_PROBE ")), None)

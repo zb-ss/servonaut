@@ -291,7 +291,7 @@ class TestRegistry:
             ({"is_custom": True}, "custom"),
             ({"is_ovh": True}, "ovh"),
             ({"is_hetzner": True}, "hetzner"),
-            ({}, "aws"),
+            ({"id": "i-0123456789abcdef0"}, "aws"),
         ],
     )
     def test_row_provider(self, row, provider):

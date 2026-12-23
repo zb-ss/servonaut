@@ -16,8 +16,6 @@ logger = logging.getLogger(__name__)
 FEATURE_PLANS = {
     "config_sync": "solo",
     "premium_ai": "solo",
-    "gcp_support": "solo",
-    "azure_support": "solo",
     "hosted_mcp": "solo",
     "mcp_deploy": "solo",
     "mcp_provision": "solo",

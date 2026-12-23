@@ -6,6 +6,8 @@ import logging
 import re
 from typing import Dict
 
+from servonaut.providers.descriptors import is_aws_row
+
 logger = logging.getLogger(__name__)
 
 
@@ -55,7 +57,10 @@ def matches_conditions(instance: dict, conditions: Dict[str, str]) -> bool:
             if has_ip != expected:
                 return False
         elif key == 'provider':
-            if instance.get('provider', 'AWS') != value:
+            # EC2 rows and a team's own server records carry no provider key;
+            # no other row without one is assumed to be AWS.
+            unlabelled_aws = is_aws_row(instance) or instance.get('is_shared') is True
+            if instance.get('provider', 'AWS' if unlabelled_aws else '') != value:
                 return False
         elif key == 'account':
             if str(instance.get('account') or '').lower() != value.strip().lower():

@@ -71,6 +71,9 @@ CATALOG_EXCLUDED_CLI_ONLY: frozenset[str] = frozenset({
 # added to the server catalog, move it out of here and into the fixture in the
 # same change, keeping the gate honest both ways. Empty = fully converged.
 CATALOG_PENDING_SERVER: frozenset[str] = frozenset({
+    "server_reboot",
+    "server_start",
+    "server_stop",
     "hetzner_attach_volume",
     "hetzner_clone_snapshot",
     "hetzner_convert_backup",

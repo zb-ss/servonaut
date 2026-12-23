@@ -9,6 +9,10 @@ _ADD = "servonaut.screens.instance_list:AddServerModal"
 _ACTIONS = "servonaut.screens.server_actions:ServerActionsScreen"
 _SERVER = "servonaut.screens.server_actions"
 _POWER = "servonaut.screens.power_confirm:PowerActionConfirmModal"
+_POWER_KEYS = (
+    "tests/test_server_actions_contract_power.py"
+    "::test_each_power_key_is_shown_and_presses_its_button"
+)
 _CUSTOM = "servonaut.screens.custom_servers:CustomServersScreen"
 _RENAME = "servonaut.screens.custom_servers:_CustomRenameConfirmModal"
 _PICKER = "servonaut.screens.log_picker:LogPickerModal"
@@ -32,9 +36,10 @@ ROWS = [
     KeyRow(_ACTIONS, "btn_ovh_snapshots", "n"),
     KeyRow(_ACTIONS, "btn_ovh_firewall", "F"),
     KeyRow(_ACTIONS, "btn_ovh_reinstall", "I"),
-    KeyRow(_ACTIONS, "btn_power_start", "g"),
-    KeyRow(_ACTIONS, "btn_power_stop", "x"),
-    KeyRow(_ACTIONS, "btn_power_reboot", "X"),
+    # Built in a loop over the actions a provider offers, so a Pilot test covers the caps.
+    KeyRow(_ACTIONS, "btn_power_start", "g", covered_by=_POWER_KEYS),
+    KeyRow(_ACTIONS, "btn_power_stop", "x", covered_by=_POWER_KEYS),
+    KeyRow(_ACTIONS, "btn_power_reboot", "X", covered_by=_POWER_KEYS),
     KeyRow(_ACTIONS, "btn_local_key", "L"),
     KeyRow(_ACTIONS, "btn_copy_id", "i"),
     KeyRow(_ACTIONS, "btn_copy_summary", "y"),
