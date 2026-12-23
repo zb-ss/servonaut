@@ -10,6 +10,7 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.items import clean_item_name
 from servonaut.widgets.dialogs import (
@@ -21,7 +22,7 @@ from servonaut.widgets.safe_header import SafeHeader
 class VaultRenameKeyModal(ModalScreen[Optional[str]]):
     """Collect a valid key name, preserving the full current name for editing."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=False)]
 
     DEFAULT_CSS = """
     VaultRenameKeyModal #vault_rename_key_feedback { color: $text-warning; height: auto; min-height: 1; }
@@ -35,15 +36,15 @@ class VaultRenameKeyModal(ModalScreen[Optional[str]]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Rename vault key[/bold]"),
+            heading=Static(tr("[bold]Rename vault key[/bold]")),
             body=DialogBody(),
             status=Vertical(
                 Input(value=self._current_name, id="vault_rename_key_input"),
                 Static("", id="vault_rename_key_feedback"),
             ),
             actions=DialogActions(
-                Button("Cancel", id="vault_rename_key_cancel"),
-                Button("Save", variant="primary", id="vault_rename_key_save"),
+                Button(tr("Cancel"), id="vault_rename_key_cancel"),
+                Button(tr("Save"), variant="primary", id="vault_rename_key_save"),
                 id="vault_rename_key_buttons",
             ),
             size="compact",
@@ -68,12 +69,12 @@ class VaultRenameKeyModal(ModalScreen[Optional[str]]):
         value = self.query_one("#vault_rename_key_input", Input).value
         feedback = self.query_one("#vault_rename_key_feedback", Static)
         if not terminal_safe(value).strip():
-            feedback.update("Name is required.")
+            feedback.update(tr("Name is required."))
             return
         try:
             name = clean_item_name(value)
         except ValueError:
-            feedback.update("Name must be at most 200 characters.")
+            feedback.update(tr("Name must be at most 200 characters."))
             return
         self.dismiss(name)
 

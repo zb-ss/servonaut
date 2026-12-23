@@ -88,6 +88,8 @@ def test_converted_file_has_no_untranslated_text(relative: str) -> None:
     ('tr("Hello {0}", x)', "by name, not by position"),
     ('trn("a line", "lines", n)', "by name, not by position"),
     ('MESSAGE = tr("Start sent to {server}.")', "lambda server:"),
+    ('tr("  (no matches)")', "spaces or line breaks at an end"),
+    ('trc("heading", "Command:\\n")', "spaces or line breaks at an end"),
 ])
 def test_planted_mistake_is_reported(source: str, reason: str) -> None:
     problems = check_source(source)
@@ -115,6 +117,7 @@ def test_planted_mistake_is_reported(source: str, reason: str) -> None:
     'trn("{count} line", "{count} lines", count=n)',
     'trn("One line", "{count} lines of {name}", count=n, name=x)',
     'trc("button label", "Copy")',
+    'trc("between items of a list", ", ").join(names)',
     'tr("Implicit " "concatenation " "is fine")',
     'table.add_column(tr("Name"), key="name")',
     'x = "yes" if flag else "no"\ny = "on" if n == 1 else "off"',

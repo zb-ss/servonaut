@@ -268,6 +268,9 @@ def _message_problems(node: ast.Call) -> Iterator[str]:
     texts = messages[1:] if func == "trc" else messages
     if any(_BRACKET_IN_QUOTES.search(m.value) for m in texts):
         yield f'{func}() has a "]" inside a quoted tag value; keep it out of the message'
+    # Translation tools drop them. A separator such as ", " has nothing else.
+    if any(m.value != m.value.strip() and any(map(str.isalpha, m.value)) for m in texts):
+        yield f"{func}() has spaces or line breaks at an end; add them in the code"
     wanted = set().union(*(placeholder_names(m.value) for m in texts))
     if func != "trn" and "count" in wanted:
         yield f"{func}() has {{count}}; use trn()"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -32,17 +33,17 @@ from servonaut.services.ssh_ref_keying import (
 
 logger = logging.getLogger(__name__)
 
-_HELP_TEXT = (
+_HELP_TEXT = tr(
     "Browse your Bitwarden vault and pick the SSH key for this server. "
     "The item must be a native SSH item (BW 2023.10+). The picker is local — "
     "Servonaut's servers never see your vault."
 )
 
-_CUSTOM_REFS_UNSUPPORTED = (
+_CUSTOM_REFS_UNSUPPORTED = tr(
     "The Servonaut service does not accept Bitwarden SSH refs for custom servers "
     "yet. Nothing was saved."
 )
-_UNSUPPORTED_SERVER = (
+_UNSUPPORTED_SERVER = tr(
     "Bitwarden SSH refs are not available for this kind of server. "
     "Nothing was changed."
 )
@@ -58,9 +59,9 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
     DEFAULT_CLASSES = "dialog-screen"
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
-        Binding("ctrl+o", "press_button('pick_btn')", "Pick from vault", show=False),
-        Binding("ctrl+s", "press_button('save_btn')", "Save", show=False),
+        Binding("escape", "cancel", tr("Cancel")),
+        Binding("ctrl+o", "press_button('pick_btn')", tr("Pick from vault"), show=False),
+        Binding("ctrl+s", "press_button('save_btn')", tr("Save"), show=False),
     ]
 
     DEFAULT_CSS = ""  # all styling lives in the styles/ bundle
@@ -102,8 +103,8 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
     def _selected_text(self) -> str:
         """Markup for the read-only "Selected:" line."""
         if self._selected_item_name:
-            return f"[bold]Selected:[/bold] {escape(self._selected_item_name)}"
-        return "[dim]No SSH key selected — pick one from your vault (or use Advanced).[/dim]"
+            return tr("[bold]Selected:[/bold] {name}", name=escape(self._selected_item_name))
+        return tr("[dim]No SSH key selected — pick one from your vault (or use Advanced).[/dim]")
 
     def compose(self) -> ComposeResult:
         """Compose the SSH ref editor modal."""
@@ -114,8 +115,10 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
         )
         safe_name = escape(self._instance.get("name") or self._instance.get("id", ""))
 
-        mode_label = "Edit" if self._edit_mode else "Add"
-        title = f"[bold]{mode_label} BW SSH Ref — {safe_name}[/bold]"
+        if self._edit_mode:
+            title = tr("[bold]Edit BW SSH Ref — {server}[/bold]", server=safe_name)
+        else:
+            title = tr("[bold]Add BW SSH Ref — {server}[/bold]", server=safe_name)
 
         existing_item_id = ref.get("item_id", "") if isinstance(ref, dict) else ""
         existing_collection_id = ref.get("collection_id", "") if isinstance(ref, dict) else ""
@@ -155,11 +158,11 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             self._selected_item_name = shown_item_id
 
         buttons: list = [
-            Button("Cancel", variant="default", id="cancel_btn"),
+            Button(tr("Cancel"), variant="default", id="cancel_btn"),
         ]
         if self._edit_mode:
-            buttons.append(Button("Delete", variant="error", id="delete_btn"))
-        buttons.append(Button(action_label("Save", "ctrl+s"), variant="primary", id="save_btn"))
+            buttons.append(Button(tr("Delete"), variant="error", id="delete_btn"))
+        buttons.append(Button(action_label(tr("Save"), "ctrl+s"), variant="primary", id="save_btn"))
 
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -170,29 +173,29 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             body=DialogBody(
                 Static(self._selected_text(), id="ssh_ref_selected"),
                 Horizontal(
-                    Button(action_label("Pick from vault…", "ctrl+o"), variant="primary", id="pick_btn"),
+                    Button(action_label(tr("Pick from vault…"), "ctrl+o"), variant="primary", id="pick_btn"),
                     classes="ssh_ref_pick_row",
                 ),
                 Collapsible(
-                    Label("Item ID"),
+                    Label(tr("Item ID")),
                     Input(
                         value=existing_item_id,
                         id="item_id",
-                        placeholder="Bitwarden item UUID",
+                        placeholder=tr("Bitwarden item UUID"),
                     ),
-                    Label("Collection ID (optional)"),
+                    Label(tr("Collection ID (optional)")),
                     Input(
                         value=existing_collection_id,
                         id="collection_id",
-                        placeholder="(optional) collection UUID",
+                        placeholder=tr("(optional) collection UUID"),
                     ),
-                    Label("Vault URL (optional)"),
+                    Label(tr("Vault URL (optional)")),
                     Input(
                         value=existing_vault_url,
                         id="vault_url",
-                        placeholder="(optional) https://vault.bitwarden.com",
+                        placeholder=tr("(optional) {url}", url="https://vault.bitwarden.com"),
                     ),
-                    title="Advanced — paste UUID / collection / vault",
+                    title=tr("Advanced — paste UUID / collection / vault"),
                     collapsed=True,
                     id="ssh_ref_advanced",
                 ),
@@ -315,7 +318,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
         # [A-Za-z0-9_\-]{1,64} — covers hyphenated UUID format).
         if not item_id_value:
             self.app.notify(
-                "Pick an SSH key from your vault first (or paste an Item ID under Advanced).",
+                tr("Pick an SSH key from your vault first (or paste an Item ID under Advanced)."),
                 severity="error",
                 markup=False,
             )
@@ -325,7 +328,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             validate_instance_id(item_id_value.replace("-", "X"))  # dashes are UUID-legal
         except ValidationError:
             self.app.notify(
-                "Item ID looks invalid — expected a Bitwarden UUID (alphanumeric + hyphens).",
+                tr("Item ID looks invalid — expected a Bitwarden UUID (alphanumeric + hyphens)."),
                 severity="error",
                 markup=False,
             )
@@ -334,7 +337,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
         bw_service = getattr(self.app, "bw_ssh_config_service", None)
         if bw_service is None:
             self.app.notify(
-                "BW SSH service not available (sign in required).",
+                tr("BW SSH service not available (sign in required)."),
                 severity="warning",
                 markup=False,
             )
@@ -363,7 +366,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
         except APIError as exc:
             if exc.status == 402:
                 self.app.notify(
-                    "Personal SSH refs require a paid plan. Upgrade at /pricing.",
+                    tr("Personal SSH refs require a paid plan. Upgrade at /pricing."),
                     severity="warning",
                     markup=False,
                 )
@@ -371,14 +374,14 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
                 self.app.notify(exc.message, severity="error", markup=False)
             else:
                 self.app.notify(
-                    f"Failed to save SSH ref: {exc.message}",
+                    tr("Failed to save SSH ref: {reason}", reason=exc.message),
                     severity="error",
                     markup=False,
                 )
             return
         except Exception as exc:
             self.app.notify(
-                f"Failed to save SSH ref: {exc}",
+                tr("Failed to save SSH ref: {reason}", reason=exc),
                 severity="error",
                 markup=False,
             )
@@ -397,7 +400,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
         bw_service = getattr(self.app, "bw_ssh_config_service", None)
         if bw_service is None:
             self.app.notify(
-                "BW SSH service not available (sign in required).",
+                tr("BW SSH service not available (sign in required)."),
                 severity="warning",
                 markup=False,
             )
@@ -414,7 +417,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
             # One of the keys may already be gone: drop what is memoised.
             self._forget_bw_refs()
             self.app.notify(
-                f"Failed to delete SSH ref: {exc.message}",
+                tr("Failed to delete SSH ref: {reason}", reason=exc.message),
                 severity="error",
                 markup=False,
             )
@@ -422,7 +425,7 @@ class SshRefEditorModal(ButtonKeysMixin, ModalScreen[bool]):
         except Exception as exc:
             self._forget_bw_refs()
             self.app.notify(
-                f"Failed to delete SSH ref: {exc}",
+                tr("Failed to delete SSH ref: {reason}", reason=exc),
                 severity="error",
                 markup=False,
             )

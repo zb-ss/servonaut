@@ -37,6 +37,8 @@ BW_UNLOCK_SCOPE_NOTE = tr(
     "Bitwarden SSH keys until the app quits."
 )
 _CLI_DOCS_URL = "https://bitwarden.com/help/cli/"
+_CLI_COMMAND = "bw"
+_LOGIN_COMMAND = "bw login"  # not-ui: command
 
 
 class BwUnlockModal(ModalScreen[bool]):
@@ -47,8 +49,8 @@ class BwUnlockModal(ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
-        Binding("enter", "unlock", "Unlock", show=False),
+        Binding("escape", "cancel", tr("Cancel")),
+        Binding("enter", "unlock", tr("Unlock"), show=False),
     ]
 
     DEFAULT_CSS = ""  # Shared frame rules plus state-body rules in secrets.tcss.
@@ -66,12 +68,12 @@ class BwUnlockModal(ModalScreen[bool]):
         actions.display = False
         yield DialogFrame(
             heading=Static(
-                "[bold $text-accent]Unlock Bitwarden vault[/bold $text-accent]",
+                tr("[bold $text-accent]Unlock Bitwarden vault[/bold $text-accent]"),
                 id="bw_unlock_title",
             ),
             body=DialogBody(
                 Vertical(
-                    Static("[dim]Checking Bitwarden status…[/dim]"),
+                    Static(tr("[dim]Checking Bitwarden status…[/dim]")),
                     id="bw_unlock_body",
                 ),
             ),
@@ -119,42 +121,46 @@ class BwUnlockModal(ModalScreen[bool]):
     def _render_unavailable(self) -> None:
         self._body().mount(
             Static(
-                "Bitwarden session service is unavailable. Sign in to Servonaut and try again.",
+                tr("Bitwarden session service is unavailable. Sign in to Servonaut and try again."),
             ),
-            Horizontal(Button("Close", variant="default", id="bw_close_btn"), classes="bw_unlock_actions"),
+            Horizontal(Button(tr("Close"), variant="default", id="bw_close_btn"), classes="bw_unlock_actions"),
         )
 
     def _render_not_installed(self) -> None:
         self._body().mount(
-            Static("The Bitwarden CLI (`bw`) is not installed or not on your PATH."),
-            Static(f"[dim]Install it from {_CLI_DOCS_URL}[/dim]"),
-            Horizontal(Button("Close", variant="default", id="bw_close_btn"), classes="bw_unlock_actions"),
+            Static(tr(
+                "The Bitwarden CLI (`{command}`) is not installed or not on your PATH.",
+                command=_CLI_COMMAND,
+            )),
+            Static(tr("[dim]Install it from {url}[/dim]", url=_CLI_DOCS_URL)),
+            Horizontal(Button(tr("Close"), variant="default", id="bw_close_btn"), classes="bw_unlock_actions"),
         )
 
     def _render_unauthenticated(self) -> None:
         self._body().mount(
-            Static("You are not logged in to Bitwarden."),
-            Static(
-                "[dim]Run `bw login` in your terminal once (email + master password "
-                "+ 2FA). Servonaut handles unlock, not login.[/dim]"
-            ),
-            Horizontal(Button("Close", variant="default", id="bw_close_btn"), classes="bw_unlock_actions"),
+            Static(tr("You are not logged in to Bitwarden.")),
+            Static(tr(
+                "[dim]Run `{command}` in your terminal once (email + master password "
+                "+ 2FA). Servonaut handles unlock, not login.[/dim]",
+                command=_LOGIN_COMMAND,
+            )),
+            Horizontal(Button(tr("Close"), variant="default", id="bw_close_btn"), classes="bw_unlock_actions"),
         )
 
     def _render_locked(self) -> None:
         self._body().mount(
-            Static("Enter your Bitwarden master password to unlock the vault for this session."),
+            Static(tr("Enter your Bitwarden master password to unlock the vault for this session.")),
             Static(f"[dim]{BW_UNLOCK_SCOPE_NOTE}[/dim]", id="bw_unlock_scope"),
-            SecretInput(placeholder="Master password", id="bw_master_pw"),
+            SecretInput(placeholder=tr("Master password"), id="bw_master_pw"),
             Checkbox(
-                "Remember on this device (coming soon)",
+                tr("Remember on this device (coming soon)"),
                 value=False,
                 disabled=True,
                 id="bw_remember",
             ),
             Horizontal(
-                Button("Cancel", variant="default", id="bw_cancel_btn"),
-                Button("Unlock", variant="primary", id="bw_unlock_btn"),
+                Button(tr("Cancel"), variant="default", id="bw_cancel_btn"),
+                Button(tr("Unlock"), variant="primary", id="bw_unlock_btn"),
                 classes="bw_unlock_actions",
             ),
         )
@@ -197,12 +203,12 @@ class BwUnlockModal(ModalScreen[bool]):
     async def _do_unlock(self) -> None:
         svc = self._service()
         if svc is None:
-            self.app.notify("Bitwarden session service unavailable.", severity="error", markup=False)
+            self.app.notify(tr("Bitwarden session service unavailable."), severity="error", markup=False)
             return
 
         master_password = self.query_one("#bw_master_pw", Input).value
         if not master_password:
-            self.app.notify("Master password is required.", severity="warning", markup=False)
+            self.app.notify(tr("Master password is required."), severity="warning", markup=False)
             return
 
         try:
@@ -211,8 +217,8 @@ class BwUnlockModal(ModalScreen[bool]):
             self.app.notify(exc.message, severity="error", markup=False)
             return
         except Exception as exc:  # noqa: BLE001
-            self.app.notify(f"Unlock failed: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Unlock failed: {error}", error=exc), severity="error", markup=False)
             return
 
-        self.app.notify("Bitwarden vault unlocked for this session.", markup=False)
+        self.app.notify(tr("Bitwarden vault unlocked for this session."), markup=False)
         self.dismiss(True)

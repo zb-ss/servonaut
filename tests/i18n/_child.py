@@ -21,7 +21,8 @@ class _Collect(logging.Handler):
 logging.getLogger("servonaut.i18n").addHandler(_Collect())
 install_configured_language(None)
 
-from textual.widgets import Button, Static  # noqa: E402
+from textual.binding import Binding  # noqa: E402
+from textual.widgets import Button, DataTable, Footer, Input, Select, Static  # noqa: E402
 
 import servonaut.app  # noqa: E402, F401
 from servonaut.widgets.dialogs import DialogFrame  # noqa: E402
@@ -56,5 +57,34 @@ def screen_texts(screen) -> dict[str, list[str]]:
             active.binding.description
             for key, active in screen.active_bindings.items()
             if active.node is screen and key in keys
+        ],
+    }
+
+
+def page_texts(page) -> dict[str, list[str]]:
+    """What *page* shows, with its fields, tables, tooltips and shortcuts."""
+    widgets = [
+        widget for widget in (page, *page.query("*"))
+        # The header and the line with the shortcuts belong to the app.
+        if not any(isinstance(node, (SafeHeader, Footer)) for node in widget.ancestors_with_self)
+    ]
+    tables = list(page.query(DataTable))
+    return {
+        **widget_texts(page),
+        "placeholders": [w.placeholder for w in page.query(Input) if w.placeholder],
+        "choices": [
+            str(prompt) for select in page.query(Select) for prompt, _ in select._options
+        ],
+        "columns": [str(column.label) for table in tables for column in table.columns.values()],
+        "cells": [
+            str(value) for table in tables for row in range(table.row_count)
+            for value in table.get_row_at(row)
+        ],
+        "tooltips": [str(w.tooltip) for w in widgets if w.tooltip],
+        "borders": [str(w.border_title) for w in widgets if w.border_title],
+        "shortcuts": [
+            binding.description for w in widgets
+            for binding in vars(type(w)).get("BINDINGS", ())
+            if type(w).__module__.startswith("servonaut.") and isinstance(binding, Binding)
         ],
     }

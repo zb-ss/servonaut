@@ -9,11 +9,9 @@ import asyncio
 import json
 from unittest.mock import MagicMock
 
-from tests.i18n._child import screen_texts, warnings, widget_texts
+from tests.i18n._child import page_texts, screen_texts, warnings
 
 from textual.app import App
-from textual.binding import Binding
-from textual.widgets import DataTable, Input, Select
 
 from servonaut.config.schema import AppConfig
 from servonaut.screens.settings import SettingsScreen
@@ -52,31 +50,6 @@ class _Host(App):
         self.user_theme_errors = ()
 
 
-def _page_texts(page) -> dict[str, list[str]]:
-    """The texts of one page, with its fields, tables, tooltips and shortcuts."""
-    widgets = [page, *page.query("*")]
-    tables = list(page.query(DataTable))
-    return {
-        **widget_texts(page),
-        "placeholders": [w.placeholder for w in page.query(Input) if w.placeholder],
-        "choices": [
-            str(prompt) for select in page.query(Select) for prompt, _ in select._options
-        ],
-        "columns": [str(column.label) for table in tables for column in table.columns.values()],
-        "cells": [
-            str(value) for table in tables for row in range(table.row_count)
-            for value in table.get_row_at(row)
-        ],
-        "tooltips": [str(w.tooltip) for w in widgets if w.tooltip],
-        "borders": [str(w.border_title) for w in widgets if w.border_title],
-        "shortcuts": [
-            binding.description for w in widgets
-            for binding in vars(type(w)).get("BINDINGS", ())
-            if type(w).__module__.startswith("servonaut.") and isinstance(binding, Binding)
-        ],
-    }
-
-
 def _unfound_words(screen: SettingsScreen) -> list[tuple[str, str]]:
     """Search words that do not lead to the page they belong to."""
     return [
@@ -94,8 +67,8 @@ async def _collect() -> dict[str, object]:
         for spec in PANELS:
             screen._switch_to(spec.id)
             await pilot.pause()
-            pages[spec.id] = _page_texts(screen._panels[spec.id])
-        navigation = _page_texts(screen.query_one("#settings-nav"))
+            pages[spec.id] = page_texts(screen._panels[spec.id])
+        navigation = page_texts(screen.query_one("#settings-nav"))
         unfound = _unfound_words(screen)
         await app.push_screen(DiscardChangesModal(PANELS[0].title))
         await pilot.pause()

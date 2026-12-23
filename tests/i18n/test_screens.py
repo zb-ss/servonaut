@@ -172,3 +172,29 @@ def test_settings_search_finds_a_page_by_its_translated_words(
     for page, words in english["keywords"].items():
         assert len(translated["keywords"][page]) == len(words), page
         assert translated["keywords"][page] != words, page
+
+
+def test_vault_and_key_screens_are_translated_completely(tmp_path: Path) -> None:
+    shown = _run_child("_vault_child", tmp_path, "x-test")
+    assert len(shown["dialogs"]) > 40
+    # An ordinary word such as "Pending" is only accepted as a cell or as one part of
+    # a line ("Kind: Pending"). Alone in a text it may be a forgotten translation.
+    words = {word for word in shown["service_words"] if word.isalpha()}
+    names = [word for word in shown["service_words"] if word not in words]
+
+    def left_over(group: str, text: str) -> str:
+        if group not in ("cells", "statics"):
+            return _untranslated(text, shown["values"])
+        rest = _untranslated(text, shown["values"] + names)
+        if group == "statics" and text in words:
+            return rest
+        parts = (part.strip() for part in re.split(r"\n|·|:|  ", rest))
+        return "|".join(part for part in parts if part not in words and any(map(str.isalpha, part)))
+
+    left = [
+        (name, left_over(group, text))
+        for name, groups in shown["dialogs"].items() for group, texts in groups.items() for text in texts
+        if not (group == "placeholders" and _EXAMPLE.fullmatch(text))
+    ]
+    assert [entry for entry in left if entry[1]] == []
+    assert shown["warnings"] == []
