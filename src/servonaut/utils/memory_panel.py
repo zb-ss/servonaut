@@ -13,20 +13,24 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
+from rich.cells import cell_len
 from textual.content import Content
 
-from servonaut.utils.markup import literal
+from servonaut.i18n import tr
+from servonaut.utils.markup import literal, message_content
 
 # Runtimes the panel lists, in order, with the name it shows for each.
 _RUNTIME_NAMES = (
-    ("python", "Python"),
-    ("node", "Node"),
+    ("python", "Python"),  # not-ui: product name
+    ("node", "Node"),  # not-ui: product name
     ("php", "PHP"),
-    ("go", "Go"),
-    ("ruby", "Ruby"),
+    ("go", "Go"),  # not-ui: product name
+    ("ruby", "Ruby"),  # not-ui: product name
 )
+# The label column is this wide, or as wide as the longest label shown.
+_LABEL_WIDTH = 10
 
 
 def human_age(probed_at_str: str) -> str:
@@ -41,12 +45,12 @@ def human_age(probed_at_str: str) -> str:
     except (ValueError, TypeError):
         return "?"
     if secs < 60:
-        return "just now"
+        return tr("just now")
     if secs < 3600:
-        return f"{int(secs // 60)}m ago"
+        return tr("{minutes}m ago", minutes=int(secs // 60))
     if secs < 86400:
-        return f"{int(secs // 3600)}h ago"
-    return f"{int(secs // 86400)}d ago"
+        return tr("{hours}h ago", hours=int(secs // 3600))
+    return tr("{days}d ago", days=int(secs // 86400))
 
 
 def _val(observed: Dict[str, Any], key: str) -> Optional[str]:
@@ -89,7 +93,7 @@ def _newest_probed_at(modules: Dict[str, Dict[str, Any]]) -> str:
     return max(stamps) if stamps else ""
 
 
-def render_memory_panel(modules: Dict[str, Dict[str, Any]], title: str = "Server Memory") -> Content:
+def render_memory_panel(modules: Dict[str, Dict[str, Any]], title: str = tr("Server Memory")) -> Content:
     """Render the cached-memory snapshot as styled content.
 
     Args:
@@ -104,16 +108,13 @@ def render_memory_panel(modules: Dict[str, Dict[str, Any]], title: str = "Server
         return Content.assemble(
             Content.styled(title, "bold"),
             "\n\n",
-            Content.styled("No memory cached yet.", "dim"),
+            Content.styled(tr("No memory cached yet."), "dim"),
             "\n",
-            Content.assemble(
-                Content.styled("Press ", "dim"),
-                Content.styled("m", "bold dim"),
-                Content.styled(
-                    " to build an AI-queryable fact cache (OS, disk, services, web stack…).",
-                    "dim",
-                ),
-            ),
+            Content.from_markup(tr(
+                "[dim]Press [bold]{key}[/bold] to build an AI-queryable fact cache "
+                "(OS, disk, services, web stack…).[/dim]",
+                key="m",
+            )),
         )
 
     age = human_age(_newest_probed_at(modules))
@@ -124,12 +125,12 @@ def render_memory_panel(modules: Dict[str, Dict[str, Any]], title: str = "Server
         literal(f"· {age}", "dim"),
     )
     if partial:
-        header = Content.assemble(header, "  ", Content.styled("⚠ partial", "$text-warning"))
+        header = Content.assemble(header, "  ", Content.styled(tr("⚠ partial"), "$text-warning"))
 
-    rows: List[Content] = []
+    rows: List[Tuple[str, Content]] = []
 
     def row(label: str, *value: Union[str, Content]) -> None:
-        rows.append(Content.assemble("  ", Content.styled(f"{label:<10}", "dim"), " ", *value))
+        rows.append((label, Content.assemble(*value)))
 
     def add(label: str, value: Optional[str]) -> None:
         if value:
@@ -140,15 +141,18 @@ def render_memory_panel(modules: Dict[str, Dict[str, Any]], title: str = "Server
 
     # OS
     os_o = obs("os")
-    add("OS", _val(os_o, "pretty_name") or _val(os_o, "id"))
-    add("Kernel", _val(os_o, "kernel"))
+    add(tr("OS"), _val(os_o, "pretty_name") or _val(os_o, "id"))
+    add(tr("Kernel"), _val(os_o, "kernel"))
 
     # Disk
     disk_o = obs("disk")
     pct = _val(disk_o, "pct_used")
     mount = _val(disk_o, "mount") or "/"
     if pct:
-        row("Disk", literal(pct), " used ", literal(f"({mount})", "dim"))
+        row(tr("Disk"), message_content(
+            tr("{percent} used [dim]({mount})[/dim]", percent="${percent}", mount="${mount}"),
+            percent=pct, mount=mount,
+        ))
 
     # Web stack
     web_o = obs("web_stack")
@@ -158,7 +162,7 @@ def render_memory_panel(modules: Dict[str, Dict[str, Any]], title: str = "Server
         if _val(web_o, name)
     ]
     if web_bits:
-        row("Web", _joined(web_bits))
+        row(tr("Web"), _joined(web_bits))
 
     # Databases
     db_o = obs("databases")
@@ -170,7 +174,7 @@ def render_memory_panel(modules: Dict[str, Dict[str, Any]], title: str = "Server
         if v:
             db_bits.append(literal(f"{engine} {v}"))
     if db_bits:
-        row("DB", _joined(db_bits))
+        row(tr("DB"), _joined(db_bits))
 
     # Runtimes
     rt_o = obs("runtimes")
@@ -180,22 +184,28 @@ def render_memory_panel(modules: Dict[str, Dict[str, Any]], title: str = "Server
         if _val(rt_o, name)
     ]
     if rt_bits:
-        row("Runtime", _joined(rt_bits))
+        row(tr("Runtime"), _joined(rt_bits))
 
     # Containers
     ct_o = obs("containers")
     dv = _val(ct_o, "docker_version")
     if dv:
         running = _val(ct_o, "docker_running")
-        suffix = literal(f" ({running} running)", "dim") if running else ""
-        row("Docker", literal(dv), suffix)
+        suffix = literal(f" {tr('({total} running)', total=running)}", "dim") if running else ""
+        row("Docker", literal(dv), suffix)  # not-ui: product name
 
     if not rows:
-        rows.append(Content.styled(
-            "  No structured facts parsed (modules may be partial).", "dim",
-        ))
+        nothing = tr("No structured facts parsed (modules may be partial).")
+        return Content.assemble(header, "\n\n", Content.styled(f"  {nothing}", "dim"))
 
-    return Content.assemble(header, "\n\n", Content("\n").join(rows))
+    width = max(_LABEL_WIDTH, *(cell_len(label) for label, _value in rows))
+    lines = [
+        Content.assemble(
+            "  ", Content.styled(label + " " * (width - cell_len(label)), "dim"), " ", value,
+        )
+        for label, value in rows
+    ]
+    return Content.assemble(header, "\n\n", Content("\n").join(lines))
 
 
 def _joined(parts: List[Content]) -> Content:

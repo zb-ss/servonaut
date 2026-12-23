@@ -175,6 +175,8 @@ styles/readability.py
 styles/theme_files.py
 styles/themes.py
 styles/user_themes.py
+utils/live_stats_panel.py
+utils/memory_panel.py
 widgets/account_picker.py
 widgets/action_button.py
 widgets/chat_panel.py
