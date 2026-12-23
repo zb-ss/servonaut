@@ -347,7 +347,7 @@ async def test_provider_draft_and_native_targets_survive_chat_replacement(
                     if call.args and isinstance(call.args[0], DataTable.RowSelected)]
         assert len(selected) == 1 and selected[0].cursor_row == 1
         selected_key = selected[0].row_key
-        selected_row = tuple(table.get_row(selected_key))
+        selected_row = tuple(str(cell) for cell in table.get_row(selected_key))
         assert selected_row[0] == saved[panel_id]["accounts"][0]["label"]
         assert (field.value, field.cursor_position, field.selection) == field_state
         assert app.focused is table
@@ -376,7 +376,7 @@ async def test_provider_draft_and_native_targets_survive_chat_replacement(
         assert (table.cursor_coordinate, tuple(table.rows)) == table_state
         current_key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
         assert current_key == selected_key
-        assert tuple(table.get_row(selected_key)) == selected_row
+        assert tuple(str(cell) for cell in table.get_row(selected_key)) == selected_row
         assert asdict(manager.get()) == saved
         await _tab_to(pilot, field)
         await pilot.pause()
