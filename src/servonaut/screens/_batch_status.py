@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from servonaut.config.schema import AppConfig
+from servonaut.i18n import trn
 
 
 def failure_details(app: Any, failures: Sequence[str]) -> list[str]:
@@ -15,5 +16,9 @@ def failure_details(app: Any, failures: Sequence[str]) -> list[str]:
         limit = AppConfig().batch_failure_detail_limit
     messages = list(failures[:limit])
     if len(failures) > limit:
-        messages.append(f"And {len(failures) - limit} more failure(s); see the log for details.")
+        messages.append(trn(
+            "And {count} more failure; see the log for details.",
+            "And {count} more failures; see the log for details.",
+            count=len(failures) - limit,
+        ))
     return messages

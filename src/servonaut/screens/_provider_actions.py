@@ -18,6 +18,7 @@ from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widgets import Static
 
+from servonaut.i18n import tr
 from servonaut.screens._demo_resolve import (
     connection_instance,
     real_instance_id,
@@ -71,7 +72,7 @@ def action_rail(
     inspect: Sequence[ActionSpec] = (),
     power: Sequence[ActionSpec],
     danger: Sequence[ActionSpec],
-    power_label: str = "Selected server",
+    power_label: str = tr("Selected server"),
 ) -> Vertical:
     """The rail: inventory actions, the selection, power actions, then the danger zone.
 
@@ -80,14 +81,14 @@ def action_rail(
     with the screens).
     """
     groups = [
-        _group("Inventory", inventory),
+        _group(tr("Inventory"), inventory),
         selection,
     ]
     if inspect:
-        groups.append(_group("Server workspace", inspect))
+        groups.append(_group(tr("Server workspace"), inspect))
     groups.extend([
         _group(power_label, power),
-        _group("Danger zone", danger, classes="provider-manager-danger"),
+        _group(tr("Danger zone"), danger, classes="provider-manager-danger"),
     ])
     return Vertical(
         *groups,
@@ -190,7 +191,7 @@ def action_unavailable(has_row: bool, available: bool, reason: str) -> str | Non
     *reason* explains what the row's state lacks.
     """
     if not has_row:
-        return "Select a server first."
+        return tr("Select a server first.")
     return None if available else reason
 
 

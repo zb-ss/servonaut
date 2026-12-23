@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 from textual.screen import Screen
 
 from servonaut.services.relay_manager import RelayState
-from servonaut.widgets.relay_indicator import RelayIndicator
+from servonaut.widgets.relay_indicator import _STATE_DISPLAY, _STATE_NAME, RelayIndicator
 
 
 class _FakeIndicator:
@@ -160,3 +160,8 @@ def test_the_command_palette_offers_the_relay_status():
     app.relay_state = RelayState.SESSION_EXPIRED
     command.callback()
     assert isinstance(app.push_screen.call_args.args[0], LoginScreen)
+
+
+def test_every_relay_state_has_words_for_the_sidebar_and_the_relay_page():
+    assert set(_STATE_DISPLAY) == set(_STATE_NAME) == set(RelayState)
+    assert {state: state.value for state in RelayState} == _STATE_NAME

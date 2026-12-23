@@ -390,7 +390,7 @@ async def test_same_server_move_says_nothing_crosses_this_computer(home, ops, op
         mark_names(screen._pane("local"), "notes.txt")
         await pilot.press("f6")
         modal = await wait_modal(app, MoveConfirmModal)
-        assert "nothing crosses" in modal._crossing
+        assert "Nothing crosses" in modal._crossing
         modal.query_one("#move_cancel", Button).press()
         await settled(app, screen)
 

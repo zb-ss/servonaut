@@ -111,7 +111,7 @@ class WorkspaceScreen(Screen):
         minimum, narrow = self.CHAT_MIN_CONTENT_WIDTH, self.CONTENT_NARROW_WIDTH
         if minimum is None or narrow is None or minimum <= 0 or narrow <= 0:
             raise ValueError(
-                f"{type(self).__name__} requires positive CHAT_MIN_CONTENT_WIDTH "
+                f"{type(self).__name__} requires positive CHAT_MIN_CONTENT_WIDTH "  # not-ui: programming error
                 "and CONTENT_NARROW_WIDTH when CHAT_REFLOW is enabled"
             )
         return minimum, narrow

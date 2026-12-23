@@ -439,6 +439,16 @@ class IpBanPanel(SettingsPanel):
         self._set_method_fields_visible(None)
         self._fill_account_select("")
 
+    def _choose(self, selector: str, stored: str) -> None:
+        """Choose the *stored* value; one the list does not offer is left out.
+
+        Entries saved without a choice hold the text "Select.NULL", and setting
+        a value that is not on the list raises.
+        """
+        select = self.query_one(selector, Select)
+        if any(value == stored for _, value in select._options):
+            select.value = stored
+
     def _fill_account_select(self, current: str) -> None:
         """Offer the AWS accounts, with *current* ("" = default) chosen.
 
@@ -536,10 +546,9 @@ class IpBanPanel(SettingsPanel):
         self.query_one("#ipban_input_rule_number_start", Input).value = str(
             cfg.rule_number_start
         )
-        self.query_one("#ipban_select_method", Select).value = cfg.method
-        if cfg.region:
-            self.query_one("#ipban_select_region", Select).value = cfg.region
-        self.query_one("#ipban_select_waf_scope", Select).value = cfg.waf_scope
+        self._choose("#ipban_select_method", cfg.method)
+        self._choose("#ipban_select_region", cfg.region)
+        self._choose("#ipban_select_waf_scope", cfg.waf_scope)
         self._fill_account_select(cfg.account)
         self._set_method_fields_visible(cfg.method)
         self._show_form()
@@ -578,13 +587,13 @@ class IpBanPanel(SettingsPanel):
             self.query_one("#ipban_input_name", Input).focus()
             return
 
-        if method_value is Select.BLANK or not method_value:
+        if method_value is Select.NULL or not method_value:
             self.app.notify("Method is required", severity="error", markup=False)
             self.query_one("#ipban_select_method", Select).focus()
             return
 
         method = str(method_value)
-        region = str(region_value) if region_value is not Select.BLANK else ""
+        region = str(region_value) if region_value is not Select.NULL else ""
         account = self._form_account()
         if account is None:
             return
@@ -631,7 +640,7 @@ class IpBanPanel(SettingsPanel):
         ip_set_name = self.query_one("#ipban_input_ip_set_name", Input).value.strip()
         waf_scope_value = self.query_one("#ipban_select_waf_scope", Select).value
         waf_scope = (
-            str(waf_scope_value) if waf_scope_value is not Select.BLANK else "REGIONAL"
+            str(waf_scope_value) if waf_scope_value is not Select.NULL else "REGIONAL"
         )
         sg_id = self.query_one("#ipban_input_sg_id", Input).value.strip()
         nacl_id = self.query_one("#ipban_input_nacl_id", Input).value.strip()
@@ -700,10 +709,10 @@ class IpBanPanel(SettingsPanel):
         method_value = self.query_one("#ipban_select_method", Select).value
         region_value = self.query_one("#ipban_select_region", Select).value
 
-        if method_value is Select.BLANK or not method_value:
+        if method_value is Select.NULL or not method_value:
             self.app.notify("Select a method first", severity="warning", markup=False)
             return
-        if region_value is Select.BLANK or not region_value:
+        if region_value is Select.NULL or not region_value:
             self.app.notify("Select a region first", severity="warning", markup=False)
             return
 
@@ -711,7 +720,7 @@ class IpBanPanel(SettingsPanel):
         region = str(region_value)
         scope_value = self.query_one("#ipban_select_waf_scope", Select).value
         scope = (
-            str(scope_value) if scope_value is not Select.BLANK else "REGIONAL"
+            str(scope_value) if scope_value is not Select.NULL else "REGIONAL"
         )
         # Discover in the account the entry will ban in.
         account = self._form_account()
@@ -918,24 +927,24 @@ class IpBanPanel(SettingsPanel):
         """Handle method switching and auto-fill from discovery dropdowns."""
         if event.select.id == "ipban_select_method":
             method = (
-                str(event.value) if event.value is not Select.BLANK else None
+                str(event.value) if event.value is not Select.NULL else None
             )
             self._set_method_fields_visible(method)
 
         elif event.select.id == "ipban_select_ip_set":
             # Auto-fill ID and Name from the composite value "id|name"
-            if event.value is not Select.BLANK and event.value:
+            if event.value is not Select.NULL and event.value:
                 parts = str(event.value).split("|", 1)
                 if len(parts) == 2:
                     self.query_one("#ipban_input_ip_set_id", Input).value = parts[0]
                     self.query_one("#ipban_input_ip_set_name", Input).value = parts[1]
 
         elif event.select.id == "ipban_select_sg":
-            if event.value is not Select.BLANK and event.value:
+            if event.value is not Select.NULL and event.value:
                 self.query_one("#ipban_input_sg_id", Input).value = str(event.value)
 
         elif event.select.id == "ipban_select_nacl":
-            if event.value is not Select.BLANK and event.value:
+            if event.value is not Select.NULL and event.value:
                 self.query_one("#ipban_input_nacl_id", Input).value = str(event.value)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

@@ -21,6 +21,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr
 from servonaut.services.voice_engines import human_bytes
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -40,7 +41,7 @@ class VoiceModelCleanupModal(ModalScreen[bool]):
     BINDINGS = [
         # Escape keeps the files: the safe outcome for an accidental
         # dismissal is the one that does not delete anything.
-        Binding("escape", "keep", "Keep", show=True),
+        Binding("escape", "keep", tr("Keep"), show=True),
     ]
 
     AUTO_FOCUS = "#vmc_keep"
@@ -77,26 +78,32 @@ class VoiceModelCleanupModal(ModalScreen[bool]):
 
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("Remove the unused speech model?", id="vmc_title"),
+            heading=Static(tr("Remove the unused speech model?"), id="vmc_title"),
             body=DialogBody(
                 Static(
-                    f"Voice input now uses [bold]{escape(self._active_label)}[/bold]. "
-                    "These downloads are no longer used:",
+                    tr(
+                        "Voice input now uses [bold]{model}[/bold]. "
+                        "These downloads are no longer used:",
+                        model=escape(self._active_label),
+                    ),
                     id="vmc_body",
                     classes="dialog-description",
                 ),
                 *rows,
             ),
             status=Static(
-                f"Removing them frees {escape(human_bytes(total))}. "
-                "Keep them to switch back without downloading again.",
+                tr(
+                    "Removing them frees {size}. "
+                    "Keep them to switch back without downloading again.",
+                    size=escape(human_bytes(total)),
+                ),
                 id="vmc_total",
                 classes="dialog-emphasis",
             ),
             actions=DialogActions(
-                Button("Keep both", variant="default", id="vmc_keep"),
+                Button(tr("Keep both"), variant="default", id="vmc_keep"),
                 Button(
-                    f"Remove and free {human_bytes(total)}",
+                    tr("Remove and free {size}", size=human_bytes(total)),
                     variant="warning",
                     id="vmc_remove",
                 ),

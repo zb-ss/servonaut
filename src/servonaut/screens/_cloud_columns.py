@@ -14,6 +14,7 @@ from rich.cells import cell_len
 from rich.text import Text
 from textual.widgets import DataTable
 
+from servonaut.i18n import tr
 from servonaut.screens._ovh_columns import (
     _HARD_MIN_TEXT,
     _MIN_TEXT,
@@ -28,6 +29,16 @@ from servonaut.utils.markup import inert_text
 from servonaut.utils.text_fit import cut
 
 _CAPS = {"Name": _NAME_CAP, "Type": _TYPE_CAP, "Public IP": IP_WIDTH}
+# The column names above and in the callers are ids; these are the headers shown.
+_HEADERS = {
+    "Name": tr("Name"),
+    "ID": tr("ID"),
+    "Type": tr("Type"),
+    "State": tr("State"),
+    "Public IP": tr("Public IP"),
+    "Region": tr("Region"),
+    "Created": tr("Created"),
+}
 
 
 def plan_inventory(
@@ -45,7 +56,7 @@ def plan_inventory(
         available: Cells the table has; 0 or less means no limit.
     """
     widths = {
-        label: max([cell_len(label)] + [cell_len(row[index]) for row in rows])
+        label: max([cell_len(_HEADERS.get(label, label))] + [cell_len(row[index]) for row in rows])
         for index, label in enumerate(columns)
     }
     for label, cap in _CAPS.items():
@@ -59,13 +70,13 @@ def plan_inventory(
         for label in drop_order:
             if total() > available:
                 shown.remove(label)
-        _shrink(widths, ("Name", "Type"), _MIN_TEXT, total, available)
+        _shrink(widths, ("Name", "Type"), _MIN_TEXT, total, available)  # not-ui: column ids
         if total() > available:
             shown.remove("#")
-        _shrink(widths, ("Type", "Name"), _HARD_MIN_TEXT, total, available)
+        _shrink(widths, ("Type", "Name"), _HARD_MIN_TEXT, total, available)  # not-ui: column ids
         if total() > available:
-            shown.remove("Type")
-            _shrink(widths, ("Name",), _HARD_MIN_TEXT, total, available)
+            shown.remove("Type")  # not-ui: column id
+            _shrink(widths, ("Name",), _HARD_MIN_TEXT, total, available)  # not-ui: column id
     return {label: widths[label] for label in shown}
 
 
@@ -82,7 +93,7 @@ def fill_inventory(
     with keep_selected_row(table):
         table.clear(columns=True)
         for label, width in widths.items():
-            table.add_column(label, width=width)
+            table.add_column(_HEADERS.get(label, label), width=width)
         for inst, row in zip(instances, rows):
             shown = dict(zip(columns, row))
             table.add_row(

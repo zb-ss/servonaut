@@ -15,6 +15,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr
 from servonaut.services.plan_labels import PRICING_URL
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -27,40 +28,52 @@ from servonaut.widgets.dialogs import (
 # Entitlement-key → human-readable copy.
 _UPSELL_COPY: dict[str, tuple[str, str]] = {
     "memory_sync": (
-        "Memory Sync",
-        "Sync your server memory to the cloud for cross-device access, "
-        "history, and team sharing. Upgrade your plan to enable this feature.",
+        tr("Memory Sync"),
+        tr(
+            "Sync your server memory to the cloud for cross-device access, "
+            "history, and team sharing. Upgrade your plan to enable this feature."
+        ),
     ),
     "memory_drift": (
-        "Memory Drift Detection",
-        "Track configuration drift and anomalies across your fleet over time. "
-        "Upgrade to a paid plan to unlock drift detection.",
+        tr("Memory Drift Detection"),
+        tr(
+            "Track configuration drift and anomalies across your fleet over time. "
+            "Upgrade to a paid plan to unlock drift detection."
+        ),
     ),
     "memory_team_share": (
-        "Team Memory Sharing",
-        "Share server memory and grants with your team members. "
-        "Upgrade to a Teams plan to enable sharing.",
+        tr("Team Memory Sharing"),
+        tr(
+            "Share server memory and grants with your team members. "
+            "Upgrade to a Teams plan to enable sharing."
+        ),
     ),
     "memory_ai_summary": (
-        "AI Memory Summaries",
-        "Generate AI-powered summaries of your server memory using your choice "
-        "of provider. Upgrade to enable AI summaries.",
+        tr("AI Memory Summaries"),
+        tr(
+            "Generate AI-powered summaries of your server memory using your choice "
+            "of provider. Upgrade to enable AI summaries."
+        ),
     ),
     "memory_compliance_export": (
-        "Compliance Export",
-        "Export a signed, verifiable archive of your server memory for "
-        "compliance and auditing. Upgrade to enable exports.",
+        tr("Compliance Export"),
+        tr(
+            "Export a signed, verifiable archive of your server memory for "
+            "compliance and auditing. Upgrade to enable exports."
+        ),
     ),
     "team_workspaces": (
-        "Team Workspaces",
-        "Manage team members, roles, and shared server access. "
-        "Upgrade to a Teams plan to unlock this feature.",
+        tr("Team Workspaces"),
+        tr(
+            "Manage team members, roles, and shared server access. "
+            "Upgrade to a Teams plan to unlock this feature."
+        ),
     ),
 }
 
 _DEFAULT_UPSELL = (
-    "Premium Feature",
-    "This feature requires an upgraded plan. Visit servonaut.dev/pricing to learn more.",
+    tr("Premium Feature"),
+    tr("This feature requires an upgraded plan. Visit servonaut.dev/pricing to learn more."),
 )
 
 _BILLING_URL = PRICING_URL
@@ -76,7 +89,7 @@ class UpsellModal(ModalScreen[None]):
     AUTO_FOCUS = "#upsell-btn-close"
 
     BINDINGS = [
-        Binding("escape", "close", "Close", show=True),
+        Binding("escape", "close", tr("Close"), show=True),
     ]
 
     def __init__(self, entitlement_key: str) -> None:
@@ -88,13 +101,16 @@ class UpsellModal(ModalScreen[None]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                f"[bold $text-warning]Upgrade Required: {feature_name}[/bold $text-warning]",
+                tr(
+                    "[bold $text-warning]Upgrade Required: {feature}[/bold $text-warning]",
+                    feature=feature_name,
+                ),
                 id="upsell-title",
             ),
             body=DialogBody(Static(description, id="upsell-body")),
             actions=DialogActions(
-                Button("Close", variant="default", id="upsell-btn-close"),
-                Button("View plans", variant="warning", id="upsell-btn-upgrade"),
+                Button(tr("Close"), variant="default", id="upsell-btn-close"),
+                Button(tr("View plans"), variant="warning", id="upsell-btn-upgrade"),
                 id="upsell-btn-row",
             ),
             id="upsell-container",
@@ -118,25 +134,27 @@ class BetaWaitlistModal(ModalScreen[None]):
     AUTO_FOCUS = "#waitlist-btn-ok"
 
     BINDINGS = [
-        Binding("escape", "close", "Close", show=True),
+        Binding("escape", "close", tr("Close"), show=True),
     ]
 
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "[bold $text-accent]You're on the waitlist[/bold $text-accent]",
+                tr("[bold $text-accent]You're on the waitlist[/bold $text-accent]"),
                 id="waitlist-title",
             ),
             body=DialogBody(
                 Static(
-                    "Memory sync is in private beta. You're on the waitlist and will "
-                    "be notified by email when access is granted.",
+                    tr(
+                        "Memory sync is in private beta. You're on the waitlist and will "
+                        "be notified by email when access is granted."
+                    ),
                     id="waitlist-body",
                 ),
             ),
             actions=DialogActions(
-                Button("OK", variant="primary", id="waitlist-btn-ok"),
+                Button(tr("OK"), variant="primary", id="waitlist-btn-ok"),
                 id="waitlist-btn-row",
             ),
             id="waitlist-container",
@@ -157,26 +175,28 @@ class BackendMaintenanceModal(ModalScreen[None]):
     AUTO_FOCUS = "#maintenance-btn-ok"
 
     BINDINGS = [
-        Binding("escape", "close", "Close", show=True),
+        Binding("escape", "close", tr("Close"), show=True),
     ]
 
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "[bold $text-error]Memory Sync unavailable[/bold $text-error]",
+                tr("[bold $text-error]Memory Sync unavailable[/bold $text-error]"),
                 id="maintenance-title",
             ),
             body=DialogBody(
                 Static(
-                    "The memory sync backend is currently undergoing maintenance. "
-                    "Local memory features continue to work. "
-                    "Cloud sync will resume automatically once maintenance is complete.",
+                    tr(
+                        "The memory sync backend is currently undergoing maintenance. "
+                        "Local memory features continue to work. "
+                        "Cloud sync will resume automatically once maintenance is complete."
+                    ),
                     id="maintenance-body",
                 ),
             ),
             actions=DialogActions(
-                Button("OK", variant="default", id="maintenance-btn-ok"),
+                Button(tr("OK"), variant="default", id="maintenance-btn-ok"),
                 id="maintenance-btn-row",
             ),
             id="maintenance-container",

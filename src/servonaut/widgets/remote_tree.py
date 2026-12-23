@@ -10,6 +10,7 @@ from textual.widgets.tree import TreeNode
 from textual.worker import Worker
 from textual.message import Message
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import single_line_text
 from servonaut.utils.ssh_names import SSHRefusal
 from servonaut.services.remote_listing import (  # noqa: F401  (re-exported)
@@ -68,7 +69,7 @@ class RemoteTree(Tree):
             scan_paths: List of root paths to display in tree.
             **kwargs: Additional arguments passed to Tree.
         """
-        super().__init__("Remote Files", **kwargs)
+        super().__init__(tr("Remote Files"), **kwargs)
         self._scan_paths = scan_paths
         self._current_path = scan_paths[0] if scan_paths else '~'
         self._cache: Dict[str, List] = {}
@@ -195,7 +196,7 @@ class RemoteTree(Tree):
             self._populate_node_from_cache(node, path)
             self.post_message(self.LoadState(path, self.is_listing, empty=not self._cache[path]))
             return
-        node.add('⏳ Loading...').allow_expand = False
+        node.add(tr('⏳ Loading...')).allow_expand = False
         worker = self.run_worker(
             self._fetch_directory_async(path), name='fetch_dir',
             group='remote_directory', exit_on_error=False,
@@ -248,21 +249,21 @@ class RemoteTree(Tree):
         if refused:
             return error
         if login_refused:
-            return '🔑 Authentication failed'
+            return tr('🔑 Authentication failed')
         if not self._literal_paths:
             return f'❌ {error}'
         lowered = error.lower()
         if 'permission denied' in lowered:
-            return '🔒 Permission denied'
-        if any(word in lowered for word in ('no such file', 'cannot access', 'does not exist', 'not found', 'not a directory')):
-            return '📭 Path not found on server'
+            return tr('🔒 Permission denied')
+        if any(word in lowered for word in ('no such file', 'cannot access', 'does not exist', 'not found', 'not a directory')):  # not-ui: matched against ls error text
+            return tr('📭 Path not found on server')
         if 'timed out' in lowered:
-            return '⏱ Connection timed out'
+            return tr('⏱ Connection timed out')
         if 'authentication' in lowered:
-            return '🔑 Authentication failed'
+            return tr('🔑 Authentication failed')
         if 'connection refused' in lowered:
-            return '🚫 Connection refused'
-        return '❌ Could not open this folder.'
+            return tr('🚫 Connection refused')
+        return tr('❌ Could not open this folder.')
 
     def _populate_node_from_cache(self, node: TreeNode, path: str) -> None:
         """Populate node from cached directory contents.
@@ -274,7 +275,7 @@ class RemoteTree(Tree):
         entries = self._cache.get(path, [])
         node.remove_children()
         if not entries:
-            node.add('📭 Empty directory').allow_expand = False
+            node.add(tr('📭 Empty directory')).allow_expand = False
         self._add_entries_to_node(node, entries)
 
     def _add_entries_to_node(self, parent: TreeNode, entries: List[dict]) -> None:

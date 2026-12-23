@@ -16,6 +16,7 @@ from textual.message import Message
 from textual.widgets import Label, Select
 
 from servonaut.config.accounts import AccountRef
+from servonaut.i18n import tr
 
 
 class AccountPicker(Vertical):
@@ -53,7 +54,7 @@ class AccountPicker(Vertical):
         accounts: Sequence[AccountRef],
         *,
         value: Optional[str] = None,
-        label: str = "Account",
+        label: str = tr("Account"),
         id: Optional[str] = None,  # noqa: A002 - Textual's widget id
         classes: Optional[str] = None,
         always_show: bool = False,

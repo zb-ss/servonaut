@@ -30,6 +30,7 @@ from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Button
 
+from servonaut.i18n import tr
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.sidebar_section import SidebarSection
 
@@ -190,7 +191,7 @@ class _NavigationButton(Button):
 class Sidebar(Widget):
     """Top-level navigation widget mounted on every screen."""
 
-    BINDINGS = [Binding("escape", "leave_navigation", "Return to content", show=False)]
+    BINDINGS = [Binding("escape", "leave_navigation", tr("Return to content"), show=False)]
 
     DEFAULT_CSS = """
     Sidebar {
@@ -231,111 +232,111 @@ class Sidebar(Widget):
         # Explicit navigation mode enables the visible buttons temporarily.
         with VerticalScroll(id="sidebar-scroll", can_focus=False):
             yield SidebarSection(
-                "Fleet",
-                self._nav("Instances", "nav_list",
-                          tooltip="View, connect, and manage all servers"),
-                self._nav("Custom servers", "nav_custom_servers",
-                          tooltip="Add, edit, and organize non-cloud SSH servers"),
+                tr("Fleet"),
+                self._nav(tr("Instances"), "nav_list",
+                          tooltip=tr("View, connect, and manage all servers")),
+                self._nav(tr("Custom servers"), "nav_custom_servers",
+                          tooltip=tr("Add, edit, and organize non-cloud SSH servers")),
                 section_id="section_fleet",
             )
             yield SidebarSection(
-                "Vault & sync",
-                self._nav("Vault", "nav_vault",
-                          tooltip="Encrypted vault identities, SSH keys and secrets"),
-                self._nav("Memory Sync", "nav_memory_sync",
-                          tooltip="End-to-end-encrypted server memory backup across devices"),
-                self._nav("Config sync", "nav_sync_config",
-                          tooltip="Push or pull encrypted config snapshots across devices"),
+                tr("Vault & sync"),
+                self._nav(tr("Vault"), "nav_vault",
+                          tooltip=tr("Encrypted vault identities, SSH keys and secrets")),
+                self._nav(tr("Memory Sync"), "nav_memory_sync",
+                          tooltip=tr("End-to-end-encrypted server memory backup across devices")),
+                self._nav(tr("Config sync"), "nav_sync_config",
+                          tooltip=tr("Push or pull encrypted config snapshots across devices")),
                 section_id="section_vault_sync",
                 collapsed=True,
             )
             yield SidebarSection(
-                "Access",
-                self._nav("Local SSH keys", "nav_keys",
-                          tooltip="Configure local ~/.ssh keys, overrides, and SSH agent"),
-                self._nav("SSH certificates", "nav_ca",
-                          tooltip="Team SSH certificate authority and audit"),
-                self._nav("Secrets", "nav_secrets",
-                          tooltip="Manage secrets backends, DB coverage, and Bitwarden SSH items"),
+                tr("Access"),
+                self._nav(tr("Local SSH keys"), "nav_keys",
+                          tooltip=tr("Configure local ~/.ssh keys, overrides, and SSH agent")),
+                self._nav(tr("SSH certificates"), "nav_ca",
+                          tooltip=tr("Team SSH certificate authority and audit")),
+                self._nav(tr("Secrets"), "nav_secrets",
+                          tooltip=tr("Manage secrets backends, DB coverage, and Bitwarden SSH items")),
                 section_id="section_access",
                 collapsed=True,
             )
             yield SidebarSection(
-                "Monitor",
-                self._nav("Findings", "nav_findings",
-                          tooltip="Proactive monitoring findings across your fleet — "
-                                  "scan, review, and triage server-detected issues"),
-                self._nav("Fleet memory", "nav_memory",
-                          tooltip="Fleet-wide server memory, drift events, and compliance exports"),
-                self._nav("Agent activity", "nav_agent_activity",
-                          tooltip="Read-only audit log of MCP, UI chat, relay, and "
-                                  "proactive agent activity"),
+                tr("Monitor"),
+                self._nav(tr("Findings"), "nav_findings",
+                          tooltip=tr("Proactive monitoring findings across your fleet — "
+                                     "scan, review, and triage server-detected issues")),
+                self._nav(tr("Fleet memory"), "nav_memory",
+                          tooltip=tr("Fleet-wide server memory, drift events, and compliance exports")),
+                self._nav(tr("Agent activity"), "nav_agent_activity",
+                          tooltip=tr("Read-only audit log of MCP, UI chat, relay, and "
+                                     "proactive agent activity")),
                 section_id="section_monitor",
                 collapsed=True,
             )
             yield SidebarSection(
                 "AWS",
-                self._nav("Manage", "nav_aws_manage",
-                          tooltip="Per-provider manager: create, start/stop, reboot, terminate EC2 instances"),
-                self._nav("Object storage", "nav_aws_s3",
-                          tooltip="Browse and manage S3 buckets and objects"),
+                self._nav(tr("Manage"), "nav_aws_manage",
+                          tooltip=tr("Per-provider manager: create, start/stop, reboot, terminate EC2 instances")),
+                self._nav(tr("Object storage"), "nav_aws_s3",
+                          tooltip=tr("Browse and manage S3 buckets and objects")),
                 self._nav("CloudWatch", "nav_cloudwatch",
-                          tooltip="Browse CloudWatch log groups and events"),
-                self._nav("IP ban manager", "nav_ip_ban",
-                          tooltip="Ban/unban IPs via WAF, security groups or NACLs"),
+                          tooltip=tr("Browse CloudWatch log groups and events")),
+                self._nav(tr("IP ban manager"), "nav_ip_ban",
+                          tooltip=tr("Ban/unban IPs via WAF, security groups or NACLs")),
                 self._nav("CloudTrail", "nav_cloudtrail",
-                          tooltip="Audit AWS API activity and events"),
+                          tooltip=tr("Audit AWS API activity and events")),
                 section_id="section_aws",
                 collapsed=True,
             )
             yield SidebarSection(
                 "OVH",
-                self._nav("Manage", "nav_ovh_manage",
-                          tooltip="Per-provider manager: create, start/stop, reboot, delete OVH instances"),
-                self._nav("DNS zones", "nav_ovh_dns",
-                          tooltip="Manage OVH DNS zones and records"),
-                self._nav("IP management", "nav_ovh_ips",
-                          tooltip="Manage OVH IP blocks and failover IPs"),
-                self._nav("Block storage", "nav_ovh_storage",
-                          tooltip="Manage OVH block storage volumes"),
-                self._nav("Billing", "nav_ovh_billing",
-                          tooltip="View OVH invoices and consumption"),
-                self._nav("SSH keys", "nav_ovh_ssh_keys",
-                          tooltip="Manage SSH keys on OVH cloud projects"),
-                self._nav("Object storage", "nav_ovh_s3",
-                          tooltip="Browse and manage OVH Object Storage (S3-compatible) buckets"),
+                self._nav(tr("Manage"), "nav_ovh_manage",
+                          tooltip=tr("Per-provider manager: create, start/stop, reboot, delete OVH instances")),
+                self._nav(tr("DNS zones"), "nav_ovh_dns",
+                          tooltip=tr("Manage OVH DNS zones and records")),
+                self._nav(tr("IP management"), "nav_ovh_ips",
+                          tooltip=tr("Manage OVH IP blocks and failover IPs")),
+                self._nav(tr("Block storage"), "nav_ovh_storage",
+                          tooltip=tr("Manage OVH block storage volumes")),
+                self._nav(tr("Billing"), "nav_ovh_billing",
+                          tooltip=tr("View OVH invoices and consumption")),
+                self._nav(tr("SSH keys"), "nav_ovh_ssh_keys",
+                          tooltip=tr("Manage SSH keys on OVH cloud projects")),
+                self._nav(tr("Object storage"), "nav_ovh_s3",
+                          tooltip=tr("Browse and manage OVH Object Storage (S3-compatible) buckets")),
                 section_id="section_ovh",
                 collapsed=True,
             )
             yield SidebarSection(
-                "Hetzner",
-                self._nav("Manage", "nav_hetzner_manage",
-                          tooltip="Per-provider manager: create, start/stop, reboot, delete Hetzner servers"),
-                self._nav("Networks", "nav_hetzner_networks",
-                          tooltip="Manage Hetzner Cloud private networks and server attachments"),
-                self._nav("Robot servers", "nav_hetzner_robot",
-                          tooltip="Inspect Robot dedicated servers and review resets"),
-                self._nav("SSH keys", "nav_hetzner_ssh_keys",
-                          tooltip="Manage Hetzner project SSH keys (the registry the create wizard injects from)"),
-                self._nav("Object storage", "nav_hetzner_s3",
-                          tooltip="Browse and manage Hetzner Object Storage (S3-compatible) buckets"),
+                "Hetzner",  # not-ui: product name
+                self._nav(tr("Manage"), "nav_hetzner_manage",
+                          tooltip=tr("Per-provider manager: create, start/stop, reboot, delete Hetzner servers")),
+                self._nav(tr("Networks"), "nav_hetzner_networks",
+                          tooltip=tr("Manage Hetzner Cloud private networks and server attachments")),
+                self._nav(tr("Robot servers"), "nav_hetzner_robot",
+                          tooltip=tr("Inspect Robot dedicated servers and review resets")),
+                self._nav(tr("SSH keys"), "nav_hetzner_ssh_keys",
+                          tooltip=tr("Manage Hetzner project SSH keys (the registry the create wizard injects from)")),
+                self._nav(tr("Object storage"), "nav_hetzner_s3",
+                          tooltip=tr("Browse and manage Hetzner Object Storage (S3-compatible) buckets")),
                 section_id="section_hetzner",
                 collapsed=True,
             )
             yield SidebarSection(
-                "Team",
-                self._nav("Teams", "nav_teams",
-                          tooltip="Manage team members, shared servers, and shared configs"),
+                tr("Team"),
+                self._nav(tr("Teams"), "nav_teams",
+                          tooltip=tr("Manage team members, shared servers, and shared configs")),
                 section_id="section_team",
                 collapsed=True,
             )
             yield SidebarSection(
-                "Account",
-                self._nav("Account / login", "nav_login",
-                          tooltip="Sign in to your Servonaut account and manage plan / snapshots"),
-                self._nav("Report a bug", "nav_bug_report",
-                          tooltip="Send a bug report — review exactly what's "
-                                  "included before anything leaves your machine"),
+                tr("Account"),
+                self._nav(tr("Account / login"), "nav_login",
+                          tooltip=tr("Sign in to your Servonaut account and manage plan / snapshots")),
+                self._nav(tr("Report a bug"), "nav_bug_report",
+                          tooltip=tr("Send a bug report — review exactly what's "
+                                     "included before anything leaves your machine")),
                 section_id="section_account",
                 collapsed=True,
             )
@@ -343,20 +344,20 @@ class Sidebar(Widget):
         # ----- bottom: docked, always visible -----
         with Vertical(id="sidebar-bottom"):
             yield self._nav(
-                "Settings",
+                tr("Settings"),
                 "nav_settings",
-                tooltip="Edit configuration, scan rules, cloud providers, and AI",
+                tooltip=tr("Edit configuration, scan rules, cloud providers, and AI"),
             )
             from servonaut.widgets.relay_indicator import RelayIndicator
             yield RelayIndicator(id="relay_indicator")
             update = LinkButton(
-                "Update available",
+                tr("Update available"),
                 id="nav_update",
                 classes="hidden",
             )
             update.can_focus = False
             yield update
-            quit_button = Button("Quit", id="nav_quit", classes="nav-button error-button")
+            quit_button = Button(tr("Quit"), id="nav_quit", classes="nav-button error-button")
             quit_button.can_focus = False
             yield quit_button
 
@@ -463,7 +464,7 @@ class Sidebar(Widget):
 
     def on_mount(self) -> None:
         """Apply gating, sync update + relay state, then expand the active section."""
-        self.border_title = "Navigate"
+        self.border_title = tr("Navigate")
         # ----- Provider section gating -----
         # OVH and Hetzner sections have TWO independent auth surfaces:
         # compute (API token / app+consumer keys) and S3 object storage
@@ -655,10 +656,10 @@ class Sidebar(Widget):
         try:
             btn = self.query_one("#nav_update", Button)
             if state is not None and state.restart_version:
-                btn.label = "Restart to update"
+                btn.label = tr("Restart to update")
                 btn.remove_class("hidden")
             elif latest and (state is None or state.change is AptChange.UNCHANGED):
-                btn.label = f"Update to v{latest}"
+                btn.label = tr("Update to v{version}", version=latest)
                 btn.remove_class("hidden")
             else:
                 btn.add_class("hidden")

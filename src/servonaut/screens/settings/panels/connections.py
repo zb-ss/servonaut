@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalGroup
-from textual.widgets import Button, DataTable, Input, Select, Static
+from textual.widgets import Button, DataTable, Input, Static
 
 from servonaut.config.schema import ConnectionProfile, ConnectionRule
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
@@ -34,9 +34,6 @@ logger = logging.getLogger(__name__)
 
 # Match conditions whose values are taxonomy, not the user's names or ids.
 _PLAIN_CONDITIONS = frozenset({"region", "has_public_ip", "type_contains"})
-
-# Sentinel used by Textual's Select widget to indicate "no selection".
-_NULL = Select.BLANK
 
 
 class ConnectionsPanel(SettingsPanel):

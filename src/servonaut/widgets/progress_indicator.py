@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from textual.widgets import Static
 
+from servonaut.i18n import tr
+
 
 class ProgressIndicator(Static):
     """Loading indicator widget with animated text."""
@@ -13,7 +15,7 @@ class ProgressIndicator(Static):
         super().__init__("")
         self._active = False
 
-    def start(self, message: str = "Loading...") -> None:
+    def start(self, message: str = tr("Loading...")) -> None:
         """Start showing loading indicator.
 
         Args:

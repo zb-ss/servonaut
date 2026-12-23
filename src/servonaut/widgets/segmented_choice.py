@@ -16,20 +16,21 @@ from textual.message import Message
 from textual.style import Style
 from textual.widget import Widget
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import literal
 
 # Key of the segment index carried in each value's style, read back on click.
 _META_KEY = "segment"
-_FOCUSED_STYLE = "bold $block-cursor-foreground on $block-cursor-background"
-_BLURRED_STYLE = "bold reverse"
+_FOCUSED_STYLE = "bold $block-cursor-foreground on $block-cursor-background"  # not-ui: a style
+_BLURRED_STYLE = "bold reverse"  # not-ui: a style
 
 
 class SegmentedChoice(Widget, can_focus=True):
     """Pick exactly one of *values*; :attr:`value` is the current pick."""
 
     BINDINGS = [
-        Binding("left,up", "step(-1)", "Previous value", show=False),
-        Binding("right,down", "step(1)", "Next value", show=False),
+        Binding("left,up", "step(-1)", tr("Previous value"), show=False),
+        Binding("right,down", "step(1)", tr("Next value"), show=False),
     ]
 
     DEFAULT_CSS = """

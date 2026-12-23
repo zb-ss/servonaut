@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import escape_markup as escape
 from rich.text import Text
 from textual.app import ComposeResult
@@ -40,7 +41,7 @@ class LabelInputModal(ModalScreen[Optional[str]]):
     Dismisses with the trimmed label string (1–100 chars) or None on cancel.
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
 
     AUTO_FOCUS = "#label_input"
 
@@ -48,7 +49,7 @@ class LabelInputModal(ModalScreen[Optional[str]]):
         super().__init__(classes="dialog-screen")
         self._title = title
         self._initial = initial
-        self._placeholder = placeholder or "e.g. MacBook Pro"
+        self._placeholder = placeholder or tr("e.g. MacBook Pro")
 
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
@@ -59,7 +60,7 @@ class LabelInputModal(ModalScreen[Optional[str]]):
             ),
             body=DialogBody(
                 Static(
-                    "[dim]1–100 characters. Visible server-side.[/dim]",
+                    tr("[dim]1–100 characters. Visible server-side.[/dim]"),
                     id="label_modal_hint",
                 ),
             ),
@@ -72,8 +73,8 @@ class LabelInputModal(ModalScreen[Optional[str]]):
                 Static("", id="label_modal_error"),
             ),
             actions=DialogActions(
-                Button("Save", variant="primary", id="btn_label_save"),
-                Button("Cancel", id="btn_label_cancel"),
+                Button(tr("Save"), variant="primary", id="btn_label_save"),
+                Button(tr("Cancel"), id="btn_label_cancel"),
                 id="label_modal_buttons",
             ),
             id="label_modal_container",
@@ -97,10 +98,10 @@ class LabelInputModal(ModalScreen[Optional[str]]):
         value = self.query_one("#label_input", Input).value.strip()
         error = self.query_one("#label_modal_error", Static)
         if not value:
-            error.update("[$text-error]Label cannot be empty[/$text-error]")
+            error.update(tr("[$text-error]Label cannot be empty[/$text-error]"))
             return
         if len(value) > 100:
-            error.update("[$text-error]Label must be 100 characters or fewer[/$text-error]")
+            error.update(tr("[$text-error]Label must be 100 characters or fewer[/$text-error]"))
             return
         self.dismiss(value)
 
@@ -112,9 +113,9 @@ class ConfirmModal(ModalScreen[bool]):
     """Yes/No confirmation modal. Dismisses with True (confirm) or False."""
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("y", "confirm", "Yes", show=False),
-        Binding("n", "cancel", "No", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("y", "confirm", tr("Yes"), show=False),
+        Binding("n", "cancel", tr("No"), show=False),
     ]
 
     AUTO_FOCUS = "#btn_confirm_no"
@@ -135,11 +136,11 @@ class ConfirmModal(ModalScreen[bool]):
             body=DialogBody(Static(self._message, id="confirm_modal_message")),
             actions=DialogActions(
                 Button(
-                    "Confirm",
+                    tr("Confirm"),
                     variant="error" if self._danger else "primary",
                     id="btn_confirm_yes",
                 ),
-                Button("Cancel", id="btn_confirm_no"),
+                Button(tr("Cancel"), id="btn_confirm_no"),
                 id="confirm_modal_buttons",
             ),
             id="confirm_modal_container",
@@ -167,13 +168,13 @@ class SnapshotManagerScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 112
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "restore", "Restore", show=True),
-        Binding("l", "pull_latest", "Pull latest", show=True),
-        Binding("n", "rename", "Rename", show=True),
-        Binding("d", "delete", "Delete", show=True),
-        Binding("p", "push_new", "Push new", show=True),
-        Binding("f5", "refresh", "Refresh", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "restore", tr("Restore"), show=True),
+        Binding("l", "pull_latest", tr("Pull latest"), show=True),
+        Binding("n", "rename", tr("Rename"), show=True),
+        Binding("d", "delete", tr("Delete"), show=True),
+        Binding("p", "push_new", tr("Push new"), show=True),
+        Binding("f5", "refresh", tr("Refresh"), show=True),
     ]
 
     def __init__(self) -> None:
@@ -184,36 +185,50 @@ class SnapshotManagerScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Config snapshots")
+        yield WorkspaceControls(tr("Config snapshots"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield VerticalScroll(
                 Container(
-                    Static("[bold $text-accent]Config snapshots[/bold $text-accent]", id="snapshots_header"),
                     Static(
-                        "[dim]Some snapshots still use your sync passphrase. Move the key "
-                        "to your vault to stop needing it.[/dim]",
+                        tr("[bold $text-accent]Config snapshots[/bold $text-accent]"),
+                        id="snapshots_header",
+                    ),
+                    Static(
+                        tr(
+                            "[dim]Some snapshots still use your sync passphrase. Move the key "
+                            "to your vault to stop needing it.[/dim]"
+                        ),
                         id="snapshots_move_notice",
                     ),
-                    Button("Move key to vault", id="snap_btn_move_to_vault"),
+                    Button(tr("Move key to vault"), id="snap_btn_move_to_vault"),
                     id="snapshots_context",
                 ),
                 Horizontal(
                     VerticalScroll(
                         Static(
-                            "[dim]Click a row, then use the keys below or the buttons. "
-                            "Restore pulls a snapshot and replaces your local config. "
-                            "Snapshots are client-encrypted with your vault key or sync passphrase.[/dim]",
+                            tr(
+                                "[dim]Click a row, then use the keys below or the buttons. "
+                                "Restore pulls a snapshot and replaces your local config. "
+                                "Snapshots are client-encrypted with your vault key or sync "
+                                "passphrase.[/dim]"
+                            ),
                             id="snapshots_hint",
                         ),
                         Static("", id="snapshots_status"),
                         Horizontal(
                             Container(
-                                Static("Cloud snapshots", classes="backup-panel-heading"),
+                                Static(tr("Cloud snapshots"), classes="backup-panel-heading"),
                                 ActionRow(
-                                    ActionButton("Pull latest", "l", short="Pull", role="primary", id="btn_pull_latest"),
-                                    ActionButton("Push new", "p", short="Push", id="btn_push_new"),
-                                    ActionButton("Refresh", "F5", id="btn_refresh"),
+                                    ActionButton(
+                                        tr("Pull latest"), "l", short=trc("short button label", "Pull"),
+                                        role="primary", id="btn_pull_latest",
+                                    ),
+                                    ActionButton(
+                                        tr("Push new"), "p", short=trc("short button label", "Push"),
+                                        id="btn_push_new",
+                                    ),
+                                    ActionButton(tr("Refresh"), "F5", id="btn_refresh"),
                                     keep_hints=True,
                                     classes="backup-action-buttons",
                                 ),
@@ -221,11 +236,11 @@ class SnapshotManagerScreen(WorkspaceScreen):
                                 classes="backup-action-panel",
                             ),
                             Container(
-                                Static("Selected snapshot", classes="backup-panel-heading"),
+                                Static(tr("Selected snapshot"), classes="backup-panel-heading"),
                                 ActionRow(
-                                    ActionButton("Restore", "r", id="btn_restore"),
-                                    ActionButton("Rename", "n", id="btn_rename"),
-                                    ActionButton("Delete", "d", role="error", id="btn_delete"),
+                                    ActionButton(tr("Restore"), "r", id="btn_restore"),
+                                    ActionButton(tr("Rename"), "n", id="btn_rename"),
+                                    ActionButton(tr("Delete"), "d", role="error", id="btn_delete"),
                                     keep_hints=True,
                                     classes="backup-action-buttons",
                                 ),
@@ -236,8 +251,8 @@ class SnapshotManagerScreen(WorkspaceScreen):
                         id="snapshots_tools",
                     ),
                     Container(
-                        Static("Encrypted cloud history", classes="backup-panel-heading"),
-                        Static("Loading snapshots…", id="snapshots_empty"),
+                        Static(tr("Encrypted cloud history"), classes="backup-panel-heading"),
+                        Static(tr("Loading snapshots…"), id="snapshots_empty"),
                         RedrawnTable(id="snapshots_table", zebra_stripes=True, cursor_type="row"),
                         id="snapshots_records",
                     ),
@@ -255,7 +270,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
     def on_mount(self) -> None:
         sync_compact_buttons(self)
         table = self.query_one("#snapshots_table", DataTable)
-        table.add_columns("#", "Label", "Version", "Created", "Hash")
+        table.add_columns("#", tr("Label"), tr("Version"), tr("Created"), tr("Hash"))
         self._sync_move_offer()
         self._refresh()
 
@@ -267,29 +282,28 @@ class SnapshotManagerScreen(WorkspaceScreen):
         if self._loading:
             return
         self._loading = True
-        self._set_status("[dim]Loading snapshots…[/dim]")
+        self._set_status(tr("[dim]Loading snapshots…[/dim]"))
         self.run_worker(self._load_snapshots(), exclusive=True, name="load_snapshots")
 
     async def _load_snapshots(self) -> None:
         try:
             sync = self._sync_service()
             if sync is None:
-                self._set_status("[$text-error]Config sync is not available on this plan.[/$text-error]")
+                self._set_status(
+                    tr("[$text-error]Config sync is not available on this plan.[/$text-error]")
+                )
                 return
             snapshots = await sync.list_snapshots(limit=100)
             self._snapshots = snapshots
             self._render_table()
             self._sync_move_offer()
-            n = len(snapshots)
-            if n == 0:
-                self._set_status(
-                    "[dim]No snapshots yet. Push one with [bold]p[/bold] to get started.[/dim]"
-                )
-            else:
-                self._set_status(f"[dim]{n} snapshot{'s' if n != 1 else ''}.[/dim]")
+            self._set_status(self._count_status())
         except Exception as exc:
             logger.error("Failed to list snapshots: %s", exc)
-            self._set_status(f"[$text-error]Failed to load snapshots: {escape(display_text(self.app, self._short_err(exc)))}[/$text-error]")
+            self._set_status(tr(
+                "[$text-error]Failed to load snapshots: {error}[/$text-error]",
+                error=escape(display_text(self.app, self._short_err(exc))),
+            ))
         finally:
             self._loading = False
 
@@ -350,22 +364,27 @@ class SnapshotManagerScreen(WorkspaceScreen):
         """
         if not self._snapshots:
             self.notify(
-                "No snapshots to pull yet. Push one first with 'p'.",
+                tr("No snapshots to pull yet. Push one first with 'p'."),
                 severity="warning",
             )
             return
         self._confirm_and_restore(self._snapshots[0])
 
     def _confirm_and_restore(self, snap: Dict[str, Any]) -> None:
-        label = snap.get("label") or snap.get("version") or "this snapshot"
+        label = snap.get("label") or snap.get("version")
+        if label:
+            message = tr(
+                "Replace your local config with snapshot [bold]{label}[/bold]?\n"
+                "Local-only fields (instance keys, paths) will be preserved.",
+                label=escape(str(label)),
+            )
+        else:
+            message = tr(
+                "Replace your local config with snapshot [bold]this snapshot[/bold]?\n"
+                "Local-only fields (instance keys, paths) will be preserved."
+            )
         self.app.push_screen(
-            ConfirmModal(
-                title="Restore snapshot",
-                message=(
-                    f"Replace your local config with snapshot [bold]{escape(str(label))}[/bold]?\n"
-                    "Local-only fields (instance keys, paths) will be preserved."
-                ),
-            ),
+            ConfirmModal(title=tr("Restore snapshot"), message=message),
             callback=lambda ok: self._restore_after_confirm(snap, ok),
         )
 
@@ -384,24 +403,30 @@ class SnapshotManagerScreen(WorkspaceScreen):
         if sync is None:
             return
         snapshot_id = snap.get("id") or snap.get("version")
-        self._set_status("[dim]Downloading and decrypting…[/dim]")
+        self._set_status(tr("[dim]Downloading and decrypting…[/dim]"))
         try:
             config_data = await sync.restore_by_id(str(snapshot_id), passphrase=passphrase)
             sync.apply_remote_config(config_data)
-            self.notify("Snapshot restored. Restart Servonaut to apply fully.",
+            self.notify(tr("Snapshot restored. Restart Servonaut to apply fully."),
                         severity="information")
-            self._set_status("[$text-success]Snapshot restored.[/$text-success]")
+            self._set_status(tr("[$text-success]Snapshot restored.[/$text-success]"))
         except config_crypto.DecryptionError as exc:
             if self._is_vault_snapshot(snap):
                 # The text is the client's own (key missing or vault locked).
                 self.notify(self._short_err(exc), severity="error", markup=False)
             else:
-                self.notify("Wrong passphrase or corrupted snapshot.", severity="error")
-            self._set_status("[$text-error]Decryption failed.[/$text-error]")
+                self.notify(tr("Wrong passphrase or corrupted snapshot."), severity="error")
+            self._set_status(tr("[$text-error]Decryption failed.[/$text-error]"))
         except Exception as exc:
             logger.error("Restore failed: %s", exc)
-            self.notify(f"Restore failed: {self._short_err(exc)}", severity="error", markup=False)
-            self._set_status(f"[$text-error]Restore failed: {escape(display_text(self.app, self._short_err(exc)))}[/$text-error]")
+            self.notify(
+                tr("Restore failed: {error}", error=self._short_err(exc)),
+                severity="error", markup=False,
+            )
+            self._set_status(tr(
+                "[$text-error]Restore failed: {error}[/$text-error]",
+                error=escape(display_text(self.app, self._short_err(exc))),
+            ))
 
     def action_rename(self) -> None:
         snap = self._selected()
@@ -409,7 +434,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
             return
         current = str(snap.get("label") or "")
         self.app.push_screen(
-            LabelInputModal(title="Rename snapshot", initial=current),
+            LabelInputModal(title=tr("Rename snapshot"), initial=current),
             callback=lambda new_label: self._rename_after_input(snap, new_label),
         )
 
@@ -424,34 +449,40 @@ class SnapshotManagerScreen(WorkspaceScreen):
             return
         snapshot_id = snap.get("id")
         if not snapshot_id:
-            self.notify("Cannot rename: snapshot id missing.", severity="error")
+            self.notify(tr("Cannot rename: snapshot id missing."), severity="error")
             return
-        self._set_status("[dim]Renaming…[/dim]")
+        self._set_status(tr("[dim]Renaming…[/dim]"))
         try:
             await sync.rename_snapshot(str(snapshot_id), new_label)
             self.notify(
-                f"Renamed to {new_label}", severity="information", markup=False,
+                tr("Renamed to {label}", label=new_label), severity="information", markup=False,
             )
             await self._load_snapshots()
         except Exception as exc:
             logger.error("Rename failed: %s", exc)
-            self.notify(f"Rename failed: {self._short_err(exc)}", severity="error", markup=False)
-            self._set_status(f"[$text-error]Rename failed: {escape(display_text(self.app, self._short_err(exc)))}[/$text-error]")
+            self.notify(
+                tr("Rename failed: {error}", error=self._short_err(exc)),
+                severity="error", markup=False,
+            )
+            self._set_status(tr(
+                "[$text-error]Rename failed: {error}[/$text-error]",
+                error=escape(display_text(self.app, self._short_err(exc))),
+            ))
 
     def action_delete(self) -> None:
         snap = self._selected()
         if not snap:
             return
-        label = snap.get("label") or snap.get("version") or "this snapshot"
+        label = snap.get("label") or snap.get("version")
+        if label:
+            message = tr(
+                "Permanently delete [bold]{label}[/bold]?\nThis cannot be undone.",
+                label=escape(str(label)),
+            )
+        else:
+            message = tr("Permanently delete [bold]this snapshot[/bold]?\nThis cannot be undone.")
         self.app.push_screen(
-            ConfirmModal(
-                title="Delete snapshot",
-                message=(
-                    f"Permanently delete [bold]{escape(str(label))}[/bold]?\n"
-                    "This cannot be undone."
-                ),
-                danger=True,
-            ),
+            ConfirmModal(title=tr("Delete snapshot"), message=message, danger=True),
             callback=lambda ok: self._delete_after_confirm(snap, ok),
         )
 
@@ -466,26 +497,32 @@ class SnapshotManagerScreen(WorkspaceScreen):
             return
         snapshot_id = snap.get("id")
         if not snapshot_id:
-            self.notify("Cannot delete: snapshot id missing.", severity="error")
+            self.notify(tr("Cannot delete: snapshot id missing."), severity="error")
             return
-        self._set_status("[dim]Deleting…[/dim]")
+        self._set_status(tr("[dim]Deleting…[/dim]"))
         try:
             await sync.delete_snapshot(str(snapshot_id))
-            self.notify("Snapshot deleted", severity="information")
+            self.notify(tr("Snapshot deleted"), severity="information")
             await self._load_snapshots()
         except Exception as exc:
             logger.error("Delete failed: %s", exc)
-            self.notify(f"Delete failed: {self._short_err(exc)}", severity="error", markup=False)
-            self._set_status(f"[$text-error]Delete failed: {escape(display_text(self.app, self._short_err(exc)))}[/$text-error]")
+            self.notify(
+                tr("Delete failed: {error}", error=self._short_err(exc)),
+                severity="error", markup=False,
+            )
+            self._set_status(tr(
+                "[$text-error]Delete failed: {error}[/$text-error]",
+                error=escape(display_text(self.app, self._short_err(exc))),
+            ))
 
     def action_push_new(self) -> None:
         import socket
         default_label = socket.gethostname() or "servonaut"
         self.app.push_screen(
             LabelInputModal(
-                title="Push new snapshot",
+                title=tr("Push new snapshot"),
                 initial=default_label,
-                placeholder="e.g. MacBook Pro",
+                placeholder=tr("e.g. MacBook Pro"),
             ),
             callback=lambda label: self._push_after_label(label),
         )
@@ -507,15 +544,15 @@ class SnapshotManagerScreen(WorkspaceScreen):
         sync = self._sync_service()
         if sync is None:
             return
-        self._set_status("[dim]Encrypting and uploading…[/dim]")
+        self._set_status(tr("[dim]Encrypting and uploading…[/dim]"))
         try:
             await sync.push(passphrase=passphrase, label=label)
             self.notify(
-                f"Pushed snapshot: {label}", severity="information", markup=False,
+                tr("Pushed snapshot: {label}", label=label), severity="information", markup=False,
             )
             await self._load_snapshots()
         except config_crypto.CryptoUnavailableError:
-            self.notify("Install cryptography: pip install 'servonaut[sync]'",
+            self.notify(tr("Install cryptography: pip install 'servonaut[sync]'"),
                         severity="error")
         except config_crypto.DecryptionError as exc:
             self.notify(self._short_err(exc), severity="error", markup=False)
@@ -524,7 +561,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
             self.notify(f"{exc}", severity="error", markup=False)
         except Exception as exc:
             logger.error("Push failed: %s", exc)
-            text = custody_error_message(exc) or f"Push failed: {self._short_err(exc)}"
+            text = custody_error_message(exc) or tr("Push failed: {error}", error=self._short_err(exc))
             self.notify(text, severity="error", markup=False)
             self._set_status(f"[$text-error]{escape(text)}[/$text-error]")
 
@@ -535,14 +572,14 @@ class SnapshotManagerScreen(WorkspaceScreen):
     def _sync_service(self):
         sync = getattr(self.app, "config_sync_service", None)
         if sync is None:
-            self.notify("Config sync is not available on this plan.", severity="warning")
+            self.notify(tr("Config sync is not available on this plan."), severity="warning")
         return sync
 
     def _selected(self) -> Optional[Dict[str, Any]]:
         table = self.query_one("#snapshots_table", DataTable)
         row = table.cursor_row
         if row is None or row < 0 or row >= len(self._snapshots):
-            self.notify("Select a snapshot first.", severity="warning")
+            self.notify(tr("Select a snapshot first."), severity="warning")
             return None
         return self._snapshots[row]
 
@@ -587,7 +624,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
         sync = self._sync_service()
         if sync is None:
             return
-        self._set_status("[dim]Checking sync key…[/dim]")
+        self._set_status(tr("[dim]Checking sync key…[/dim]"))
         try:
             mode = await sync.key_mode()
         except Exception as exc:
@@ -624,7 +661,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
         # Lazy import to avoid circular imports with login.py
         from servonaut.screens.login import PassphraseModal
         is_set = allow_set and not sync.has_probe()
-        title = "Set sync passphrase" if is_set else "Enter sync passphrase"
+        title = tr("Set sync passphrase") if is_set else tr("Enter sync passphrase")
         self.app.push_screen(
             PassphraseModal(confirm=is_set, title=title),
             callback=lambda pp: then(pp) if pp else None,
@@ -637,8 +674,8 @@ class SnapshotManagerScreen(WorkspaceScreen):
     def _count_status(self) -> str:
         n = len(self._snapshots)
         if n == 0:
-            return "[dim]No snapshots yet. Push one with [bold]p[/bold] to get started.[/dim]"
-        return f"[dim]{n} snapshot{'s' if n != 1 else ''}.[/dim]"
+            return tr("[dim]No snapshots yet. Push one with [bold]p[/bold] to get started.[/dim]")
+        return trn("[dim]{count} snapshot.[/dim]", "[dim]{count} snapshots.[/dim]", count=n)
 
     # ------------------------------------------------------------------
     # Move key to vault
@@ -664,8 +701,8 @@ class SnapshotManagerScreen(WorkspaceScreen):
             return
         self.app.push_screen(
             ConfirmModal(
-                title="Move key to vault",
-                message=(
+                title=tr("Move key to vault"),
+                message=tr(
                     "Your old passphrase snapshots are replaced by one new snapshot "
                     "under the vault key, and the sync passphrase stops being needed. "
                     "Other devices need access to your vault to restore it."
@@ -689,25 +726,27 @@ class SnapshotManagerScreen(WorkspaceScreen):
             self._moving_key = False
             return
         labels = {
-            "key": "Preparing the vault key…",
-            "snapshot": "Uploading a snapshot under the vault key…",
-            "cleanup": "Removing the old passphrase snapshots…",
+            "key": tr("Preparing the vault key…"),
+            "snapshot": tr("Uploading a snapshot under the vault key…"),
+            "cleanup": tr("Removing the old passphrase snapshots…"),
         }
-        self._set_status("[dim]Moving the key to your vault…[/dim]")
+        self._set_status(tr("[dim]Moving the key to your vault…[/dim]"))
         try:
             await sync.move_key_to_vault(
-                lambda step: self._set_status(f"[dim]{labels.get(step, 'Working…')}[/dim]"),
+                lambda step: self._set_status(f"[dim]{labels.get(step, tr('Working…'))}[/dim]"),
                 recovery_gate=self._prove_recovery,
             )
-            self.notify("Config sync key moved to your vault.", severity="information")
+            self.notify(tr("Config sync key moved to your vault."), severity="information")
             self._moving_key = False
             await self._load_snapshots()
         except MoveAborted:
-            self._set_status("[dim]Move cancelled. Nothing was changed.[/dim]")
-            self.notify("Move cancelled. Nothing was changed.", markup=False)
+            self._set_status(tr("[dim]Move cancelled. Nothing was changed.[/dim]"))
+            self.notify(tr("Move cancelled. Nothing was changed."), markup=False)
         except Exception as exc:
             logger.error("Move key to vault failed: %s", type(exc).__name__)
-            text = custody_error_message(exc) or f"Could not move the key: {self._short_err(exc)}"
+            text = custody_error_message(exc) or tr(
+                "Could not move the key: {error}", error=self._short_err(exc)
+            )
             self.notify(text, severity="error", markup=False)
             self._set_status(f"[$text-error]{escape(text)}[/$text-error]")
         finally:
@@ -720,10 +759,12 @@ class SnapshotManagerScreen(WorkspaceScreen):
         future = asyncio.get_running_loop().create_future()
         self.app.push_screen(
             VaultSecretPromptModal(
-                "Confirm your recovery key",
-                "This move removes your old passphrase snapshots. Type your vault "
-                "recovery key to show you still have it. It is checked against your "
-                "vault and is not stored.",
+                tr("Confirm your recovery key"),
+                tr(
+                    "This move removes your old passphrase snapshots. Type your vault "
+                    "recovery key to show you still have it. It is checked against your "
+                    "vault and is not stored."
+                ),
             ),
             lambda result: future.done() or future.set_result(result),
         )

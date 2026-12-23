@@ -28,6 +28,7 @@ from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
+from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
@@ -43,13 +44,11 @@ logger = logging.getLogger(__name__)
 
 # How to reach the rest. The modal binds these keys itself, so they scroll the
 # argument box whichever control has the focus.
-_CUE_HOW = "Down or Page Down, or the mouse."
-
 _ARG_SCROLL_BINDINGS = [
-    Binding("down", "scroll_args(1)", "Scroll", show=False),
-    Binding("up", "scroll_args(-1)", "Scroll", show=False),
-    Binding("pagedown", "page_args(1)", "Scroll", show=False),
-    Binding("pageup", "page_args(-1)", "Scroll", show=False),
+    Binding("down", "scroll_args(1)", tr("Scroll"), show=False),
+    Binding("up", "scroll_args(-1)", tr("Scroll"), show=False),
+    Binding("pagedown", "page_args(1)", tr("Scroll"), show=False),
+    Binding("pageup", "page_args(-1)", tr("Scroll"), show=False),
 ]
 
 
@@ -68,9 +67,13 @@ def _show_overflow_cue(screen: ModalScreen, prefix: str) -> None:
     cue.display = scroll.max_scroll_y > 0
     remaining = math.ceil(scroll.max_scroll_y - scroll.scroll_y)
     if remaining > 0:
-        cue.update(f"{remaining} more lines below: {_CUE_HOW}")
+        cue.update(trn(
+            "{count} more line below: Down or Page Down, or the mouse.",
+            "{count} more lines below: Down or Page Down, or the mouse.",
+            count=remaining,
+        ))
     else:
-        cue.update("End of the text.")
+        cue.update(tr("End of the text."))
 
 
 def _follow_scroll(screen: ModalScreen, prefix: str) -> None:
@@ -127,7 +130,7 @@ def _format_args(args: Dict[str, Any]) -> Content:
     display so a list of paths shows up without Python's repr noise.
     """
     if not args:
-        return Content.styled("<no arguments>", "dim")
+        return Content.styled(tr("<no arguments>"), "dim")
     lines = []
     for key, value in args.items():
         if isinstance(value, str):
@@ -170,9 +173,9 @@ class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[Any]):
     """
 
     BINDINGS = [
-        Binding("escape", "deny", "Cancel", show=True),
-        Binding("y", "approve", "Yes", show=True),
-        Binding("n", "deny", "No", show=True),
+        Binding("escape", "deny", tr("Cancel"), show=True),
+        Binding("y", "approve", tr("Yes"), show=True),
+        Binding("n", "deny", tr("No"), show=True),
         *_ARG_SCROLL_BINDINGS,
     ]
 
@@ -186,26 +189,36 @@ class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[Any]):
         note: str = "",
         *,
         offer_allow_all: bool = False,
-        requester: str = "Servonaut AI",
+        requester: str = "Servonaut AI",  # not-ui: product name
     ) -> None:
         super().__init__(classes="dialog-screen dialog-approval")
-        self._tool = tool or "<unknown tool>"
+        self._tool = tool or tr("<unknown tool>")
         self._args = args or {}
         self._note = note
         self._offer_allow_all = offer_allow_all
         self._requester = requester
 
     def compose(self) -> ComposeResult:
-        buttons = [Button("Confirm", id="btn_tool_confirm", variant="primary")]
+        buttons = [Button(tr("Confirm"), id="btn_tool_confirm", variant="primary")]
         if self._offer_allow_all:
-            buttons.append(Button("Allow all for this chat", id="btn_tool_allow_all"))
-        buttons.append(Button("Cancel", id="btn_tool_cancel", variant="default"))
-        hint = (
-            " [bold]Allow all for this chat[/bold] runs every such tool without "
-            "asking until this chat ends. Commands, dangerous tools and starting, "
-            "stopping, rebooting or powering servers on or off still ask."
-            if self._offer_allow_all else ""
-        )
+            buttons.append(Button(tr("Allow all for this chat"), id="btn_tool_allow_all"))
+        buttons.append(Button(tr("Cancel"), id="btn_tool_cancel", variant="default"))
+        requester = escape(self._requester)
+        if self._offer_allow_all:
+            question = tr(
+                "{requester} wants to run this tool. Press [bold]y[/bold] to confirm "
+                "or [bold]n[/bold] to cancel. [bold]Allow all for this chat[/bold] "
+                "runs every such tool without asking until this chat ends. Commands, "
+                "dangerous tools and starting, stopping, rebooting or powering servers "
+                "on or off still ask.",
+                requester=requester,
+            )
+        else:
+            question = tr(
+                "{requester} wants to run this tool. Press [bold]y[/bold] to confirm "
+                "or [bold]n[/bold] to cancel.",
+                requester=requester,
+            )
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -217,11 +230,7 @@ class ToolConfirmModal(_ArgumentScrollMixin, ModalScreen[Any]):
             status=Vertical(
                 *_note_widgets(self._note, "tool_confirm_note"),
                 _overflow_cue("tool"),
-                Static(
-                    f"{escape(self._requester)} wants to run this tool. "
-                    f"Press [bold]y[/bold] to confirm or [bold]n[/bold] to cancel.{hint}",
-                    id="tool_confirm_body",
-                ),
+                Static(question, id="tool_confirm_body"),
             ),
             actions=DialogActions(
                 *buttons,
@@ -272,7 +281,7 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "deny", "Cancel", show=True),
+        Binding("escape", "deny", tr("Cancel"), show=True),
         *_ARG_SCROLL_BINDINGS,
     ]
 
@@ -298,10 +307,10 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
         args: Optional[Dict[str, Any]] = None,
         note: str = "",
         *,
-        requester: str = "Servonaut AI",
+        requester: str = "Servonaut AI",  # not-ui: product name
     ) -> None:
         super().__init__(classes="dialog-screen dialog-approval")
-        self._tool = tool or "<unknown tool>"
+        self._tool = tool or tr("<unknown tool>")
         self._args = args or {}
         self._note = note
         self._requester = requester
@@ -311,11 +320,7 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                Content.assemble(
-                    Content.styled("Dangerous tool:", "bold $text-error"),
-                    " ",
-                    literal(self._tool, "bold $text-error"),
-                ),
+                literal(tr("Dangerous tool: {tool}", tool=self._tool), "bold $text-error"),
                 id="dangerous_confirm_title",
             ),
             body=_arguments_box(self._args, "dangerous"),
@@ -323,19 +328,23 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
                 *_note_widgets(self._note, "dangerous_confirm_note"),
                 _overflow_cue("dangerous"),
                 Static(
-                    f"{escape(self._requester)} wants to run a [bold]potentially destructive[/bold] tool. "
-                    f"Type [bold]{_DANGEROUS_CONFIRM_WORD}[/bold] below to confirm, or press Escape to cancel.",
+                    tr(
+                        "{requester} wants to run a [bold]potentially destructive[/bold] tool. "
+                        "Type [bold]{word}[/bold] below to confirm, or press Escape to cancel.",
+                        requester=escape(self._requester),
+                        word=_DANGEROUS_CONFIRM_WORD,
+                    ),
                     id="dangerous_confirm_body",
                 ),
                 Input(
-                    placeholder=f"Type {_DANGEROUS_CONFIRM_WORD} to confirm",
+                    placeholder=tr("Type {word} to confirm", word=_DANGEROUS_CONFIRM_WORD),
                     id="dangerous_confirm_input",
                 ),
                 Static("", id="dangerous_confirm_error"),
             ),
             actions=DialogActions(
-                Button("Confirm", id="btn_dangerous_confirm", variant="error"),
-                Button("Cancel", id="btn_dangerous_cancel", variant="default"),
+                Button(tr("Confirm"), id="btn_dangerous_confirm", variant="error"),
+                Button(tr("Cancel"), id="btn_dangerous_cancel", variant="default"),
                 id="dangerous_confirm_buttons",
             ),
             id="dangerous_confirm_container",
@@ -378,10 +387,10 @@ class DangerousToolConfirmModal(_ArgumentScrollMixin, ModalScreen[bool]):
             return
         try:
             err = self.query_one("#dangerous_confirm_error", Static)
-            err.update(
-                f"Type [bold]{_DANGEROUS_CONFIRM_WORD}[/bold] exactly to confirm, "
-                "or press Escape to cancel."
-            )
+            err.update(tr(
+                "Type [bold]{word}[/bold] exactly to confirm, or press Escape to cancel.",
+                word=_DANGEROUS_CONFIRM_WORD,
+            ))
             err.add_class("visible")
             self.query_one("#dangerous_confirm_input", Input).focus()
         except Exception:  # pragma: no cover - defensive
@@ -406,7 +415,7 @@ def build_modal_confirm(
     app: Any,
     *,
     offer_allow_all: Union[bool, Callable[[Any], bool]] = False,
-    requester: str = "Servonaut AI",
+    requester: str = "Servonaut AI",  # not-ui: product name
 ) -> Callable[[Any], Awaitable[Any]]:
     """Confirm callback that pushes the right modal and awaits the answer.
 

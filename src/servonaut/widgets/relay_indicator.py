@@ -17,6 +17,7 @@ from textual.reactive import reactive
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.services.relay_manager import RelayState
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import display_text
@@ -28,22 +29,36 @@ from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
 # Enum → (dot, color, label) mapping, kept here so the indicator stays tiny.
 _STATE_DISPLAY = {
-    RelayState.CONNECTED: ("●", "$text-success", "connected"),
-    RelayState.CONNECTING: ("○", "$text-warning", "connecting…"),
-    RelayState.EXTERNAL: ("●", "$text-accent", "external listener"),
-    RelayState.NO_ENTITLEMENT: ("○", "$text-primary", "upgrade to connect"),
-    RelayState.NOT_CONFIGURED: ("○", "$text-error", "not configured"),
-    RelayState.ERROR: ("○", "$text-error", "error"),
-    RelayState.STOPPED: ("○", "$text-muted", "disconnected"),
-    RelayState.DISABLED: ("○", "$text-muted", "not logged in"),
-    RelayState.SESSION_EXPIRED: ("○", "$text-error", "session expired"),
-    RelayState.UPDATE_REQUIRED: ("○", "$text-warning", "update required"),
+    RelayState.CONNECTED: ("●", "$text-success", trc("relay state", "connected")),
+    RelayState.CONNECTING: ("○", "$text-warning", trc("relay state", "connecting…")),
+    RelayState.EXTERNAL: ("●", "$text-accent", tr("external listener")),
+    RelayState.NO_ENTITLEMENT: ("○", "$text-primary", tr("upgrade to connect")),
+    RelayState.NOT_CONFIGURED: ("○", "$text-error", tr("not configured")),
+    RelayState.ERROR: ("○", "$text-error", trc("relay state", "error")),
+    RelayState.STOPPED: ("○", "$text-muted", trc("relay state", "disconnected")),
+    RelayState.DISABLED: ("○", "$text-muted", tr("not logged in")),
+    RelayState.SESSION_EXPIRED: ("○", "$text-error", tr("session expired")),
+    RelayState.UPDATE_REQUIRED: ("○", "$text-warning", tr("update required")),
+}
+
+# What the relay page calls each state after "Local:".
+_STATE_NAME = {
+    RelayState.CONNECTED: trc("relay state", "connected"),
+    RelayState.CONNECTING: trc("relay state", "connecting"),
+    RelayState.EXTERNAL: trc("relay state", "external"),
+    RelayState.NO_ENTITLEMENT: trc("relay state", "no_entitlement"),
+    RelayState.NOT_CONFIGURED: trc("relay state", "not_configured"),
+    RelayState.ERROR: trc("relay state", "error"),
+    RelayState.STOPPED: trc("relay state", "stopped"),
+    RelayState.DISABLED: trc("relay state", "disabled"),
+    RelayState.SESSION_EXPIRED: trc("relay state", "session_expired"),
+    RelayState.UPDATE_REQUIRED: trc("relay state", "update_required"),
 }
 
 
 def _format(state: Optional[RelayState]) -> str:
     if state is None:
-        return "[$text-muted]○ relay[/$text-muted]"
+        return tr("[$text-muted]○ relay[/$text-muted]")
     dot, color, label = _STATE_DISPLAY.get(
         state, ("○", "$text-muted", state.value),
     )
@@ -136,9 +151,9 @@ class RelayStatusScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 84
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "restart", "Restart", show=True),
-        Binding("s", "stop", "Stop", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "restart", tr("Restart"), show=True),
+        Binding("s", "stop", tr("Stop"), show=True),
     ]
 
     DEFAULT_CSS = """
@@ -192,14 +207,14 @@ class RelayStatusScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Relay status")
+        yield WorkspaceControls(tr("Relay status"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 Container(
-                    Static("Relay connection", id="relay_title"),
+                    Static(tr("Relay connection"), id="relay_title"),
                     Static(
-                        "Local listener and backend session are reported separately.",
+                        tr("Local listener and backend session are reported separately."),
                         id="relay_description",
                     ),
                     id="relay_heading",
@@ -207,14 +222,14 @@ class RelayStatusScreen(WorkspaceScreen):
                 VerticalScroll(
                     Horizontal(
                         Container(
-                            Static("Backend session", classes="relay_status_heading"),
+                            Static(tr("Backend session"), classes="relay_status_heading"),
                             BusyIndicator(id="relay_backend_busy"),
-                            Static("Backend: loading…", id="backend_status"),
+                            Static(tr("Backend: loading…"), id="backend_status"),
                             id="relay_backend_area", classes="relay_status_area",
                         ),
                         Container(
-                            Static("This device", classes="relay_status_heading"),
-                            Static("Local: loading…", id="local_status"),
+                            Static(tr("This device"), classes="relay_status_heading"),
+                            Static(tr("Local: loading…"), id="local_status"),
                             id="relay_local_area", classes="relay_status_area",
                         ),
                         id="relay_status_regions",
@@ -222,9 +237,9 @@ class RelayStatusScreen(WorkspaceScreen):
                     id="relay_card",
                 ),
                 Horizontal(
-                    Button("Restart", id="btn_relay_restart", variant="primary"),
-                    Button("Stop", id="btn_relay_stop"),
-                    Button("Close", id="btn_relay_close"),
+                    Button(tr("Restart"), id="btn_relay_restart", variant="primary"),
+                    Button(tr("Stop"), id="btn_relay_stop"),
+                    Button(tr("Close"), id="btn_relay_close"),
                     id="relay_actions",
                 ),
                 id="relay_container", classes="workspace-content",
@@ -249,12 +264,16 @@ class RelayStatusScreen(WorkspaceScreen):
 
     def _refresh_local(self) -> None:
         state = getattr(self.app, "relay_state", None)
-        label = state.value if state is not None else "unknown"
-        text = f"Local: [bold]{label}[/bold]"
+        label = _STATE_NAME.get(state, trc("relay state", "unknown"))
         from servonaut.services.relay_lock import read_owner
         owner = read_owner(self.app.relay_lock_path)
         if owner.pid is not None:
-            text += f" — lock owner: {owner.mode} (PID {owner.pid})"
+            text = tr(
+                "Local: [bold]{state}[/bold] — lock owner: {mode} (PID {pid})",
+                state=label, mode=owner.mode, pid=owner.pid,
+            )
+        else:
+            text = tr("Local: [bold]{state}[/bold]", state=label)
         manager = getattr(self.app, "relay_manager", None)
         reason = getattr(manager, "last_error", None) or getattr(
             manager, "update_required_message", None,
@@ -277,7 +296,7 @@ class RelayStatusScreen(WorkspaceScreen):
         target = next(iter(self.query("#backend_status")), None)
         if indicator is None or target is None:
             return
-        indicator.start("Checking backend connection…")
+        indicator.start(tr("Checking backend connection…"))
         try:
             await self._refresh_backend(target=target)
         finally:
@@ -296,7 +315,7 @@ class RelayStatusScreen(WorkspaceScreen):
         tools = _build_mcp_tools_for_this_app(self.app)
         if tools is None:
             update(
-                "Backend: unavailable (httpx not installed)."
+                tr("Backend: unavailable (httpx not installed).")
             )
             return
         import json
@@ -305,31 +324,32 @@ class RelayStatusScreen(WorkspaceScreen):
             payload = json.loads(raw)
         except Exception as e:  # pragma: no cover - UI safety net
             update(
-                Content.assemble("Backend: error — ", display_text(self.app, str(e)))
+                Content(tr("Backend: error — {error}", error=display_text(self.app, str(e))))
             )
             return
         if isinstance(payload, dict) and payload.get("error"):
+            detail = payload['error'].get('message', trc("relay state", "unknown"))
             update(
-                Content.assemble(
-                    "Backend: error — ",
-                    display_text(self.app, str(payload['error'].get('message', 'unknown'))),
-                )
+                Content(tr("Backend: error — {error}", error=display_text(self.app, str(detail))))
             )
             return
         connected = payload.get("connected") if isinstance(payload, dict) else None
         last_hb = payload.get("last_heartbeat_at") if isinstance(payload, dict) else None
         clients = payload.get("client_ids") if isinstance(payload, dict) else None
-        flag = "[$text-success]connected[/$text-success]" if connected else "[$text-warning]disconnected[/$text-warning]"
-        parts = [Content.assemble("Backend: ", Content.from_markup(flag))]
+        flag = (
+            tr("Backend: [$text-success]connected[/$text-success]") if connected
+            else tr("Backend: [$text-warning]disconnected[/$text-warning]")
+        )
+        parts = [Content.from_markup(flag)]
         if last_hb:
-            parts.append(Content.assemble(
-                "last heartbeat ", display_text(self.app, format_time_ago(str(last_hb))),
-            ))
+            ago = display_text(self.app, format_time_ago(str(last_hb)))
+            parts.append(Content(tr("last heartbeat {when}", when=ago)))
         if clients:
             if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None):
                 # A client id embeds the OS user and the machine model.
                 clients = [self.app.redaction_service.redact_name(str(c)) for c in clients]
-            parts.append(Content.assemble("listening: ", ", ".join(str(c) for c in clients)))
+            names = ", ".join(str(c) for c in clients)
+            parts.append(Content(tr("listening: {clients}", clients=names)))
         update(Content(" · ").join(parts))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -349,7 +369,7 @@ class RelayStatusScreen(WorkspaceScreen):
                 name="relay_restart",
                 exit_on_error=False,
             )
-            self.app.notify("Relay restart requested.", severity="information")
+            self.app.notify(tr("Relay restart requested."), severity="information")
         self.app.pop_screen()
 
     def _do_stop(self) -> None:
@@ -357,7 +377,7 @@ class RelayStatusScreen(WorkspaceScreen):
         if mgr is not None:
             self.app.run_worker(mgr.stop(), exclusive=True, name="relay_stop")
             self.app.notify(
-                "Relay stopped. Use `servonaut connect --bg` for a detached listener.",
+                tr("Relay stopped. Use `servonaut connect --bg` for a detached listener."),
                 severity="information", timeout=5,
             )
         self.app.pop_screen()
@@ -368,7 +388,7 @@ async def _restart_relay(app, manager) -> None:
     result = await manager.restart()
     if result.state is RelayState.ERROR:
         app.notify(
-            f"MCP relay failed to restart: {result.message}",
+            tr("MCP relay failed to restart: {error}", error=result.message),
             severity="error",
             timeout=6,
             markup=False,

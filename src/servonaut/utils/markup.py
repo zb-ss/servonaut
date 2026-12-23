@@ -138,6 +138,25 @@ def scrub(value: Union[str, Content], scrubber: Callable[[str], str]) -> Union[s
     return Content(cleaned)
 
 
+def message_content(message: str, **values: object) -> Content:
+    """A translated *message* that styles some of its values, as content.
+
+    The message is markup written in the app and names each value as
+    ``${name}``. The braces matter: without them an ending that a language
+    attaches to the value would be read as part of its name. The values may
+    come from outside the app: they are put in after the message was read, so
+    none of them is ever read as markup.
+
+        message_content(
+            tr("Stop [bold]{server}[/bold]?", server="${server}"), server=name,
+        )
+    """
+    from textual.content import Content
+
+    shown = {name: inert_text(str(value)) for name, value in values.items()}
+    return Content.from_markup(message, **shown)
+
+
 def with_bold_values(template: str, *values: object) -> Content:
     """*template* with each ``{}`` replaced by a value shown literally in bold.
 

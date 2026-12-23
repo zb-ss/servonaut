@@ -16,8 +16,9 @@ from textual.content import Content
 from textual.message import Message
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr
 from servonaut.services.memory.private_address import PrivateMatch, WithheldTeam
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import inert_text
 
 
 class _AnswerButton(Button):
@@ -81,19 +82,19 @@ class SameServerNotices(Vertical):
         for match in self._private:
             yield Horizontal(
                 Static(self._notice(match), classes="same_server_text"),
-                _AnswerButton("Same server?", match, variant="warning"),
+                _AnswerButton(tr("Same server?"), match, variant="warning"),
                 classes="same_server_row",
             )
         for team in self._withheld:
             yield Horizontal(
                 Static(
-                    Content.assemble(
-                        "Not using ", literal(self._name(team.team_name)),
-                        "'s memory for this server.",
-                    ),
+                    Content(tr(
+                        "Not using {team}'s memory for this server.",
+                        team=inert_text(self._name(team.team_name)),
+                    )),
                     classes="same_server_text -answered",
                 ),
-                _AnswerButton("Undo", team),
+                _AnswerButton(tr("Undo"), team),
                 classes="same_server_row -answered",
             )
 
