@@ -182,7 +182,7 @@ def _left_in_english(shown: dict) -> list[tuple[str, str]]:
     names = [word for word in shown["service_words"] if word not in words]
 
     def left_over(group: str, text: str) -> str:
-        if group not in ("cells", "statics"):
+        if group not in ("cells", "statics", "logs"):
             return _untranslated(text, shown["values"])
         rest = _untranslated(text, shown["values"] + names)
         if group == "statics" and text in words:

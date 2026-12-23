@@ -21,8 +21,9 @@ class _Collect(logging.Handler):
 logging.getLogger("servonaut.i18n").addHandler(_Collect())
 install_configured_language(None)
 
+from rich.text import Text  # noqa: E402
 from textual.binding import Binding  # noqa: E402
-from textual.widgets import Button, DataTable, Footer, Input, Select, Static  # noqa: E402
+from textual.widgets import Button, DataTable, Footer, Input, RichLog, Select, Static  # noqa: E402
 
 import servonaut.app  # noqa: E402, F401
 from servonaut.widgets.dialogs import DialogFrame  # noqa: E402
@@ -61,6 +62,11 @@ def screen_texts(screen) -> dict[str, list[str]]:
     }
 
 
+def _drawn(value: object) -> str:
+    """The text of a table cell as the table draws it: a plain string is markup."""
+    return Text.from_markup(value).plain if isinstance(value, str) else str(value)
+
+
 def page_texts(page) -> dict[str, list[str]]:
     """What *page* shows, with its fields, tables, tooltips and shortcuts."""
     widgets = [
@@ -77,8 +83,11 @@ def page_texts(page) -> dict[str, list[str]]:
         ],
         "columns": [str(column.label) for table in tables for column in table.columns.values()],
         "cells": [
-            str(value) for table in tables for row in range(table.row_count)
+            _drawn(value) for table in tables for row in range(table.row_count)
             for value in table.get_row_at(row)
+        ],
+        "logs": [
+            "\n".join(line.text.rstrip() for line in log.lines) for log in page.query(RichLog) if log.lines
         ],
         "tooltips": [str(w.tooltip) for w in widgets if w.tooltip],
         "borders": [str(w.border_title) for w in widgets if w.border_title],

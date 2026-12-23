@@ -14,10 +14,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock, create_autospec
 
-from textual import events
-from textual.screen import Screen
-
-from servonaut.app import ServonautApp
 from servonaut.config.accounts import AccountRef
 from servonaut.config.schema import AppConfig, DBProfile, IPBanConfig, OVHAccount, OVHConfig
 from servonaut.screens import cloudtrail_browser
@@ -38,6 +34,7 @@ from servonaut.services.ovh_storage_service import OVHStorageService
 from servonaut.services.ovh_vps_service import OVHVPSService
 from servonaut.services.redaction_service import RedactionService
 from servonaut.services.object_storage_regions import OVH_S3_REGIONS
+from tests.i18n._crawl import QuietApp
 
 FIRST, SECOND = "account-1", "account-2"
 CLOUD_PROJECT = "0e0e0000000000000000000000000001"
@@ -74,31 +71,34 @@ GEO = {
     "country": "country-1", "countryCode": "C1", "city": "city-1", "regionName": "region-1", "isp": "isp-1",
     "org": "org-1", "as": "AS1", "hosting": True, "proxy": True,
 }
+BANS = [
+    {"timestamp": "2026-01-02T03:04:05", "action": action, "ip_address": "9.9.9.14", "config": "ban-1",
+     "success": action == "ban", "message": "set-1"}
+    for action in ("ban", "unban")
+]
 ABUSE = {"abuseConfidenceScore": 80, "totalReports": 3, "usageType": "usage-1", "domain": "example.net", "isp": "isp-1", "isTor": True}
 
 VALUES = [
-    FIRST, SECOND, CLOUD_PROJECT, KEY, "vps-1.example.net", "mail-1", "vps-value", "GRA7", "GRA", "inst-1", "batch-1",
-    "b3-8", "web-1", "web-2", AWS_ROW["id"], "t3.micro", "us-east-1", "eu-west-1", "key-1", "vol-1", "volume-1",
-    "app-user", "app-db", "site-1", "/srv/app/.config", "****xyz", "user-1", "event-1", "StopInstances",
-    "AWS::EC2::Instance", "eventName", "stream-1", "/log/group-1", "/login", "www", "example.net", "mail.example.net",
-    "server-1", "snap-1", "snapshot-1", "bill-1", "service-1", "model-1", "image-1", "ami-0123456789abcdef0",
-    "subnet-1", "vpc-1", "us-east-1a", "sg-1", "group-1", "ban-1 (waf", "ban-2 (nacl", "ban-1", "ban-2", "set-1", "db/web-1", "aa:bb", "note-1",
-    "country-1", "C1", "city-1", "region-1", "isp-1", "org-1", "AS1", "usage-1",
-    # Products, units and protocols.
-    "AWS", "OVH", "OVHcloud", "Hetzner", "CloudWatch", "CloudTrail", "EC2", "WAF", "NACL", "VPS", "AMI", "SSH", "DNS",
-    "rDNS", "TTL", "IP", "IPv4", "IPv6", "CIDR", "GB", "EUR", "RAM", "vCPU", "ID", "MySQL", "PostgreSQL", "JSON",
-    "x86_64", "linux", "tcp", "udp", "icmp",
+    FIRST, SECOND, CLOUD_PROJECT, KEY, "vps-1.example.net", "mail-1", "vps-value", "GRA", "inst-1", "batch-1",
+    "b3-8", "web-1", AWS_ROW["id"], "t3.micro", "key-1", "vol-1", "volume-1", "app-user", "app-db", "site-1",
+    "****xyz", "user-1", "StopInstances", "AWS::EC2::Instance", "eventName", "stream-1", "/log/group-1", "www",
+    "example.net", "mail.example.net", "server-1", "snap-1", "snapshot-1", "bill-1", "service-1", "model-1",
+    "image-1", "ami-0123456789abcdef0", "subnet-1", "vpc-1", "us-east-1a", "sg-1", "group-1", "ban-1", "ban-2",
+    "db/web-1", "aa:bb", "note-1", "country-1", "C1", "city-1", "region-1", "isp-1", "org-1", "AS1", "usage-1",
+    "EUR", "x86_64", "hvm", "linux", "tcp", "classic",
+    # Products.
+    "AWS", "OVH", "Hetzner", "CloudWatch", "CloudTrail", "AbuseIPDB",
     # Record types.
-    "AAAA", "CNAME", "TXT", "MX", "SRV", "NS", "A, ",
+    "AAAA", "CNAME", "TXT", "MX", "SRV", "A, ",
     # Places of OVH, examples in empty fields and words to type before a change, the same in every language.
     *(label for label, _ in OVH_S3_REGIONS), "GRA7 — Gravelines, France", ", mail, @", "abc123, def456", "true",
-    "confirm", "delete", "terminate", "classic",
+    "confirm", "create", "delete", "launch", "terminate",
     *(code for _, code in cloudtrail_browser._AWS_REGIONS if code),
 ]
-# States and kinds that the services and the providers' APIs answer.
+# States and kinds that the services and the providers' APIs answer. A word that the app
+# translates somewhere does not belong here: it would hide a forgotten translation.
 SERVICE_WORDS = [
-    "running", "stopped", "available", "vps", "cloud", "dedicated", "failover", "permit", "deny", "enabled", "ok",
-    "mysql", "classic", "PDF", "waf", "active", "nacl", "AccessDenied", "BLOCK", "ALLOW", "unknown", "any", "A",
+    "running", "stopped", "available", "vps", "failover", "permit", "deny", "mysql", "active", "AccessDenied", "A",
     "2026-01-02T03:04:05Z", "An account label is required.", "Removed db_profile for web-1", "already vaulted (skipped)",
     json.dumps(WAF_LINE),
 ]
@@ -234,10 +234,11 @@ def _config() -> AppConfig:
     return config
 
 
-class Host(ServonautApp):
-    """The app's own styles and actions, with two OVH and two AWS accounts and no start-up work."""
+class Host(QuietApp):
+    """The app with two OVH and two AWS accounts."""
 
     shared_ovh: Any = None  # what the setup page gets when it tries new credentials
+    audit_path = "/srv/app/no-audit.json"
 
     def __init__(self) -> None:
         super().__init__()
@@ -251,6 +252,7 @@ class Host(ServonautApp):
             ban_ip={"success": True, "message": "ban-1: 9.9.9.14/32"}, unban_ip={"success": True, "message": "ban-1"},
         )
         self.ovh_audit = self.aws_audit = Mock()
+        self.aws_service = self.accounts.service("aws")
         self.auth_service = self.entitlement_guard = Mock()
         self.servonaut_tools = SimpleNamespace(
             db_scan_stage=AsyncMock(return_value={"error": None, "instance": "web-2", "candidates": [CANDIDATE]}),
@@ -264,7 +266,8 @@ class Host(ServonautApp):
     def start_over(self) -> None:
         """Forget the notices and what a page has saved."""
         self.notices: list[str] = []
-        self.config_manager.get.return_value = _config()
+        config = self.config_manager.get.return_value = _config()
+        config.ip_ban_audit_path = self.audit_path
 
     def _both_accounts(self) -> Mock:
         refs = {
@@ -286,20 +289,6 @@ class Host(ServonautApp):
         registry.settings.side_effect = lambda provider, label=None: getattr(self.config_manager.get(), provider)
         registry.config, registry.unavailable, registry.problems = self.config_manager.get(), {}, []
         return registry
-
-    def on_mount(self, event: events.Mount) -> None:
-        event.prevent_default()
-        self.push_screen(Screen())
-
-    async def on_unmount(self, event: events.Unmount) -> None:
-        event.prevent_default()
-
-    def notify(self, message: str, *, title: str = "", **options: Any) -> None:
-        """Keep the notices, which disappear from the screen again."""
-        self.notices += [text for text in (title, str(message)) if text]
-
-    def copy_to_clipboard(self, text: str) -> None:
-        """Nothing leaves the test."""
 
     def provider_inventory(self, provider: str) -> Any:
         return self.accounts.service(provider) if provider in ("ovh", "aws") else None
