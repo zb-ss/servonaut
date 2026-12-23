@@ -12,6 +12,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Select, Static
 
 from servonaut.config.accounts import HETZNER
+from servonaut.i18n import tr, trc
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._hetzner_floating_ip_dialogs import (
     GUEST_SETUP,
@@ -48,14 +49,14 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-_TITLE = "Hetzner Floating IPs"
+_TITLE = tr("Hetzner Floating IPs")
 _STATUS = {
-    "pending": "Provider action pending",
-    "unknown": "Outcome unknown",
-    "partial": "Partially completed",
-    "failed": "Provider action failed",
-    "success": "Verified",
-    "reconciled": "Current state verified",
+    "pending": tr("Provider action pending"),
+    "unknown": tr("Outcome unknown"),
+    "partial": tr("Partially completed"),
+    "failed": tr("Provider action failed"),
+    "success": tr("Verified"),
+    "reconciled": tr("Current state verified"),
 }
 _PENDING = {"pending", "unknown", "partial"}
 
@@ -67,7 +68,7 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 108
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("f5", "refresh", "Refresh")]
+    BINDINGS = [Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh"))]
     DEFAULT_CSS = """
     HetznerFloatingIPsScreen #floating-ip-workspace { padding: 0 1 1 1; }
     HetznerFloatingIPsScreen #floating-ip-status,
@@ -115,34 +116,34 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
             with Vertical(id="floating-ip-workspace", classes="workspace-content"):
                 yield Static(_TITLE, classes="screen-title")
                 yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account,
-                                    label="Project", id="floating-ip-project", always_show=True)
+                                    label=tr("Project"), id="floating-ip-project", always_show=True)
                 yield ActionRow(
-                    ActionButton("Allocate", role="primary", id="floating-ip-allocate", disabled=True),
-                    ActionButton("Manage", "enter", id="floating-ip-manage", disabled=True),
-                    ActionButton("Pending operations", short="Pending", id="floating-ip-pending", disabled=True),
-                    ActionButton("Review destination", role="primary", short="Review move",
+                    ActionButton(tr("Allocate"), role="primary", id="floating-ip-allocate", disabled=True),
+                    ActionButton(tr("Manage"), "enter", id="floating-ip-manage", disabled=True),
+                    ActionButton(tr("Pending operations"), short=tr("Pending"), id="floating-ip-pending", disabled=True),
+                    ActionButton(tr("Review destination"), role="primary", short=tr("Review move"),
                                  id="floating-ip-continue-move", disabled=True),
-                    ActionButton("Refresh", "f5", id="floating-ip-refresh"),
-                    ActionButton("Back", "esc", id="floating-ip-back"),
+                    ActionButton(tr("Refresh"), "f5", id="floating-ip-refresh"),
+                    ActionButton(tr("Back"), "esc", id="floating-ip-back"),
                     id="floating-ip-actions",
                 )
-                yield Static("Loading Floating IPs…", id="floating-ip-status")
+                yield Static(tr("Loading Floating IPs…"), id="floating-ip-status")
                 with Horizontal(id="floating-ip-body"):
                     table = RedrawnTable(id="floating-ip-table", zebra_stripes=True, cursor_type="row")
-                    table.border_title = "Project addresses"
+                    table.border_title = tr("Project addresses")
                     yield table
                     detail = VerticalScroll(
                         Static("", id="floating-ip-detail"),
                         id="floating-ip-detail-panel",
                     )
-                    detail.border_title = "Assignment and protection"
+                    detail.border_title = tr("Assignment and protection")
                     yield detail
         yield Footer()
 
     def on_mount(self) -> None:
         if self.is_being_dismantled():
             return
-        self.query_one(DataTable).add_columns("Address", "Family", "Assignment", "Protected")
+        self.query_one(DataTable).add_columns(tr("Address"), tr("Family"), tr("Assignment"), tr("Protected"))
         picker = self.query_one(AccountPicker)
         self._account = picker.account
         show_account_labels(picker)
@@ -215,9 +216,9 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
         self._loading, self._can_write = service is not None, False
         self._draw()
         if service is None:
-            self._status("Hetzner project unavailable. Check Settings → Hetzner.", error=True)
+            self._status(tr("Hetzner project unavailable. Check Settings → Hetzner."), error=True)
             return
-        self._status("Loading Floating IPs…")
+        self._status(tr("Loading Floating IPs…"))
         self.run_worker(self._load(service, self._request), group="floating IP inventory", exclusive=True)
 
     async def _load(self, service: HetznerService, request: int, selected: int | None = None) -> None:
@@ -242,7 +243,7 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
             self._servers = {row["id"]: row for row in servers}
         if not isinstance(addresses, list):
             self._addresses, self._servers = [], {}
-            self._status("Could not load Floating IPs. Refresh to retry.", error=True)
+            self._status(tr("Could not load Floating IPs. Refresh to retry."), error=True)
         else:
             self._addresses = addresses
             if self._destination is not None and any(
@@ -277,23 +278,23 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
         self._scope = self._receipt = self._destination = None
         self._loading = self._working = self._can_write = False
         self._draw()
-        self._status("Could not verify this project's credentials. Refresh to load the current project.", error=True)
+        self._status(tr("Could not verify this project's credentials. Refresh to load the current project."), error=True)
 
     def _loaded_status(self, pending: object, servers: object) -> None:
         if not isinstance(pending, list):
-            self._status("Could not verify pending operations. Refresh before making changes.", error=True)
+            self._status(tr("Could not verify pending operations. Refresh before making changes."), error=True)
         elif not isinstance(servers, list):
-            self._status("Could not load project servers. Refresh to show assignment names.", error=True)
+            self._status(tr("Could not load project servers. Refresh to show assignment names."), error=True)
         elif self._receipt:
             status = self._receipt["status"]
             if self._receipt.get("phase") == "unassigned" and self._destination_available():
-                self._status("Address unassigned. Review the destination to continue the move.")
+                self._status(tr("Address unassigned. Review the destination to continue the move."))
             else:
-                self._status(_STATUS.get(status, "Status unavailable"), error=status in {"unknown", "failed", "partial"})
+                self._status(_STATUS.get(status, tr("Status unavailable")), error=status in {"unknown", "failed", "partial"})
         elif self._addresses:
-            self._status(f"Floating IPs · {len(self._addresses)}")
+            self._status(tr("Floating IPs · {total}", total=len(self._addresses)))
         else:
-            self._status("No Floating IPs in this project.")
+            self._status(tr("No Floating IPs in this project."))
 
     def _draw(self, selected: int | None = None) -> None:
         table = self.query_one(DataTable)
@@ -301,8 +302,8 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
         for address in self._addresses:
             assignment = server_label(self.app, self._servers.get(address["server_id"]), address["server_id"])
             if not address["assignment_known"]:
-                assignment = "Unknown"
-            protection = {True: "Yes", False: "No"}.get(address["delete_protected"], "Unknown")
+                assignment = tr("Unknown")
+            protection = {True: tr("Yes"), False: tr("No")}.get(address["delete_protected"], tr("Unknown"))
             table.add_row(
                 cell(shown(self.app, address["address"], "address")), cell(family_label(address["family"])),
                 cell(assignment), cell(protection), key=str(address["id"]),
@@ -319,39 +320,41 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
             lines.extend(address_lines(self.app, row, self._servers))
             lines.extend(("", GUEST_SETUP))
         elif not self._loading:
-            lines.append("Select an address to inspect its assignment.")
+            lines.append(tr("Select an address to inspect its assignment."))
         if self._receipt is not None:
             lines.extend(("", *self._receipt_lines(self._receipt)))
         self.query_one("#floating-ip-detail", Static).update(literal("\n".join(lines)))
 
     def _receipt_lines(self, receipt: dict) -> list[str]:
         operation, status = receipt["operation"], receipt["status"]
-        lines = [f"{OPERATIONS.get(operation, 'Operation')} · {_STATUS.get(status, 'Status unavailable')}"]
+        operation_label = OPERATIONS.get(operation, tr("Operation"))
+        lines = [f"{operation_label} · {_STATUS.get(status, tr('Status unavailable'))}"]
         if receipt.get("floating_ip_id") is not None:
-            lines.append(f"Floating IP ID · {shown(self.app, receipt['floating_ip_id'], 'id')}")
+            lines.append(tr("Floating IP ID · {id}", id=shown(self.app, receipt["floating_ip_id"], "id")))
         if receipt.get("marker") and not self.app.demo_mode:
-            lines.append(f"Recovery marker · {shown(self.app, receipt['marker'], 'id')}")
+            lines.append(tr("Recovery marker · {marker}", marker=shown(self.app, receipt["marker"], "id")))
         for action in receipt.get("actions", []):
             action_id = shown(self.app, action.get("id"), "id")
             action_status = _action_status(action.get("status"))
-            lines.append(f"Provider action ID {action_id} · {action_status}")
+            lines.append(tr("Provider action ID {id} · {status}", id=action_id, status=action_status))
         if receipt.get("operator_disposition"):
-            lines.append("Locally acknowledged. The original receipt remains available in receipt status.")
+            lines.append(tr("Locally acknowledged. The original receipt remains available in receipt status."))
         elif status in _PENDING:
-            lines.append("Check Pending operations for a read-only status update.")
+            lines.append(tr("Check Pending operations for a read-only status update."))
         if receipt.get("resolution") == "provider_state":
-            lines.append("The current state matches the review. Hetzner did not confirm the original action.")
+            lines.append(tr("The current state matches the review. Hetzner did not confirm the original action."))
         if self._destination is not None and self._destination_available():
             floating_ip_id, server_id = self._destination
             lines.extend((
-                f"Destination · {server_label(self.app, self._servers.get(server_id), server_id)}",
-                f"Floating IP ID {shown(self.app, floating_ip_id, 'id')} is unassigned. Review the destination before assigning.",
+                tr("Destination · {server}", server=server_label(self.app, self._servers.get(server_id), server_id)),
+                tr("Floating IP ID {id} is unassigned. Review the destination before assigning.",
+                   id=shown(self.app, floating_ip_id, "id")),
             ))
         candidate = receipt.get("observed_floating_ip")
         if candidate and receipt.get("floating_ip_id") is None:
-            lines.append("Hetzner returned an address that matches the review. Allocation is still unverified.")
+            lines.append(tr("Hetzner returned an address that matches the review. Allocation is still unverified."))
         if address := receipt.get("floating_ip"):
-            lines.extend(("", "Last provider observation", *address_lines(self.app, address, self._servers)))
+            lines.extend(("", tr("Last provider observation"), *address_lines(self.app, address, self._servers)))
         return lines
 
     def _status(self, message: str, *, error: bool = False, sensitive: bool = False) -> None:
@@ -363,7 +366,7 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
         if not self.is_attached or self.is_being_dismantled():
             return
         if self.app.demo_mode and self._status_sensitive:
-            self._status("Floating IP review unavailable.", error=True)
+            self._status(tr("Floating IP review unavailable."), error=True)
         show_account_labels(self.query_one(AccountPicker))
         row = self._selected()
         self._draw(row["id"] if row else None)
@@ -426,29 +429,29 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
         except Exception as exc:  # noqa: BLE001 — provider, journal and transport failures
             logger.debug("Floating IP %s unavailable (%s)", action, type(exc).__name__)
             if await self._check_scope(service, request):
-                self._status("Could not complete this operation. Refresh or check Pending operations.", error=True)
+                self._status(tr("Could not complete this operation. Refresh or check Pending operations."), error=True)
         finally:
             if self._current(service, request):
                 self._working = False
                 self._sync_buttons()
 
     async def _manage(self, service: HetznerService, request: int, floating_ip_id: int) -> None:
-        self._status("Loading the latest Floating IP…")
+        self._status(tr("Loading the latest Floating IP…"))
         address = await service.get_floating_ip(floating_ip_id)
         if not await self._check_scope(service, request) or self.app.demo_mode:
             return
         if address["id"] != floating_ip_id:
-            raise ValueError("Hetzner returned a different Floating IP.")
+            raise ValueError("Hetzner returned a different Floating IP.")  # not-ui: caught, only the type is logged
         operation = await self.app.push_screen_wait(FloatingIPChoices(self._account, address))
         if operation and self._current(service, request) and not self.app.demo_mode:
             await self._configure(operation, service, request, address)
         elif self._current(service, request):
-            self._status("Operation cancelled.")
+            self._status(tr("Operation cancelled."))
 
     async def _configure(
         self, operation: str, service: HetznerService, request: int, address: dict | None = None,
     ) -> None:
-        self._status("Loading review options…")
+        self._status(tr("Loading review options…"))
         if operation == "allocate":
             options = await service.list_floating_ip_locations()
         elif operation in {"assign", "move"}:
@@ -464,13 +467,13 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
         if not await self._check_scope(service, request) or self.app.demo_mode:
             return
         if not options:
-            self._status("No eligible locations or servers are available in this project.", error=True)
+            self._status(tr("No eligible locations or servers are available in this project."), error=True)
             return
         arguments = await self.app.push_screen_wait(FloatingIPForm(self._account, operation, options, address))
         if arguments and self._current(service, request) and not self.app.demo_mode:
             await self._review(operation, arguments, service, request, move_step=1 if operation == "move" else 0)
         elif self._current(service, request):
-            self._status("Operation cancelled.")
+            self._status(tr("Operation cancelled."))
 
     async def _review(
         self, operation: str, arguments: dict, service: HetznerService, request: int, *, move_step: int = 0,
@@ -486,7 +489,7 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
             if not await self._check_scope(service, request):
                 return
             if not confirmed or self.app.demo_mode:
-                self._status("Operation cancelled.")
+                self._status(tr("Operation cancelled."))
                 return
             try:
                 await self._submit(operation, arguments, preview, service, request)
@@ -500,27 +503,27 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
     ) -> dict | None:
         if not self._current(service, request) or self.app.demo_mode:
             return None
-        self._status("Verifying current assignment and project…")
+        self._status(tr("Verifying current assignment and project…"))
         try:
             return await service.prepare_floating_ip_action(operation, **arguments)
         except ValueError as exc:
             if self._current(service, request):
                 sensitive = not self.app.demo_mode
-                message = single_line_text(str(exc)) if sensitive else "Floating IP review unavailable."
+                message = single_line_text(str(exc)) if sensitive else tr("Floating IP review unavailable.")
                 self._status(message, error=True, sensitive=sensitive)
             return None
 
     async def _submit(
         self, operation: str, arguments: dict, expected: dict, service: HetznerService, request: int,
     ) -> None:
-        self._status("Submitting the reviewed Floating IP operation…")
+        self._status(tr("Submitting the reviewed Floating IP operation…"))
         try:
             receipt = await service.apply_floating_ip_action(operation, expected=expected, **arguments)
         except FloatingIPReviewChanged:
             raise
         except ValueError:
             if await self._check_scope(service, request):
-                self._status("This review can no longer be applied. Refresh and review again.", error=True)
+                self._status(tr("This review can no longer be applied. Refresh and review again."), error=True)
             return
         if not self._current(service, request):
             return
@@ -538,7 +541,7 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
         if not isinstance(index, int) or not await self._check_scope(service, request):
             return
         item = pending[index]
-        self._status("Checking the provider's current action status…")
+        self._status(tr("Checking the provider's current action status…"))
         receipt = await service.get_floating_ip_action_status(
             item["operation"], item["target"], marker=item.get("marker"),
         )
@@ -548,7 +551,7 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
     async def _acknowledge_pending(self, service: HetznerService, request: int, item: dict) -> None:
         if self.app.demo_mode or not await self._check_scope(service, request):
             return
-        self._status("Verifying the original Floating IP and receipt…")
+        self._status(tr("Verifying the original Floating IP and receipt…"))
         try:
             review = await service.prepare_floating_ip_acknowledgement(item["operation"], item["target"], item["marker"])
             if self.app.demo_mode or not await self._check_scope(service, request):
@@ -560,15 +563,15 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
         except ValueError as exc:
             if await self._check_scope(service, request):
                 sensitive = not self.app.demo_mode
-                message = single_line_text(str(exc)) if sensitive else "Receipt acknowledgement unavailable."
+                message = single_line_text(str(exc)) if sensitive else tr("Receipt acknowledgement unavailable.")
                 self._status(message, error=True, sensitive=sensitive)
             return
         await self._present({**item, **result}, service, request)
 
     def _pending_label(self, receipt: dict) -> str:
-        operation = OPERATIONS.get(receipt["operation"], "Operation")
+        operation = OPERATIONS.get(receipt["operation"], tr("Operation"))
         target = shown(self.app, receipt["target"], "name" if receipt["operation"] == "allocate" else "id")
-        return f"{operation} · {target} · {_STATUS.get(receipt['status'], 'Status unavailable')}"
+        return f"{operation} · {target} · {_STATUS.get(receipt['status'], tr('Status unavailable'))}"
 
     async def _present(self, receipt: dict, service: HetznerService, request: int) -> None:
         if not await self._check_scope(service, request):
@@ -590,7 +593,7 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
             and address and address.get("assignment_known") is True and address.get("server_id") is None
         ):
             self._destination = floating_ip_id, server_id
-        self._status(_STATUS.get(receipt["status"], "Status unavailable"))
+        self._status(_STATUS.get(receipt["status"], tr("Status unavailable")))
         self._loading = True
         self._render_detail()
         await self._load(service, request, selected=floating_ip_id)
@@ -606,5 +609,6 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
 
 def _action_status(value: object) -> str:
     return {
-        "success": "Succeeded", "error": "Failed", "running": "Running", "pending": "Pending",
-    }.get(str(value), "Unknown")
+        "success": tr("Succeeded"), "error": tr("Failed"),
+        "running": trc("provider action status", "Running"), "pending": tr("Pending"),
+    }.get(str(value), tr("Unknown"))

@@ -12,6 +12,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Select, Static
 
 from servonaut.config.accounts import HETZNER
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._hetzner_recovery_acknowledgement import (
     acknowledge_cloud_receipt,
@@ -55,9 +56,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_DETAIL_PROMPT = "Select an image to inspect."
-_PROJECT_UNAVAILABLE = "Hetzner project unavailable. Check Settings → Hetzner."
-_UNKNOWN = "Unknown"
+_DETAIL_PROMPT = tr("Select an image to inspect.")
+_PROJECT_UNAVAILABLE = tr("Hetzner project unavailable. Check Settings → Hetzner.")
+_UNKNOWN = tr("Unknown")
 
 
 def _value(value: object) -> str:
@@ -73,8 +74,8 @@ class HetznerImagesScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 104
 
     BINDINGS = [
-        Binding("escape", "back", "Back"),
-        Binding("f5", "refresh", "Refresh"),
+        Binding("escape", "back", tr("Back")),
+        Binding("f5", "refresh", tr("Refresh")),
     ]
 
     @property
@@ -95,30 +96,30 @@ class HetznerImagesScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner images")
+        yield WorkspaceControls(tr("Hetzner images"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_images_workspace", classes="workspace-content provider-inspect"):
-                yield Static("Hetzner images", classes="screen-title")
+                yield Static(tr("Hetzner images"), classes="screen-title")
                 yield AccountPicker(
                     provider_accounts(self.app, HETZNER),
                     value=self._account,
-                    label="Project",
+                    label=tr("Project"),
                     id="hetzner_images_project",
                     always_show=True,
                 )
                 yield ActionRow(
-                    ActionButton("Refresh", "f5", id="btn_hetzner_images_refresh"),
+                    ActionButton(tr("Refresh"), "f5", id="btn_hetzner_images_refresh"),
                     ActionButton(
-                        "Inspect", "enter", role="primary",
+                        tr("Inspect"), "enter", role="primary",
                         id="btn_hetzner_images_inspect", disabled=True,
                     ),
-                    ActionButton("Actions", id="btn_hetzner_images_manage", disabled=True),
+                    ActionButton(tr("Actions"), id="btn_hetzner_images_manage", disabled=True),
                     ActionButton(
-                        "Pending operations", short="Pending", id="btn_hetzner_images_pending",
-                        tooltip="Check an interrupted or pending image operation.",
+                        tr("Pending operations"), short=tr("Pending"), id="btn_hetzner_images_pending",
+                        tooltip=tr("Check an interrupted or pending image operation."),
                     ),
-                    ActionButton("Back", "esc", id="btn_hetzner_images_back"),
+                    ActionButton(tr("Back"), "esc", id="btn_hetzner_images_back"),
                     id="hetzner_images_actions", classes="provider-inspect-copy",
                 )
                 yield Static("", id="hetzner_images_status", classes="provider-inspect-copy")
@@ -126,13 +127,13 @@ class HetznerImagesScreen(WorkspaceScreen):
                     table = RedrawnTable(
                         id="hetzner_images_table", classes="provider-inspect-list", zebra_stripes=True, cursor_type="row",
                     )
-                    table.border_title = "Snapshots and backups"
+                    table.border_title = tr("Snapshots and backups")
                     yield table
                     detail_panel = VerticalScroll(
                         Static(_DETAIL_PROMPT, id="hetzner_images_detail", classes="provider-inspect-copy"),
                         id="hetzner_images_detail_panel", classes="provider-inspect-panel",
                     )
-                    detail_panel.border_title = "Image details"
+                    detail_panel.border_title = tr("Image details")
                     yield detail_panel
         yield Footer()
 
@@ -140,7 +141,7 @@ class HetznerImagesScreen(WorkspaceScreen):
         if self.is_being_dismantled():
             return
         table = self.query_one("#hetzner_images_table", DataTable)
-        table.add_columns("ID", "Type", "Description")
+        table.add_columns(tr("ID"), tr("Type"), tr("Description"))
         picker = self.query_one(AccountPicker)
         self._account = picker.account
         show_account_labels(picker)
@@ -190,7 +191,7 @@ class HetznerImagesScreen(WorkspaceScreen):
             self._set_status(_PROJECT_UNAVAILABLE, error=True)
             return
         if result is None:
-            self._set_status("Loading images…")
+            self._set_status(tr("Loading images…"))
         else:
             self._show_write_status(result)
         self.run_worker(
@@ -211,7 +212,7 @@ class HetznerImagesScreen(WorkspaceScreen):
             self._detail_status = _PROJECT_UNAVAILABLE
             self._render_detail()
             return
-        self._detail_status = "Loading image…"
+        self._detail_status = tr("Loading image…")
         self._render_detail()
         self.run_worker(
             self._load_detail(service, self._request, image_id),
@@ -255,10 +256,10 @@ class HetznerImagesScreen(WorkspaceScreen):
     def _sync_manage_button(self) -> None:
         button = self.query_one("#btn_hetzner_images_manage", ActionButton)
         pending = self._pending_write(self._selected_image_id()) is not None
-        words = "Check status" if pending else "Actions"
+        words = tr("Check status") if pending else tr("Actions")
         label_changed = button.words != words
         if label_changed:
-            button.set_text(words, short="Check" if pending else words)
+            button.set_text(words, short=trc("verb", "Check") if pending else words)
         button.disabled = self._managing or not self._images
         receipts = self.query_one("#btn_hetzner_images_pending", ActionButton)
         receipts.disabled = self._managing
@@ -284,12 +285,12 @@ class HetznerImagesScreen(WorkspaceScreen):
 
         button = self.query_one("#btn_hetzner_images_pending", ActionButton)
         try:
-            button.set_text("Loading…", short="Loading…")
+            button.set_text(tr("Loading…"), short=tr("Loading…"))
             choices = await self._receipt_choices(service, is_current)
             if not is_current():
                 return
             if not choices:
-                self._set_status("No pending operations in this project.")
+                self._set_status(tr("No pending operations in this project."))
                 return
             selected = await self.app.push_screen_wait(
                 HetznerImageReceiptsModal(account, [write for _, write in choices]),
@@ -301,7 +302,9 @@ class HetznerImagesScreen(WorkspaceScreen):
                     target = previous.release_target if releasing else previous.acknowledgement_target
                     if target is None:
                         return
-                    self._set_status("Preparing release review…" if releasing else "Preparing acknowledgement…")
+                    self._set_status(
+                        tr("Preparing release review…") if releasing else tr("Preparing acknowledgement…")
+                    )
                     handler = release_cloud_receipt if releasing else acknowledge_cloud_receipt
                     result = await handler(self, service, *target, is_current)
                     if result is None:
@@ -311,7 +314,7 @@ class HetznerImagesScreen(WorkspaceScreen):
                     write = ImageWrite(previous.operation, previous.arguments, result, service)
                 else:
                     key, previous = choices[selected]
-                    self._set_status("Checking image status…")
+                    self._set_status(tr("Checking image status…"))
                     write = await check_image_write(previous)
                 self._record_write(key, write, is_current())
         except Exception as exc:  # noqa: BLE001 — screen API boundary
@@ -320,7 +323,7 @@ class HetznerImagesScreen(WorkspaceScreen):
         finally:
             self._managing = False
             if self.is_attached and not self.is_being_dismantled():
-                button.set_text("Pending operations", short="Pending")
+                button.set_text(tr("Pending operations"), short=tr("Pending"))
                 self._sync_manage_button()
                 self.query_one("#hetzner_images_actions", ActionRow).request_fit()
 
@@ -335,7 +338,7 @@ class HetznerImagesScreen(WorkspaceScreen):
                 raise
             if is_current():
                 self._set_status(
-                    "Could not load saved operations. Operations from this session are available.",
+                    tr("Could not load saved operations. Operations from this session are available."),
                     error=True,
                 )
             saved = []
@@ -371,18 +374,18 @@ class HetznerImagesScreen(WorkspaceScreen):
             if pending is not None:
                 previous = pending[1]
                 if previous.service is not service:
-                    raise ValueError("The project service changed. Reconcile using the original project.")
-                self._set_status("Checking image status…")
+                    raise ValueError(tr("The project service changed. Reconcile using the original project."))
+                self._set_status(tr("Checking image status…"))
                 write = await check_image_write(previous)
             else:
-                self._set_status("Loading image actions…")
+                self._set_status(tr("Loading image actions…"))
                 write = await self._review_image_action(service, account, image_id, is_current)
             if write is not None:
                 if write.operation == "rebuild":
                     key = (account, "rebuild", write.arguments["server_id"])
                 self._record_write(key, write, same_project())
             elif same_project() and self._request == request:
-                self._set_status(f"{len(self._images)} {'image' if len(self._images) == 1 else 'images'}.")
+                self._set_status(trn("{count} image.", "{count} images.", count=len(self._images)))
         except Exception as exc:  # noqa: BLE001 — screen API boundary
             if is_current():
                 self._set_status(scrub_image_error(self.app, exc), error=True)
@@ -409,7 +412,7 @@ class HetznerImagesScreen(WorkspaceScreen):
             return None
         arguments = {"image_id": image_id}
         if operation == "rebuild":
-            self._set_status("Loading rebuild target servers…")
+            self._set_status(tr("Loading rebuild target servers…"))
             servers = await service.fetch_instances()
             if not is_current():
                 return None
@@ -417,7 +420,7 @@ class HetznerImagesScreen(WorkspaceScreen):
             if server_id is None or not is_current():
                 return None
             arguments["server_id"] = server_id
-            self._set_status("Checking rebuild compatibility…")
+            self._set_status(tr("Checking rebuild compatibility…"))
         elif operation == "update":
             changes = await self.app.push_screen_wait(HetznerImageMetadataModal(image))
             if changes is None or not is_current():
@@ -472,7 +475,7 @@ class HetznerImagesScreen(WorkspaceScreen):
         except Exception as exc:  # noqa: BLE001 — optional SDK and transport failures
             logger.debug("Hetzner image list failed (%s)", type(exc).__name__)
             if self._is_current(request):
-                message = "Could not load images. Press F5 to retry."
+                message = tr("Could not load images. Press {key} to retry.", key="F5")
                 if self._status_write is None:
                     self._set_status(message, error=True)
                 else:
@@ -485,19 +488,19 @@ class HetznerImagesScreen(WorkspaceScreen):
         if self._status_write is not None:
             return
         if images:
-            self._set_status(f"{len(images)} {'image' if len(images) == 1 else 'images'}.")
+            self._set_status(trn("{count} image.", "{count} images.", count=len(images)))
         else:
-            self._set_status("No snapshots or backups in this project.")
+            self._set_status(tr("No snapshots or backups in this project."))
 
     async def _load_detail(self, service: HetznerService, request: int, image_id: int) -> None:
         try:
             image = await service.get_server_image(image_id)
             status = ""
         except HetznerImageNotFoundError:
-            image, status = None, "Image not found in this project."
+            image, status = None, tr("Image not found in this project.")
         except Exception as exc:  # noqa: BLE001 — optional SDK and transport failures
             logger.debug("Hetzner image inspection failed (%s)", type(exc).__name__)
-            image, status = None, "Could not load image details. Inspect the image to retry."
+            image, status = None, tr("Could not load image details. Inspect the image to retry.")
         if self._is_current(request) and self._detail_id == image_id:
             self._detail = image
             self._detail_status = status
@@ -547,21 +550,21 @@ class HetznerImagesScreen(WorkspaceScreen):
         size = image["image_size"]
         protection = image["delete_protected"]
         if protection is not None:
-            protection = "Yes" if protection else "No"
+            protection = tr("Yes") if protection else tr("No")
         fields = [
-            ("ID", image["id"]), ("Type", image["type"]),
-            ("Description", image["description"]), ("Architecture", image["architecture"]),
-            ("Status", image["status"]), ("Size", None if size is None else f"{size} GB"),
-            ("Source server ID", image["source_server_id"]),
-            ("Source server name", image["source_server_name"]),
-            ("Deletion protected", protection),
+            (tr("ID"), image["id"]), (tr("Type"), image["type"]),
+            (tr("Description"), image["description"]), (tr("Architecture"), image["architecture"]),
+            (tr("Status"), image["status"]), (tr("Size"), None if size is None else tr("{size} GB", size=size)),
+            (tr("Source server ID"), image["source_server_id"]),
+            (tr("Source server name"), image["source_server_name"]),
+            (tr("Deletion protected"), protection),
         ]
         if (labels := image.get("labels")) is not None:
-            shown_labels = ", ".join(
+            shown_labels = trc("between items of a list", ", ").join(
                 f"{redact_resource(self.app, key)}={redact_resource(self.app, value) if value else ''}"
                 for key, value in sorted(labels.items())
             )
-            fields.append(("Labels", shown_labels or "None"))
+            fields.append((tr("Labels"), shown_labels or tr("None")))
         detail.update(literal("\n".join(f"{label}: {_value(value)}" for label, value in fields)))
 
     def redact_image(self, image: dict) -> dict:

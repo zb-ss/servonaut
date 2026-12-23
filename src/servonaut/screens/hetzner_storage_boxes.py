@@ -10,6 +10,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Select, Static
 
 from servonaut.config.accounts import HETZNER
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._hetzner_receipt_acknowledgement import HetznerReceiptAcknowledgement
 from servonaut.screens._hetzner_storage_box_dialogs import (
@@ -28,12 +29,12 @@ _BOX_ACTIONS = ("resize", "access", "protect", "password_reset", "delete")
 _SUBACCOUNT_ACTIONS = ("subaccount_edit", "subaccount_access", "subaccount_home", "subaccount_password_reset", "subaccount_delete")
 _DIRECT = {"protect", "delete", "password_reset", "snapshot_delete", "snapshot_rollback", "subaccount_delete", "subaccount_password_reset"}
 _STATUS = {
-    "success": "Storage Box operation completed.", "failed": "Hetzner reported a Storage Box failure.",
-    "unknown": "Storage Box outcome unknown. Check Pending operations before retrying.",
-    "pending": "Storage Box operation pending. Check Pending operations.",
-    "observed_absent": "The reviewed resource is absent from the project.",
-    "not_sent": "The Storage Box request was not sent.",
-    "observed_state": "Hetzner shows the requested Storage Box state.",
+    "success": tr("Storage Box operation completed."), "failed": tr("Hetzner reported a Storage Box failure."),
+    "unknown": tr("Storage Box outcome unknown. Check Pending operations before retrying."),
+    "pending": tr("Storage Box operation pending. Check Pending operations."),
+    "observed_absent": tr("The reviewed resource is absent from the project."),
+    "not_sent": tr("The Storage Box request was not sent."),
+    "observed_state": tr("Hetzner shows the requested Storage Box state."),
 }
 
 
@@ -43,7 +44,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 104
     VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("f5", "refresh", "Refresh")]
+    BINDINGS = [Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh"))]
 
     def __init__(self, account: str | None = None) -> None:
         super().__init__()
@@ -61,41 +62,41 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner Storage Boxes")
+        yield WorkspaceControls(tr("Hetzner Storage Boxes"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="storage_boxes_workspace", classes="workspace-content provider-inspect"):
-                yield Static("Hetzner Storage Boxes", classes="screen-title")
+                yield Static(tr("Hetzner Storage Boxes"), classes="screen-title")
                 yield AccountPicker(
                     provider_accounts(self.app, HETZNER), value=self._account,
-                    label="Project", id="storage_boxes_project", always_show=True,
+                    label=tr("Project"), id="storage_boxes_project", always_show=True,
                 )
                 yield ActionRow(
-                    ActionButton("Refresh", "f5", id="btn_boxes_refresh"),
-                    ActionButton("Inspect", id="btn_boxes_inspect", disabled=True),
-                    ActionButton("New box", short="New", id="btn_boxes_create", disabled=True),
-                    ActionButton("Actions", id="btn_boxes_actions", disabled=True),
-                    ActionButton("Snapshots", short="Snaps", id="btn_boxes_snapshots", disabled=True),
-                    ActionButton("Subaccounts", short="Users", id="btn_boxes_subaccounts", disabled=True),
-                    ActionButton("Pending operations", short="Pending", id="btn_boxes_pending", disabled=True),
-                    ActionButton("Back", "esc", id="btn_boxes_back"),
+                    ActionButton(tr("Refresh"), "f5", id="btn_boxes_refresh"),
+                    ActionButton(tr("Inspect"), id="btn_boxes_inspect", disabled=True),
+                    ActionButton(tr("New box"), short=trc("short button label", "New"), id="btn_boxes_create", disabled=True),
+                    ActionButton(tr("Actions"), id="btn_boxes_actions", disabled=True),
+                    ActionButton(tr("Snapshots"), short=trc("short button label", "Snaps"), id="btn_boxes_snapshots", disabled=True),
+                    ActionButton(tr("Subaccounts"), short=trc("short button label", "Users"), id="btn_boxes_subaccounts", disabled=True),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"), id="btn_boxes_pending", disabled=True),
+                    ActionButton(tr("Back"), "esc", id="btn_boxes_back"),
                     id="storage_boxes_actions", classes="provider-inspect-copy",
                 )
                 yield Static(id="storage_boxes_status", classes="provider-inspect-copy")
                 with Horizontal(id="storage_boxes_body", classes="provider-inspect-body provider-inspect-split"):
                     table = RedrawnTable(id="storage_boxes_table", classes="provider-inspect-list", cursor_type="row", zebra_stripes=True)
-                    table.border_title = "Storage Boxes"
+                    table.border_title = tr("Storage Boxes")
                     yield table
                     details = VerticalScroll(
                         Static(id="storage_boxes_detail", classes="provider-inspect-copy"),
                         id="storage_boxes_details", classes="provider-inspect-panel",
                     )
-                    details.border_title = "Storage Box details"
+                    details.border_title = tr("Storage Box details")
                     yield details
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#storage_boxes_table", DataTable).add_columns("ID", "Name", "Usage", "State")
+        self.query_one("#storage_boxes_table", DataTable).add_columns(tr("ID"), tr("Name"), tr("Usage"), tr("State"))
         picker = self.query_one(AccountPicker)
         self._account = picker.account
         show_account_labels(picker)
@@ -152,7 +153,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
     @staticmethod
     async def _verify_scope(service, scope: str | None) -> None:
         if scope is None or await service.storage_box_review_scope() != scope:
-            raise ValueError("The Storage Box project connection changed. Refresh the inventory and review again.")
+            raise ValueError(tr("The Storage Box project connection changed. Refresh the inventory and review again."))
 
     def action_refresh(self, *, receipt: dict | None = None) -> None:
         self._epoch += 1
@@ -161,9 +162,9 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
         self._render_inventory()
         service = self._service()
         if service is None:
-            self._set_status("Hetzner project unavailable. Check Settings → Hetzner.", error=True)
+            self._set_status(tr("Hetzner project unavailable. Check Settings → Hetzner."), error=True)
             return
-        self._set_status("Loading Storage Boxes…", receipt=receipt)
+        self._set_status(tr("Loading Storage Boxes…"), receipt=receipt)
         self.run_worker(self._load(service, self._account, self._epoch, receipt), group="storage box reads", exclusive=True)
 
     async def _load(self, service, account: str, epoch: int, receipt: dict | None) -> None:
@@ -178,7 +179,8 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
         if self._current(service, account, epoch):
             self._boxes, self._scope = boxes, scope
             self._render_inventory()
-            text = f"{len(boxes)} Storage Box{'es' if len(boxes) != 1 else ''}." if boxes else "No Storage Boxes in this project."
+            text = (trn("{count} Storage Box.", "{count} Storage Boxes.", count=len(boxes))
+                    if boxes else tr("No Storage Boxes in this project."))
             self._set_status(text, receipt=receipt)
 
     def action_inspect(self) -> None:
@@ -189,7 +191,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
         self._box, self._snapshots, self._subaccounts = None, [], []
         self._render_details()
         self._sync_buttons()
-        self._set_status("Loading usage, snapshots and subaccounts…", receipt=self._receipt)
+        self._set_status(tr("Loading usage, snapshots and subaccounts…"), receipt=self._receipt)
         self.run_worker(self._inspect(service, self._account, self._epoch, box["id"], self._scope), group="storage box reads", exclusive=True)
 
     async def _inspect(self, service, account: str, epoch: int, box_id: int, scope: str) -> None:
@@ -216,7 +218,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
         for box in self._boxes:
             usage = f"{capacity_label(box['used_bytes'])} / {capacity_label(box['capacity_bytes'])}"
             table.add_row(cell(redact_box(self.app, box["id"], identifier=True)), cell(redact_box(self.app, box["name"])),
-                          cell(usage), cell(box["status"] or "Unknown"))
+                          cell(usage), cell(box["status"] or tr("Unknown")))
         if self._boxes:
             table.move_cursor(row=min(cursor, len(self._boxes) - 1), animate=False)
         self._render_details()
@@ -225,28 +227,37 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
     def _render_details(self) -> None:
         details = self.query_one("#storage_boxes_detail", Static)
         if self._box is None:
-            details.update("Inspect a Storage Box to see usage and access.")
+            details.update(tr("Inspect a Storage Box to see usage and access."))
             return
         details.update(literal(self._redact_box_details(self._box)))
 
     def _redact_box_details(self, box: dict) -> str:
         project_name = redact_box(self.app, box["name"])
-        protection = {True: "On", False: "Off", None: "Unknown"}[box["delete_protected"]]
-        lines = [f"{project_name} · {box['status'] or 'Unknown'}",
-                 f"ID {redact_box(self.app, box['id'], identifier=True)} · {box['type'] or 'Unknown'} · {box['location'] or 'Unknown'}",
-                 f"Used {capacity_label(box['used_bytes'])} of {capacity_label(box['capacity_bytes'])}",
-                 f"Data {capacity_label(box['data_bytes'])} · Snapshots {capacity_label(box['snapshot_bytes'])}",
-                 f"Deletion protection {protection}", f"Server {redact_box(self.app, box['server'])}",
-                 f"Username {redact_box(self.app, box['username'])}", *access_descriptions(box["access_settings"]),
-                 f"Automatic snapshots {schedule_description(box['snapshot_plan'])}"]
-        lines.append(f"Snapshots ({len(self._snapshots)})")
+        protection = {
+            True: tr("Deletion protection On"), False: tr("Deletion protection Off"),
+            None: tr("Deletion protection Unknown"),
+        }[box["delete_protected"]]
+        unknown = tr("Unknown")
+        lines = [f"{project_name} · {box['status'] or unknown}",
+                 tr("ID {identifier} · {type} · {location}", identifier=redact_box(self.app, box["id"], identifier=True),
+                    type=box["type"] or unknown, location=box["location"] or unknown),
+                 tr("Used {used} of {capacity}", used=capacity_label(box["used_bytes"]),
+                    capacity=capacity_label(box["capacity_bytes"])),
+                 tr("Data {data} · Snapshots {snapshots}", data=capacity_label(box["data_bytes"]),
+                    snapshots=capacity_label(box["snapshot_bytes"])),
+                 protection, tr("Server {server}", server=redact_box(self.app, box["server"])),
+                 tr("Username {username}", username=redact_box(self.app, box["username"])),
+                 *access_descriptions(box["access_settings"]),
+                 tr("Automatic snapshots {schedule}", schedule=schedule_description(box["snapshot_plan"]))]
+        lines.append(trn("Snapshots ({count})", "Snapshots ({count})", count=len(self._snapshots)))
         for row in self._snapshots:
             lines.append(f"  {snapshot_label(self.app, row)} · {capacity_label(row['size_bytes'])}")
-        lines.append(f"Subaccounts ({len(self._subaccounts)})")
+        lines.append(trn("Subaccounts ({count})", "Subaccounts ({count})", count=len(self._subaccounts)))
+        separator = trc("between items of a list", ", ")
         for row in self._subaccounts:
             lines.append(f"  {redact_box(self.app, row['name'])} · {redact_box(self.app, row['id'], identifier=True)}")
             lines.append(f"    {redact_box(self.app, row['username'])} · {redact_box(self.app, row['home_directory'])}")
-            lines.append(f"    {', '.join(access_descriptions(row['access_settings']))}")
+            lines.append(f"    {separator.join(access_descriptions(row['access_settings']))}")
         return "\n".join(lines)
 
     def _sync_buttons(self) -> None:
@@ -264,21 +275,34 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
 
     def _redraw_status(self) -> None:
         receipt = self._receipt
-        text = "Storage Box request failed in the selected project." if self._error and self.app.demo_mode else self._status
+        text = tr("Storage Box request failed in the selected project.") if self._error and self.app.demo_mode else self._status
         if receipt is not None:
-            status = ("Acknowledged locally. The provider outcome remains unknown." if receipt.get("operator_disposition")
-                      else _STATUS.get(receipt["status"], "Check this receipt."))
+            status = (tr("Acknowledged locally. The provider outcome remains unknown.") if receipt.get("operator_disposition")
+                      else _STATUS.get(receipt["status"], tr("Check this receipt.")))
             text = f"{status} {text}".strip()
-            for key, label in (("box_id", "Box ID"), ("action_id", "Action ID"), ("resource_id", "Resource ID"), ("marker", "Reference")):
+            identifier_lines = (
+                ("box_id", lambda identifier: tr("Box ID {identifier}.", identifier=identifier)),
+                ("action_id", lambda identifier: tr("Action ID {id}.", id=identifier)),
+                ("resource_id", lambda identifier: tr("Resource ID {identifier}.", identifier=identifier)),
+                ("marker", lambda identifier: tr("Reference {identifier}.", identifier=identifier)),
+            )
+            for key, line in identifier_lines:
                 if receipt.get(key) is not None:
-                    text += f" {label} {redact_box(self.app, receipt[key], identifier=True)}."
-            for key, label in (("observed_box", "Current inventory match"), ("observed_resource", "Current child inventory match")):
+                    text += f" {line(redact_box(self.app, receipt[key], identifier=True))}"
+            match_lines = (
+                ("observed_box", lambda name, identifier: tr(
+                    "Current inventory match {name} (ID {identifier}).", name=name, identifier=identifier)),
+                ("observed_resource", lambda name, identifier: tr(
+                    "Current child inventory match {name} (ID {identifier}).", name=name, identifier=identifier)),
+            )
+            for key, line in match_lines:
                 if (candidate := receipt.get(key)) is not None:
                     name = redact_box(self.app, candidate["name"])
                     identity = redact_box(self.app, candidate["id"], identifier=True)
-                    text += f" {label} {name} (ID {identity})."
+                    text += f" {line(name, identity)}"
             if receipt.get("observed_result") == "expected_state" and receipt.get("accepted") is not True:
-                text += " Hetzner shows the requested state. The original submission is unconfirmed."
+                unconfirmed = tr("Hetzner shows the requested state. The original submission is unconfirmed.")
+                text += f" {unconfirmed}"
         self.query_one("#storage_boxes_status", Static).update(literal(single_line_text(text)))
 
     def refresh_after_demo_toggle(self) -> None:
@@ -319,7 +343,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
                 args = await self.app.push_screen_wait(BoxActionForm(operation, args, box, subaccount, types))
                 if args is None or not current():
                     return
-            self._set_status("Checking Storage Box details…")
+            self._set_status(tr("Checking Storage Box details…"))
             await self._verify_scope(service, scope)
             preview = await service.prepare_storage_box_action(operation, **args)
             await self._verify_scope(service, scope)
@@ -329,16 +353,16 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
             if not current():
                 return
             if not approved:
-                self._set_status("Storage Box review cancelled.")
+                self._set_status(tr("Storage Box review cancelled."))
                 return
             if preview["requires_password"]:
                 secret = await self.app.push_screen_wait(BoxPasswordDialog(operation))
                 if not current():
                     return
                 if secret is None:
-                    self._set_status("Storage Box review cancelled.")
+                    self._set_status(tr("Storage Box review cancelled."))
                     return
-            self._set_status("Submitting the Storage Box operation…")
+            self._set_status(tr("Submitting the Storage Box operation…"))
             await self._verify_scope(service, scope)
             if not current():
                 return
@@ -349,7 +373,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
         except Exception as exc:  # screen API boundary
             if current():
                 # Provider exceptions at the secret boundary stay outside the display.
-                error = "Storage Box request failed. Check Pending operations." if secret is not None else str(exc)
+                error = tr("Storage Box request failed. Check Pending operations.") if secret is not None else str(exc)
                 self._set_status(error, error=True)
         finally:
             secret = None
@@ -358,13 +382,13 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
     async def _load_types(self, service, operation: str, box: dict | None, scope: str) -> list[dict]:
         if operation not in {"create", "resize"}:
             return []
-        self._set_status("Loading Storage Box types and pricing…")
+        self._set_status(tr("Loading Storage Box types and pricing…"))
         await self._verify_scope(service, scope)
         types = await service.list_storage_box_types()
         if box is not None:
             types = [row for row in types if row["id"] != box["type_id"]]
         if not types:
-            raise ValueError("No eligible Storage Box types are available in this project.")
+            raise ValueError(tr("No eligible Storage Box types are available in this project."))
         return types
 
     async def _choose_change(self, area: str, box: dict | None, current) -> tuple[str, dict, dict | None] | None:
@@ -373,7 +397,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
         base = {"box_id": box["id"]}
         if area == "actions":
             operations = tuple(op for op in _BOX_ACTIONS if op != "delete" or box["delete_protected"] is False)
-            action = await self.app.push_screen_wait(BoxChoiceDialog("Storage Box actions", lambda: [(BOX_LABELS[op], op) for op in operations]))
+            action = await self.app.push_screen_wait(BoxChoiceDialog(tr("Storage Box actions"), lambda: [(BOX_LABELS[op], op) for op in operations]))
             if action == "protect":
                 base["delete"] = box["delete_protected"] is not True
             return (action, base, None) if action is not None else None
@@ -392,14 +416,14 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
                 items.append((label, row["id"]))
             return items
 
-        chosen = await self.app.push_screen_wait(BoxChoiceDialog("Snapshots" if snapshots else "Subaccounts", options))
+        chosen = await self.app.push_screen_wait(BoxChoiceDialog(tr("Snapshots") if snapshots else tr("Subaccounts"), options))
         if chosen is None or not current():
             return None
         if isinstance(chosen, str):
             return chosen, base, None
         child = next(row for row in rows if row["id"] == chosen)
         operations = ("snapshot_delete", "snapshot_rollback") if snapshots else _SUBACCOUNT_ACTIONS
-        label = "Snapshot actions" if snapshots else "Subaccount actions"
+        label = tr("Snapshot actions") if snapshots else tr("Subaccount actions")
         action = await self.app.push_screen_wait(BoxChoiceDialog(label, lambda: [(BOX_LABELS[op], op) for op in operations]))
         args = {**base, "snapshot_id" if snapshots else "subaccount_id": child["id"]}
         return (action, args, child if not snapshots else None) if action is not None else None
@@ -414,24 +438,24 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
 
     async def _check_pending(self, service, account: str, epoch: int) -> None:
         try:
-            self._set_status("Loading pending Storage Box operations…")
+            self._set_status(tr("Loading pending Storage Box operations…"))
             scope = await service.storage_box_review_scope()
             receipts = await service.list_pending_storage_box_actions()
             await self._verify_scope(service, scope)
             if not self._current(service, account, epoch):
                 return
             if not receipts:
-                self._set_status("No pending Storage Box operations in this project.")
+                self._set_status(tr("No pending Storage Box operations in this project."))
                 return
             choice = await self.app.push_screen_wait(BoxChoiceDialog(
-                "Pending Storage Box operations", lambda: self._receipt_choices(receipts),
+                tr("Pending Storage Box operations"), lambda: self._receipt_choices(receipts),
             ))
             if choice is None or not self._current(service, account, epoch):
                 return
             acknowledge = choice < 0
             index = -choice - 1 if acknowledge else choice
             receipt = receipts[index]
-            self._set_status("Checking Storage Box action status…")
+            self._set_status(tr("Checking Storage Box action status…"))
             await self._verify_scope(service, scope)
             if not self._current(service, account, epoch):
                 return
@@ -456,7 +480,7 @@ class HetznerStorageBoxesScreen(WorkspaceScreen):
             label = f"{BOX_LABELS[receipt['operation']]} · {redact_box(self.app, receipt['target'])}"
             options.append((label, index))
             if not self.app.demo_mode and receipt["status"] in {"unknown", "pending"}:
-                options.append((f"Acknowledge · {label}", -index - 1))
+                options.append((tr("Acknowledge · {operation}", operation=label), -index - 1))
         return options
 
     async def _acknowledge_receipt(self, service: Any, scope: str, account: str, epoch: int, receipt: dict) -> dict | None:

@@ -198,7 +198,9 @@ def _left_in_english(shown: dict) -> list[tuple[str, str]]:
     return [entry for entry in left if entry[1]]
 
 
-@pytest.mark.parametrize(("child", "screens"), [("_vault_child", 40), ("_memory_child", 35)])
+@pytest.mark.parametrize(("child", "screens"), [
+    ("_vault_child", 40), ("_memory_child", 35), ("_hetzner_child", 25), ("_hetzner_dialogs_child", 130),
+])
 def test_screens_of_an_area_are_translated_completely(tmp_path: Path, child: str, screens: int) -> None:
     shown = _run_child(child, tmp_path, "x-test")
     assert len(shown["dialogs"]) > screens

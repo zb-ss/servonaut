@@ -35,6 +35,7 @@ from textual.widgets import Button, Footer, Input, Select, Static
 
 from servonaut.config.hetzner_identity import effective_project_id
 from servonaut.config.schema import HetznerConfig
+from servonaut.i18n import tr, trn
 from servonaut.screens.settings.accounts import (
     label_error,
     rebuild_accounts,
@@ -73,11 +74,11 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
         # Ctrl keys only: the form is all text fields.
-        Binding("ctrl+t", "press_button('btn_hetzner_test')", "Test", show=True),
-        Binding("ctrl+s", "press_button('btn_hetzner_save')", "Save", show=True),
-        Binding("ctrl+n", "press_button('btn_hetzner_add_project')", "Add project", show=True),
+        Binding("ctrl+t", "press_button('btn_hetzner_test')", tr("Test"), show=True),
+        Binding("ctrl+s", "press_button('btn_hetzner_save')", tr("Save"), show=True),
+        Binding("ctrl+n", "press_button('btn_hetzner_add_project')", tr("Add project"), show=True),
     ]
 
     DEFAULT_CSS = """
@@ -147,7 +148,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             self._account_mode or self._show_label or bool(h.accounts) or bool(h.label)
         )
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner setup")
+        yield WorkspaceControls(tr("Hetzner setup"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
@@ -176,43 +177,49 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     def _intro_rows(self, config: HetznerConfig) -> List[Widget]:
         if self._account_mode:
             title = (
-                "Add a Hetzner Cloud Project" if self._add_extra else "Hetzner Cloud Project"
+                tr("Add a Hetzner Cloud Project") if self._add_extra else tr("Hetzner Cloud Project")
             )
             rows: List[Widget] = [
                 Static(f"[bold $text-accent]{title}[/bold $text-accent]", id="hetzner_setup_header"),
                 Static(
-                    "[dim]Each Hetzner Cloud project has its own API token. Its "
-                    "servers join the instance list next to your other projects; "
-                    "the server-creation defaults of the primary project are "
-                    "shared.[/dim]",
+                    tr(
+                        "[dim]Each Hetzner Cloud project has its own API token. Its "
+                        "servers join the instance list next to your other projects; "
+                        "the server-creation defaults of the primary project are "
+                        "shared.[/dim]"
+                    ),
                     classes="note",
                 ),
             ]
-            placeholder = "e.g. staging (servers are shown as staging/<name>)"
+            placeholder = tr("e.g. staging (servers are shown as staging/<name>)")
         else:
             rows = [
                 Static(
-                    "[bold $text-accent]Hetzner Cloud setup[/bold $text-accent]",
+                    tr("[bold $text-accent]Hetzner Cloud setup[/bold $text-accent]"),
                     id="hetzner_setup_header",
                 ),
                 Static(
-                    "[dim]Configure your Hetzner Cloud API token and defaults. "
-                    "Servers will appear inline in the instance list once enabled.[/dim]",
+                    tr(
+                        "[dim]Configure your Hetzner Cloud API token and defaults. "
+                        "Servers will appear inline in the instance list once enabled.[/dim]"
+                    ),
                     classes="note",
                 ),
             ]
-            placeholder = "hetzner (the name shown for this project)"
+            placeholder = tr("{default} (the name shown for this project)", default="hetzner")
         if self._saved_project_is_unverified(config):
             rows.append(Static(
-                "[bold]Recovery identity is unverified.[/bold] Paid operations that rely "
-                "on recovery are blocked. In Settings → Backups, restore a trusted "
-                "local backup containing this project's original identity.",
+                tr(
+                    "[bold]Recovery identity is unverified.[/bold] Paid operations that rely "
+                    "on recovery are blocked. In Settings → Backups, restore a trusted "
+                    "local backup containing this project's original identity."
+                ),
                 classes="note",
             ))
         if self._label_shown:
             rows.append(
                 Horizontal(
-                    Static("Project label:", classes="label"),
+                    Static(tr("Project label:"), classes="label"),
                     Input(placeholder=placeholder, id="hetzner_input_label"),
                     classes="setting_row",
                     id="hetzner_label_row",
@@ -232,28 +239,42 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _token_rows(self) -> List[Widget]:
         if self._account_mode:
-            where = (
-                "a variable of its own (prefix with [b]$[/b], e.g. "
-                "[b]$HCLOUD_TOKEN_STAGING[/b]) or a file (prefix with [b]file:[/b])"
+            help_text = tr(
+                "[dim]Create a token at {url} → "
+                "Project → Security → API Tokens. Use a [b]Read & Write[/b] "
+                "scope. The token can also be supplied via "
+                "a variable of its own (prefix with [b]{marker}[/b], e.g. "
+                "[b]{variable}[/b]) or a file (prefix with [b]{prefix}[/b]).[/dim]",
+                url="https://console.hetzner.cloud",
+                marker="$",
+                variable="$HCLOUD_TOKEN_STAGING",
+                prefix="file:",
             )
         else:
-            where = (
-                "environment (prefix with [b]$[/b], e.g. [b]$HCLOUD_TOKEN[/b]) or a file "
-                "(prefix with [b]file:[/b], e.g. [b]file:~/.config/hcloud/token[/b])"
+            help_text = tr(
+                "[dim]Create a token at {url} → "
+                "Project → Security → API Tokens. Use a [b]Read & Write[/b] "
+                "scope. The token can also be supplied via "
+                "environment (prefix with [b]{marker}[/b], e.g. [b]{variable}[/b]) or a file "
+                "(prefix with [b]{prefix}[/b], e.g. [b]{example}[/b]).[/dim]",
+                url="https://console.hetzner.cloud",
+                marker="$",
+                variable="$HCLOUD_TOKEN",
+                prefix="file:",
+                example="file:~/.config/hcloud/token",
             )
         return [
             # Step 1 — API token
-            Static("[bold]Step 1: API token[/bold]", classes="section_header"),
-            Static(
-                "[dim]Create a token at https://console.hetzner.cloud → "
-                "Project → Security → API Tokens. Use a [b]Read & Write[/b] "
-                f"scope. The token can also be supplied via {where}.[/dim]",
-                classes="note",
-            ),
+            Static(tr("[bold]Step 1: API token[/bold]"), classes="section_header"),
+            Static(help_text, classes="note"),
             Horizontal(
-                Static("API token:", classes="label"),
+                Static(tr("API token:"), classes="label"),
                 SecretInput(
-                    placeholder="Hetzner API token, $ENV_VAR, or file:/path",
+                    placeholder=tr(
+                        "Hetzner API token, {variable}, or {path}",
+                        variable="$ENV_VAR",
+                        path="file:/path",
+                    ),
                     id="hetzner_input_token",
                 ),
                 classes="setting_row",
@@ -263,37 +284,44 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     def _ssh_rows(self) -> List[Widget]:
         return [
             # Step 2 — SSH defaults
-            Static("[bold]Step 2: SSH defaults[/bold]", classes="section_header"),
+            Static(tr("[bold]Step 2: SSH defaults[/bold]"), classes="section_header"),
             Static(
-                "[dim][b]Hetzner-side SSH Key[/b] is the [i]name[/i] (or numeric ID) "
-                "of an SSH key already registered on your Hetzner Cloud project — "
-                "used at server-creation time so newly-created servers accept your "
-                "key. [b]Local SSH key[/b] is the on-disk private-key path used by "
-                "[b]ssh -i[/b] when connecting to those servers.[/dim]",
+                tr(
+                    "[dim][b]Hetzner-side SSH Key[/b] is the [i]name[/i] (or numeric ID) "
+                    "of an SSH key already registered on your Hetzner Cloud project — "
+                    "used at server-creation time so newly-created servers accept your "
+                    "key. [b]Local SSH key[/b] is the on-disk private-key path used by "
+                    "[b]{command}[/b] when connecting to those servers.[/dim]",
+                    command="ssh -i",
+                ),
                 classes="note",
             ),
             Horizontal(
-                Static("Hetzner SSH key:", classes="label"),
+                Static(tr("Hetzner SSH key:"), classes="label"),
                 Select(
                     options=[],
                     id="hetzner_select_remote_ssh_key",
-                    prompt="Test connection to load options",
+                    prompt=tr("Test connection to load options"),
                     allow_blank=True,
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Local SSH key:", classes="label"),
+                Static(tr("Local SSH key:"), classes="label"),
                 Input(
-                    placeholder="~/.ssh/id_rsa or ~/.ssh/hetzner_key",
+                    placeholder=tr(
+                        "{first} or {second}",
+                        first="~/.ssh/id_rsa",
+                        second="~/.ssh/hetzner_key",
+                    ),
                     id="hetzner_input_local_ssh_key",
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Default username:", classes="label"),
+                Static(tr("Default username:"), classes="label"),
                 Input(
-                    placeholder="root",
+                    placeholder="root",  # not-ui: default user name
                     id="hetzner_input_username",
                     value="root",
                 ),
@@ -305,43 +333,46 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         return [
             # Step 3 — Create-time defaults
             Static(
-                "[bold]Step 3: hetzner create defaults[/bold]",
+                tr("[bold]Step 3: {command} defaults[/bold]", command="hetzner create"),  # not-ui: command
                 classes="section_header",
             ),
             Static(
-                "[dim]Used when [b]servonaut hetzner create <name>[/b] (or the "
-                "TUI's [b]+ New[/b] action) is called without explicit flags. "
-                "Until you click [b]Test connection[/b] each dropdown shows only "
-                "your currently-saved value; a successful connection refreshes "
-                "the list from the Hetzner API.[/dim]",
+                tr(
+                    "[dim]Used when [b]{command}[/b] (or the "
+                    "TUI's [b]+ New[/b] action) is called without explicit flags. "
+                    "Until you click [b]Test connection[/b] each dropdown shows only "
+                    "your currently-saved value; a successful connection refreshes "
+                    "the list from the Hetzner API.[/dim]",
+                    command="servonaut hetzner create <name>",  # not-ui: command
+                ),
                 classes="note",
             ),
             Horizontal(
-                Static("Default image:", classes="label"),
+                Static(tr("Default image:"), classes="label"),
                 Select(
                     options=[],
                     id="hetzner_select_image",
-                    prompt="Test connection to load options",
+                    prompt=tr("Test connection to load options"),
                     allow_blank=True,
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Default server type:", classes="label"),
+                Static(tr("Default server type:"), classes="label"),
                 Select(
                     options=[],
                     id="hetzner_select_server_type",
-                    prompt="Test connection to load options",
+                    prompt=tr("Test connection to load options"),
                     allow_blank=True,
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Default location:", classes="label"),
+                Static(tr("Default location:"), classes="label"),
                 Select(
                     options=[],
                     id="hetzner_select_location",
-                    prompt="Test connection to load options",
+                    prompt=tr("Test connection to load options"),
                     allow_blank=True,
                 ),
                 classes="setting_row",
@@ -353,36 +384,48 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         return [
             # Object Storage (S3-compatible) credentials
             Static(
-                f"[bold]Step {step}: Object storage (S3-compatible)[/bold]",
+                tr("[bold]Step {step}: Object storage (S3-compatible)[/bold]", step=step),
                 classes="section_header",
             ),
             Static(
-                "[dim]Hetzner Object Storage uses S3-compatible credentials "
-                "(separate from the API token above). Generate keys at "
-                "Hetzner Console → Object Storage → Manage Credentials. "
-                "Leave blank to skip — the S3 file manager will show a "
-                "configuration prompt instead. Both fields support "
-                "[b]$ENV_VAR[/b] and [b]file:[/b] prefixes.[/dim]",
+                tr(
+                    "[dim]Hetzner Object Storage uses S3-compatible credentials "
+                    "(separate from the API token above). Generate keys at "
+                    "Hetzner Console → Object Storage → Manage Credentials. "
+                    "Leave blank to skip — the S3 file manager will show a "
+                    "configuration prompt instead. Both fields support "
+                    "[b]{variable}[/b] and [b]{prefix}[/b] prefixes.[/dim]",
+                    variable="$ENV_VAR",
+                    prefix="file:",
+                ),
                 classes="note",
             ),
             Horizontal(
-                Static("Access key:", classes="label"),
+                Static(tr("Access key:"), classes="label"),
                 SecretInput(
-                    placeholder="your-key or $HETZNER_S3_ACCESS_KEY or file:/path",
+                    placeholder=tr(
+                        "your-key or {variable} or {path}",
+                        variable="$HETZNER_S3_ACCESS_KEY",
+                        path="file:/path",
+                    ),
                     id="hetzner_input_s3_access_key",
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Secret key:", classes="label"),
+                Static(tr("Secret key:"), classes="label"),
                 SecretInput(
-                    placeholder="your-secret or $HETZNER_S3_SECRET_KEY or file:/path",
+                    placeholder=tr(
+                        "your-secret or {variable} or {path}",
+                        variable="$HETZNER_S3_SECRET_KEY",
+                        path="file:/path",
+                    ),
                     id="hetzner_input_s3_secret_key",
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Region:", classes="label"),
+                Static(tr("Region:"), classes="label"),
                 Select(
                     options=[
                         (label, code)
@@ -395,9 +438,12 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Endpoint URL:", classes="label"),
+                Static(tr("Endpoint URL:"), classes="label"),
                 Input(
-                    placeholder="https://<region>.your-objectstorage.com (auto-derived from region — leave blank unless you have a custom endpoint)",
+                    placeholder=tr(
+                        "{url} (auto-derived from region — leave blank unless you have a custom endpoint)",
+                        url="https://<region>.your-objectstorage.com",
+                    ),
                     id="hetzner_input_s3_endpoint_url",
                 ),
                 classes="setting_row",
@@ -405,12 +451,12 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         ]
 
     def _action_buttons(self) -> List[Widget]:
-        test = Button(action_label("Test connection", "ctrl+t"), id="btn_hetzner_test", variant="default")
-        back = Button("Back", id="btn_hetzner_back")
+        test = Button(action_label(tr("Test connection"), "ctrl+t"), id="btn_hetzner_test", variant="default")
+        back = Button(tr("Back"), id="btn_hetzner_back")
         if self._account_mode:
-            return [test, Button(action_label("Test & save", "ctrl+s"), id="btn_hetzner_save", variant="primary"), back]
-        save = Button(action_label("Save & enable", "ctrl+s"), id="btn_hetzner_save", variant="primary")
-        keep_off = Button("Save", id="btn_hetzner_disable")
+            return [test, Button(action_label(tr("Test & save"), "ctrl+s"), id="btn_hetzner_save", variant="primary"), back]
+        save = Button(action_label(tr("Save & enable"), "ctrl+s"), id="btn_hetzner_save", variant="primary")
+        keep_off = Button(tr("Save"), id="btn_hetzner_disable")
         self._label_save_buttons(
             save, keep_off, self.app.config_manager.get().hetzner.enabled
         )
@@ -418,7 +464,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             test,
             save,
             keep_off,
-            Button(action_label("Add another project", "ctrl+n"), id="btn_hetzner_add_project"),
+            Button(action_label(tr("Add another project"), "ctrl+n"), id="btn_hetzner_add_project"),
             back,
         ]
 
@@ -430,9 +476,9 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         "Disable Hetzner" while it is on, a plain "Save" while it is off (an
         Object-Storage-only setup saves its keys without listing servers).
         """
-        save.label = action_label("Save" if enabled else "Save & enable", "ctrl+s")
+        save.label = action_label(tr("Save") if enabled else tr("Save & enable"), "ctrl+s")
         # No key: Disable saves at once, with no confirm.
-        keep_off.label = "Disable Hetzner" if enabled else "Save"
+        keep_off.label = tr("Disable Hetzner") if enabled else tr("Save")
         keep_off.variant = "error" if enabled else "default"
 
     def on_mount(self) -> None:
@@ -496,7 +542,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
         index = self._extra_index
         if index is not None and index >= len(h.accounts):
-            self.app.notify("That Hetzner project no longer exists.", severity="error")
+            self.app.notify(tr("That Hetzner project no longer exists."), severity="error")
             self.call_after_refresh(self.action_back)
             return
         extra = h.accounts[index] if index is not None else HetznerAccount()
@@ -506,10 +552,14 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         local_key = self.query_one("#hetzner_input_local_ssh_key", Input)
         local_key.value = extra.default_local_ssh_key
         if h.default_local_ssh_key:
-            local_key.placeholder = f"{h.default_local_ssh_key} (as the primary project)"
+            local_key.placeholder = tr(
+                "{value} (as the primary project)", value=h.default_local_ssh_key
+            )
         username = self.query_one("#hetzner_input_username", Input)
         username.value = extra.default_username
-        username.placeholder = f"{h.default_username or 'root'} (as the primary project)"
+        username.placeholder = tr(
+            "{value} (as the primary project)", value=h.default_username or "root"
+        )
 
         s3 = extra.object_storage
         self.query_one("#hetzner_input_s3_access_key", Input).value = s3.access_key
@@ -634,8 +684,10 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         capability = runtime.package_management
         if runtime.is_frozen:
             self.app.notify(
-                "This packaged build is missing the hcloud SDK. "
-                "Repair or reinstall the complete bundle.",
+                tr(
+                    "This packaged build is missing the hcloud SDK. "
+                    "Repair or reinstall the complete bundle."
+                ),
                 severity="error",
                 timeout=10,
                 markup=False,
@@ -646,14 +698,14 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             argv = capability.dependency_install_argv(["hcloud"])
         except RuntimeCapabilityError:
             self.app.notify(
-                "The current Servonaut runtime cannot install the hcloud SDK.",
+                tr("The current Servonaut runtime cannot install the hcloud SDK."),
                 severity="error",
                 timeout=10,
                 markup=False,
             )
             return False
 
-        self.app.notify("Installing hcloud SDK...", severity="information", markup=False)
+        self.app.notify(tr("Installing hcloud SDK..."), severity="information", markup=False)
 
         try:
             import asyncio
@@ -664,7 +716,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         except (subprocess.CalledProcessError, OSError) as exc:
             logger.error("Failed to install hcloud: %s", exc)
             self.app.notify(
-                "Failed to install the hcloud SDK. Retry from a terminal.",
+                tr("Failed to install the hcloud SDK. Retry from a terminal."),
                 severity="error",
                 timeout=10,
                 markup=False,
@@ -686,12 +738,16 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
         if not values["api_token"]:
             self.app.notify(
-                "Enter an API token (or $ENV_VAR / file: ref) to test.",
+                tr(
+                    "Enter an API token (or {variable} / {prefix} ref) to test.",
+                    variable="$ENV_VAR",
+                    prefix="file:",
+                ),
                 severity="warning",
             )
             return
         self.query_one("#hetzner_test_result", Static).update(
-            "[dim]Testing connection...[/dim]"
+            tr("[dim]Testing connection...[/dim]")
         )
         self.run_worker(
             self._do_test_connection(values, save=save),
@@ -702,7 +758,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _do_test_connection(self, values: dict, save: bool = False) -> bool:
         if not await self._install_hcloud_if_needed():
             self.query_one("#hetzner_test_result", Static).update(
-                "[$text-error]hcloud SDK not installed. See notification.[/$text-error]"
+                tr("[$text-error]hcloud SDK not installed. See notification.[/$text-error]")
             )
             return False
 
@@ -722,11 +778,11 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Hetzner connection test failed: %s", exc)
             self.query_one("#hetzner_test_result", Static).update(
-                "[$text-error]Connection test failed. Check credentials and try again.[/$text-error]"
+                tr("[$text-error]Connection test failed. Check credentials and try again.[/$text-error]")
             )
             # markup=False because exc message can carry server-controlled text.
             self.app.notify(
-                f"Hetzner connection test failed: {exc}",
+                tr("Hetzner connection test failed: {error}", error=exc),
                 severity="error",
                 markup=False,
             )
@@ -751,28 +807,31 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             detail = str(result) if result else ""
 
         if ok:
-            label = "Connection successful!" + (
-                f" {detail}" if detail else ""
+            label = (
+                tr("Connection successful! {detail}", detail=detail)
+                if detail else tr("Connection successful!")
             )
             self.query_one("#hetzner_test_result", Static).update(
                 f"[$text-success]{escape(label)}[/$text-success]"
             )
-            self.app.notify("Hetzner connection OK.", severity="information")
+            self.app.notify(tr("Hetzner connection OK."), severity="information")
             await self._populate_dropdowns_from_api(svc)
             if save:
                 await self._store_extra_project(self._collect_form_values())
             return True
         self.query_one("#hetzner_test_result", Static).update(
-            f"[$text-error]Connection failed: {escape(detail or 'no detail')}[/$text-error]"
+            tr("[$text-error]Connection failed: {error}[/$text-error]", error=escape(detail))
+            if detail else tr("[$text-error]Connection failed: no detail[/$text-error]")
         )
         self.app.notify(
-            f"Hetzner connection failed: {detail or 'no detail'}",
+            tr("Hetzner connection failed: {error}", error=detail)
+            if detail else tr("Hetzner connection failed: no detail"),
             severity="error",
             markup=False,
         )
         if save:
             self.app.notify(
-                "The project was not saved: its token does not work.",
+                tr("The project was not saved: its token does not work."),
                 severity="error",
                 markup=False,
             )
@@ -831,10 +890,14 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 "#hetzner_select_server_type",
                 [
                     (
-                        f"{t.get('name', '')} — "
-                        f"{t.get('cores', 0)}vCPU / {t.get('memory_gb', 0)}GB / "
-                        f"{t.get('architecture', '')} / "
-                        f"€{t.get('monthly_price_gross') or '?'}/mo",
+                        tr(
+                            "{name} — {cores}vCPU / {memory}GB / {architecture} / €{price}/mo",
+                            name=t.get("name", ""),
+                            cores=t.get("cores", 0),
+                            memory=t.get("memory_gb", 0),
+                            architecture=t.get("architecture", ""),
+                            price=t.get("monthly_price_gross") or "?",
+                        ),
                         t.get("name", ""),
                     )
                     for t in types_res
@@ -891,7 +954,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         merged: List[Tuple[str, str]] = []
         seen = set()
         if current and not any(opt_value == current for _, opt_value in options):
-            merged.append((literal(f"{current} (saved)"), current))
+            merged.append((literal(tr("{value} (saved)", value=current)), current))
             seen.add(current)
         for label, value in options:
             if value in seen:
@@ -952,7 +1015,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to save Hetzner config: %s", exc)
             self.app.notify(
-                "Failed to save Hetzner configuration. Check logs.",
+                tr("Failed to save Hetzner configuration. Check logs."),
                 severity="error",
             )
             return
@@ -970,7 +1033,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 True,
             )
             self.app.notify(
-                "Hetzner configuration saved.", severity="information"
+                tr("Hetzner configuration saved."), severity="information"
             )
             logger.info(
                 "Hetzner configuration saved: enabled=True, "
@@ -986,8 +1049,8 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         else:
             self.app.notify(
-                "Hetzner disabled and settings saved." if was_enabled
-                else "Hetzner settings saved; Hetzner stays disabled.",
+                tr("Hetzner disabled and settings saved.") if was_enabled
+                else tr("Hetzner settings saved; Hetzner stays disabled."),
                 severity="information",
             )
             logger.info("Hetzner configuration saved: enabled=False")
@@ -1014,7 +1077,7 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             # Surface a bad token before the table starts firing fetches.
             logger.warning("Hetzner enabled but no token resolved: %s", reason)
             self.app.notify(
-                f"Hetzner saved but token did not resolve: {reason}",
+                tr("Hetzner saved but token did not resolve: {reason}", reason=reason),
                 severity="error",
                 markup=False,
             )
@@ -1024,14 +1087,14 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
         # Fetch immediately so the table populates without a relaunch.
         self.app.notify(
-            "Fetching Hetzner servers...", severity="information"
+            tr("Fetching Hetzner servers..."), severity="information"
         )
         try:
             instances, error = await reload_provider_fleet(self.app, "hetzner")
         except Exception as exc:
             logger.error("Hetzner initial fetch failed: %s", exc)
             self.app.notify(
-                f"Hetzner enabled but initial fetch failed: {exc}",
+                tr("Hetzner enabled but initial fetch failed: {error}", error=exc),
                 severity="error",
                 markup=False,
             )
@@ -1041,17 +1104,23 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         if error:
             # markup=False: the text carries an API error.
             self.app.notify(
-                f"Hetzner refresh incomplete. {error}", severity="warning", markup=False
+                tr("Hetzner refresh incomplete. {error}", error=error),
+                severity="warning",
+                markup=False,
             )
         if instances:
             self.app.notify(
-                f"Hetzner enabled — {len(instances)} server(s) loaded.",
+                trn(
+                    "Hetzner enabled — {count} server loaded.",
+                    "Hetzner enabled — {count} servers loaded.",
+                    count=len(instances),
+                ),
                 severity="information",
                 timeout=8,
             )
         else:
             self.app.notify(
-                "Hetzner enabled — no servers in this project yet.",
+                tr("Hetzner enabled — no servers in this project yet."),
                 severity="information",
             )
 
@@ -1091,12 +1160,12 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to save the Hetzner project: %s", exc)
             self.app.notify(
-                "Failed to save the Hetzner project. Check logs.", severity="error"
+                tr("Failed to save the Hetzner project. Check logs."), severity="error"
             )
             return
         rebuild_accounts(self.app)
         label = values["label"]
-        self.app.notify(f"Hetzner project '{label}' saved.", markup=False)
+        self.app.notify(tr("Hetzner project '{label}' saved.", label=label), markup=False)
 
         if self._hetzner_inventory() is not None:
             try:
@@ -1104,14 +1173,14 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             except Exception as exc:
                 logger.error("Hetzner fetch after adding a project failed: %s", exc)
                 self.app.notify(
-                    f"Listing the Hetzner servers failed: {exc}",
+                    tr("Listing the Hetzner servers failed: {error}", error=exc),
                     severity="warning",
                     markup=False,
                 )
             else:
                 if error:
                     self.app.notify(
-                        f"Hetzner refresh incomplete. {error}",
+                        tr("Hetzner refresh incomplete. {error}", error=error),
                         severity="warning",
                         markup=False,
                     )
@@ -1120,7 +1189,12 @@ class HetznerSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                     if str(row.get("account") or "").lower() == label.lower()
                 )
                 self.app.notify(
-                    f"Hetzner project '{label}': {count} server(s) loaded.",
+                    trn(
+                        "Hetzner project '{label}': {count} server loaded.",
+                        "Hetzner project '{label}': {count} servers loaded.",
+                        label=label,
+                        count=count,
+                    ),
                     severity="information",
                     markup=False,
                 )

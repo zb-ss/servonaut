@@ -29,13 +29,14 @@ from textual.widgets import (
     Button, DataTable, Footer, Input, Label, Select, Static,
 )
 
+from servonaut.i18n import tr, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._ssh_key_sources import (
     VaultPublicKeyPickerModal,
     apply_picked_public_key,
     populate_local_public_key_select,
 )
-from servonaut.utils.markup import inert_text, literal, with_bold_values
+from servonaut.utils.markup import inert_text, literal, message_content
 from servonaut.screens._demo_resolve import display_text
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -70,12 +71,12 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 104
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("n", "add_key", "Add", show=True),
-        Binding("d", "delete_key", "Delete", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("ctrl+s", "press_button('btn_hetzner_ssh_save')", "Save", show=True),
-        Binding("ctrl+o", "press_button('btn_hetzner_ssh_pick_vault')", "From vault", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("n", "add_key", tr("Add"), show=True),
+        Binding("d", "delete_key", tr("Delete"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("ctrl+s", "press_button('btn_hetzner_ssh_save')", tr("Save"), show=True),
+        Binding("ctrl+o", "press_button('btn_hetzner_ssh_pick_vault')", tr("From vault"), show=True),
     ]
 
     # Label of the chosen project; "" is the default project.
@@ -112,14 +113,14 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner SSH keys")
+        yield WorkspaceControls(tr("Hetzner SSH keys"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield Container(
                 ScrollableContainer(
                     Horizontal(
                         Static(
-                            "Hetzner SSH keys",
+                            tr("Hetzner SSH keys"),
                             id="hetzner_ssh_keys_header",
                             classes="screen-title",
                         ),
@@ -132,52 +133,58 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     Horizontal(
                         Container(
-                            Static("[bold]Registered project keys[/bold]", classes="provider_catalog_heading"),
+                            Static(tr("[bold]Registered project keys[/bold]"), classes="provider_catalog_heading"),
                             Static("", id="hetzner_ssh_keys_status"),
                             RedrawnTable(id="hetzner_ssh_keys_table"),
                             classes="provider_key_catalog",
                         ),
                         Vertical(
                             Static(
-                                "[dim]Project-level SSH keys registered with Hetzner "
-                                "Cloud. The create-server wizard injects keys from "
-                                "this list at provision time — they do NOT touch "
-                                "your local ~/.ssh.[/dim]",
+                                tr(
+                                    "[dim]Project-level SSH keys registered with Hetzner "
+                                    "Cloud. The create-server wizard injects keys from "
+                                    "this list at provision time — they do NOT touch "
+                                    "your local {path}.[/dim]",
+                                    path="~/.ssh",
+                                ),
                                 id="hetzner_ssh_keys_hint",
                             ),
-                            Static("Selected key", classes="provider-key-selection-heading"),
-                            Static("Select a registered key to inspect its identity.", id="provider_key_selection", classes="provider-key-selection", markup=False),
+                            Static(tr("Selected key"), classes="provider-key-selection-heading"),
+                            Static(tr("Select a registered key to inspect its identity."), id="provider_key_selection", classes="provider-key-selection", markup=False),
                             classes="provider-key-context",
                         ),
                         classes="provider-key-inventory",
                     ),
                     Container(
                         Static(
-                            "[bold]Add SSH key[/bold]",
+                            tr("[bold]Add SSH key[/bold]"),
                             classes="section_header",
                         ),
-                        Label("Fill from existing key (optional):"),
+                        Label(tr("Fill from existing key (optional):")),
                         Select(
                             [],
-                            prompt="Pick from ~/.ssh/*.pub…",
+                            prompt=tr("Pick from {path}…", path="~/.ssh/*.pub"),
                             allow_blank=True,
                             id="hetzner_ssh_select_local_pub",
                         ),
                         Button(
-                            action_label("Pick public key from vault", "ctrl+o"),
+                            action_label(tr("Pick public key from vault"), "ctrl+o"),
                             id="btn_hetzner_ssh_pick_vault",
                         ),
-                        Label("Key name:"),
+                        Label(tr("Key name:")),
                         Input(
-                            placeholder="my-laptop",
+                            placeholder="my-laptop",  # not-ui: example key name
                             id="hetzner_ssh_input_name",
                         ),
                         Label(
-                            "Public key (paste full ssh-ed25519 / ssh-rsa "
-                            "line):",
+                            tr(
+                                "Public key (paste full {ed25519} / {rsa} line):",
+                                ed25519="ssh-ed25519",
+                                rsa="ssh-rsa",
+                            ),
                         ),
                         Input(
-                            placeholder="ssh-ed25519 AAAA... user@host",
+                            placeholder="ssh-ed25519 AAAA... user@host",  # not-ui: key format example
                             id="hetzner_ssh_input_public_key",
                         ),
                         id="hetzner_ssh_add_form",
@@ -189,20 +196,20 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
                 Vertical(
                     Horizontal(
                         Button(
-                            action_label("Save", "ctrl+s"), id="btn_hetzner_ssh_save",
+                            action_label(tr("Save"), "ctrl+s"), id="btn_hetzner_ssh_save",
                             variant="primary",
                         ),
                         Button(
-                            action_label("Cancel", "esc"), id="btn_hetzner_ssh_cancel",
+                            action_label(tr("Cancel"), "esc"), id="btn_hetzner_ssh_cancel",
                         ),
                         id="hetzner_ssh_add_form_actions",
                         classes="hidden",
                     ),
                     ActionRow(
-                        ActionButton("Refresh", "r", id="btn_hetzner_ssh_refresh"),
-                        ActionButton("Add key", "n", role="primary", id="btn_hetzner_ssh_add"),
-                        ActionButton("Delete", "d", role="error", id="btn_hetzner_ssh_delete", disabled=True),
-                        ActionButton("Back", "esc", id="btn_hetzner_ssh_back"),
+                        ActionButton(tr("Refresh"), "r", id="btn_hetzner_ssh_refresh"),
+                        ActionButton(tr("Add key"), "n", role="primary", id="btn_hetzner_ssh_add"),
+                        ActionButton(tr("Delete"), "d", role="error", id="btn_hetzner_ssh_delete", disabled=True),
+                        ActionButton(tr("Back"), "esc", id="btn_hetzner_ssh_back"),
                         id="hetzner_ssh_keys_actions",
                     ),
                     classes="provider-key-footer",
@@ -225,7 +232,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
         self._sync_vault_picker_visibility()
         table = self.query_one("#hetzner_ssh_keys_table", DataTable)
         table.cursor_type = "row"
-        table.add_columns("Name", "ID", "Fingerprint")
+        table.add_columns(tr("Name"), tr("ID"), tr("Fingerprint"))
         picker = self.query_one("#hetzner_ssh_keys_account", AccountPicker)
         self._account = picker.account
         show_account_labels(picker)
@@ -262,12 +269,12 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _refresh(self) -> None:
         if inventory(self.app, "hetzner") is None:
-            self._set_status(
+            self._set_status(tr(
                 "[$text-error]Hetzner Cloud is not configured. "
                 "Visit Settings → Hetzner first.[/$text-error]"
-            )
+            ))
             return
-        self._set_status("[dim]Loading keys…[/dim]")
+        self._set_status(tr("[dim]Loading keys…[/dim]"))
         # A group of its own: a reload cancels an older load, never a key
         # being added or deleted.
         self.run_worker(
@@ -290,7 +297,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             if load == self._loads:
                 self._set_status(
                     literal(
-                        display_text(self.app, f"Failed to load keys: {self._short_err(exc)}"),
+                        display_text(self.app, tr("Failed to load keys: {error}", error=self._short_err(exc))),
                         "$text-error",
                     )
                 )
@@ -332,13 +339,14 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         n = len(self._keys)
         if n == 0:
-            self._set_status(
-                "[dim]No SSH keys registered yet. Press [b]n[/b] to "
-                "add one — required before creating servers.[/dim]"
-            )
+            self._set_status(tr(
+                "[dim]No SSH keys registered yet. Press [b]{key}[/b] to "
+                "add one — required before creating servers.[/dim]",
+                key="n",
+            ))
         else:
             self._set_status(
-                f"[dim]{n} key{'s' if n != 1 else ''}.[/dim]"
+                trn("[dim]{count} key.[/dim]", "[dim]{count} keys.[/dim]", count=n)
             )
         self._sync_action_buttons()
         self._update_selected_context()
@@ -359,13 +367,14 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         key = self._selected_key()
         if key is None:
-            context.update("Select a registered key to inspect its identity.")
+            context.update(tr("Select a registered key to inspect its identity."))
             return
         name = str(key.get("name") or "—")
         if self.app.demo_mode and self.app.redaction_service:
             name = self.app.redaction_service.redact_key_name(name)
         identifier = str(key.get("id") or "—")
-        context.update(literal(f"{name}\nID: {identifier}"))
+        identity = tr("ID: {identifier}", identifier=identifier)
+        context.update(literal(f"{name}\n{identity}"))
 
     def _selected_key(self) -> dict | None:
         table = self.query_one("#hetzner_ssh_keys_table", DataTable)
@@ -476,7 +485,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     def action_add_key(self) -> None:
         if inventory(self.app, "hetzner") is None:
             self.notify(
-                "Hetzner Cloud is not configured.",
+                tr("Hetzner Cloud is not configured."),
                 severity="warning", markup=False,
             )
             return
@@ -485,7 +494,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     def action_delete_key(self) -> None:
         key = self._selected_key()
         if key is None:
-            self.notify("No key selected.", severity="warning",
+            self.notify(tr("No key selected."), severity="warning",
                         markup=False)
             return
         svc = self._project_service()
@@ -504,14 +513,18 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             self.query_one("#hetzner_ssh_input_public_key", Input).value.strip()
         )
         if not name:
-            self.notify("Key name is required.", severity="warning",
+            self.notify(tr("Key name is required."), severity="warning",
                         markup=False)
             self.query_one("#hetzner_ssh_input_name", Input).focus()
             return
         if not public_key:
             self.notify(
-                "Public key is required (paste the full ssh-ed25519 / "
-                "ssh-rsa line).",
+                tr(
+                    "Public key is required (paste the full {ed25519} / "
+                    "{rsa} line).",
+                    ed25519="ssh-ed25519",
+                    rsa="ssh-rsa",
+                ),
                 severity="warning", markup=False,
             )
             self.query_one(
@@ -533,22 +546,22 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     # ------------------------------------------------------------------
 
     async def _do_add(self, svc, name: str, public_key: str) -> None:
-        self._set_status(literal(f"Adding key {display_text(self.app, name)}…", "dim"))
+        self._set_status(literal(tr("Adding key {name}…", name=display_text(self.app, name)), "dim"))
         try:
             await svc.create_ssh_key(name, public_key)
         except Exception as exc:
             logger.error("Hetzner SSH key add failed for %s: %s", name, exc)
             self._set_status(
-                literal(display_text(self.app, f"Add failed: {self._short_err(exc)}"), "$text-error")
+                literal(display_text(self.app, tr("Add failed: {error}", error=self._short_err(exc))), "$text-error")
             )
             self.notify(
-                f"Add failed: {exc}", severity="error", markup=False,
+                tr("Add failed: {error}", error=exc), severity="error", markup=False,
             )
             return
         self._last_added_key_name = name
         self._keys_mutated = True
         self.notify(
-            f"SSH key {name!r} registered.",
+            tr("SSH key {name} registered.", name=repr(name)),
             severity="information", markup=False,
         )
         await self._load_keys()
@@ -559,19 +572,22 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Delete SSH key",
-                description=with_bold_values(
-                    "Remove {} from your Hetzner Cloud project.",
-                    key.get('name', identifier),
+                title=tr("Delete SSH key"),
+                description=message_content(
+                    tr("Remove [bold]{name}[/bold] from your Hetzner Cloud project.", name="${name}"),
+                    name=key.get('name', identifier),
                 ),
                 consequences=[
-                    "The key is removed from Hetzner's project registry",
-                    "Existing servers that already have this key in "
-                    "authorized_keys are unaffected",
-                    "New servers can no longer reference this key by name",
+                    tr("The key is removed from Hetzner's project registry"),
+                    tr(
+                        "Existing servers that already have this key in "
+                        "{file} are unaffected",
+                        file="authorized_keys",
+                    ),
+                    tr("New servers can no longer reference this key by name"),
                 ],
                 confirm_text="delete",
-                action_label="Delete key",
+                action_label=tr("Delete key"),
                 severity="warning",
             )
         )
@@ -579,7 +595,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         self._set_status(
-            literal(f"Deleting key {key.get('name', identifier)}…", "dim")
+            literal(tr("Deleting key {name}…", name=key.get('name', identifier)), "dim")
         )
         try:
             await svc.delete_ssh_key(identifier)
@@ -588,15 +604,15 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
                 "Hetzner SSH key delete failed for %s: %s", identifier, exc,
             )
             self._set_status(
-                literal(f"Delete failed: {self._short_err(exc)}", "$text-error")
+                literal(tr("Delete failed: {error}", error=self._short_err(exc)), "$text-error")
             )
             self.notify(
-                f"Delete failed: {exc}", severity="error", markup=False,
+                tr("Delete failed: {error}", error=exc), severity="error", markup=False,
             )
             return
         self._keys_mutated = True
         self.notify(
-            f"SSH key {identifier!r} deleted.",
+            tr("SSH key {identifier} deleted.", identifier=repr(identifier)),
             severity="information", markup=False,
         )
         await self._load_keys()

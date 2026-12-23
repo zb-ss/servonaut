@@ -9,6 +9,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.services.hetzner_storage_box_api import BOX_ACCESS_FIELDS, PLAN_FIELDS, SUBACCOUNT_ACCESS_FIELDS
 from servonaut.services.hetzner_storage_box_review import box_arguments, check_password
@@ -17,40 +18,52 @@ from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame
 from servonaut.widgets.dialogs.frame import DIALOG_VERTICAL_BREAKPOINTS
 
 BOX_LABELS = {
-    "create": "Provision Storage Box", "resize": "Resize", "access": "Change access settings",
-    "protect": "Change deletion protection", "delete": "Delete Storage Box", "password_reset": "Reset Box password",
-    "snapshot_create": "Take snapshot", "snapshot_delete": "Delete snapshot", "snapshot_rollback": "Roll back snapshot",
-    "snapshot_schedule": "Snapshot schedule", "subaccount_create": "Create subaccount", "subaccount_edit": "Edit subaccount",
-    "subaccount_delete": "Delete subaccount", "subaccount_home": "Change home directory",
-    "subaccount_access": "Change access settings", "subaccount_password_reset": "Reset subaccount password",
+    "create": tr("Provision Storage Box"), "resize": tr("Resize"), "access": tr("Change access settings"),
+    "protect": tr("Change deletion protection"), "delete": tr("Delete Storage Box"), "password_reset": tr("Reset Box password"),
+    "snapshot_create": tr("Take snapshot"), "snapshot_delete": tr("Delete snapshot"), "snapshot_rollback": tr("Roll back snapshot"),
+    "snapshot_schedule": tr("Snapshot schedule"), "subaccount_create": tr("Create subaccount"), "subaccount_edit": tr("Edit subaccount"),
+    "subaccount_delete": tr("Delete subaccount"), "subaccount_home": tr("Change home directory"),
+    "subaccount_access": tr("Change access settings"), "subaccount_password_reset": tr("Reset subaccount password"),
 }
 
 _ACCESS_LABELS = {
-    "reachable_externally": "External reachability", "samba_enabled": "Samba", "ssh_enabled": "SSH",
-    "webdav_enabled": "WebDAV", "zfs_enabled": "ZFS snapshots", "readonly": "Read-only access",
+    "reachable_externally": tr("External reachability"), "samba_enabled": "Samba", "ssh_enabled": "SSH",  # not-ui: protocol names
+    "webdav_enabled": "WebDAV", "zfs_enabled": tr("ZFS snapshots"), "readonly": tr("Read-only access"),  # not-ui: protocol name
+}
+_ACCESS_STATES = {
+    "reachable_externally": {
+        True: tr("External reachability On"), False: tr("External reachability Off"),
+        None: tr("External reachability Unknown"),
+    },
+    "samba_enabled": {True: tr("Samba On"), False: tr("Samba Off"), None: tr("Samba Unknown")},
+    "ssh_enabled": {True: tr("SSH On"), False: tr("SSH Off"), None: tr("SSH Unknown")},
+    "webdav_enabled": {True: tr("WebDAV On"), False: tr("WebDAV Off"), None: tr("WebDAV Unknown")},
+    "zfs_enabled": {True: tr("ZFS snapshots On"), False: tr("ZFS snapshots Off"), None: tr("ZFS snapshots Unknown")},
+    "readonly": {True: tr("Read-only access On"), False: tr("Read-only access Off"), None: tr("Read-only access Unknown")},
 }
 _SCHEDULE_LABELS = {
-    "max_snapshots": "Snapshots to retain", "minute": "UTC minute (0–59)", "hour": "UTC hour (0–23)",
-    "day_of_week": "Day of week (1–7, optional)", "day_of_month": "Day of month (1–31, optional)",
+    "max_snapshots": tr("Snapshots to retain"), "minute": tr("UTC minute (0–59)"), "hour": tr("UTC hour (0–23)"),
+    "day_of_week": tr("Day of week (1–7, optional)"), "day_of_month": tr("Day of month (1–31, optional)"),
 }
 _DESTRUCTIVE = {"delete": "delete", "snapshot_delete": "delete", "subaccount_delete": "delete", "snapshot_rollback": "rollback"}
+_STATE_WORDS = {True: trc("setting state", "On"), False: trc("setting state", "Off"), None: tr("Unknown")}
 
 
 def redact_box(app: Any, value: object, *, identifier: bool = False) -> str:
     if value is None or value == "":
-        return "Unknown"
+        return tr("Unknown")
     redactor = getattr(app, "redaction_service", None)
     text = str(value)
     if getattr(app, "demo_mode", False):
         if redactor is None:
-            return "Hidden"
+            return tr("Hidden")
         text = redactor.redact_identifier(text) if identifier else redactor.redact_name(text)
     return single_line_text(text)
 
 
 def capacity_label(value: int | None) -> str:
     if value is None:
-        return "Unknown"
+        return tr("Unknown")
     for unit, size in (("TB", 10**12), ("GB", 10**9), ("MB", 10**6), ("KB", 10**3)):
         if value >= size:
             return f"{value / size:.3g} {unit}"
@@ -60,35 +73,41 @@ def capacity_label(value: int | None) -> str:
 def snapshot_label(app: Any, snapshot: dict) -> str:
     name = redact_box(app, snapshot["name"])
     identity = redact_box(app, snapshot["id"], identifier=True)
-    created = single_line_text(snapshot.get("created") or "Unknown time")
+    created = single_line_text(snapshot.get("created") or tr("Unknown time"))
     return f"{name} · {identity} · {created}"
 
 
 def access_descriptions(settings: dict) -> list[str]:
-    states = {True: "On", False: "Off", None: "Unknown"}
-    return [f"{_ACCESS_LABELS[key]} {states[value]}" for key, value in settings.items()]
+    return [_ACCESS_STATES[key][value] for key, value in settings.items()]
 
 
 def schedule_description(plan: dict | None) -> str:
     if plan is None:
-        return "Off"
+        return trc("setting state", "Off")
     hour, minute = plan.get("hour"), plan.get("minute")
-    time = "Unknown time" if hour is None or minute is None else f"{hour:02d}:{minute:02d} UTC"
+    if hour is None or minute is None:
+        time = tr("Unknown time")
+    else:
+        time = tr("{time} UTC", time=f"{hour:02d}:{minute:02d}")
     days = []
     if plan.get("day_of_week") is not None:
-        days.append(f"day of week {plan['day_of_week']}")
+        days.append(tr("day of week {day}", day=plan["day_of_week"]))
     if plan.get("day_of_month") is not None:
-        days.append(f"day of month {plan['day_of_month']}")
-    time = f"{time}, {', '.join(days)}" if days else time
+        days.append(tr("day of month {day}", day=plan["day_of_month"]))
+    time = trc("between items of a list", ", ").join([time, *days])
     count = plan.get("max_snapshots")
-    return f"{time} · Retain {count if count is not None else 'Unknown'} snapshots"
+    if count is None:
+        retain = tr("Retain Unknown snapshots")
+    else:
+        retain = trn("Retain {count} snapshot", "Retain {count} snapshots", count=count)
+    return f"{time} · {retain}"
 
 
 class _BoxDialog(ModalScreen):
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
-    BINDINGS = [Binding("escape", "back", "Cancel"),
-                Binding("ctrl+e", "app.toggle_demo", "Demo mode", priority=True),
-                Binding("ctrl+shift+d", "app.toggle_demo", "Demo mode", show=False, priority=True)]
+    BINDINGS = [Binding("escape", "back", tr("Cancel")),
+                Binding("ctrl+e", "app.toggle_demo", tr("Demo mode"), priority=True),
+                Binding("ctrl+shift+d", "app.toggle_demo", tr("Demo mode"), show=False, priority=True)]
 
     def __init__(self) -> None:
         super().__init__(classes="dialog-screen")
@@ -105,9 +124,9 @@ class BoxChoiceDialog(_BoxDialog):
     def compose(self) -> ComposeResult:
         yield DialogFrame(
             heading=Static(self.title), body=DialogBody(Select(
-                [(literal(label), value) for label, value in self.options()], id="box_choice_select", prompt="Select an option",
+                [(literal(label), value) for label, value in self.options()], id="box_choice_select", prompt=tr("Select an option"),
             )), actions=DialogActions(
-                Button("Cancel", id="btn_box_cancel"), Button("Continue", id="btn_box_continue", disabled=True, variant="primary"),
+                Button(tr("Cancel"), id="btn_box_cancel"), Button(tr("Continue"), id="btn_box_continue", disabled=True, variant="primary"),
             ),
         )
 
@@ -140,7 +159,7 @@ class BoxActionForm(_BoxDialog):
     def compose(self) -> ComposeResult:
         yield DialogFrame(
             heading=Static(BOX_LABELS[self.operation]), body=DialogBody(*self._fields(), Static(id="box_form_error")),
-            actions=DialogActions(Button("Cancel", id="btn_box_cancel"), Button("Review", id="btn_box_form_review", variant="warning")),
+            actions=DialogActions(Button(tr("Cancel"), id="btn_box_cancel"), Button(tr("Review"), id="btn_box_form_review", variant="warning")),
         )
 
     def _fields(self) -> list:
@@ -148,29 +167,30 @@ class BoxActionForm(_BoxDialog):
         fields = []
         mask_details = getattr(self.app, "demo_mode", False)
         if op in {"create", "subaccount_create", "subaccount_edit"}:
-            fields.extend((Label("Name" if op == "create" else "Name (optional)"), Input(
+            fields.extend((Label(tr("Name") if op == "create" else tr("Name (optional)")), Input(
                 value=(self.subaccount or {}).get("name") or "", id="box_form_name", password=mask_details,
             )))
         if op in {"create", "resize"}:
             options = [(literal(f"{row['name']} · {capacity_label(row['capacity_bytes'])}"), row["id"]) for row in self.types]
-            fields.extend((Label("Storage Box type"), Select(options, id="box_form_type", prompt="Select a type")))
+            fields.extend((Label(tr("Storage Box type")), Select(options, id="box_form_type", prompt=tr("Select a type"))))
         if op == "create":
-            manual_location = Input(placeholder="Hetzner location code", id="box_form_location_code")
+            manual_location = Input(placeholder=tr("Hetzner location code"), id="box_form_location_code")
             manual_location.display = False
-            fields.extend((Label("Location"), Select([], id="box_form_location", prompt="Select a type first", disabled=True), manual_location))
+            fields.extend((Label(tr("Location")), Select([], id="box_form_location", prompt=tr("Select a type first"), disabled=True), manual_location))
         if op in {"snapshot_create", "subaccount_create", "subaccount_edit"}:
-            fields.extend((Label("Description (optional)"), Input(value=(self.subaccount or {}).get("description") or "", id="box_form_description", password=mask_details)))
+            fields.extend((Label(tr("Description (optional)")), Input(value=(self.subaccount or {}).get("description") or "", id="box_form_description", password=mask_details)))
         if op in {"subaccount_create", "subaccount_home"}:
-            fields.extend((Label("Home directory"), Input(value=(self.subaccount or {}).get("home_directory") or "", id="box_form_home", password=mask_details)))
+            fields.extend((Label(tr("Home directory")), Input(value=(self.subaccount or {}).get("home_directory") or "", id="box_form_home", password=mask_details)))
         if op in {"access", "subaccount_access"}:
             current = (self.subaccount or self.box)["access_settings"]
             keys = SUBACCOUNT_ACCESS_FIELDS if self.subaccount else BOX_ACCESS_FIELDS
             for key in sorted(keys):
                 label = access_descriptions({key: current.get(key)})[0]
-                fields.extend((Label(label), Select([("On", "on"), ("Off", "off")], prompt="Leave unchanged", id=f"box_access_{key}")))
+                choices = [(_STATE_WORDS[True], "on"), (_STATE_WORDS[False], "off")]
+                fields.extend((Label(label), Select(choices, prompt=tr("Leave unchanged"), id=f"box_access_{key}")))
         if op == "snapshot_schedule":
             plan = self.box["snapshot_plan"] or {}
-            fields.extend((Label("Automatic snapshots"), Select([("On", "on"), ("Off", "off")],
+            fields.extend((Label(tr("Automatic snapshots")), Select([(_STATE_WORDS[True], "on"), (_STATE_WORDS[False], "off")],
                           allow_blank=False, value="on" if plan else "off", id="box_form_schedule")))
             for key in PLAN_FIELDS:
                 value = plan.get(key)
@@ -231,7 +251,7 @@ class BoxActionForm(_BoxDialog):
             try:
                 args = self._arguments()
             except ValueError:
-                self.query_one("#box_form_error", Static).update("Check the required fields, access settings and schedule values.")
+                self.query_one("#box_form_error", Static).update(tr("Check the required fields, access settings and schedule values."))
             else:
                 self.dismiss(args)
 
@@ -261,9 +281,9 @@ class BoxPasswordDialog(_BoxDialog):
 
     def compose(self) -> ComposeResult:
         yield DialogFrame(
-            heading=Static("Enter the Storage Box password"), body=DialogBody(
+            heading=Static(tr("Enter the Storage Box password")), body=DialogBody(
                 self._field, Static(id="box_secret_error"),
-            ), actions=DialogActions(Button("Cancel", id="btn_box_cancel"), Button("Submit approved change", id="btn_box_secret_submit", variant="warning")),
+            ), actions=DialogActions(Button(tr("Cancel"), id="btn_box_cancel"), Button(tr("Submit approved change"), id="btn_box_secret_submit", variant="warning")),
         )
 
     def on_unmount(self) -> None:
@@ -302,15 +322,15 @@ class BoxReviewDialog(_BoxDialog):
         if self._price_unavailable:
             yield DialogFrame(
                 heading=heading,
-                body=DialogBody(content, Label("The new monthly price is unavailable. Refresh pricing and request a new review.")),
-                actions=DialogActions(Button("Close", id="btn_box_cancel")),
+                body=DialogBody(content, Label(tr("The new monthly price is unavailable. Refresh pricing and request a new review."))),
+                actions=DialogActions(Button(tr("Close"), id="btn_box_cancel")),
             )
             return
         yield DialogFrame(
             heading=heading,
             body=DialogBody(
-                content, Label(f"Type {self.phrase} to confirm"), Input(id="box_review_phrase"),
-            ), actions=DialogActions(Button("Cancel", id="btn_box_cancel"), Button("Confirm", id="btn_box_confirm", variant="error", disabled=True)),
+                content, Label(tr("Type {word} to confirm", word=self.phrase)), Input(id="box_review_phrase"),
+            ), actions=DialogActions(Button(tr("Cancel"), id="btn_box_cancel"), Button(tr("Confirm"), id="btn_box_confirm", variant="error", disabled=True)),
         )
 
     def on_mount(self) -> None:
@@ -332,35 +352,40 @@ class BoxReviewDialog(_BoxDialog):
 
 def box_review_text(app: Any, account: str, preview: dict) -> str:
     args, box = preview["arguments"], preview["box"]
-    project = shown_label(app, account) or "Default"
+    project = shown_label(app, account) or tr("Default")
     if box is None:
         lines = [f"{project}/storage-box/new/{redact_box(app, args['name'])}"]
     else:
         lines = [f"{project}/storage-box/{redact_box(app, box['id'], identifier=True)} · {redact_box(app, box['name'])}"]
     if snapshot := preview["snapshot"]:
-        lines.append(f"Snapshot {snapshot_label(app, snapshot)}")
+        lines.append(tr("Snapshot {snapshot}", snapshot=snapshot_label(app, snapshot)))
     if subaccount := preview["subaccount"]:
-        lines.append(f"Subaccount {redact_box(app, subaccount['id'], identifier=True)} · {redact_box(app, subaccount['name'])}")
+        lines.append(tr("Subaccount {identifier} · {name}", identifier=redact_box(app, subaccount["id"], identifier=True),
+                        name=redact_box(app, subaccount["name"])))
     if pricing := preview["pricing"]:
         if box is not None:
-            lines.append(f"Current capacity {capacity_label(box['capacity_bytes'])}")
+            lines.append(tr("Current capacity {capacity}", capacity=capacity_label(box["capacity_bytes"])))
         lines.extend(_pricing_lines(pricing))
     if impact := preview["impact"]:
         lines.extend(_impact_lines(app, impact))
     if "schedule" in args:
-        lines.append(f"New schedule {schedule_description(args['schedule'])}")
+        lines.append(tr("New schedule {schedule}", schedule=schedule_description(args["schedule"])))
     if "access_settings" in args:
         settings = args["access_settings"]
         before = (subaccount or box or {}).get("access_settings", {})
-        states = {True: "On", False: "Off", None: "Unknown"}
         for key, value in settings.items():
-            lines.append(f"{_ACCESS_LABELS[key]} {states[before.get(key)]} → {states[value]}")
+            lines.append(f"{_ACCESS_LABELS[key]} {_STATE_WORDS[before.get(key)]} → {_STATE_WORDS[value]}")
     if "delete" in args:
-        lines.append("Enable deletion protection" if args["delete"] else "Disable deletion protection")
-    for label, field in (("Name", "name"), ("Description", "description"), ("Home directory", "home_directory")):
+        lines.append(tr("Enable deletion protection") if args["delete"] else tr("Disable deletion protection"))
+    fields = (
+        ("name", lambda value: tr("Name {value}", value=value), tr("Name Clear")),
+        ("description", lambda value: tr("Description {value}", value=value), tr("Description Clear")),
+        ("home_directory", lambda value: tr("Home directory {value}", value=value), tr("Home directory Clear")),
+    )
+    for field, changed, cleared in fields:
         if field in args and not (field == "name" and box is None):
-            lines.append(f"{label} {redact_box(app, args[field]) if args[field] else 'Clear'}")
-    lines.append(f"Recovery reference {redact_box(app, preview['marker'], identifier=True)}")
+            lines.append(changed(redact_box(app, args[field])) if args[field] else cleared)
+    lines.append(tr("Recovery reference {reference}", reference=redact_box(app, preview["marker"], identifier=True)))
     if warning := preview.get("recovery_warning"):
         lines.append(warning)
     return "\n".join(lines)
@@ -370,26 +395,36 @@ def _pricing_lines(pricing: dict) -> list[str]:
     lines = [f"{pricing['type']} · {capacity_label(pricing['capacity_bytes'])} · {pricing['location']}"]
     rates = pricing.get("rates") or {}
     monthly, hourly = (rates.get(key) or {} for key in ("price_monthly", "price_hourly"))
-    currency = pricing.get("currency") or "project currency"
-    for label, entry in (("Monthly", monthly), ("Hourly", hourly)):
-        total = entry.get("gross")
-        lines.append(f"{label} gross {total} ({currency})" if total is not None else f"{label} price unknown")
+    currency = pricing.get("currency") or tr("project currency")
+    if (total := monthly.get("gross")) is not None:
+        lines.append(tr("Monthly gross {amount} ({currency})", amount=total, currency=currency))
+    else:
+        lines.append(tr("Monthly price unknown"))
+    if (total := hourly.get("gross")) is not None:
+        lines.append(tr("Hourly gross {amount} ({currency})", amount=total, currency=currency))
+    else:
+        lines.append(tr("Hourly price unknown"))
     if (setup := (rates.get("setup_fee") or {}).get("gross")) is not None:
-        lines.append(f"Setup gross {setup} ({currency})")
+        lines.append(tr("Setup gross {amount} ({currency})", amount=setup, currency=currency))
     if (change := pricing.get("monthly_gross_change")) is not None:
-        lines.append(f"Monthly gross change {change} ({currency})")
+        lines.append(tr("Monthly gross change {amount} ({currency})", amount=change, currency=currency))
     return lines
 
 
 def _impact_lines(app: Any, impact: dict) -> list[str]:
     lines = [impact[key] for key in ("data", "retention") if key in impact]
     if "previous_schedule" in impact:
-        lines.append(f"Previous schedule {schedule_description(impact['previous_schedule'])}")
-    for key, title in (("newer_snapshots", "Newer snapshots removed"), ("snapshots", "Snapshots removed"), ("subaccounts", "Subaccounts removed")):
+        lines.append(tr("Previous schedule {schedule}", schedule=schedule_description(impact["previous_schedule"])))
+    sections = (
+        ("newer_snapshots", tr("Newer snapshots removed"), tr("Newer snapshots removed · None")),
+        ("snapshots", tr("Snapshots removed"), tr("Snapshots removed · None")),
+        ("subaccounts", tr("Subaccounts removed"), tr("Subaccounts removed · None")),
+    )
+    for key, title, empty in sections:
         if key not in impact:
             continue
         rows = impact[key]
-        lines.append(title if rows else f"{title} · None")
+        lines.append(title if rows else empty)
         if key == "subaccounts":
             lines.extend(f"  {redact_box(app, row['id'], identifier=True)} · {redact_box(app, row['name'])}" for row in rows)
         else:
