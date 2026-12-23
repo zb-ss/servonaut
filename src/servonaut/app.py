@@ -24,6 +24,7 @@ from textual import events
 from textual.screen import ModalScreen
 
 from servonaut.runtime import DistributionKind, RuntimeLayout, detect_runtime
+from servonaut.providers.descriptors import registered
 from servonaut.services.plan_labels import PRICING_URL
 from servonaut.services.apt_runtime import (
     APT_RESTART_EXIT_CODE, AptBuildIdentity, AptChange, AptRuntimeMonitor, AptUpgradeState,
@@ -91,7 +92,11 @@ def _configured_account_labels(app) -> List[str]:
     if manager is None:
         return []
     try:
-        return [ref.label for ref in all_account_refs(manager.get())]
+        labels = [ref.label for ref in all_account_refs(manager.get())]
+        accounts = getattr(app, "accounts", None)
+        if accounts is not None:
+            labels.extend(accounts.registered_account_labels())
+        return labels
     except Exception:  # a display helper never breaks a notification
         return []
 
@@ -667,7 +672,8 @@ class ServonautApp(App):
         if aws is not None:
             fleet.extend(aws.get_cached_instances())
         fleet.extend(self.custom_server_service.list_as_instances())
-        for provider in ("ovh", "hetzner", "hetzner-robot"):
+        added = (descriptor.id for descriptor in registered())
+        for provider in ("ovh", "hetzner", "hetzner-robot", *added):
             inventory = self.provider_inventory(provider)
             if inventory is not None:
                 fleet.extend(inventory.get_cached_instances())
@@ -736,11 +742,14 @@ class ServonautApp(App):
         or accounts, so every surface (screens, chat tools, relay) moves to
         the new accounts together instead of some keeping stale services.
         """
-        had_robot = self.accounts.fleet("hetzner-robot") is not None
+        # Providers whose rows are re-listed here, from the new accounts' caches.
+        relisted = ("hetzner-robot", *(descriptor.id for descriptor in registered()))
+        had = {family for family in relisted if self.accounts.fleet(family) is not None}
         self.accounts.rebuild(self.config_manager.get())
-        robot = self.accounts.fleet("hetzner-robot")
-        if had_robot or robot is not None:
-            self.replace_instances("hetzner-robot", robot.get_cached_instances() if robot else [])
+        for family in relisted:
+            fleet = self.accounts.fleet(family)
+            if family in had or fleet is not None:
+                self.replace_instances(family, fleet.get_cached_instances() if fleet else [])
         self._bind_provider_aliases()
         self._register_demo_account_labels()
         tools = getattr(self, "servonaut_tools", None)

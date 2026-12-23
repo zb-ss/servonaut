@@ -13,6 +13,8 @@ import logging
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from servonaut.providers.descriptors import row_family
+
 # Defined outside the screens package so services and widgets can show demo
 # text without importing the package (which imports them back).
 from servonaut.utils.demo_display import (  # noqa: F401
@@ -184,19 +186,9 @@ class keep_cursor:  # noqa: N801 — reads as a statement: ``with keep_cursor(sc
                 table.move_cursor(row=row)
 
 
-# Which slice of the fleet a row belongs to. AWS rows carry no flag.
-_SOURCE_FLAGS = {
-    "shared": "is_shared", "custom": "is_custom", "ovh": "is_ovh",
-    "hetzner-robot": "is_hetzner_robot", "hetzner": "is_hetzner",
-}
-
-
 def row_source(row: Dict[str, Any]) -> str:
-    """``"shared"``, ``"custom"``, ``"ovh"``, ``"hetzner"`` or ``"aws"``."""
-    for source, flag in _SOURCE_FLAGS.items():
-        if row.get(flag):
-            return source
-    return "aws"
+    """Which slice of the fleet a row belongs to: its provider family."""
+    return row_family(row)
 
 
 def replace_instances(

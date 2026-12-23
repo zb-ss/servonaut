@@ -180,6 +180,10 @@ _TOOL_GUARDS: Dict[str, Literal["readonly", "standard", "dangerous"]] = {
     "pending_updates": "readonly",
     "security_audit": "readonly",
     "service_state": "readonly",
+    # --- Power of connected providers' servers ---
+    "server_start": "standard",
+    "server_stop": "standard",
+    "server_reboot": "standard",
 }
 
 # Strict ordering of guard severity. Used by :func:`_escalate_guard` to
@@ -319,6 +323,11 @@ _LOCAL_TOOL_HANDLERS: Dict[str, str] = {
     "hetzner_shutdown":           "hetzner_shutdown",
     "hetzner_reboot":             "hetzner_reboot",
     "hetzner_create_ssh_key":     "hetzner_create_ssh_key",
+
+    # --- Power of connected providers' servers ---
+    "server_start":               "server_start",
+    "server_stop":                "server_stop",
+    "server_reboot":              "server_reboot",
 
     # --- Hetzner lifecycle (dangerous tier) ---
     "hetzner_create_server":      "hetzner_create_server",

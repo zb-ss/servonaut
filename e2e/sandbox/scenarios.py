@@ -13,8 +13,12 @@
     groups and CloudTrail events of their own. Hetzner also has projects
     with empty or unavailable image inventory. A second Robot account shares
     a server name with the first, and the first shares a server number with Cloud.
+``contract-provider``
+    Everything in ``single`` plus ``examplecloud``, a fake provider added at run
+    time through the provider contract, with two accounts that each hold a
+    server named ``web-1``. The second one's is the loopback SSH target.
 
-In both, two servers accept SSH on the loopback SSH servers: ``web-1`` (a
+In all of them, two servers accept SSH on the loopback SSH servers: ``web-1`` (a
 custom server on the target) and ``app-1`` (reached through ``bastion-1``).
 Every other address is refused by the SSH pass-through, as an unreachable
 server would be.
@@ -40,13 +44,15 @@ from servonaut.utils.instance_resolver import display_name, qualified_reference
 from e2e.harness import aws, fleet, hetzner_dns_fixtures, hetzner_firewalls, hetzner_floating_ips, hetzner_images, hetzner_storage_boxes, hetzner_volumes, load_balancer_fleet, network_fleet, placement_fleet, remote_fleet
 from e2e.harness.aws import waf_log_record
 from e2e.harness.cloudtrail_stub import cloudtrail_event
+from e2e.harness.fake_contract_provider import FAMILY as CONTRACT_FAMILY
+from e2e.harness.fake_providers import contract as fake_contract
 from e2e.harness.fake_providers import hetzner as fake_hetzner
 from e2e.harness.fake_cloud.routes_findings import block_ip_remediation, rate_limit_remediation
 from e2e.harness.fake_providers import ovh as fake_ovh
 from e2e.harness.hetzner_robot import PRIMARY as ROBOT_PRIMARY, SHARED_NUMBER, STAGING as ROBOT_SECOND
 from e2e.harness.hetzner_robot import seed_robot_settings
 from e2e.harness.seed import HomeSeeder
-from e2e.sandbox.state import MULTI_ACCOUNT, SCENARIOS
+from e2e.sandbox.state import CONTRACT_PROVIDER, MULTI_ACCOUNT, SCENARIOS
 
 REGION = "us-east-1"
 WAF_LOG_GROUP = "aws-waf-logs-qa"
@@ -161,7 +167,10 @@ class ScenarioSeeder:
         custom_web_1 = self._custom_web_1()
         entries.append(custom_web_1)
         self._seed_findings(custom_web_1)
-        self._config(multi, robot)
+        contract = scenario == CONTRACT_PROVIDER
+        if contract:
+            entries += self._contract()
+        self._config(multi, robot, contract)
         notes = [
             "SSH works for the servers marked ssh=yes; every other address is refused "
             "like an unreachable host. Both reach the same loopback SSH server (hostname "
@@ -220,6 +229,12 @@ class ScenarioSeeder:
                 f"Floating IPs: both projects have an address called {hetzner_floating_ips.SHARED_NAME}. "
                 f"Choose {hetzner_images.EMPTY_PROJECT} for an empty inventory or "
                 f"{hetzner_images.UNAVAILABLE_PROJECT} for an inventory error."
+            )
+        if contract:
+            notes.append(
+                f"ExampleCloud ({CONTRACT_FAMILY}): accounts {fake_contract.PRIMARY_ACCOUNT} and "
+                f"{fake_contract.SECOND_ACCOUNT} each hold a web-1; "
+                f"{fake_contract.SECOND_ACCOUNT}/web-1 accepts SSH, by host name."
             )
         return Seeded(fleet=entries, notes=notes)
 
@@ -406,6 +421,18 @@ class ScenarioSeeder:
             ]
         return entries
 
+    def _contract(self) -> list[FleetEntry]:
+        fake_contract.seed_fleet(self.providers.contract, self.world.target.port)
+        return [
+            _entry(
+                CONTRACT_FAMILY, account.label, server["name"],
+                f"{CONTRACT_FAMILY}-{server['id']}", server["state"], qualified=True,
+                ssh=account.label == fake_contract.SECOND_ACCOUNT,
+            )
+            for account in self.providers.contract.all()
+            for server in account.servers.values()
+        ]
+
     # -- SSH and config ------------------------------------------------------
 
     def _custom_web_1(self) -> FleetEntry:
@@ -414,7 +441,7 @@ class ScenarioSeeder:
         return _entry("custom", "", server.name, f"custom-{server.name}", "-",
                       qualified=False, ssh=True)
 
-    def _config(self, multi: bool, robot: HetznerRobotConfig) -> None:
+    def _config(self, multi: bool, robot: HetznerRobotConfig, contract: bool) -> None:
         # app-1 is reached through bastion-1 at its private address.
         assert remote_fleet.APP_1.private_ip is not None
         self.world.route(remote_fleet.APP_1.private_ip)
@@ -428,7 +455,11 @@ class ScenarioSeeder:
         ) if multi else ()
         hetzner_accounts = [seed.hetzner_account(label) for label in hetzner_labels]
         ovh_accounts = [seed.ovh_account(fleet.OVH_SECOND_ACCOUNT)] if multi else []
+        instance_keys = {
+            f"{CONTRACT_FAMILY}-{fake_contract.LAB_WEB_1_ID}": remote_fleet.WEB_1_KEY_PATH,
+        } if contract else {}
         seed.config(
+            instance_keys=instance_keys,
             aws=seed.aws_config(default_region=REGION, accounts=aws_accounts),
             hetzner=seed.hetzner_config(accounts=hetzner_accounts),
             hetzner_robot=robot,

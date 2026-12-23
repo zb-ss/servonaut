@@ -59,6 +59,8 @@ DEFAULT_GATES = {
     "have_hetzner_robot": False,
     "have_ip_ban": False,
     "have_memory": True,
+    # Needs a provider with power actions; test_contract_provider_mcp.py has one.
+    "have_server_power": False,
 }
 DEFAULT_TOOLS = _catalogue(**DEFAULT_GATES)
 GUARD_TOOLS = _catalogue(**{**DEFAULT_GATES, "have_hetzner_robot": True})
@@ -166,6 +168,7 @@ async def test_tool_list_with_every_provider_configured(have_robot, mcp, journey
         names = await session.tool_names()
     everything = _catalogue(
         have_ovh=True, have_hetzner=True, have_hetzner_robot=have_robot, have_ip_ban=True, have_memory=True,
+        have_server_power=False,
     )
     assert names == everything
     assert ROBOT_TOOLS.intersection(names) == (ROBOT_TOOLS if have_robot else set())

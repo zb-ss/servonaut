@@ -552,6 +552,7 @@ _BASE_INSTRUCTIONS = (
     "Mutating tools include (non-exhaustive): hetzner_create_server, "
     "hetzner_delete_server, hetzner_power_on, hetzner_power_off, "
     "hetzner_shutdown, hetzner_reboot, hetzner_create_ssh_key, "
+    "server_start, server_stop, server_reboot, "
     "hetzner_robot_reset_software, hetzner_robot_reset_hardware, "
     "ovh_create_instance, ovh_delete_instance, ovh_start_instance, "
     "ovh_stop_instance, ovh_reboot_instance, transfer_file, "
@@ -642,6 +643,7 @@ def create_mcp_server():
             # Read per listing: switching AWS off in Settings takes effect at
             # the agent's next tools/list.
             have_aws=tools.has_aws,
+            have_server_power=tools.has_server_power,
         )
 
     session_id = uuid.uuid4().hex[:12]

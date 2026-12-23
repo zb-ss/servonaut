@@ -196,17 +196,17 @@ class TestPersonalTier:
 
     def test_unknown_provider_cloud_row_skips_personal_tier(self):
         """A non-custom row of another provider makes no lookup."""
-        gcp_inst = {
+        other_inst = {
             "id": "vps-1",
             "name": "vps-1",
-            "provider": "gcp",
+            "provider": "examplecloud",
             "public_ip": "3.4.5.6",
         }
         resolver = _make_resolver(
             bw_get_ref={"ssh_credential_ref": {"item_id": "should-not-be-used"}},
             ssh_key_path="/ssh/vps-key",
         )
-        result = _run(resolver.resolve(gcp_inst))
+        result = _run(resolver.resolve(other_inst))
         assert result is not None
         assert result.source == "local"
         resolver._bw.get_personal_instance_ref.assert_not_awaited()
@@ -293,15 +293,15 @@ class TestPersonalTier:
         )
 
     def test_invalid_provider_skips_personal_tier_no_propagation(self):
-        """Unknown provider (e.g. 'gcp') → validation silently skips tier."""
-        gcp_inst = {
-            "id": "gcp-1234",
-            "name": "gcp-instance",
-            "provider": "gcp",  # not in {aws, ovh, hetzner}
-            "public_ip": "5.6.7.8",
+        """A provider the service does not accept → validation silently skips tier."""
+        other_inst = {
+            "id": "vm-1234",
+            "name": "web-1",
+            "provider": "examplecloud",
+            "public_ip": "9.9.9.9",
         }
-        resolver = _make_resolver(ssh_key_path="/ssh/gcp-key")
-        result = _run(resolver.resolve(gcp_inst))
+        resolver = _make_resolver(ssh_key_path="/ssh/vm-key")
+        result = _run(resolver.resolve(other_inst))
         assert result is not None
         assert result.source == "local"
         resolver._bw.get_personal_instance_ref.assert_not_awaited()

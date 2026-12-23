@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from e2e.harness import provider_redirects
+from e2e.harness import child_guard, provider_redirects
 
 # Read by child_guard.py: module constants pointed at the fakes.
 REDIRECTS_ENV = "SERVONAUT_E2E_REDIRECTS"
@@ -87,3 +87,14 @@ def providers_env(server: Any) -> dict[str, str]:
         ROBOT_API_URL_ENV: server.robot_url,
         provider_redirects.ENV_REDIRECTS: json.dumps(wanted),
     }
+
+
+def contract_env(server: Any) -> dict[str, str]:
+    """Register the fake contract provider with *server*'s accounts; {} without any."""
+    accounts = [
+        {"label": account.label, "token": account.token} for account in server.contract.all()
+    ]
+    if not accounts:
+        return {}
+    settings = {"url": server.contract_url, "accounts": accounts}
+    return {child_guard.ENV_CONTRACT_PROVIDER: json.dumps(settings)}

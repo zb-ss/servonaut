@@ -6,10 +6,11 @@ import dataclasses
 import time
 from datetime import timedelta
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from weakref import WeakKeyDictionary
 
 from rich.cells import cell_len
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.content import Content
 from textual.css.query import NoMatches
@@ -19,6 +20,9 @@ from textual.timer import Timer
 from textual.widgets import Button, Footer, Input, Label, Static, TextArea
 from textual.worker import Worker, WorkerState
 
+from servonaut.providers.descriptors import registered, title_for
+from servonaut.providers.rows import ssh_hints
+from servonaut.services.connection_service import hinted_login
 from servonaut.utils.ssh_names import SSHRefusal
 
 from servonaut.screens._binding_guard import check_action_passthrough
@@ -36,8 +40,9 @@ from servonaut.widgets.dialogs import (
 )
 from servonaut.screens._fleet_filter import (
     provider_label,
-    ALL, PROVIDERS, PROVIDER_LABELS, STATES, STATE_LABELS, STATE_OTHER,
-    FleetFacets, FleetFilter, facets, next_choice, row_provider, row_state, summary,
+    ALL, STATES, STATE_LABELS, STATE_OTHER,
+    FleetFacets, FleetFilter, facets, next_choice, provider_choices, row_provider, row_state,
+    summary,
 )
 from servonaut.screens._fleet_load import FleetLoad, format_ago, render_load
 from servonaut.screens._footer_fit import fit_footer
@@ -77,6 +82,40 @@ def _is_aws_row(instance: dict) -> bool:
 def _sentence(text: str) -> str:
     """*text* without its closing full stop: provider errors often end in one."""
     return text.rstrip().rstrip(".")
+
+
+# A registered provider's load worker is named after its family.
+_PROVIDER_WORKER_PREFIX = "provider_refresh:"
+
+# The (provider, account, reason) of each unusable account an app session has
+# been told about: the screen is rebuilt on every visit, the notice is not.
+_REPORTED_UNAVAILABLE: WeakKeyDictionary[App, set[tuple[str, str, str]]] = WeakKeyDictionary()
+
+
+def _refresh_error(provider: str, reason: str) -> str:
+    return "{provider} refresh error: {reason}".format(provider=provider, reason=reason)
+
+
+def _refresh_incomplete(provider: str, reason: str) -> str:
+    return "{provider} refresh incomplete. {reason}".format(provider=provider, reason=reason)
+
+
+def _refresh_fell_back(provider: str, reason: str) -> str:
+    return "{provider} refresh failed: {reason}. Showing cached instances.".format(
+        provider=provider, reason=_sentence(reason),
+    )
+
+
+def _refreshed(provider: str, count: int) -> str:
+    if count == 1:
+        return "{provider} refreshed: 1 instance".format(provider=provider)
+    return "{provider} refreshed: {count} instances".format(provider=provider, count=count)
+
+
+def _account_unavailable(provider: str, account: str, reason: str) -> str:
+    return "{provider} account {account} is not available: {reason}".format(
+        provider=provider, account=account, reason=reason,
+    )
 
 
 class FleetSearchInput(Input):
@@ -137,7 +176,7 @@ class FleetChip(Button):
             # The chip row is tight: the key lives in the tooltip, not on the label.
             tooltip += "; press x to show every server"
         super().__init__(
-            label, id=f"chip_{group}_{value}", classes="fleet-chip", compact=True,
+            Content(label), id=f"chip_{group}_{value}", classes="fleet-chip", compact=True,
             tooltip=tooltip,
         )
         self.group = group
@@ -634,8 +673,8 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         yield FleetChip("state", state, STATE_LABELS[state])
                 with Horizontal(id="fleet_provider_chips"):
                     yield Static("│", classes="fleet-chip-divider", markup=False)
-                    for provider in PROVIDERS:
-                        yield FleetChip("provider", provider, PROVIDER_LABELS[provider])
+                    for provider in self._provider_choices():
+                        yield FleetChip("provider", provider, title_for(provider))
             with Horizontal(id="fleet_fresh"):
                 yield Static("", id="fleet_updated", markup=False)
                 refresh = LinkButton(
@@ -784,6 +823,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             robot = self.app.provider_inventory("hetzner-robot")
             if robot is not None and not robot.is_cache_fresh():
                 self._fetch_hetzner_robot_instances()
+            for descriptor in registered():
+                added = self.app.provider_inventory(descriptor.id)
+                # No inventory: the loader says why no account can be used.
+                if added is None or not added.is_cache_fresh():
+                    self._fetch_registered_instances(descriptor.id)
             self._sync_empty_fleet()
             return
 
@@ -795,6 +839,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             self._fetch_ovh_instances()
             self._fetch_hetzner_instances()
             self._fetch_hetzner_robot_instances()
+            self._fetch_registered_providers()
         self._sync_empty_fleet()
 
     def _fetch_instances(self, force_refresh: bool = False) -> None:
@@ -837,10 +882,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 exclusive=True,
                 exit_on_error=False,
             )
-        # Also refresh OVH + Hetzner instances if those providers are enabled
+        # Also refresh every other configured provider
         self._fetch_ovh_instances()
         self._fetch_hetzner_instances()
         self._fetch_hetzner_robot_instances()
+        self._fetch_registered_providers()
 
     def _fetch_ovh_instances(self) -> None:
         """Refresh every OVH account's instances in background via worker."""
@@ -893,6 +939,103 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             "hetzner-robot", inventory.fetch_instances_cached(force_refresh=True),
             name="hetzner_robot_refresh", group="hetzner_robot_refresh", exclusive=True, exit_on_error=False,
         )
+
+    def _fetch_registered_providers(self, *, asked: bool = False) -> None:
+        """Refresh every registered provider's instances in background."""
+        for descriptor in registered():
+            self._fetch_registered_instances(descriptor.id, asked=asked)
+
+    def _fetch_registered_instances(self, family: str, *, asked: bool = False) -> None:
+        """Refresh every account of one registered provider via worker.
+
+        A refresh still listing the same provider is replaced.
+
+        Args:
+            family: The registered provider.
+            asked: The user asked for this refresh.
+        """
+        inventory = self.app.provider_inventory(family)
+        if inventory is None:
+            self._report_unavailable_accounts(family, asked=asked)
+            return
+        self._begin_load(family)
+        self._expect_team_memory_load(family)
+        name = _PROVIDER_WORKER_PREFIX + family
+        self._run_load(
+            family, inventory.fetch_instances_cached(force_refresh=True),
+            # Its own group: an exclusive AWS restart must not cancel it.
+            name=name, group=name, exclusive=True, exit_on_error=False,
+        )
+
+    def _report_unavailable_accounts(self, family: str, *, asked: bool) -> None:
+        """Say why a registered provider with no usable account lists nothing.
+
+        Said once per app session unless the user asked for the refresh.
+        """
+        reported = _REPORTED_UNAVAILABLE.setdefault(self.app, set())
+        accounts = getattr(self.app, "accounts", None)
+        if accounts is None:
+            return
+        for ref in accounts.configured_accounts(family):
+            reason = accounts.unavailable_reason(ref)
+            if reason and (asked or (family, ref.label, reason) not in reported):
+                reported.add((family, ref.label, reason))
+                self.app.notify(
+                    _account_unavailable(title_for(family), ref.label, reason),
+                    severity="warning",
+                    markup=False,
+                )
+
+    def _registered_fleet_loaded(self, family: str, worker: Worker) -> None:
+        """List what a registered provider's worker found, or report why it failed."""
+        if self._load_workers.get(family) is not worker:
+            # A newer refresh replaced this one after it had finished.
+            self._release_team_memory_hold()
+            return
+        provider = title_for(family)
+        if worker.error:
+            self._release_team_memory_hold()
+            self.app.notify(
+                _refresh_error(provider, str(worker.error) or type(worker.error).__name__),
+                severity="error",
+                markup=False,
+            )
+            return
+        rows = worker.result or []
+        self._replace_fleet(family, rows)
+        self._update_table()
+        self._update_status_bar()
+        self._report_duplicate_accounts(family)
+        self._reconcile_or_release()
+        inventory = self.app.provider_inventory(family)
+        fetch_error = getattr(inventory, "last_fetch_error", None)
+        if isinstance(fetch_error, str) and fetch_error:
+            if getattr(inventory, "last_fetch_partial", False) is True:
+                message = _refresh_incomplete(provider, fetch_error)
+            else:
+                message = _refresh_fell_back(provider, fetch_error)
+            self.app.notify(message, severity="warning", markup=False)
+        elif rows:
+            self.app.notify(
+                _refreshed(provider, len(rows)), severity="information", markup=False,
+            )
+
+    def _registered_rows(self) -> List[dict]:
+        """The registered providers' rows, for a rebuild of the whole fleet.
+
+        The rows already listed come first: an incomplete listing is never
+        cached, so the cache alone would take its servers off the screen.
+        """
+        listed = getattr(self.app, "_instances_pristine", None)
+        listed = listed if isinstance(listed, list) else []
+        rows: List[dict] = []
+        for descriptor in registered():
+            inventory = self.app.provider_inventory(descriptor.id)
+            if inventory is None:
+                continue
+            own = [row for row in listed if row_source(row) == descriptor.id]
+            rows.extend(own or inventory.get_cached_instances())
+        return rows
 
     def _fetch_shared_servers(self) -> None:
         """List the servers the user's teams share, in the background.
@@ -950,9 +1093,15 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         "background_refresh": "aws",
     }
 
+    def _load_key(self, worker_name: str) -> Optional[str]:
+        """The provider whose load a worker of this name runs, if any."""
+        if worker_name.startswith(_PROVIDER_WORKER_PREFIX):
+            return worker_name[len(_PROVIDER_WORKER_PREFIX):]
+        return self._LOAD_NAMES.get(worker_name)
+
     def _settle_team_memory_load(self, event: Worker.StateChanged) -> None:
         """An inventory load ended (rows, error or cancel): it no longer holds uploads back."""
-        name = self._LOAD_NAMES.get(event.worker.name)
+        name = self._load_key(event.worker.name)
         finished = (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED)
         settle = getattr(self.app, "settle_team_memory_load", None)
         if name is not None and event.state in finished and callable(settle):
@@ -1020,6 +1169,11 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             # PENDING and RUNNING events are queued per transition; a fast
             # worker is already finished when they are handled, so reading
             # the live worker would repeat the result once per event.
+            return
+
+        if event.worker.name.startswith(_PROVIDER_WORKER_PREFIX):
+            if event.worker.is_finished:
+                self._registered_fleet_loaded(self._load_key(event.worker.name), event.worker)
             return
 
         if event.worker.name == "shared_refresh" and event.worker.is_finished:
@@ -1128,7 +1282,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     robot_instances = robot.get_cached_instances() if robot is not None else []
                     # Keeps the real rows aside; lists them redacted in demo mode.
                     self._replace_fleet(
-                        None, new_instances + custom + ovh_instances + hetzner_instances + robot_instances,
+                        None,
+                        new_instances + custom + ovh_instances + hetzner_instances
+                        + robot_instances + self._registered_rows(),
                     )
                     self._update_table()
                     self._update_status_bar()
@@ -1183,7 +1339,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 continue
             self._reported_duplicate_accounts.add((provider, later))
             self.app.notify(
-                f"{PROVIDER_TITLES.get(provider, provider)} accounts '{later}' and "
+                f"{PROVIDER_TITLES.get(provider) or title_for(provider)} accounts '{later}' and "
                 f"'{earlier}' list the same servers; they look like the same "
                 "account configured twice.",
                 severity="warning",
@@ -1348,6 +1504,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         state = getattr(self.app, "workspace_state", None)
         state_filter = getattr(state, "fleet_state_filter", None)
         provider_filter = getattr(state, "fleet_provider_filter", None)
+        # A provider with no chip any more would filter with nothing to show it.
+        if provider_filter not in self._provider_choices():
+            provider_filter = ALL
         if isinstance(state_filter, str) and isinstance(provider_filter, str):
             self._filter = FleetFilter().with_state(state_filter).with_provider(provider_filter)
         updated = getattr(state, "fleet_updated_at", None)
@@ -1360,6 +1519,13 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         if state is not None:
             state.fleet_state_filter = self._filter.state
             state.fleet_provider_filter = self._filter.provider
+
+    def _provider_choices(self) -> Tuple[str, ...]:
+        """The providers the chips and the ``p`` key offer."""
+        accounts = getattr(self.app, "accounts", None)
+        return provider_choices(
+            lambda family: accounts is not None and bool(accounts.configured_accounts(family)),
+        )
 
     def _sync_filter_ui(self) -> None:
         """Show the chips, their counts and the summary line for what the table lists."""
@@ -1490,7 +1656,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def action_filter_provider(self) -> None:
         """Cycle the provider filter through the providers in the list."""
-        choice = next_choice(self._filter.provider, PROVIDERS, self._present_in_fleet)
+        choice = next_choice(self._filter.provider, self._provider_choices(), self._present_in_fleet)
         self._set_filter(self._filter.with_provider(choice))
 
     def _press_chip(self, chip: FleetChip) -> None:
@@ -1568,13 +1734,17 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _forget_finished_load_worker(self, event: Worker.StateChanged) -> None:
         """A load's worker ended: it no longer owns the provider's load."""
-        key = self._LOAD_NAMES.get(event.worker.name)
-        if key is not None and event.worker.is_finished and self._load_workers.get(key) is event.worker:
+        # Not on a queued PENDING or RUNNING event: a fast worker is already
+        # finished when that is handled, and its result is still to come.
+        if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR, WorkerState.CANCELLED):
+            return
+        key = self._load_key(event.worker.name)
+        if key is not None and self._load_workers.get(key) is event.worker:
             del self._load_workers[key]
 
     def _record_load_outcome(self, event: Worker.StateChanged) -> None:
         """A provider's worker ended: record its count, or why its rows are stale."""
-        key = self._LOAD_NAMES.get(event.worker.name)
+        key = self._load_key(event.worker.name)
         if key is None:
             return
         if event.state == WorkerState.CANCELLED:
@@ -1582,6 +1752,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._record_cancelled(key)
             return
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
+            return
+        replaced = self._load_workers.get(key) is not event.worker
+        if replaced and event.worker.name.startswith(_PROVIDER_WORKER_PREFIX):
             return
         if key == "shared":
             self._load.drop("shared")
@@ -1608,7 +1781,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         """Stop waiting for the providers that have not answered; the others keep their rows."""
         pending = {load.key for load in self._load.pending}
         for worker in list(self.workers):
-            if self._LOAD_NAMES.get(worker.name) in pending and not worker.is_finished:
+            if self._load_key(worker.name) in pending and not worker.is_finished:
                 worker.cancel()
 
     def _cycle_ended(self) -> None:
@@ -1721,7 +1894,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         name = display_name(instance) or str(instance.get("id") or "Unnamed")
         provider = provider_label(instance)
-        address = str(instance.get("public_ip") or instance.get("private_ip") or instance.get("host") or "—")
+        address = str(
+            instance.get("public_ip") or instance.get("private_ip") or instance.get("host")
+            or ssh_hints(instance).hostname or "—"
+        )
         # Server-sourced text is content, never markup: a name written like a
         # markup link must neither crash the screen nor run an action.
         parts: list[Any] = [
@@ -1919,11 +2095,12 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
 
 
     def action_refresh(self) -> None:
-        """Force-refresh the instance list from AWS, OVH, Hetzner and the teams."""
+        """Force-refresh the instance list from every provider and the teams."""
         self._fetch_instances(force_refresh=True)
         self._fetch_ovh_instances()
         self._fetch_hetzner_instances()
         self._fetch_hetzner_robot_instances()
+        self._fetch_registered_providers(asked=True)
         self._fetch_shared_servers()
 
     def action_focus_search(self) -> None:
@@ -2103,10 +2280,10 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
             else:
                 username = (
-                    (profile.username if profile else None)
+                    hinted_login(instance, profile)
                     or self.app.config_manager.get().default_username
                 )
-                port = None
+                port = ssh_hints(instance).port
                 key_path = self.app.ssh_service.get_key_path(instance['id'])
                 if not key_path and instance.get('key_name'):
                     key_path = self.app.ssh_service.discover_key(instance['key_name'])
