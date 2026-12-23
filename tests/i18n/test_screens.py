@@ -207,7 +207,9 @@ _KNOWN_INSIDE = {
     "_vault_child": {"AttributeError", "local"},
     "_hetzner_child": {"hetzner", "servonaut"},
     "_hetzner_dialogs_child": {"rollback"},
-    "_cloud_child": {"Enter", "Name", "debian", "ubuntu", "ovh", "Public", "Cloud", "PERMIT", "TCP"},
+    "_cloud_child": {"Enter", "Name", "debian", "ubuntu", "ovh", "Public", "Cloud", "PERMIT", "TCP", "icmp",
+                     "udp", "enabled"},
+    "_team_ai_child": {"Ollama"},
     "_chat_child": {"servonaut"},
 }
 
