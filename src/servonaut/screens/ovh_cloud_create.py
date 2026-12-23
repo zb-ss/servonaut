@@ -414,11 +414,11 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 hourly_label = _price_label(hourly, currency)
                 monthly_label = _price_label(monthly, currency)
                 tbl.add_row(
-                    flavor.get("name", ""),
+                    cell(flavor.get("name", "")),
                     str(flavor.get("vcpus", "")),
                     str(ram_gib),
                     str(flavor.get("disk", "")),
-                    flavor.get("region", "") or "—",
+                    cell(flavor.get("region", "") or "—"),
                     hourly_label,
                     monthly_label,
                 )

@@ -159,6 +159,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
                     type=repr(self._provider_type),
                 ),
                 severity="warning",
+                markup=False,
             )
 
     # ------------------------------------------------------------------

@@ -761,7 +761,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                     confirmed=True,
                 )
             await svc.refresh_zone(zone_name)
-            self.notify(tr("Record created in {zone}", zone=self.redact_rdns_host(zone_name)), severity="information")
+            self.notify(tr("Record created in {zone}", zone=self.redact_rdns_host(zone_name)), severity="information", markup=False)
             await self._load_records(zone_name)
             self._select_record(
                 zone_name,
@@ -803,7 +803,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                 tr("Record updated in {zone}", zone=zone) if self.app.demo_mode
                 else tr("Record {record} updated in {zone}", record=record_id, zone=zone)
             )
-            self.notify(message, severity="information")
+            self.notify(message, severity="information", markup=False)
             await self._load_records(zone_name)
             self._select_record(zone_name, record_id, {})
         except Exception as exc:
@@ -873,7 +873,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             await svc.delete_record(zone_name, record_id)
             await svc.refresh_zone(zone_name)
-            self.notify(tr("Record deleted from {zone}", zone=self.redact_rdns_host(zone_name)), severity="information")
+            self.notify(tr("Record deleted from {zone}", zone=self.redact_rdns_host(zone_name)), severity="information", markup=False)
             await self._load_records(zone_name)
         except Exception as exc:
             logger.error("_delete_record failed: %s", exc)
@@ -896,7 +896,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             await svc.refresh_zone(zone_name)
-            self.notify(tr("Zone {zone} refreshed", zone=self.redact_rdns_host(zone_name)), severity="information")
+            self.notify(tr("Zone {zone} refreshed", zone=self.redact_rdns_host(zone_name)), severity="information", markup=False)
             await self._load_records(zone_name)
         except Exception as exc:
             logger.error("_do_refresh_zone(%r) failed: %s", zone_name, exc)
@@ -954,7 +954,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                     with_account(self.app, "ovh", self._account, {"ip": ip, "reverse": hostname}),
                     confirmed=True,
                 )
-            self.notify(tr("Reverse DNS set for {address}", address=self.redact_rdns_host(ip)), severity="information")
+            self.notify(tr("Reverse DNS set for {address}", address=self.redact_rdns_host(ip)), severity="information", markup=False)
             await self._load_rdns()
         except Exception as exc:
             logger.error("_save_rdns failed: %s", exc)
@@ -1029,7 +1029,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             await ip_svc.delete_reverse_dns(ip_block, ip)
-            self.notify(tr("Reverse DNS deleted for {address}", address=self.redact_rdns_host(ip)), severity="information")
+            self.notify(tr("Reverse DNS deleted for {address}", address=self.redact_rdns_host(ip)), severity="information", markup=False)
             await self._load_rdns()
         except Exception as exc:
             logger.error("_do_delete_rdns failed: %s", exc)

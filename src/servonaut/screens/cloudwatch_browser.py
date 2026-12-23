@@ -19,7 +19,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 
 from servonaut.i18n import tr, trc, trn
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import literal, message_content
 from servonaut.widgets._layout_refit import LayoutRefitMixin
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
@@ -545,7 +545,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             self.app.notify(tr("No log groups found in this region."), severity="warning")
             return
 
-        group_select.set_options([(g["name"], g["name"]) for g in groups])
+        group_select.set_options([(literal(g["name"]), g["name"]) for g in groups])
         group_select.prompt = tr("Select log group")
         self.app.notify(trn("Found {count} log group.", "Found {count} log groups.", count=len(groups)))
 
@@ -856,7 +856,9 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         if self.app.demo_mode and self.app.redaction_service:
             display_ip = self.app.redaction_service.redact_ip(ip)
         self.query_one("#cloudwatch_detail_text", Static).update(
-            tr("Looking up info for [bold]{address}[/bold]...", address=display_ip)
+            message_content(
+                tr("Looking up info for [bold]{address}[/bold]...", address="${address}"), address=display_ip
+            )
         )
         self.run_worker(
             self._fetch_ip_info(ip),

@@ -18,7 +18,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.i18n import tr, trc
-from servonaut.utils.markup import literal, message_content
+from servonaut.utils.markup import cell, literal, message_content
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -210,7 +210,7 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         configs = self.app.ip_ban_service.get_configs()
         if not configs:
             return []
-        return [(self._config_label(c), c.name) for c in configs]
+        return [(literal(self._config_label(c)), c.name) for c in configs]
 
     def _config_label(self, config) -> str:  # noqa: ANN001
         """``name (method)``; ``name (method, account)`` with several AWS accounts."""
@@ -372,7 +372,7 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
                     display_ip = self.redact_display_ip(ip)
                     table.add_row(
                         display_ip, str(count) if count else "-",
-                        self._demo_config_name(config_name), method,
+                        cell(self._demo_config_name(config_name)), method,
                     )
                 if not banned:
                     self.app.notify(
@@ -583,10 +583,10 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         from servonaut.utils.platform_utils import copy_to_clipboard
 
         if copy_to_clipboard(ip):
-            self.notify(tr("Copied {address} to clipboard", address=ip))
+            self.notify(tr("Copied {address} to clipboard", address=ip), markup=False)
         else:
             self.app.copy_to_clipboard(ip)
-            self.notify(tr("Copied {address} to clipboard", address=ip))
+            self.notify(tr("Copied {address} to clipboard", address=ip), markup=False)
 
     def action_use_selected_ip(self) -> None:
         """Copy the selected IP into the input field (bound to its real address)."""

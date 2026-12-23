@@ -13,7 +13,7 @@ from textual.widgets import Button, DataTable, Footer, Static
 from servonaut.i18n import tr
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import escape_markup as escape, message_content
+from servonaut.utils.markup import cell, escape_markup as escape, message_content
 from servonaut.screens._demo_resolve import real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -172,8 +172,8 @@ class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
 
         for image in self._images:
             table.add_row(
-                image.get('name', ''),
-                image.get('os_type', ''),
+                cell(image.get('name', '')),
+                cell(image.get('os_type', '')),
             )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

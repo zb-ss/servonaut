@@ -367,7 +367,9 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     def _render_project_label(self) -> None:
         """Show the project id (a demo-mode fake when demo mode is on)."""
         self.query_one("#ovh_ssh_keys_project_label", Static).update(
-            tr("[dim]Project:[/dim] [b]{project}[/b]", project=self._display_project_id())
+            message_content(
+                tr("[dim]Project:[/dim] [b]{project}[/b]", project="${project}"), project=self._display_project_id()
+            )
         )
 
     def _replan_keys(self) -> None:

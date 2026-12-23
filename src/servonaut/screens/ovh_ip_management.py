@@ -456,7 +456,10 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         try:
             await svc.move_failover_ip(ip, target)
-            self.notify(tr("IP {address} is being moved to {target}.", address=ip, target=target), severity="information")
+            self.notify(
+                tr("IP {address} is being moved to {target}.", address=ip, target=target),
+                severity="information", markup=False,
+            )
             self._hide_move_form()
             self.query_one("#input_move_target", Input).value = ""
             await self._load_ips()
@@ -520,6 +523,7 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify(
                 tr("Reverse DNS set to {hostname} for {address}.", hostname=repr(reverse), address=ip),
                 severity="information",
+                markup=False,
             )
             self._hide_rdns_form()
             self.query_one("#input_rdns", Input).value = ""
@@ -579,7 +583,7 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _do_delete_rdns(self, svc, ip_block: str, ip: str) -> None:
         try:
             await svc.delete_reverse_dns(ip_block, ip)
-            self.notify(tr("Reverse DNS deleted for {address}.", address=ip), severity="information")
+            self.notify(tr("Reverse DNS deleted for {address}.", address=ip), severity="information", markup=False)
             self._hide_rdns_form()
             await self._load_ips()
         except Exception as exc:

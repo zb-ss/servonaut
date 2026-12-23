@@ -13,7 +13,7 @@ from textual.widgets import Button, DataTable, Footer, Static
 from servonaut.i18n import tr, trc
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import escape_markup as escape, message_content
+from servonaut.utils.markup import cell, escape_markup as escape, message_content
 from servonaut.screens._demo_resolve import real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -174,11 +174,11 @@ class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, Wor
 
         for model in self._models:
             table.add_row(
-                str(model.get('name', '')),
-                str(model.get('vcpus', '-')),
-                str(model.get('ram', '-')),
-                str(model.get('disk', '-')),
-                str(model.get('price', '-')),
+                cell(model.get('name', '')),
+                cell(model.get('vcpus', '-')),
+                cell(model.get('ram', '-')),
+                cell(model.get('disk', '-')),
+                cell(model.get('price', '-')),
             )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

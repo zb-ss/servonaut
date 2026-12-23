@@ -329,7 +329,7 @@ async def test_a_second_ovh_account_is_added_with_the_setup_wizard(tui, seed, pr
 
         await t.wait_for_toast(f"OVH connected as: {second.nic_handle}")
         await t.wait_for_toast(f"OVH account '{label}' saved")
-        await t.wait_for_toast(f"OVH account '{label}': 2 instance\\(s\\) loaded")
+        await t.wait_for_toast(f"OVH account '{label}': 2 instances loaded")
         await t.wait_for_screen("SettingsScreen")
         auth = "OAuth2" if oauth2 else "application key"
         await t.wait_until(
