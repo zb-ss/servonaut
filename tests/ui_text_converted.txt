@@ -21,8 +21,14 @@ screens/_ovh_columns.py
 screens/_provider_actions.py
 screens/_remediation_params.py
 screens/_ssh_key_sources.py
+screens/_team_share.py
 screens/_vault_bind.py
 screens/agent_activity.py
+screens/ai_analysis.py
+screens/ai_conversations_screen.py
+screens/ai_fallback_prompt_modal.py
+screens/ai_picker_modal.py
+screens/ai_topup_modal.py
 screens/aws_create.py
 screens/aws_manager.py
 screens/backup_restore.py
@@ -141,6 +147,8 @@ screens/settings/shell.py
 screens/settings/widgets.py
 screens/snapshot_manager.py
 screens/ssh_ref_editor.py
+screens/team_management.py
+screens/team_share_confirm.py
 screens/text_editor_modal.py
 screens/theme_name_prompt.py
 screens/tool_confirm_modal.py
@@ -155,6 +163,8 @@ styles/themes.py
 styles/user_themes.py
 widgets/account_picker.py
 widgets/action_button.py
+widgets/chat_panel.py
+widgets/chat_tool_result.py
 widgets/console_tab.py
 widgets/dialogs/frame.py
 widgets/file_pane.py

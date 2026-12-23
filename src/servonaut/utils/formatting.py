@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import escape_markup as _markup_escape
 
 
@@ -163,7 +164,7 @@ def format_tokens_remaining(used: int, limit: int, topup: int) -> str:
     remaining = max(0, limit - used)
     base = _format_token_count(remaining)
     if topup > 0:
-        return f"{base} / +{_format_token_count(topup)} topup"
+        return tr("{remaining} / +{extra} topup", remaining=base, extra=_format_token_count(topup))
     return base
 
 
@@ -198,16 +199,16 @@ def format_resets_at(iso_str: str) -> str:
     total_seconds = delta.total_seconds()
 
     if total_seconds < 0:
-        return "reset overdue"
+        return trc("when a quota resets", "reset overdue")
 
     # Sub-day windows render as "in Nh" (or "today" if same calendar day UTC).
     if total_seconds < 24 * 3600:
         # If it's still the same calendar day in UTC, prefer "today".
         if parsed.date() == now.date():
-            return "today"
+            return trc("when a quota resets", "today")
         # Crosses midnight but is <24h away — render as hours.
         hours = max(1, int(total_seconds // 3600))
-        return f"in {hours}h"
+        return tr("in {hours}h", hours=hours)
 
     # Day-resolution comparison uses calendar dates so "tomorrow" matches the
     # user's mental model regardless of clock skew within the day.
@@ -217,10 +218,10 @@ def format_resets_at(iso_str: str) -> str:
         # tz arithmetic places parsed.date() on or before now.date() while
         # total_seconds >= 24h (rare DST edge case) fall back to hours.
         hours = max(1, int(total_seconds // 3600))
-        return f"in {hours}h"
+        return tr("in {hours}h", hours=hours)
     if days == 1:
-        return "tomorrow"
-    return f"in {days} days"
+        return trc("when a quota resets", "tomorrow")
+    return trn("in {count} day", "in {count} days", count=days)
 
 
 def format_soft_cap_badge(
@@ -246,9 +247,9 @@ def format_soft_cap_badge(
         ``None`` otherwise — caller hides the badge widget.
     """
     if hard_capped:
-        return "out of tokens"
+        return tr("out of tokens")
     if soft_capped:
-        return "downgraded to faster model"
+        return tr("downgraded to faster model")
     return None
 
 

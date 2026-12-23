@@ -17,6 +17,7 @@ from pathlib import Path
 
 from typing import List, Optional
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -33,10 +34,10 @@ from servonaut.widgets.safe_header import SafeHeader
 # Display labels for known providers. Anything else falls through to a
 # title-cased version of the raw provider id.
 _PROVIDER_LABELS = {
-    "ollama":    "Ollama (local, private)",
+    "ollama":    tr("Ollama (local, private)"),
     "openai":    "OpenAI",
-    "anthropic": "Anthropic",
-    "gemini":    "Gemini",
+    "anthropic": "Anthropic",  # not-ui: product name
+    "gemini":    "Gemini",  # not-ui: product name
 }
 
 
@@ -62,7 +63,7 @@ class AIFallbackPromptModal(ModalScreen[Optional[str]]):
     BINDINGS = [
         # Only Escape: this opens on its own (after upstream errors) while the
         # user may still be typing, so a digit must not pick a provider.
-        Binding("escape", "dismiss_none", "Cancel", show=True),
+        Binding("escape", "dismiss_none", tr("Cancel"), show=True),
     ]
 
     CSS_PATH = Path(__file__).parent.parent / "styles/screens/ai_choice_dialogs.tcss"
@@ -105,13 +106,15 @@ class AIFallbackPromptModal(ModalScreen[Optional[str]]):
         # caller; the chat panel's manual switcher overrides all three.
         # Strip BEFORE the OR so a whitespace-only override falls back
         # to the default instead of rendering an empty header / button.
-        self._title = (title or "").strip() or "Servonaut AI is unavailable."
+        self._title = (title or "").strip() or tr("Servonaut AI is unavailable.")
         self._body = (
             (body or "").strip()
-            or "Use one of your local providers for this session? "
-            "This won't change your default — only the current chat."
+            or tr(
+                "Use one of your local providers for this session? "
+                "This won't change your default — only the current chat."
+            )
         )
-        self._keep_label = (keep_label or "").strip() or "Keep retrying"
+        self._keep_label = (keep_label or "").strip() or tr("Keep retrying")
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -145,7 +148,7 @@ class AIFallbackPromptModal(ModalScreen[Optional[str]]):
                     )
                 )
             children.append(
-                Label("Available providers", id="ai_fallback_options_label")
+                Label(tr("Available providers"), id="ai_fallback_options_label")
             )
             children.append(
                 Vertical(*buttons, id="ai_fallback_buttons")
@@ -156,9 +159,11 @@ class AIFallbackPromptModal(ModalScreen[Optional[str]]):
             # would break query_one in the empty-providers case.
             children.append(
                 Static(
-                    "[dim]No alternate provider configured. "
-                    "Add an OpenAI / Anthropic / Gemini key or set up "
-                    "Ollama (local or Cloud) in Settings.[/dim]",
+                    tr(
+                        "[dim]No alternate provider configured. "
+                        "Add an OpenAI / Anthropic / Gemini key or set up "
+                        "Ollama (local or Cloud) in Settings.[/dim]"
+                    ),
                     id="ai_fallback_no_alternate",
                 )
             )

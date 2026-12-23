@@ -56,6 +56,7 @@ from textual.markup import MarkupError
 from textual.widget import Widget
 from textual.widgets import Button, Input, Label, Static, TextArea
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.plan_labels import PRICING_URL
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -77,8 +78,8 @@ _MAX_REMEMBERED_TOOL_NAMES = 256
 
 # Minimal AI Logo (Matches Website)
 SERVONAUT_LOGO = (
-    "[bold $text-accent]🖧[/]  [bold]Servonaut AI Assistant[/]\n"
-    "   [bold $text-success]●[/] MCP server online"
+    f"[bold $text-accent]🖧[/]  [bold]{tr('Servonaut AI Assistant')}[/]\n"
+    f"   [bold $text-success]●[/] {tr('MCP server online')}"
 )
 
 # Inline bot marker for assistant messages
@@ -96,7 +97,7 @@ _UPSTREAM_FAILURE_WINDOW_S = 60.0
 _TEAM_STATUS_DELAY_SECONDS = 0.3
 
 # What the thinking indicator says until a turn has something better to show.
-_DEFAULT_THINKING_TEXT = "Servonaut is thinking..."
+_DEFAULT_THINKING_TEXT = tr("Servonaut is thinking...")
 
 # Single-character provider indicator (Risk register \u00a79). Mirrors
 # Servonaut/OpenAI/Anthropic/Gemini/oLlama. Unknown providers render '?'.
@@ -106,13 +107,28 @@ _DEFAULT_THINKING_TEXT = "Servonaut is thinking..."
 # to pick"; full names beat the old S/O/A/G/L letters for
 # discoverability without overflowing the 12-char button min-width.
 _PROVIDER_INDICATORS = {
-    "servonaut": "▾ Servonaut",
-    "openai":    "▾ OpenAI",
-    "anthropic": "▾ Anthropic",
-    "gemini":    "▾ Gemini",
-    "ollama":    "▾ Ollama",
+    "servonaut": "▾ Servonaut",  # not-ui: product name
+    "openai":    "▾ OpenAI",  # not-ui: product name
+    "anthropic": "▾ Anthropic",  # not-ui: product name
+    "gemini":    "▾ Gemini",  # not-ui: product name
+    "ollama":    "▾ Ollama",  # not-ui: product name
 }
-_PROVIDER_INDICATOR_DEFAULT = "▾ Provider"
+_PROVIDER_INDICATOR_DEFAULT = tr("▾ Provider")
+
+_MONTHS = (
+    trc("short month", "Jan"),
+    trc("short month", "Feb"),
+    trc("short month", "Mar"),
+    trc("short month", "Apr"),
+    trc("short month", "May"),
+    trc("short month", "Jun"),
+    trc("short month", "Jul"),
+    trc("short month", "Aug"),
+    trc("short month", "Sep"),
+    trc("short month", "Oct"),
+    trc("short month", "Nov"),
+    trc("short month", "Dec"),
+)
 
 # Settings category (``PanelSpec.id``) where AI providers are configured.
 _AI_PROVIDER_SETTINGS_PANEL = "ai_provider"
@@ -120,9 +136,16 @@ _AI_PROVIDER_SETTINGS_PANEL = "ai_provider"
 # Stats-bar wording for the chat tool guard level (same names as the
 # AI Chat settings panel).
 _TOOL_GUARD_LABELS = {
-    "readonly": "read-only",
-    "standard": "standard",
-    "dangerous": "dangerous",
+    "readonly": trc("guard level", "read-only"),
+    "standard": trc("guard level", "standard"),
+    "dangerous": trc("guard level", "dangerous"),
+}
+
+# Footer wording for what the server says about the hosted balance.
+_BALANCE_STATES = {
+    "ok": trc("balance state", "Available"),
+    "degraded": trc("balance state", "Running low (faster model)"),
+    "blocked": trc("balance state", "Paused"),
 }
 
 # Mic button labels. Plain ASCII only — emoji carrying the U+FE0F
@@ -161,6 +184,12 @@ _CONVO_STATE_GLYPHS = {
 _CONVO_TOGGLE_KEY = "ctrl+n"
 
 
+def _member_limit(balance: Any) -> str:
+    """What a team member may spend, as "$5.00 ($1.00 used)", or ``""`` without a limit."""
+    limit, spent = balance.human_display("member_limit"), balance.human_display("member_spent")
+    return tr("{limit} ({spent} used)", limit=limit, spent=spent) if limit and spent else limit
+
+
 def conversation_button_label(state: str) -> str:
     """The glyph the conversation button should show for *state*.
 
@@ -182,14 +211,14 @@ def conversation_status_markup(state: str) -> str:
     """
     glyph = _CONVO_STATE_GLYPHS.get(state, "")
     if state == "listening":
-        return f"[$text-success]{glyph} Listening — {_CONVO_TOGGLE_KEY} stops[/$text-success]"
+        text = tr("Listening — {key} stops", key=_CONVO_TOGGLE_KEY)
+        return f"[$text-success]{glyph} {text}[/$text-success]"
     if state == "thinking":
-        return f"[$text-warning]{glyph} Conversation — waiting for the reply[/$text-warning]"
+        text = tr("Conversation — waiting for the reply")
+        return f"[$text-warning]{glyph} {text}[/$text-warning]"
     if state == "speaking":
-        return (
-            f"[$text-accent]{glyph} Conversation — speaking, "
-            f"{_CONVO_TOGGLE_KEY} interrupts[/$text-accent]"
-        )
+        text = tr("Conversation — speaking, {key} interrupts", key=_CONVO_TOGGLE_KEY)
+        return f"[$text-accent]{glyph} {text}[/$text-accent]"
     return ""
 
 
@@ -220,26 +249,28 @@ def resolve_conversation_start(
     hands-free dictation cycle — listen, send, listen.
     """
     if not voice_enabled:
-        return (
+        return tr(
             "Voice input is switched off — enable it in "
             "Settings > Voice input first."
         )
     if not input_available:
-        reason = input_reason or "Voice input is unavailable"
-        return f"{reason} — see Settings > Voice input."
+        if input_reason:
+            return tr("{reason} — see Settings > Voice input.", reason=input_reason)
+        return tr("Voice input is unavailable — see Settings > Voice input.")
     if not stt_model_ok:
-        return (
+        return tr(
             "The speech model is not downloaded yet — "
             "download it in Settings > Voice input."
         )
     if not vad_model_ok:
-        return (
+        return tr(
             "The voice-detection model is not downloaded yet — "
             "download it in Settings > Voice input."
         )
     if tts_enabled and not output_available:
-        reason = output_reason or "Speech output is unavailable"
-        return f"{reason} — see Settings > Voice input."
+        if output_reason:
+            return tr("{reason} — see Settings > Voice input.", reason=output_reason)
+        return tr("Speech output is unavailable — see Settings > Voice input.")
     return ""
 
 
@@ -347,7 +378,7 @@ def resolve_spoken_reply(
     if not tts_enabled or not text:
         return ""
     stripped = text.strip()
-    if not stripped or stripped.startswith("Error:"):
+    if not stripped or stripped.startswith("Error:"):  # not-ui: stored message prefix
         return ""
     if stripped.startswith("(") and stripped.endswith(")"):
         return ""
@@ -427,18 +458,18 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # (which inserts a newline before the event ever bubbles up).
         # check_action() scopes it to the chat input, so Enter on the
         # panel's buttons still activates them normally.
-        Binding("enter", "send_from_input", "Send", show=False, priority=True),
+        Binding("enter", "send_from_input", tr("Send"), show=False, priority=True),
         # A terminal delivers key presses only — there is no key-up event,
         # so this toggles capture rather than holding it. ctrl+t is free
         # across the app and is not printable, so it survives TextArea's
         # key capture while the chat input has focus.
-        Binding("ctrl+t", "toggle_mic", "Voice", show=False, priority=True),
+        Binding("ctrl+t", "toggle_mic", tr("Voice"), show=False, priority=True),
         # Interrupts a spoken reply. Chosen for the same reasons as ctrl+t:
         # unused elsewhere in the app, not printable (survives TextArea's
         # key capture with priority=True), and free of terminal-level
         # meaning — unlike ctrl+b (tmux prefix) or ctrl+q (XON). A no-op
         # when nothing is being spoken.
-        Binding("ctrl+o", "stop_speaking", "Stop speech", show=False, priority=True),
+        Binding("ctrl+o", "stop_speaking", tr("Stop speech"), show=False, priority=True),
         # Hands-free conversation toggle. ctrl+n is free across the app
         # and is NOT bound by TextArea (unlike ctrl+k/u/w/d/f/y/z, which
         # are its editing keys), so priority=True cannot shadow an edit
@@ -447,7 +478,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # ctrl+shift+t for their own tab handling. Keep the key in
         # _CONVO_TOGGLE_KEY so the stats-bar hints stay truthful.
         Binding(
-            _CONVO_TOGGLE_KEY, "toggle_conversation", "Conversation",
+            _CONVO_TOGGLE_KEY, "toggle_conversation", tr("Conversation"),
             show=False, priority=True,
         ),
         # Escape interrupts a spoken conversation reply. Gated hard by
@@ -455,7 +486,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # the key falls through untouched to whatever screen binding owns
         # it (closing modals, popping screens).
         Binding(
-            "escape", "convo_interrupt", "Interrupt reply",
+            "escape", "convo_interrupt", tr("Interrupt reply"),
             show=False, priority=True,
         ),
         # Header and banner buttons. priority=True so they work while the chat
@@ -463,15 +494,15 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # row has no room for them at the panel's narrowest width. f5-f8 belong
         # to the Files screen. The pinned-error keys act only while that banner
         # is shown (check_action asks the mixin).
-        Binding("f4", "press_button('btn-chat-new')", "New chat", show=False, priority=True),
-        Binding("f9", "press_button('btn-chat-history')", "History", show=False, priority=True),
-        Binding("f12", "press_button('btn-chat-provider')", "Provider", show=False, priority=True),
+        Binding("f4", "press_button('btn-chat-new')", tr("New chat"), show=False, priority=True),
+        Binding("f9", "press_button('btn-chat-history')", tr("History"), show=False, priority=True),
+        Binding("f12", "press_button('btn-chat-provider')", tr("Provider"), show=False, priority=True),
         Binding(
-            "ctrl+r", "press_button('btn-pinned-resubscribe')", "Resubscribe",
+            "ctrl+r", "press_button('btn-pinned-resubscribe')", tr("Resubscribe"),
             show=False, priority=True,
         ),
         Binding(
-            "ctrl+l", "press_button('btn-pinned-add-provider')", "Add a provider",
+            "ctrl+l", "press_button('btn-pinned-add-provider')", tr("Add a provider"),
             show=False, priority=True,
         ),
     ]
@@ -586,20 +617,20 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="chat-restore-controls"):
-            yield LinkButton("Restore chat", id="btn-chat-restore")
-            yield LinkButton("End chat", id="btn-chat-end", tooltip="End chat and stop its reply · F3")
+            yield LinkButton(tr("Restore chat"), id="btn-chat-restore")
+            yield LinkButton(tr("End chat"), id="btn-chat-end", tooltip=tr("End chat and stop its reply · F3"))
         with Vertical(id="chat-inner"):
             # Header with logo and controls
             with Vertical(id="chat-header"):
                 yield Static(SERVONAUT_LOGO, id="chat-logo")
                 with Horizontal(id="chat-controls"):
                     yield Button(
-                        "New chat", id="btn-chat-new", classes="chat-btn",
-                        tooltip="Start a new chat · F4",
+                        tr("New chat"), id="btn-chat-new", classes="chat-btn",
+                        tooltip=tr("Start a new chat · F4"),
                     )
                     yield Button(
-                        "History", id="btn-chat-history", classes="chat-btn",
-                        tooltip="Saved chats · F9",
+                        tr("History"), id="btn-chat-history", classes="chat-btn",
+                        tooltip=tr("Saved chats · F9"),
                     )
                     # Per-session provider indicator (S/O/A/G/L). Click
                     # to open the picker and override for this session
@@ -608,12 +639,12 @@ class ChatPanel(ButtonKeysMixin, Widget):
                         _PROVIDER_INDICATOR_DEFAULT,
                         id="btn-chat-provider",
                         classes="chat-btn",
-                        tooltip="Choose the provider for this chat · F12",
+                        tooltip=tr("Choose the provider for this chat · F12"),
                     )
-                    yield Button("End chat", id="btn-chat-close", classes="chat-btn error")
+                    yield Button(tr("End chat"), id="btn-chat-close", classes="chat-btn error")
             # Session history list (hidden by default)
             with VerticalScroll(id="chat-history-list", classes="hidden"):
-                yield Static("[dim]No saved chats[/dim]", id="chat-history-empty")
+                yield Static(tr("[dim]No saved chats[/dim]"), id="chat-history-empty")
             # Stale-memory banner (hidden until staleness detected)
             yield Static("", id="chat-memory-banner", classes="hidden")
             # T4.5 / T10 banner (paying-twice / capability / upstream flaky).
@@ -625,24 +656,26 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # open Settings without leaving the chat panel. Hidden until
             # PINNED_ERROR_NO_PROVIDER fires.
             with Horizontal(id="chat-pinned-error-banner", classes="hidden"):
-                yield Static(
+                ended = tr(
                     "[$text-error]Servonaut AI subscription ended and no other "
-                    "provider is configured.[/$text-error]\n"
-                    "Resubscribe or add an OpenAI / Anthropic / Gemini / "
-                    "Ollama provider to keep chatting.",
-                    id="chat-pinned-error-text",
+                    "provider is configured.[/$text-error]"
                 )
+                remedy = tr(
+                    "Resubscribe or add an OpenAI / Anthropic / Gemini / "
+                    "Ollama provider to keep chatting."
+                )
+                yield Static(f"{ended}\n{remedy}", id="chat-pinned-error-text")
                 with Horizontal(id="chat-pinned-error-actions"):
                     yield Button(
-                        "Resubscribe",
+                        tr("Resubscribe"),
                         id="btn-pinned-resubscribe",
                         variant="primary",
-                        tooltip="Resubscribe to Servonaut AI · ctrl+r",
+                        tooltip=tr("Resubscribe to Servonaut AI · ctrl+r"),
                     )
                     yield Button(
-                        "Add a provider",
+                        tr("Add a provider"),
                         id="btn-pinned-add-provider",
-                        tooltip="Add an AI provider in Settings · ctrl+l",
+                        tooltip=tr("Add an AI provider in Settings · ctrl+l"),
                     )
             # Message area
             yield VerticalScroll(id="chat-messages")
@@ -654,19 +687,19 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 # Input row
                 with Horizontal(id="chat-input-row"):
                     editor = TextArea("", id="chat-input", soft_wrap=True, tab_behavior="focus")
-                    editor.border_title = "Message"
+                    editor.border_title = tr("Message")
                     yield editor
                     yield Button(
                         _MIC_IDLE, id="btn-chat-mic",
-                        tooltip="Voice input (ctrl+t)",
+                        tooltip=tr("Voice input ({key})", key="ctrl+t"),
                     )
                     yield Button(
                         _CONVO_IDLE, id="btn-chat-convo",
-                        tooltip=f"Hands-free conversation ({_CONVO_TOGGLE_KEY})",
+                        tooltip=tr("Hands-free conversation ({key})", key=_CONVO_TOGGLE_KEY),
                     )
                     yield Button(
                         "➤", id="btn-chat-send", variant="primary",
-                        tooltip="Send message (enter)",
+                        tooltip=tr("Send message (enter)"),
                     )
 
     def on_mount(self) -> None:
@@ -774,7 +807,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             if service is not None:
                 service.cancel_recording()
             self.app.notify(
-                "Dictation stopped. Your draft was kept.",
+                tr("Dictation stopped. Your draft was kept."),
                 severity="information",
                 markup=False,
             )
@@ -1003,12 +1036,14 @@ class ChatPanel(ButtonKeysMixin, Widget):
         except Exception:
             stored_modules = {}
         if not stored_modules:
+            missing = tr(
+                "[$text-accent]🧠 No memory yet for[/$text-accent] [bold]{server}[/bold].",
+                server=shown_id,
+            )
+            offer = tr("Build one and I can answer instantly without SSH round-trips.")
+            build = tr("Build now")
             banner.update(
-                f"[$text-accent]🧠 No memory yet for[/$text-accent] "
-                f"[bold]{shown_id}[/bold]. "
-                f"Build one and I can answer instantly without SSH round-trips. "
-                f"[@click=action_build_memory]Build now[/]"
-                + team_line
+                f"{missing} {offer} [@click=action_build_memory]{build}[/]" + team_line
             )
             banner.remove_class("hidden")
             return
@@ -1034,12 +1069,15 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 banner.add_class("hidden")
             return
 
-        module_list = ", ".join(escape_markup(m) for m in stale)
+        module_list = trc("between items of a list", ", ").join(escape_markup(m) for m in stale)
+        outdated = tr(
+            "[$text-warning]Memory is stale for[/$text-warning] [bold]{server}[/bold] "
+            "(modules: {modules}).",
+            server=shown_id, modules=module_list,
+        )
+        refresh = tr("Refresh")
         banner.update(
-            f"[$text-warning]Memory is stale for[/$text-warning] [bold]{shown_id}[/bold] "
-            f"(modules: {module_list}). "
-            f"[@click=action_refresh_memory]Refresh[/]"
-            + team_line
+            f"{outdated} [@click=action_refresh_memory]{refresh}[/]" + team_line
         )
         banner.remove_class("hidden")
 
@@ -1083,26 +1121,30 @@ class ChatPanel(ButtonKeysMixin, Widget):
         label = self._team_label()
         lines: List[str] = []
         if lookup.state is SharedState.AVAILABLE:
-            names = ", ".join(escape_markup(label(n)) for n in lookup.teams if n)
+            names = trc("between items of a list", ", ").join(
+                escape_markup(label(n)) for n in lookup.teams if n
+            )
             lines.append(
-                f"Using memory shared by {names}" if names else "Using memory shared by your team"
+                tr("Using memory shared by {teams}", teams=names)
+                if names else tr("Using memory shared by your team")
             )
             if lookup.private_matches:
                 # One question at a time: the first team's, then the next.
                 self._same_server_match = lookup.private_matches[0]
+                question = tr("Matched by private address or local name only · same server?")
                 lines.append(
-                    "[$text-warning][@click=action_same_server][u]"
-                    "Matched by private address or local name only · same server?[/u][/][/$text-warning]"
+                    f"[$text-warning][@click=action_same_server][u]{question}[/u][/][/$text-warning]"
                 )
         else:
             text = SharedMemoryLookup.notice(lookup, "app")
             if text:
                 lines.append(escape_markup(text))
         for team in lookup.withheld:
-            lines.append(
-                f"Not using {escape_markup(label(team.team_name))}'s memory "
-                f"for {escape_markup(label(team.own_name))}"
-            )
+            lines.append(tr(
+                "Not using {team}'s memory for {server}",
+                team=escape_markup(label(team.team_name)),
+                server=escape_markup(label(team.own_name)),
+            ))
         return "\n".join(lines)
 
     def action_same_server(self) -> None:
@@ -1145,7 +1187,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             save_answer(self.app.config_manager, match, answer == "same")
         except Exception as exc:  # noqa: BLE001 — say it, keep the chat
             logger.warning("Same-server answer not saved: %s", type(exc).__name__)
-            self.app.notify("Could not save your answer.", severity="error", markup=False)
+            self.app.notify(tr("Could not save your answer."), severity="error", markup=False)
             return
         stored = getattr(self, "_team_lookups", None) or {}
         for key, lookup in list(stored.items()):
@@ -1195,7 +1237,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         inst, _ = self._resolve_active_instance("")
         if inst is None:
-            self.app.notify("No active instance selected.", severity="warning")
+            self.app.notify(tr("No active instance selected."), severity="warning")
             return None
         if refuse_unresolved(self.app, inst):
             return None
@@ -1229,7 +1271,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if memory_service is None:
             return
         name = display_text(self.app, inst.get("name") or inst.get("id") or "server")
-        self.app.notify(f"🧠 Building memory for {name}…", markup=False)
+        self.app.notify(tr("🧠 Building memory for {server}…", server=name), markup=False)
 
         async def _build_then_refresh() -> None:
             try:
@@ -1242,7 +1284,11 @@ class ChatPanel(ButtonKeysMixin, Widget):
                         )
                     elif report.has_any_success:
                         self.app.notify(
-                            f"Memory built for {name}: {report.count} modules.",
+                            trn(
+                                "Memory built for {server}: {count} module.",
+                                "Memory built for {server}: {count} modules.",
+                                count=report.count, server=name,
+                            ),
                             markup=False,
                         )
                     elif report.unreached_message:
@@ -1253,19 +1299,28 @@ class ChatPanel(ButtonKeysMixin, Widget):
                             severity="error", markup=False, timeout=20,
                         )
                     else:
-                        self.app.notify(
-                            f"Memory build failed for {name} "
-                            f"({report.overall_reason or 'unknown'}). "
-                            "Check SSH connectivity.",
-                            severity="warning",
-                            markup=False,
-                        )
+                        if report.overall_reason:
+                            failed = tr(
+                                "Memory build failed for {server} ({reason}). "
+                                "Check SSH connectivity.",
+                                server=name, reason=report.overall_reason,
+                            )
+                        else:
+                            failed = tr(
+                                "Memory build failed for {server} (unknown). "
+                                "Check SSH connectivity.",
+                                server=name,
+                            )
+                        self.app.notify(failed, severity="warning", markup=False)
                 else:
                     await memory_service.refresh(inst)
-                    self.app.notify(f"Memory built for {name}.", markup=False)
+                    self.app.notify(tr("Memory built for {server}.", server=name), markup=False)
             except Exception as exc:  # noqa: BLE001
                 self.app.notify(
-                    display_text(self.app, f"Memory build failed for {name}: {exc}"),
+                    display_text(
+                        self.app,
+                        tr("Memory build failed for {server}: {error}", server=name, error=exc),
+                    ),
                     severity="error",
                     markup=False,
                 )
@@ -1288,17 +1343,25 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if self._session is None or len(self._session.messages) > 0:  # type: ignore[union-attr]
             return
         container = self.query_one("#chat-messages", VerticalScroll)
-        welcome = Static(
-            f"{BOT_MARKER} [bold]Servonaut[/bold]\n\n"
-            "Hello! I'm your DevOps assistant. I can help with:\n\n"
-            "[dim]\u2022[/dim] Server management & SSH issues\n"
-            "[dim]\u2022[/dim] AWS operations & troubleshooting\n"
-            "[dim]\u2022[/dim] Log analysis & debugging\n"
-            "[dim]\u2022[/dim] Networking & security questions\n"
-            "[dim]\u2022[/dim] CI/CD pipelines & containerization\n\n"
+        intro = tr("Hello! I'm your DevOps assistant. I can help with:")
+        topics = "\n".join(
+            f"[dim]\u2022[/dim] {topic}"
+            for topic in (
+                tr("Server management & SSH issues"),
+                tr("AWS operations & troubleshooting"),
+                tr("Log analysis & debugging"),
+                tr("Networking & security questions"),
+                tr("CI/CD pipelines & containerization"),
+            )
+        )
+        actions = tr(
             "I can also [bold]interact with your servers directly[/bold] \u2014\n"
-            "list instances, check status, run commands, and view logs.\n\n"
-            "[dim italic]Type a message below to get started.[/dim italic]",
+            "list instances, check status, run commands, and view logs."
+        )
+        start = tr("[dim italic]Type a message below to get started.[/dim italic]")
+        welcome = Static(
+            f"{BOT_MARKER} [bold]Servonaut[/bold]\n\n"  # not-ui: product name
+            f"{intro}\n\n{topics}\n\n{actions}\n\n{start}",
             classes="chat-message-assistant chat-welcome",
         )
         container.mount(welcome)
@@ -1321,27 +1384,29 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         model = safe_terminal_text(self._model)
         if model:
-            parts = [f"[dim]Model:[/dim] [bold]{escape_markup(model)}[/bold]"]
+            parts = [tr("[dim]Model:[/dim] [bold]{model}[/bold]", model=escape_markup(model))]
         else:
-            parts = [f"[dim]Model:[/dim] [dim italic]not configured[/dim italic]"]
+            parts = [tr("[dim]Model:[/dim] [dim italic]not configured[/dim italic]")]
 
         # Voice status is derived from panel state on every repaint: this
         # method rebuilds the whole one-row bar, so an imperatively pushed
         # indicator would be wiped by the next caller.
         if self._recording:
-            parts.insert(0, "[bold $text-error]● REC[/bold $text-error]")
+            # TRANSLATORS: short for "recording", shown while the microphone is on.
+            recording = tr("REC")
+            parts.insert(0, f"[bold $text-error]● {recording}[/bold $text-error]")
         elif self._transcribing:
             frame = _SPINNER_FRAMES[self._spinner_frame % len(_SPINNER_FRAMES)]
-            parts.insert(0, f"[$text-warning]{frame} Transcribing…[/$text-warning]")
+            transcribing = tr("Transcribing…")
+            parts.insert(0, f"[$text-warning]{frame} {transcribing}[/$text-warning]")
         # Speaking can overlap either capture state, so it gets its own
         # slot rather than the elif chain — and it names the interrupt
         # key, because an affordance nobody can discover is not one.
         # Suppressed while the conversation slot below already says
         # "speaking" — two Speaking badges would read as a glitch.
         if self._speaking and self._conversation_state != "speaking":
-            parts.insert(
-                0, f"[$text-accent]{_SPEAKER_ACTIVE} Speaking — ctrl+o stops[/$text-accent]"
-            )
+            speaking = tr("Speaking — {key} stops", key="ctrl+o")
+            parts.insert(0, f"[$text-accent]{_SPEAKER_ACTIVE} {speaking}[/$text-accent]")
         # Conversation-mode state, derived on every repaint like the rest
         # of the voice slots. Inserted last so it renders first — while
         # the loop runs, its state is the panel's headline.
@@ -1350,9 +1415,9 @@ class ChatPanel(ButtonKeysMixin, Widget):
             parts.insert(0, convo_marker)
 
         if self._total_tokens > 0:
-            parts.append(f"[dim]Tokens:[/dim] {self._total_tokens:,}")
+            parts.append(tr("[dim]Tokens:[/dim] {total}", total=f"{self._total_tokens:,}"))
         if self._total_cost > 0:
-            parts.append(f"[dim]Cost:[/dim] ${self._total_cost:.4f}")
+            parts.append(tr("[dim]Cost:[/dim] {cost}", cost=f"${self._total_cost:.4f}"))
 
         active_provider = self._active_provider_name()
         if active_provider == "servonaut":
@@ -1372,14 +1437,16 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 if debit_label:
                     parts.insert(
                         0,
-                        "[dim]Last turn debit:[/dim] "
-                        f"[bold]{escape_markup(debit_label)}[/bold]",
+                        tr(
+                            "[dim]Last turn debit:[/dim] [bold]{amount}[/bold]",
+                            amount=escape_markup(debit_label),
+                        ),
                     )
 
         msg_count = 0
         if self._session is not None:
             msg_count = len(self._session.messages)  # type: ignore[union-attr]
-        parts.append(f"[dim]Messages:[/dim] {msg_count}")
+        parts.append(tr("[dim]Messages:[/dim] {total}", total=msg_count))
 
         # T7 acceptance \u2014 soft / hard cap badges via formatter helper.
         # Lazy import keeps the chat panel import cost low for users
@@ -1418,9 +1485,9 @@ class ChatPanel(ButtonKeysMixin, Widget):
         chat_service = self._get_chat_service()
         level = getattr(chat_service, "tool_guard_level", None)
         if not isinstance(level, str) or not level:
-            return "[dim italic]Tools off[/dim italic]"
+            return tr("[dim italic]Tools off[/dim italic]")
         label = _TOOL_GUARD_LABELS.get(level, level)
-        return f"[dim]Tools:[/dim] {escape_markup(label)}"
+        return tr("[dim]Tools:[/dim] {level}", level=escape_markup(label))
 
     # ------------------------------------------------------------------
     # Wave-3 helpers — provider selection, quota, banners, T10 watcher
@@ -1503,21 +1570,35 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if balance is not None:
             remaining = balance.human_display("remaining")
             if not remaining:
-                footer.update("[dim]Balance:[/dim] unavailable — refresh to retry")
+                footer.update(tr("[dim]Balance:[/dim] unavailable — refresh to retry"))
                 footer.remove_class("hidden")
                 return
             parts = []
-            member_limit = balance.member_limit_summary()
+            member_limit = _member_limit(balance)
             if member_limit:
-                parts.append(f"[dim]Your limit:[/dim] [bold]{escape_markup(member_limit)}[/bold]")
-            pool_label = "Team balance:" if balance.payer_is_team else "Balance:"
-            parts.append(f"[dim]{pool_label}[/dim] [bold]{escape_markup(remaining)}[/bold]")
-            if balance.state_label:
-                parts.append(f"[dim]{escape_markup(balance.state_label)}[/dim]")
-            if balance.approx_requests_remaining is not None:
-                parts.append(
-                    f"[dim]≈ {balance.approx_requests_remaining} requests left[/dim]"
+                parts.append(tr(
+                    "[dim]Your limit:[/dim] [bold]{limit}[/bold]",
+                    limit=escape_markup(member_limit),
+                ))
+            if balance.payer_is_team:
+                pool = tr(
+                    "[dim]Team balance:[/dim] [bold]{amount}[/bold]",
+                    amount=escape_markup(remaining),
                 )
+            else:
+                pool = tr(
+                    "[dim]Balance:[/dim] [bold]{amount}[/bold]",
+                    amount=escape_markup(remaining),
+                )
+            parts.append(pool)
+            if balance.state:
+                parts.append(f"[dim]{_BALANCE_STATES[balance.state]}[/dim]")
+            if balance.approx_requests_remaining is not None:
+                parts.append(trn(
+                    "[dim]≈ {count} request left[/dim]",
+                    "[dim]≈ {count} requests left[/dim]",
+                    count=balance.approx_requests_remaining,
+                ))
             footer.update("  │  ".join(parts))
             footer.remove_class("hidden")
             return
@@ -1542,9 +1623,9 @@ class ChatPanel(ButtonKeysMixin, Widget):
             footer.add_class("hidden")
             return
 
-        parts = [f"[dim]Quota:[/dim] [bold]{escape_markup(tokens_label)}[/bold]"]
+        parts = [tr("[dim]Quota:[/dim] [bold]{quota}[/bold]", quota=escape_markup(tokens_label))]
         if resets_label:
-            parts.append(f"[dim]resets {escape_markup(resets_label)}[/dim]")
+            parts.append(tr("[dim]resets {when}[/dim]", when=escape_markup(resets_label)))
         footer.update("  │  ".join(parts))
         footer.remove_class("hidden")
 
@@ -1606,16 +1687,16 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         for event in decision.events:
             if event == ProviderPreferenceEvent.SHOW_PAYING_TWICE_BANNER:
-                self._set_banner(
+                self._set_banner(tr(
                     "[$text-warning]You're subscribed to Servonaut AI but using your own key — "
                     "you may be paying twice.[/$text-warning]"
-                )
+                ))
             elif event == ProviderPreferenceEvent.SHOW_CAPABILITY_BANNER:
-                self._set_banner(
+                self._set_banner(tr(
                     "[$text-accent]Servonaut AI unlocks deploy / provision / scan + "
                     "account-level reads (billing, ban status) the local "
                     "chat doesn't touch — try a chat?[/$text-accent]"
-                )
+                ))
             elif event == ProviderPreferenceEvent.SHOW_FIRST_RUN_MODAL:
                 # B2 — push the first-run choice modal exactly once per
                 # session. Stomping the user's input by re-pushing on
@@ -1695,7 +1776,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             try:
                 resolver.commit_first_run_choice(choice)  # type: ignore[arg-type]
                 self.app.notify(
-                    f"Provider preference set to {choice}.",
+                    tr("Provider preference set to {provider}.", provider=choice),
                     severity="information",
                     markup=False,
                 )
@@ -1777,8 +1858,11 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 if resolver.is_provider_configured(local_fallback):
                     self._session_provider_override = local_fallback
                     self.app.notify(
-                        f"Servonaut AI is unavailable — falling back to "
-                        f"{local_fallback} for this session.",
+                        tr(
+                            "Servonaut AI is unavailable — falling back to "
+                            "{provider} for this session.",
+                            provider=local_fallback,
+                        ),
                         severity="warning",
                     )
                     self._update_provider_indicator()
@@ -1810,7 +1894,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 return
             self._session_provider_override = choice
             self.app.notify(
-                f"Using {choice} for this session.",
+                tr("Using {provider} for this session.", provider=choice),
                 severity="information",
             )
             self._update_provider_indicator()
@@ -1820,7 +1904,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
             self.app.push_screen(
                 AIFallbackPromptModal(
                     available,
-                    reason="Servonaut AI unavailable twice in 60s.",
+                    reason=tr(
+                        "Servonaut AI unavailable twice in {seconds}s.",
+                        seconds=int(_UPSTREAM_FAILURE_WINDOW_S),
+                    ),
                 ),
                 _on_choice,
             )
@@ -1884,13 +1971,16 @@ class ChatPanel(ButtonKeysMixin, Widget):
             shown = self._redacted(msg.content or "")
             if msg.role == "user":
                 widget = Static(
-                    Content.assemble(Content.styled("You", "bold"), "\n", literal(shown)),
+                    Content.assemble(
+                        Content.styled(trc("chat message author", "You"), "bold"),
+                        "\n", literal(shown),
+                    ),
                     classes="chat-message-user",
                 )
             else:
                 widget = Static(
                     Content.assemble(
-                        _BOT_MARKER_CONTENT, " ", Content.styled("Servonaut", "bold"),
+                        _BOT_MARKER_CONTENT, " ", Content.styled("Servonaut", "bold"),  # not-ui: product name
                         "\n", literal(shown),
                     ),
                     classes="chat-message-assistant",
@@ -1977,11 +2067,11 @@ class ChatPanel(ButtonKeysMixin, Widget):
     @staticmethod
     def _tool_skipped_content(tool_name: str, reason: str) -> Content:
         return Content.assemble(
-            Content.styled("⊘ Skipped tool", "$text-warning"),
+            Content.styled(tr("⊘ Skipped tool"), "$text-warning"),
             " ",
             literal(tool_name or "?", "bold"),
             " ",
-            literal(f"— {reason or 'tool unavailable'}", "dim"),
+            literal(f"— {reason or tr('tool unavailable')}", "dim"),
         )
 
     def _scroll_to_bottom(self) -> None:
@@ -2032,7 +2122,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
     @staticmethod
     def _thinking_content(text: str) -> Content:
-        return Content.assemble(_BOT_MARKER_CONTENT, " ", literal(text, "dim italic"))
+        return Content.assemble(_BOT_MARKER_CONTENT, " ", literal(text, "dim italic"))  # not-ui: text style
 
     def _show_thinking(self, text: str = _DEFAULT_THINKING_TEXT) -> None:
         """Add an animated thinking indicator with customisable text.
@@ -2107,7 +2197,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 webbrowser.open(PRICING_URL)
             except Exception:  # noqa: BLE001
                 self.app.notify(
-                    f"Open {PRICING_URL} to resubscribe.",
+                    tr("Open {url} to resubscribe.", url=PRICING_URL),
                     severity="warning",
                     markup=False,
                 )
@@ -2132,7 +2222,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         resolver = getattr(self.app, "provider_preference_resolver", None)
         if resolver is None:
             self.app.notify(
-                "Provider switching not available.",
+                tr("Provider switching not available."),
                 severity="warning",
             )
             return
@@ -2150,7 +2240,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             available = []
 
         if not available:
-            self.app.notify("No providers configured.", severity="warning")
+            self.app.notify(tr("No providers configured."), severity="warning")
             return
 
         from servonaut.screens.ai_fallback_prompt_modal import (
@@ -2162,7 +2252,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 return
             self._session_provider_override = choice
             self.app.notify(
-                f"Using {choice} for this session.",
+                tr("Using {provider} for this session.", provider=choice),
                 severity="information",
             )
             self._update_provider_indicator()
@@ -2174,12 +2264,12 @@ class ChatPanel(ButtonKeysMixin, Widget):
         self.app.push_screen(
             AIFallbackPromptModal(
                 available,
-                title="Switch AI provider",
-                body=(
+                title=tr("Switch AI provider"),
+                body=tr(
                     "Pick the provider to use for this chat session. "
                     "This won't change your default — only the current chat."
                 ),
-                keep_label="Cancel",
+                keep_label=tr("Cancel"),
             ),
             _on_choice,
         )
@@ -2260,7 +2350,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         sessions = chat_service.list_sessions()
         if not sessions:
-            history_panel.mount(Static("[dim]No saved chats[/dim]", id="chat-history-empty"))
+            history_panel.mount(Static(tr("[dim]No saved chats[/dim]"), id="chat-history-empty"))
             return
 
         for s in sessions:
@@ -2277,7 +2367,12 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 try:
                     from datetime import datetime
                     dt = datetime.fromisoformat(updated)
-                    date_str = dt.strftime("%b %d %H:%M")
+                    date_str = tr(
+                        "{month} {day} {time}",
+                        month=_MONTHS[dt.month - 1],
+                        day=f"{dt:%d}",
+                        time=f"{dt:%H:%M}",
+                    )
                 except (ValueError, TypeError):
                     pass
 
@@ -2304,7 +2399,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             return
         session = chat_service.load_session(session_id)
         if session is None:
-            self.app.notify("Session not found", severity="error")
+            self.app.notify(tr("Session not found"), severity="error")
             return
         self._session = session
         # If the session is paired with a server-side conversation
@@ -2427,7 +2522,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         self._mic_unavailable = False
         mic_btn.display = True
         mic_btn.disabled = False
-        mic_btn.tooltip = "Voice input (ctrl+t)"
+        mic_btn.tooltip = tr("Voice input ({key})", key="ctrl+t")
         if convo_btn is not None:
             # The conversation button follows the mic's visibility (no
             # voice, no entry point) but is NOT greyed by the async
@@ -2436,10 +2531,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # could never explain.
             convo_btn.display = True
             convo_btn.disabled = False
-            convo_btn.tooltip = f"Hands-free conversation ({_CONVO_TOGGLE_KEY})"
+            convo_btn.tooltip = tr("Hands-free conversation ({key})", key=_CONVO_TOGGLE_KEY)
             if self._conversation_service() is None:
                 convo_btn.disabled = True
-                convo_btn.tooltip = "Conversation mode unavailable."
+                convo_btn.tooltip = tr("Conversation mode unavailable.")
 
         voice_config = self._voice_config()
         if voice_config is not None and not voice_config.enabled:
@@ -2452,7 +2547,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if service is None:
             self._mic_unavailable = True
             mic_btn.disabled = True
-            mic_btn.tooltip = "Voice input unavailable."
+            mic_btn.tooltip = tr("Voice input unavailable.")
             return
 
         self.run_worker(
@@ -2481,7 +2576,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         reason = ""
         if not available:
-            reason = service.unavailable_reason() or "Voice input unavailable."
+            reason = service.unavailable_reason() or tr("Voice input unavailable.")
         else:
             reason = await self._model_missing_reason()
             if not reason:
@@ -2514,7 +2609,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # dictation slower, not impossible, so it does not gate the mic.
         if readiness.model_usable:
             return ""
-        return (
+        return tr(
             "The speech model is not downloaded yet — "
             "download it in Settings > Voice input."
         )
@@ -2526,7 +2621,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         voice_config = self._voice_config()
         if voice_config is not None and not voice_config.enabled:
             self.app.notify(
-                "Voice input is switched off in settings.",
+                tr("Voice input is switched off in settings."),
                 severity="warning",
                 markup=False,
             )
@@ -2535,7 +2630,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         service = getattr(self.app, "voice_input_service", None)
         if service is None:
             self.app.notify(
-                "Voice input unavailable.",
+                tr("Voice input unavailable."),
                 severity="warning",
                 markup=False,
             )
@@ -2546,8 +2641,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # stream the loop believes it is reading.
         if self._conversation_active or self._conversation_starting:
             self.app.notify(
-                "Conversation mode owns the microphone — "
-                f"{_CONVO_TOGGLE_KEY} stops it first.",
+                tr(
+                    "Conversation mode owns the microphone — {key} stops it first.",
+                    key=_CONVO_TOGGLE_KEY,
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -2565,7 +2662,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if self._recording and not service.is_recording:
             self._set_mic_state(recording=False, transcribing=False)
             self.app.notify(
-                "That recording was already stopped elsewhere.",
+                tr("That recording was already stopped elsewhere."),
                 severity="warning",
                 markup=False,
             )
@@ -2587,7 +2684,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # a box the user has already sent from, so refuse rather than queue.
         if self._thinking:
             self.app.notify(
-                "Wait for the current response to finish before recording.",
+                tr("Wait for the current response to finish before recording."),
                 severity="warning",
                 markup=False,
             )
@@ -2618,7 +2715,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         try:
             if not await asyncio.to_thread(service.is_available):
                 self.app.notify(
-                    service.unavailable_reason() or "Voice input unavailable.",
+                    service.unavailable_reason() or tr("Voice input unavailable."),
                     severity="warning",
                     markup=False,
                 )
@@ -2639,7 +2736,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         except Exception as exc:  # noqa: BLE001 — a dead mic must not kill the panel
             logger.debug("voice start_recording failed", exc_info=True)
             self.app.notify(
-                str(exc) or "Could not start recording.",
+                str(exc) or tr("Could not start recording."),
                 severity="error",
                 markup=False,
             )
@@ -2726,7 +2823,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         except Exception as exc:  # noqa: BLE001 — surface the engine error, stay alive
             logger.debug("voice transcription failed", exc_info=True)
             self.app.notify(
-                str(exc) or "Transcription failed.",
+                str(exc) or tr("Transcription failed."),
                 severity="error",
                 markup=False,
             )
@@ -2745,10 +2842,19 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if getattr(service, "hit_recording_cap", False):
             voice_config = self._voice_config()
             seconds = getattr(voice_config, "max_recording_seconds", None)
-            limit = f"{seconds}s" if seconds else "recording"
+            if seconds:
+                capped = tr(
+                    "Recording hit the {seconds}s limit — only the audio up to "
+                    "that point was transcribed.",
+                    seconds=seconds,
+                )
+            else:
+                capped = tr(
+                    "Recording hit the recording limit — only the audio up to "
+                    "that point was transcribed."
+                )
             self.app.notify(
-                f"Recording hit the {limit} limit — only the audio up to "
-                "that point was transcribed.",
+                capped,
                 severity="warning",
                 markup=False,
             )
@@ -2756,7 +2862,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         transcript = transcript.strip()
         if not transcript:
             self.app.notify(
-                "No speech detected.",
+                tr("No speech detected."),
                 severity="warning",
                 markup=False,
             )
@@ -2796,7 +2902,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             return
         if self._thinking:
             self.app.notify(
-                "Dictation saved to the input box — a reply is still streaming.",
+                tr("Dictation saved to the input box — a reply is still streaming."),
                 severity="warning",
                 markup=False,
             )
@@ -3056,7 +3162,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         except Exception as exc:  # noqa: BLE001 — surface the failure, stay alive
             logger.debug("spoken reply failed", exc_info=True)
             self.app.notify(
-                f"Spoken reply failed: {exc}",
+                tr("Spoken reply failed: {error}", error=exc),
                 severity="warning",
                 markup=False,
             )
@@ -3368,7 +3474,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         service = self._conversation_service()
         if service is None:
             self.app.notify(
-                "Conversation mode unavailable.",
+                tr("Conversation mode unavailable."),
                 severity="warning",
                 markup=False,
             )
@@ -3384,8 +3490,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
         voice_config = self._voice_config()
         if voice_config is not None and not voice_config.enabled:
             self.app.notify(
-                "Voice input is switched off — enable it in "
-                "Settings > Voice input first.",
+                tr(
+                    "Voice input is switched off — enable it in "
+                    "Settings > Voice input first."
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -3395,7 +3503,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         # loop must not steal the stream from under it.
         if self._capture_pending or self._recording or self._transcribing or self._starting:
             self.app.notify(
-                "Finish the current dictation before starting a conversation.",
+                tr("Finish the current dictation before starting a conversation."),
                 severity="warning",
                 markup=False,
             )
@@ -3561,7 +3669,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         except Exception as exc:  # noqa: BLE001 — VoiceConversationError and friends
             logger.debug("conversation start failed", exc_info=True)
             self.app.notify(
-                str(exc) or "Could not start conversation mode.",
+                str(exc) or tr("Could not start conversation mode."),
                 severity="error",
                 markup=False,
             )
@@ -3576,8 +3684,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
         self._sync_convo_button()
         self._update_stats()
         self.app.notify(
-            f"Conversation mode on — speak when ready. "
-            f"{_CONVO_TOGGLE_KEY} stops it.",
+            tr(
+                "Conversation mode on — speak when ready. {key} stops it.",
+                key=_CONVO_TOGGLE_KEY,
+            ),
             severity="information",
             markup=False,
         )
@@ -3759,16 +3869,20 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # a dying panel the loop must not be left stuck in THINKING.
             self._convo_call("reply_finished")
             self.app.notify(
-                "Heard you, but a confirmation dialog is open — "
-                "close it and say that again.",
+                tr(
+                    "Heard you, but a confirmation dialog is open — "
+                    "close it and say that again."
+                ),
                 severity="warning",
                 markup=False,
             )
             return
         if action == "drop_busy":
             self.app.notify(
-                "Heard you, but a reply is still streaming — "
-                "say that again in a moment.",
+                tr(
+                    "Heard you, but a reply is still streaming — "
+                    "say that again in a moment."
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -3797,7 +3911,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
     def _handle_convo_error(self, message: str) -> None:
         """Surface a loop failure; the stopped callback lands right after."""
         self.app.notify(
-            message or "Conversation mode failed.",
+            message or tr("Conversation mode failed."),
             severity="error",
             markup=False,
         )
@@ -3810,14 +3924,17 @@ class ChatPanel(ButtonKeysMixin, Widget):
             voice_config = self._voice_config()
             seconds = getattr(voice_config, "conversation_idle_seconds", 60)
             self.app.notify(
-                f"Stopped listening — no speech for {seconds}s. "
-                f"{_CONVO_TOGGLE_KEY} starts a new conversation.",
+                tr(
+                    "Stopped listening — no speech for {seconds}s. "
+                    "{key} starts a new conversation.",
+                    seconds=seconds, key=_CONVO_TOGGLE_KEY,
+                ),
                 severity="information",
                 markup=False,
             )
         elif reason == "user":
             self.app.notify(
-                "Conversation mode off.",
+                tr("Conversation mode off."),
                 severity="information",
                 markup=False,
             )
@@ -4000,7 +4117,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             from servonaut.services.chat_service import ChatMessage
             if self._session is not None:
                 self._session.messages.append(  # type: ignore[union-attr]
-                    ChatMessage(role="assistant", content=f"Error: {exc}")
+                    ChatMessage(role="assistant", content=f"Error: {exc}")  # not-ui: stored message
                 )
         finally:
             self._thinking = False
@@ -4043,9 +4160,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
         )
 
         # The "Allow all" button only where it would cover the call.
-        ask_covered = build_modal_confirm(self.app, offer_allow_all=True, requester="The AI model")
-        ask_plain = build_modal_confirm(self.app, requester="The AI model")
-        moved_on = "the chat moved to another conversation"
+        requester = trc("who asks to run a tool", "The AI model")
+        ask_covered = build_modal_confirm(self.app, offer_allow_all=True, requester=requester)
+        ask_plain = build_modal_confirm(self.app, requester=requester)
+        moved_on = "the chat moved to another conversation"  # not-ui: told to the AI model
 
         async def confirm(call: Any) -> Any:
             if self._session is not session:
@@ -4062,7 +4180,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 answer = await asyncio.wait_for(ask(call), timeout=wait)
             except asyncio.TimeoutError:
                 raise ToolConfirmDenied(
-                    f"no answer within {wait:g} s", reason="confirm_timeout",
+                    f"no answer within {wait:g} s", reason="confirm_timeout",  # not-ui: told to the AI model
                 ) from None
             if self._session is not session:
                 raise ToolConfirmDenied(moved_on, reason="session_changed")
@@ -4146,7 +4264,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         provider = getattr(self.app, "servonaut_provider", None)
         if provider is None:
             self.app.notify(
-                "Servonaut AI not initialised.",
+                tr("Servonaut AI not initialised."),
                 severity="error",
                 markup=False,
             )
@@ -4616,7 +4734,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             done, _ = await asyncio.wait({task}, timeout=_TEAM_STATUS_DELAY_SECONDS)
             if not done:
                 changed = True
-                self._update_thinking_status("Reading team memory…")
+                self._update_thinking_status(tr("Reading team memory…"))
                 # for_servers is bounded by *timeout* itself; this is a hard
                 # stop in case a stand-in lookup is not.
                 await asyncio.wait({task}, timeout=timeout + 1.0)
@@ -4717,8 +4835,10 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 if loop.time() >= deadline:
                     _close_if_shown(self.app, modal)
                     self.app.notify(
-                        "No answer about server memory: this turn went out with "
-                        "what you agreed to before. You are asked again next time.",
+                        tr(
+                            "No answer about server memory: this turn went out with "
+                            "what you agreed to before. You are asked again next time."
+                        ),
                         markup=False,
                     )
                     return None
@@ -4777,22 +4897,25 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if answer == "allowed":
             fields = accepted_fields(config, destination)
             message = (
-                f"Chats with {name} include your notes and teammates' memory."
-                if kind != "first_run" else f"Memory injection: enabled for chats with {name}."
+                tr("Chats with {provider} include your notes and teammates' memory.", provider=name)
+                if kind != "first_run"
+                else tr("Memory injection: enabled for chats with {provider}.", provider=name)
             )
         elif kind == "update":
             fields = declined_destination_fields(config, destination)
-            message = (
-                f"Chats with {name} keep sending probed facts and findings only. "
-                + _INCLUDE_LATER
+            kept = tr(
+                "Chats with {provider} keep sending probed facts and findings only.",
+                provider=name,
             )
+            message = f"{kept} {_INCLUDE_LATER}"
         elif kind == "destination":
             fields = declined_destination_fields(config, destination)
-            message = f"Server memory stays out of chats with {name}. " + _INCLUDE_LATER
+            kept = tr("Server memory stays out of chats with {provider}.", provider=name)
+            message = f"{kept} {_INCLUDE_LATER}"
         else:
             fields = {"chat_inject_server_memory_decision": "denied",
                       "chat_inject_server_memory": False}
-            message = "Memory injection: disabled. Change in Settings → AI chat any time."
+            message = tr("Memory injection: disabled. Change in Settings → AI chat any time.")
         try:
             self.app.config_manager.update(**fields)
             self.app.notify(message, markup=False)
@@ -4890,7 +5013,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # Live-update the thinking bubble with the running text so
             # the user sees streaming output without re-render.
             # ``_update_thinking_status`` shows its argument literally.
-            self._update_thinking_status(display_accumulated or "Thinking...")
+            self._update_thinking_status(display_accumulated or tr("Thinking..."))
             # Streaming speech: sentences completed by this delta start
             # (or extend) the turn's spoken utterance. After the display
             # update so the render never waits on the first-sentence
@@ -4966,8 +5089,8 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # bubble just acknowledges the model went silent so the
             # user isn't confused by an empty assistant message.
             final_text = (
-                f"(model ran {self._turn_tool_calls} tool"
-                f"{'s' if self._turn_tool_calls != 1 else ''} but didn't "
+                f"(model ran {self._turn_tool_calls} tool"  # not-ui: stored message
+                f"{'s' if self._turn_tool_calls != 1 else ''} but didn't "  # not-ui: stored message
                 "summarise — see tool output above)"
             )
             logger.info(
@@ -4976,7 +5099,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 self._turn_tool_calls,
             )
         else:
-            final_text = "(no response)"
+            final_text = "(no response)"  # not-ui: stored message
             logger.info(
                 "Servonaut turn finished with empty text and zero tool calls — "
                 "stream closed without emitting any tokens",
@@ -5042,7 +5165,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         """
         bridge = getattr(self.app, "ai_tool_bridge", None)
         if bridge is None:
-            self.app.notify("AI tool bridge not available.", severity="error")
+            self.app.notify(tr("AI tool bridge not available."), severity="error")
             return
 
         from servonaut.services.ai_tool_bridge import ToolCall, ToolResult
@@ -5121,7 +5244,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # this, a single bridge bug could hang every chat that issued a
             # tool_call.
             logger.exception("AIToolBridge.handle_tool_call raised")
-            error_message = f"Tool execution failed: {exc}"
+            error_message = f"Tool execution failed: {exc}"  # not-ui: also sent to the AI model
             # A1 — exc message is server/runtime-controlled. markup=False.
             self.app.notify(
                 error_message, severity="error", markup=False,
@@ -5154,7 +5277,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # A1 — call.tool is server-controlled. markup=False keeps
             # brackets literal.
             self.app.notify(
-                f"Skipped tool: {call.tool} — not available in this CLI build.",
+                tr("Skipped tool: {tool} — not available in this CLI build.", tool=call.tool),
                 severity="warning",
                 markup=False,
                 timeout=5,
@@ -5167,7 +5290,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             logger.exception("post_tool_result failed")
             # A1 — exc message can carry server-controlled markup.
             self.app.notify(
-                f"Posting tool result failed: {exc}",
+                tr("Posting tool result failed: {error}", error=exc),
                 severity="error",
                 markup=False,
             )
@@ -5264,7 +5387,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             return
         # Demo mode: reason comes from result.error which may carry bridge
         # error details (paths, IPs). Scrub it before display.
-        raw_reason = reason or "tool unavailable"
+        raw_reason = reason
         try:
             raw_reason = self._redacted(raw_reason)
         except Exception:
@@ -5377,7 +5500,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             logger.exception("Unhandled exception in Servonaut stream")
             # A1 — exc may carry server-controlled markup. markup=False.
             self.app.notify(
-                f"Stream failed: {exc}", severity="error", markup=False,
+                tr("Stream failed: {error}", error=exc), severity="error", markup=False,
             )
             return
 
@@ -5473,11 +5596,12 @@ class ChatPanel(ButtonKeysMixin, Widget):
             opened = False
         if opened:
             self.app.notify(
-                "Opening billing in your browser.", severity="information", markup=False,
+                tr("Opening billing in your browser."), severity="information", markup=False,
             )
         else:
             self.app.notify(
-                f"Open billing in your browser: {url}", severity="warning", markup=False,
+                tr("Open billing in your browser: {url}", url=url),
+                severity="warning", markup=False,
             )
 
     def _push_topup_modal(self, *, reason: str, billing_url: str = "") -> None:
@@ -5497,17 +5621,18 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         provider = getattr(self.app, "servonaut_provider", None)
         if provider is None:
-            self.app.notify("Servonaut AI not initialised.", severity="error", markup=False)
+            self.app.notify(tr("Servonaut AI not initialised."), severity="error", markup=False)
             return
         try:
             packs = await provider.topup_packs()
         except Exception as exc:  # noqa: BLE001
             from servonaut.services.ai_balance import safe_terminal_text
 
-            detail = safe_terminal_text(str(exc)) or "request failed"
+            detail = safe_terminal_text(str(exc))
             if not billing_url:
                 self.app.notify(
-                    f"Could not load top-up packs: {detail}",
+                    tr("Could not load top-up packs: {error}", error=detail)
+                    if detail else tr("Could not load top-up packs: request failed"),
                     severity="error",
                     markup=False,
                 )
@@ -5515,7 +5640,9 @@ class ChatPanel(ButtonKeysMixin, Widget):
             logger.warning("Could not load top-up packs; retaining billing action")
             packs = []
         if not packs and not billing_url:
-            self.app.notify("No top-up packs are currently available.", severity="warning", markup=False)
+            self.app.notify(
+                tr("No top-up packs are currently available."), severity="warning", markup=False,
+            )
             return
 
         def _on_pack(selection: Optional[str]) -> None:
@@ -5559,7 +5686,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             # A1/A5 — message contains no server-controlled data, but
             # use markup=False uniformly so behaviour is predictable.
             self.app.notify(
-                "Servonaut AI not initialised.", severity="error", markup=False,
+                tr("Servonaut AI not initialised."), severity="error", markup=False,
             )
             return
         try:
@@ -5567,9 +5694,11 @@ class ChatPanel(ButtonKeysMixin, Widget):
         except Exception as exc:  # noqa: BLE001
             from servonaut.services.ai_balance import safe_terminal_text
 
-            detail = safe_terminal_text(str(exc)) or "checkout request failed"
+            detail = safe_terminal_text(str(exc))
             self.app.notify(
-                f"Top-up failed: {detail}", severity="error", markup=False,
+                tr("Top-up failed: {error}", error=detail)
+                if detail else tr("Top-up failed: checkout request failed"),
+                severity="error", markup=False,
             )
             return
 
@@ -5577,7 +5706,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if not is_valid_stripe_checkout_url(url):
             logger.warning("Top-up checkout returned an invalid Stripe URL")
             self.app.notify(
-                "Top-up checkout returned an invalid Stripe checkout URL.",
+                tr("Top-up checkout returned an invalid Stripe checkout URL."),
                 severity="warning",
                 markup=False,
             )
@@ -5587,7 +5716,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             webbrowser.open(url)
         except Exception:
             self.app.notify(
-                "Could not open Stripe Checkout in your browser.",
+                tr("Could not open Stripe Checkout in your browser."),
                 severity="warning",
                 markup=False,
             )
@@ -5631,7 +5760,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         client = getattr(self.app, "ai_conversations_client", None)
         if client is None:
             self.app.notify(
-                "Conversations client not available.", severity="warning",
+                tr("Conversations client not available."), severity="warning",
             )
             return
 
@@ -5643,7 +5772,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 # A2 — exc may surface a server-controlled APIError.message
                 # carrying Rich markup. ``markup=False`` keeps it literal.
                 self.app.notify(
-                    f"Failed to load conversation: {exc}",
+                    tr("Failed to load conversation: {error}", error=exc),
                     severity="error",
                     markup=False,
                 )
@@ -5679,7 +5808,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
             session = ChatSession(
                 id=str(thread.get("id") or uuid),
-                title=str(thread.get("title") or "Remote conversation"),
+                title=str(thread.get("title") or "Remote conversation"),  # not-ui: saved title
                 messages=messages,
                 remote_conversation_id=str(uuid),
             )
@@ -5699,7 +5828,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
 
 #: Where a declined destination can be included later (the Settings action).
-_INCLUDE_LATER = (
+_INCLUDE_LATER = tr(
     "To include notes and teammates' memory later, use \"Include notes and "
     "teammates' memory\" in Settings → AI chat and save."
 )
