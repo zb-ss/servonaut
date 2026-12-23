@@ -1342,7 +1342,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._stop_waiting: Optional[Callable[[], None]] = None
         self._add_device_worker: Optional[Worker[None]] = None
         self._approve_worker: Optional[Worker[None]] = None
-        # This computer's name once Add device is used (hidden in demo mode).
+        # This computer's name once a device is shown or added (hidden in demo mode).
         self._device_name: Optional[str] = None
         self._focus_before_busy: Optional[Widget] = None
         # The action the status line names, focused (and so scrolled into view) once work ends.
@@ -3425,7 +3425,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         service = self._service()
         if service is None:
             return
-        name = _device_name(service)
+        name = self._device_name or _device_name(service)
         self._device_name = name
 
         def chosen(choice: Optional[str]) -> None:
@@ -3513,6 +3513,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         rows = list(devices or [])
         self._devices = [dict(row) for row in rows if isinstance(row, Mapping)]
+        # The list names this computer too, so demo mode has to know its name.
+        self._device_name = self._device_name or _device_name(service)
         self._table_mode = "devices"
         self._render_devices()
         self._status(tr("Device list loaded. To approve a pending device, select it and choose Approve device, then compare its safety number."))
