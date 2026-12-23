@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 from tests.i18n._child import page_texts, screen_texts, warnings
 
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable
 
 from servonaut.app import ServonautApp
@@ -67,9 +67,12 @@ async def _idle(app: ServonautApp, pilot: Any) -> None:
     """Wait until the page that was just opened has loaded its lists."""
     for _ in range(200):
         await pilot.pause()
-        if not any(not worker.is_finished for worker in app.workers):
-            break
-    await pilot.pause()
+        if all(worker.is_finished for worker in app.workers):
+            await pilot.pause()
+            return
+    # The worker that opened a question runs until it is answered.
+    if not isinstance(app.screen, ModalScreen):
+        raise TimeoutError(f"{type(app.screen).__name__} is still loading")
 
 
 async def _holds(app: ServonautApp, pilot: Any) -> dict[str, dict]:

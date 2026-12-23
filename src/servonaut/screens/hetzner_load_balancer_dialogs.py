@@ -12,7 +12,7 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Footer, Input, Label, Select, Static, TextArea
 
-from servonaut.i18n import tr
+from servonaut.i18n import tr, trc
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.hetzner_load_balancer_api import action_arguments
@@ -79,7 +79,7 @@ def load_balancer_text(app: Any, balancer: dict | None) -> str:
              tr("Delete protection · {state}", state=protection[balancer.get("delete_protected")])]
     for heading, key in ((tr("Listeners and health checks"), "services"), (tr("Targets and observed health"), "targets"),
                          (tr("Private networks"), "private_networks")):
-        lines.extend(("", heading, visible_json(app, balancer[key]) if balancer.get(key) else tr("None")))
+        lines.extend(("", heading, visible_json(app, balancer[key]) if balancer.get(key) else trc("empty list", "None")))
     return "\n".join(lines)
 
 
@@ -132,7 +132,7 @@ class HetznerLoadBalancerConfirmation(ConfirmActionScreen):
             for label, key in ((tr("Current listener"), "listener_before"), (tr("Proposed listener"), "listener_after"),
                                (tr("Selected certificates"), "certificates")):
                 value = review[key]
-                lines.extend(("", label, visible_json(self.app, value) if value else tr("None")))
+                lines.extend(("", label, visible_json(self.app, value) if value else trc("empty list", "None")))
         else:
             lines.extend(("", tr("Reviewed change"), visible_json(self.app, review["arguments"])))
             for label, key in ((tr("Server"), "server"), (tr("Private network"), "network"),

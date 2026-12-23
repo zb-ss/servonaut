@@ -374,7 +374,10 @@ def box_review_text(app: Any, account: str, preview: dict) -> str:
         settings = args["access_settings"]
         before = (subaccount or box or {}).get("access_settings", {})
         for key, value in settings.items():
-            lines.append(f"{_ACCESS_LABELS[key]} {_STATE_WORDS[before.get(key)]} → {_STATE_WORDS[value]}")
+            lines.append(tr(
+                "{setting} {before} → {after}",
+                setting=_ACCESS_LABELS[key], before=_STATE_WORDS[before.get(key)], after=_STATE_WORDS[value],
+            ))
     if "delete" in args:
         lines.append(tr("Enable deletion protection") if args["delete"] else tr("Disable deletion protection"))
     fields = (

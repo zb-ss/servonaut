@@ -24,6 +24,7 @@ from servonaut.screens.power_confirm import (
     _PROGRESS,
     _WORDING,
     PowerActionConfirmModal,
+    PowerActionText,
     confirm_and_run_power_action,
 )
 
@@ -286,6 +287,15 @@ async def _run_shared_flow(*, answer: bool, prompt) -> tuple[MagicMock, AsyncMoc
         on_declined=declined,
     )
     return app, run, statuses, declined
+
+
+@pytest.mark.parametrize("wording", ["{server} {0}", "}{server}", "{ok} {server}", "{server} {"])
+def test_a_faulty_translation_still_names_the_server(wording: str) -> None:
+    """The action was already sent: its notice must not raise."""
+    text = PowerActionText("Rebooting", wording, wording)
+
+    assert text.done_message("web-{1}") == wording.replace("{server}", "web-{1}")
+    assert text.failed_message("web-1", "no answer") == wording.replace("{server}", "web-1") + ": no answer"
 
 
 @pytest.mark.asyncio

@@ -17,7 +17,7 @@ from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Input, Select, Static
 
 from servonaut.config.accounts import HETZNER
-from servonaut.i18n import tr
+from servonaut.i18n import tr, trc
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._hetzner_firewall_dialogs import (
     ACTIONS,
@@ -289,7 +289,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
                     ActionButton(tr("Create"), role="primary", id="btn_hetzner_firewalls_create", disabled=True),
                     ActionButton(tr("Inspect"), "enter", id="btn_hetzner_firewalls_inspect", disabled=True),
                     ActionButton(tr("Manage"), id="btn_hetzner_firewalls_manage", disabled=True),
-                    ActionButton(tr("Pending operations"), short=tr("Pending"),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"),
                                  id="btn_hetzner_firewalls_pending", disabled=True),
                     ActionButton(tr("Refresh"), "f5", id="btn_hetzner_firewalls_refresh"),
                     ActionButton(tr("Back"), "esc", id="btn_hetzner_firewalls_back"),

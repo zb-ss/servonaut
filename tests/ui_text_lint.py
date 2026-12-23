@@ -378,9 +378,18 @@ def _not_ui_comments(source: str) -> dict[int, str]:
     }
 
 
+def _is_menu(callee: ast.expr) -> bool:
+    """Whether *callee* makes a menu: ``Select``, ``Select[str]`` or ``Select.from_values``."""
+    if isinstance(callee, ast.Attribute) and callee.attr == "from_values":
+        callee = callee.value
+    if isinstance(callee, ast.Subscript):
+        callee = callee.value
+    return _name(callee) == "Select"
+
+
 def _shows_the_default_prompt(node: ast.AST) -> bool:
     """Whether a menu that can be empty shows Textual's own "Select", which is always English."""
-    if not (isinstance(node, ast.Call) and _name(node.func) == "Select"):
+    if not (isinstance(node, ast.Call) and _is_menu(node.func)):
         return False
     given = {keyword.arg: keyword.value for keyword in node.keywords}
     never_blank = isinstance(blank := given.get("allow_blank"), ast.Constant) and blank.value is False

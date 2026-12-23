@@ -90,7 +90,7 @@ class HetznerDNSScreen(WorkspaceScreen):
                                  id="btn_hetzner_dns_zone_actions", disabled=True),
                     ActionButton(tr("Record actions"), short=trc("short button label", "Record"),
                                  id="btn_hetzner_dns_record_actions", disabled=True),
-                    ActionButton(tr("Pending operations"), short=tr("Pending"), id="btn_hetzner_dns_pending", disabled=True),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"), id="btn_hetzner_dns_pending", disabled=True),
                     ActionButton(tr("Back"), "esc", id="btn_hetzner_dns_back"), id="hetzner_dns_actions",
                     classes="provider-inspect-copy",
                 )

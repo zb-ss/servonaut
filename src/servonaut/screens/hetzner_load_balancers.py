@@ -184,7 +184,7 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
                     ActionButton(tr("Create"), role="primary", id="btn_hetzner_load_balancers_create", disabled=True),
                     ActionButton(tr("Inspect"), "enter", id="btn_hetzner_load_balancers_inspect", disabled=True),
                     ActionButton(tr("Manage"), id="btn_hetzner_load_balancers_manage", disabled=True),
-                    ActionButton(tr("Pending operations"), short=tr("Pending"),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"),
                                  id="btn_hetzner_load_balancers_pending", disabled=True),
                     ActionButton(tr("Refresh"), "f5", id="btn_hetzner_load_balancers_refresh"),
                     ActionButton(tr("Back"), "esc", id="btn_hetzner_load_balancers_back"), id="hetzner_load_balancers_actions",

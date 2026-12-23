@@ -120,7 +120,7 @@ class HetznerFloatingIPsScreen(WorkspaceScreen):
                 yield ActionRow(
                     ActionButton(tr("Allocate"), role="primary", id="floating-ip-allocate", disabled=True),
                     ActionButton(tr("Manage"), "enter", id="floating-ip-manage", disabled=True),
-                    ActionButton(tr("Pending operations"), short=tr("Pending"), id="floating-ip-pending", disabled=True),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"), id="floating-ip-pending", disabled=True),
                     ActionButton(tr("Review destination"), role="primary", short=tr("Review move"),
                                  id="floating-ip-continue-move", disabled=True),
                     ActionButton(tr("Refresh"), "f5", id="floating-ip-refresh"),

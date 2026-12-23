@@ -66,6 +66,8 @@ def test_converted_file_has_no_untranslated_text(relative: str) -> None:
     ('def f():\n    return "Unknown"', "not translated"),
     ('Select(options, id="team")', "pass prompt="),
     ('Select(options, allow_blank=not options)', "pass prompt="),
+    ('Select[str](options, id="team")', "pass prompt="),
+    ('Select.from_values(names, id="team")', "pass prompt="),
     ('label = "Stopped" if x else "Running"', "not translated"),
     ('ConfirmDialog("Delete", id="x")', "not translated"),
     ('x = f"{len(servers)} servers"', "not translated"),

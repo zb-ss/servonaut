@@ -116,7 +116,7 @@ class HetznerImagesScreen(WorkspaceScreen):
                     ),
                     ActionButton(tr("Actions"), id="btn_hetzner_images_manage", disabled=True),
                     ActionButton(
-                        tr("Pending operations"), short=tr("Pending"), id="btn_hetzner_images_pending",
+                        tr("Pending operations"), short=trc("short button label", "Pending"), id="btn_hetzner_images_pending",
                         tooltip=tr("Check an interrupted or pending image operation."),
                     ),
                     ActionButton(tr("Back"), "esc", id="btn_hetzner_images_back"),
@@ -323,7 +323,7 @@ class HetznerImagesScreen(WorkspaceScreen):
         finally:
             self._managing = False
             if self.is_attached and not self.is_being_dismantled():
-                button.set_text(tr("Pending operations"), short=tr("Pending"))
+                button.set_text(tr("Pending operations"), short=trc("short button label", "Pending"))
                 self._sync_manage_button()
                 self.query_one("#hetzner_images_actions", ActionRow).request_fit()
 
@@ -564,7 +564,7 @@ class HetznerImagesScreen(WorkspaceScreen):
                 f"{redact_resource(self.app, key)}={redact_resource(self.app, value) if value else ''}"
                 for key, value in sorted(labels.items())
             )
-            fields.append((tr("Labels"), shown_labels or tr("None")))
+            fields.append((tr("Labels"), shown_labels or trc("empty list", "None")))
         detail.update(literal("\n".join(f"{label}: {_value(value)}" for label, value in fields)))
 
     def redact_image(self, image: dict) -> dict:
