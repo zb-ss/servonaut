@@ -242,6 +242,7 @@ _STYLED = "[bold]y[/bold] Copy"
     (_STYLED, "[bold]y[/bold] \u202eKopieren"),
     (_STYLED, "[bold]y[/bold] Kopieren\u2028x"),
     (_STYLED, "[bold]y[/bold] https://example.com"),
+    (_STYLED, "[bold]y[/bold] Kopieren $server"),
     ("[link=https://example.com]docs[/link]", "[/link]Doku[link=https://example.com]"),
     ("Delete {server}", "\\{server} l\u00f6schen"),
     (_STYLED, "[bold]y[/bold] [bold Kopieren"),

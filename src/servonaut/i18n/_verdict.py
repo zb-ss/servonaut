@@ -39,6 +39,7 @@ def is_usable(
         and _names_match(translation, one, many, optional)
         and _tokens_match(translation, one, many)
         and not _adds_an_address(translation, one, many)
+        and not _adds_a_dollar_sign(translation, one, many)
         and _renders_like_english(translation, one, many)
     )
 
@@ -65,6 +66,11 @@ def _tokens_match(translation: str, one: str, many: str) -> bool:
 def _adds_an_address(translation: str, one: str, many: str) -> bool:
     """A bare address becomes a clickable link where text is Markdown."""
     return "://" in translation and "://" not in one + many
+
+
+def _adds_a_dollar_sign(translation: str, one: str, many: str) -> bool:
+    """The renderer reads a dollar sign as the start of a value's name."""
+    return translation.count("$") > max(one.count("$"), many.count("$"))
 
 
 def _renders_like_english(translation: str, one: str, many: str) -> bool:
