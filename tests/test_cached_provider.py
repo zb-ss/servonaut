@@ -512,3 +512,36 @@ def test_a_tls_failure_is_an_answer(make, backend) -> None:
     with pytest.raises(ProviderError) as caught:
         _run(make().fetch_instances_cached())
     assert caught.value.code == ErrorCode.INTERNAL
+
+
+def test_a_complete_listing_with_problems_is_saved_and_reported(
+    make, backend, cache, registered_fake,  # noqa: F811
+) -> None:
+    provider = make(secrets=("tok-123",))
+    backend.problems = [
+        ListingProblem("eu", ErrorCode.PERMISSION_DENIED, "Not allowed for tok-123."),
+    ]
+    rows = _run(provider.fetch_instances_cached())
+    assert [r["name"] for r in rows] == ["web-1"]
+    assert provider.get_cached_instances() == rows and provider.is_cache_fresh()
+    assert provider.last_fetch_error == "eu: Not allowed for <redacted>."
+    assert provider.last_fetch_partial is True
+    assert provider.last_fetch_exception is None
+
+    backend.problems = []
+    _run(provider.fetch_instances_cached(force_refresh=True))
+    assert (provider.last_fetch_error, provider.last_fetch_partial) == (None, False)
+
+
+def test_problems_and_left_out_servers_are_reported_together(
+    make, backend, registered_fake,  # noqa: F811
+) -> None:
+    backend.servers.append(record("102", "web-2", ssh_port="x"))
+    backend.problems = [ListingProblem("", ErrorCode.NOT_FOUND, "No such part.")]
+    provider = make()
+    _run(provider.fetch_instances_cached())
+    assert provider.last_fetch_error == (
+        "No such part.; One ExampleCloud server was left out of the list. "
+        "Not listed because its ssh_port is not valid."
+    )
+    assert provider.is_cache_fresh()

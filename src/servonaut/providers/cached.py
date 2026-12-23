@@ -76,6 +76,18 @@ def _no_reason(provider: str) -> str:
     return "{provider} gave no reason for the failure.".format(provider=provider)
 
 
+def _has_own_problems(listing: ServerListing) -> bool:
+    """Whether the backend itself reported problems with a checked listing.
+
+    The check adds problems of its own, such as a repeated entry, which leave
+    no server out.
+    """
+    told = listing.problems
+    return isinstance(told, (tuple, list)) and any(
+        isinstance(problem, ListingProblem) for problem in told
+    )
+
+
 def _error_code(value: Any) -> ErrorCode:
     """*value* as a code of the contract; a backend may pass any word, or none."""
     try:
@@ -145,9 +157,11 @@ class CachedProvider:
         A failed listing returns the cached rows, whatever their age, and
         raises only when there are none. An incomplete listing is returned
         but never saved: the cache would lose the servers it left out. A
-        complete one with rejected records is saved and reported as partial;
-        one whose every entry was rejected counts as failed. One that a power
-        action overlapped is saved as stale.
+        complete one with rejected records, or with problems the backend
+        reports (a part it answered for definitely, such as one it may not
+        read), is saved and reported as partial; one whose every entry was
+        rejected counts as failed. One that a power action overlapped is
+        saved as stale.
 
         Raises:
             ConnectionError: The provider could not be reached and nothing
@@ -162,7 +176,8 @@ class CachedProvider:
         failure: Optional[ProviderError] = None
         power_changes = self._power_changes
         try:
-            listing, rejected = check_listing(self.family, await self._backend.list_servers())
+            answer = await self._backend.list_servers()
+            listing, rejected = check_listing(self.family, answer)
         except Exception as exc:  # noqa: BLE001 - a backend is code we did not write
             failure = self._failure(exc)
         if failure is None and rejected and not listing.servers:
@@ -173,14 +188,16 @@ class CachedProvider:
         listed = [rows.record_to_row(self.family, record) for record in listing.servers]
         problems = self._report(listing, rejected)
         self.last_fetch_exception = None
-        if not listing.complete:
+        if not listing.complete or _has_own_problems(answer):
             self.last_fetch_error = self._scrub(
                 "; ".join(problems) or _not_every_server(title_for(self.family))
             )
             self.last_fetch_partial = True
+        else:
+            self.last_fetch_error = self._left_out(rejected) if rejected else None
+            self.last_fetch_partial = bool(rejected)
+        if not listing.complete:
             return listed
-        self.last_fetch_error = self._left_out(rejected) if rejected else None
-        self.last_fetch_partial = bool(rejected)
         overlapped = power_changes != self._power_changes
         self._save_cache(listed, datetime.min if overlapped else datetime.now())
         return listed
