@@ -6,7 +6,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -16,6 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
 from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._demo_resolve import display_text
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -288,7 +289,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
                 self._set_status(f"[dim]{n} snapshot{'s' if n != 1 else ''}.[/dim]")
         except Exception as exc:
             logger.error("Failed to list snapshots: %s", exc)
-            self._set_status(f"[$text-error]Failed to load snapshots: {self._short_err(exc)}[/$text-error]")
+            self._set_status(f"[$text-error]Failed to load snapshots: {escape(display_text(self.app, self._short_err(exc)))}[/$text-error]")
         finally:
             self._loading = False
 
@@ -400,7 +401,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Restore failed: %s", exc)
             self.notify(f"Restore failed: {self._short_err(exc)}", severity="error", markup=False)
-            self._set_status(f"[$text-error]Restore failed: {self._short_err(exc)}[/$text-error]")
+            self._set_status(f"[$text-error]Restore failed: {escape(display_text(self.app, self._short_err(exc)))}[/$text-error]")
 
     def action_rename(self) -> None:
         snap = self._selected()
@@ -435,7 +436,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Rename failed: %s", exc)
             self.notify(f"Rename failed: {self._short_err(exc)}", severity="error", markup=False)
-            self._set_status(f"[$text-error]Rename failed: {self._short_err(exc)}[/$text-error]")
+            self._set_status(f"[$text-error]Rename failed: {escape(display_text(self.app, self._short_err(exc)))}[/$text-error]")
 
     def action_delete(self) -> None:
         snap = self._selected()
@@ -475,7 +476,7 @@ class SnapshotManagerScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Delete failed: %s", exc)
             self.notify(f"Delete failed: {self._short_err(exc)}", severity="error", markup=False)
-            self._set_status(f"[$text-error]Delete failed: {self._short_err(exc)}[/$text-error]")
+            self._set_status(f"[$text-error]Delete failed: {escape(display_text(self.app, self._short_err(exc)))}[/$text-error]")
 
     def action_push_new(self) -> None:
         import socket

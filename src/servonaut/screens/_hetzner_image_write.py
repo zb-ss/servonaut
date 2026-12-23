@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
-from rich.markup import escape
 
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
@@ -21,7 +20,7 @@ from servonaut.services.hetzner_service import (
 )
 from servonaut.utils.hetzner_images import IMAGE_RECOVERY_OBSERVATIONS
 from servonaut.utils.hetzner_recovery_acknowledgement import RELEASE_DISPOSITION
-from servonaut.utils.markup import literal, single_line_text
+from servonaut.utils.markup import escape_markup as escape, literal, single_line_text
 
 if TYPE_CHECKING:
     from textual.app import App

@@ -28,7 +28,7 @@ from textual.worker import Worker
 from servonaut.utils.demo_display import display_text
 from servonaut.services import local_files
 from servonaut.utils.formatting import format_file_size
-from servonaut.utils.markup import inert_text
+from servonaut.utils.markup import escape_markup, inert_text
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.redrawn_table import RedrawnTable
 
@@ -698,7 +698,7 @@ class FilePane(Vertical):
             shown = _error_text(self._display(self.listing_error))
             error = self.query_one(".pane-error", Static)
             error.update(Text(shown, style=f"bold {self._theme_color('error', _FALLBACK_ERROR)}"))
-            error.tooltip = shown  # the row stops at a few lines; the tooltip keeps the rest
+            error.tooltip = escape_markup(shown)  # the row stops at a few lines; the tooltip keeps the rest
         self.query_one(".pane-marks", Static).update(
             Text(self._marks_text(), style=warning if self.marked else "dim"),
         )

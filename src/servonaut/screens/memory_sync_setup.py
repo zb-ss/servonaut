@@ -15,7 +15,6 @@ import asyncio
 import logging
 from typing import Any, Optional
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
@@ -25,7 +24,7 @@ from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.services.plan_labels import PRICING_URL, billing_url
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.formatting import format_utc_timestamp
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -918,7 +917,7 @@ class _MemorySyncContentMixin:
             queued = sync.backfill_from_local_store()
         except Exception as exc:
             self._clear_busy()
-            self.app.notify(f"Backfill failed: {escape(str(exc))}", severity="error", markup=False)
+            self.app.notify(f"Backfill failed: {exc}", severity="error", markup=False)
             return
         work_queued = pending_before + queued
         if work_queued:
@@ -944,7 +943,7 @@ class _MemorySyncContentMixin:
                     break
         except Exception as exc:
             self._clear_busy()
-            self.app.notify(f"Sync failed: {escape(str(exc))}", severity="error", markup=False)
+            self.app.notify(f"Sync failed: {exc}", severity="error", markup=False)
             return
         self._publish_manual_sync_progress(
             "Upload finished · checking remote annotations and findings…"
@@ -969,7 +968,7 @@ class _MemorySyncContentMixin:
             reason = halted_reason or last_error or "unknown error (see logs)"
             self.app.notify(
                 f"{pending_after} envelope(s) queued but none uploaded — "
-                f"sync halted: {escape(str(reason))}",
+                f"sync halted: {reason}",
                 severity="error",
                 timeout=10,
                 markup=False,

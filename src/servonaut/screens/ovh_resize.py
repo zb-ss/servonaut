@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from typing import List
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
@@ -13,7 +12,7 @@ from textual.widgets import Button, DataTable, Footer, Static
 
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import with_bold_values
+from servonaut.utils.markup import escape_markup as escape, with_bold_values
 from servonaut.screens._demo_resolve import real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator

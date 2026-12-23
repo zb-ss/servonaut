@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from typing import Optional
 
-from rich.markup import escape
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -27,7 +26,7 @@ from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions,

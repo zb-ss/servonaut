@@ -27,7 +27,6 @@ import subprocess
 from dataclasses import replace
 from typing import List, Optional, TYPE_CHECKING, Tuple
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Grid, Horizontal, ScrollableContainer, Vertical
@@ -47,7 +46,7 @@ from servonaut.services.object_storage_regions import (
 )
 from servonaut.runtime import RuntimeCapabilityError, detect_runtime
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen

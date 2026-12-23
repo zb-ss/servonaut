@@ -19,7 +19,6 @@ import json
 import logging
 import math
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
-from rich.markup import escape
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -29,7 +28,7 @@ from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
     DialogActions,

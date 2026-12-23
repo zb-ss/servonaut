@@ -34,7 +34,6 @@ from __future__ import annotations
 import logging
 from typing import List, Optional, TYPE_CHECKING, Union
 
-from rich.markup import escape as markup_escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.content import Content
@@ -43,7 +42,7 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Static
 
-from servonaut.utils.markup import inert_text, with_bold_values
+from servonaut.utils.markup import escape_markup as markup_escape, inert_text, with_bold_values
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.screens._aws_columns import COLUMNS, plan_columns
 from servonaut.screens._binding_guard import check_action_passthrough
@@ -306,27 +305,28 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to load EC2 instances: %s", exc)
             err_msg = self._short_err(exc)
-            if self.app.demo_mode and self.app.redaction_service:
-                err_msg = self.app.redaction_service.scrub_stream(err_msg)
+            err_msg = markup_escape(display_text(self.app, err_msg))
             self._set_status(
                 f"[$text-error]Failed to load instances: {err_msg}[/$text-error]"
             )
         finally:
             self._loading = False
 
-    @staticmethod
-    def _incomplete_refresh_note(fleet) -> str:  # noqa: ANN001
+    def _incomplete_refresh_note(self, fleet) -> str:  # noqa: ANN001
         """Which accounts failed to refresh, when there are several accounts.
 
         A failed account lists its cached instances (or none), which would
         otherwise pass for its current state. A single account keeps the
-        status line it always had. (The status line swaps account labels
-        for their stand-ins in demo mode.)
+        status line it always had. (Demo mode swaps account labels for their
+        stand-ins before escaping, which would stop them matching.)
         """
         error = getattr(fleet, "last_fetch_error", None)
         if getattr(fleet, "multi", False) is not True or not isinstance(error, str):
             return ""
-        return f" [$text-warning]Refresh incomplete: {markup_escape(error)}[/$text-warning]" if error else ""
+        if not error:
+            return ""
+        shown = markup_escape(display_text(self.app, error))
+        return f" [$text-warning]Refresh incomplete: {shown}[/$text-warning]"
 
     def _render_table(self) -> None:
         table = self.query_one("#aws_mgr_table", DataTable)
@@ -613,7 +613,8 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 err_msg = self.app.redaction_service.scrub_stream(err_msg)
             message = text.failed_message(label, err_msg)
-            self._set_status(f"[$text-error]{markup_escape(message)}[/$text-error]")
+            shown = markup_escape(display_text(self.app, message))
+            self._set_status(f"[$text-error]{shown}[/$text-error]")
             self.notify(message, severity="error", markup=False)
             return
 
@@ -679,7 +680,7 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         if not confirmed:
             return
 
-        self._set_status(f"[dim]Terminating {markup_escape(name)}…[/dim]")
+        self._set_status(f"[dim]Terminating {markup_escape(display_text(self.app, name))}…[/dim]")
         try:
             svc = account_service(self.app, "aws", account)
             await svc.terminate_instance(instance_id, region)
@@ -691,7 +692,8 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             err_msg = self._short_err(exc)
             if self.app.demo_mode and self.app.redaction_service:
                 err_msg = self.app.redaction_service.scrub_stream(err_msg)
-            self._set_status(f"[$text-error]Terminate failed: {err_msg}[/$text-error]")
+            shown = markup_escape(display_text(self.app, err_msg))
+            self._set_status(f"[$text-error]Terminate failed: {shown}[/$text-error]")
             self.notify(
                 f"Terminate failed: {err_msg}",
                 severity="error", markup=False,

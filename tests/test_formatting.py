@@ -199,12 +199,10 @@ class TestEscapeCell:
         )
         assert "red" in result  # text content preserved
 
-    def test_non_markup_brackets_passed_through(self) -> None:
-        """Numeric bracket sequences like [1] are not valid Rich markup tags
-        so rich.markup.escape leaves them as-is (no injection risk)."""
+    def test_every_bracket_is_escaped(self) -> None:
+        """Textual reads more bracketed text as a tag than Rich does."""
         result = escape_cell("bucket[1]")
-        # [1] is not a markup tag — Rich leaves it unchanged.
-        assert result == "bucket[1]"
+        assert result == "bucket\\[1]"
 
     def test_empty_string(self) -> None:
         assert escape_cell("") == ""

@@ -12,7 +12,7 @@ from textual.containers import Container, Vertical, Horizontal, ScrollableContai
 from textual.content import Content
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup, literal
 from servonaut.widgets.action_button import ActionButton, action_label
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.safe_header import SafeHeader
@@ -239,7 +239,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         if default_key:
             self.query_one("#current_default_key", Static).update(
-                f"Current: [bold]{_k(default_key)}[/bold]"
+                f"Current: [bold]{escape_markup(_k(default_key))}[/bold]"
             )
             # Pre-fill input with current default — not in demo mode, where
             # the editable field would put the real path on screen.
@@ -280,7 +280,9 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#btn_remove_mapping", ActionButton).disabled = not config.instance_keys
         if config.instance_keys:
             for instance_id, key_path in config.instance_keys.items():
-                row_key = table.add_row(_i(instance_id), _k(key_path))
+                row_key = table.add_row(
+                    escape_markup(_i(instance_id)), escape_markup(_k(key_path)),
+                )
                 self._mapping_ids[row_key] = instance_id
         else:
             # Show empty state
@@ -349,7 +351,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                             suffix = " (insecure permissions: expected 0600)"
                     except Exception:
                         pass
-                row_key = table.add_row(_k(shown) + suffix)
+                row_key = table.add_row(escape_markup(_k(shown)) + suffix)
                 self._available_key_paths[row_key] = shown
         else:
             table.add_row("[dim]No SSH keys found in ~/.ssh/[/dim]")
@@ -433,7 +435,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         # Check if key exists
         if not expanded_path.exists():
-            self.notify(f"Key file not found: {key_path}", severity="error")
+            self.notify(f"Key file not found: {key_path}", severity="error", markup=False)
             return
 
         # Check permissions
@@ -447,7 +449,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             self.app.ssh_service.set_default_key(key_path)
             self._load_default_key()
-            self.notify(f"Default key set to: {key_path}", severity="information")
+            self.notify(f"Default key set to: {key_path}", severity="information", markup=False)
         except Exception as e:
             self.notify(f"Error setting default key: {e}", severity="error", markup=False)
 
@@ -469,7 +471,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         expanded = Path(key_path).expanduser()
         if not expanded.exists():
-            self.notify(f"Key file not found: {key_path}", severity="error")
+            self.notify(f"Key file not found: {key_path}", severity="error", markup=False)
             return
 
         try:
@@ -551,7 +553,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         # Validate key path exists
         expanded_path = Path(key_path).expanduser()
         if not expanded_path.exists():
-            self.app.notify(f"Key file not found: {key_path}", severity="error")
+            self.app.notify(f"Key file not found: {key_path}", severity="error", markup=False)
             logger.error("Key file not found: %s", key_path)
             return
 
@@ -615,10 +617,11 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
             else:
                 output = event.worker.result or "No keys in agent"
+                # Demo mode scrubs first: escaped text would no longer match.
                 if self.app.demo_mode and self.app.redaction_service:
                     output = self.app.redaction_service.scrub_stream(output)
                 self.query_one("#agent_keys_output", Static).update(
-                    f"[dim]{output}[/dim]"
+                    f"[dim]{escape_markup(output)}[/dim]"
                 )
 
     def _list_agent_keys(self) -> None:

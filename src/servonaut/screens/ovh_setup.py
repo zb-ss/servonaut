@@ -14,7 +14,7 @@ import subprocess
 from dataclasses import replace
 from typing import TYPE_CHECKING, List, Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Grid, Horizontal, ScrollableContainer, Vertical
@@ -773,7 +773,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.query_one("#ovh_validation_url", Static).update(
                     f"[bold $text-success]Consumer key received![/bold $text-success]\n"
                     f"[dim]Validation URL (open in browser to activate):[/dim]\n"
-                    f"[$text-accent]{url}[/$text-accent]\n"
+                    f"[$text-accent]{escape(url)}[/$text-accent]\n"
                     f"[dim]After granting access, click 'Test connection'.[/dim]"
                 )
                 self.app.notify(

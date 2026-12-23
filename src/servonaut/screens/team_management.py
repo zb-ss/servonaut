@@ -1254,7 +1254,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
             clear_cached_teams(self.app)
             self._hide_create_form()
-            self.notify(f"Team '{name}' created.", severity="information")
+            self.notify(f"Team '{name}' created.", severity="information", markup=False)
             await self._load_teams()
         except APIError as exc:
             # 403 from POST /api/v1/teams has two distinct messages from backend:
@@ -1339,7 +1339,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
             await team_svc.remove_member(slug, member_id)
             clear_cached_teams(self.app)
-            self.notify(f"Removed {email}.", severity="information")
+            self.notify(f"Removed {email}.", severity="information", markup=False)
             await self._load_team_detail(slug)
         except Exception as exc:
             logger.error("Failed to remove member: %s", exc)
@@ -1355,7 +1355,9 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             await team_svc.update_role(slug, member_id, role)
             clear_cached_teams(self.app)
             self._hide_change_role_form()
-            self.notify(f"{email} is now {role.capitalize()}.", severity="information")
+            self.notify(
+                f"{email} is now {role.capitalize()}.", severity="information", markup=False,
+            )
             await self._load_team_detail(slug)
         except Exception as exc:
             logger.error("Failed to update role: %s", exc)
@@ -1374,10 +1376,11 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 "Use 'Copy accept URL' to share the link manually.",
                 severity="warning",
                 timeout=10,
+                markup=False,
             )
         else:
             verb = "sent" if action == "Invite" else "resent"
-            self.notify(f"Invite {verb} to {email}.", severity="information")
+            self.notify(f"Invite {verb} to {email}.", severity="information", markup=False)
 
     async def _do_push_server(self, slug: str, server_data: dict) -> None:
         team_svc = getattr(self.app, "team_service", None)
@@ -2118,7 +2121,9 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify(f"Could not copy to clipboard: {exc}", severity="error", markup=False)
             return
         email = self._member_display_email(member)
-        self.notify(f"Accept URL for {email} copied to clipboard.", severity="information")
+        self.notify(
+            f"Accept URL for {email} copied to clipboard.", severity="information", markup=False,
+        )
 
     def _action_change_role(self) -> None:
         if not self._current_team_slug:
@@ -2508,6 +2513,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify(
                 f"Nothing to share. Already shared: {skipped_existing}. No IP: {skipped_no_ip}.",
                 severity="information",
+                markup=False,
             )
             return
 
@@ -2650,6 +2656,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify(
                 f"Instance '{instance.get('name', '?')}' has no public or private IP — cannot share.",
                 severity="warning",
+                markup=False,
             )
             return
         # Read connection-detail inputs. Both optional — null/22 are the

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 
 from servonaut.utils.live_stats import LiveStats
 

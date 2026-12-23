@@ -26,7 +26,6 @@ from __future__ import annotations
 import logging
 from typing import Callable, List, Optional, TYPE_CHECKING, Union
 
-from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.content import Content
