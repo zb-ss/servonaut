@@ -35,6 +35,7 @@ from textual.widgets import Button, Footer, Input, Static
 from textual.widgets import OptionList
 from textual.widgets.option_list import Option
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.services.db_credential_scanner import (
     connection_text,
@@ -54,17 +55,24 @@ from servonaut.screens._demo_resolve import connection_instance
 logger = logging.getLogger(__name__)
 
 # Plain-text marker on a row whose database is in the secret store.
-_STORED_BADGE = "✓ stored  "
+_STORED_BADGE = tr("✓ stored")
 
 
-def _store_error(out: str) -> str:
-    """Turn a db_setup_save refusal into the end of a sentence for a person."""
+def _store_error(name: str, out: str) -> str:
+    """Turn a db_setup_save refusal into a notice for a person."""
     text = str(out).strip()
     if "staging token" in text:
         # The staged password expired (or was evicted) before it was stored.
-        return "the scan result expired before it was stored. Press s to scan again."
-    text = text.removeprefix("Error: ")
-    return text.splitlines()[0] if text else "unknown error"
+        return tr(
+            "Could not store {name}: the scan result expired before it was "
+            "stored. Press {key} to scan again.",
+            name=name,
+            key="s",
+        )
+    text = text.removeprefix("Error: ")  # not-ui: prefix of the tool's reply
+    if not text:
+        return tr("Could not store {name}: unknown error", name=name)
+    return tr("Could not store {name}: {error}", name=name, error=text.splitlines()[0])
 
 
 class _DbLabelPromptModal(ModalScreen[Optional[str]]):
@@ -78,7 +86,7 @@ class _DbLabelPromptModal(ModalScreen[Optional[str]]):
 
     DEFAULT_CLASSES = "dialog-screen"
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
 
     def __init__(self, initial: str = "") -> None:
         super().__init__()
@@ -87,23 +95,25 @@ class _DbLabelPromptModal(ModalScreen[Optional[str]]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Name this database[/bold]", id="db_label_modal_title"),
+            heading=Static(tr("[bold]Name this database[/bold]"), id="db_label_modal_title"),
             body=DialogBody(
                 Static(
-                    "[dim]A short name, such as the site it belongs to. Leave it "
-                    "blank if this server has only one database. Storing another "
-                    "database under the same name replaces it.[/dim]",
+                    tr(
+                        "[dim]A short name, such as the site it belongs to. Leave it "
+                        "blank if this server has only one database. Storing another "
+                        "database under the same name replaces it.[/dim]"
+                    ),
                     id="db_label_modal_hint",
                 ),
             ),
             status=Input(
                 value=self._initial,
-                placeholder="e.g. shop",
+                placeholder=tr("e.g. shop"),
                 id="db_label_input",
             ),
             actions=DialogActions(
-                Button("Store", variant="success", id="btn_db_label_store"),
-                Button("Cancel", id="btn_db_label_cancel"),
+                Button(tr("Store"), variant="success", id="btn_db_label_store"),
+                Button(tr("Cancel"), id="btn_db_label_cancel"),
                 id="db_label_modal_buttons",
             ),
             id="db_label_modal_container",
@@ -140,10 +150,10 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 80
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("s", "rescan", "Rescan", show=True),
-        Binding("p", "edit_roots", "Scan roots", show=True),
-        Binding("t", "press_button('db_scan_store')", "Store", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("s", "rescan", tr("Rescan"), show=True),
+        Binding("p", "edit_roots", tr("Scan roots"), show=True),
+        Binding("t", "press_button('db_scan_store')", tr("Store"), show=True),
     ]
 
     def __init__(self, instance: dict) -> None:
@@ -205,16 +215,19 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         name = escape(self._display_name())
-        yield WorkspaceControls("DB credential scan")
+        yield WorkspaceControls(tr("DB credential scan"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield Container(
                 Container(
-                    Static("Database credentials", id="db_scan_title"),
+                    Static(tr("Database credentials"), id="db_scan_title"),
                     Static(
-                        f"Finds the database settings of the apps on [b]{name}[/b], "
-                        "without changing anything. Passwords stay hidden: you see "
-                        "at most their last 3 characters.",
+                        tr(
+                            "Finds the database settings of the apps on [b]{server}[/b], "
+                            "without changing anything. Passwords stay hidden: you see "
+                            "at most their last 3 characters.",
+                            server=name,
+                        ),
                         id="db_scan_subtitle",
                     ),
                     classes="db-view-heading",
@@ -222,18 +235,18 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
                 Horizontal(
                     Container(
                         OptionList(id="db_scan_candidates"),
-                        Static("Scanning…", id="db_scan_empty"),
+                        Static(tr("Scanning…"), id="db_scan_empty"),
                         id="db_scan_body",
                         classes="db-records",
                     ),
                     VerticalScroll(
-                        Static("Scan scope and storage", classes="db-section-title"),
+                        Static(tr("Scan scope and storage"), classes="db-section-title"),
                         Static("", id="db_scan_roots_line", classes="db-scan-scope"),
-                        Static("Scanning…", id="db_scan_status", classes="db-status-band"),
+                        Static(tr("Scanning…"), id="db_scan_status", classes="db-status-band"),
                         Horizontal(
-                            Button(action_label("Store", "t"), id="db_scan_store", variant="success"),
-                            Button("Rescan", id="db_scan_rescan"),
-                            Button("Scan roots…", id="db_scan_roots_btn"),
+                            Button(action_label(tr("Store"), "t"), id="db_scan_store", variant="success"),
+                            Button(tr("Rescan"), id="db_scan_rescan"),
+                            Button(tr("Scan roots…"), id="db_scan_roots_btn"),
                             id="db_scan_buttons",
                             classes="db-action-row",
                         ),
@@ -249,7 +262,7 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#db_scan_body", Container).border_title = "Credentials to review"
+        self.query_one("#db_scan_body", Container).border_title = tr("Credentials to review")
         self._render_roots_line()
         self._start_scan()
 
@@ -257,7 +270,7 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
         roots = self._custom_roots()
         line = self.query_one("#db_scan_roots_line", Static)
         if roots:
-            joined = ", ".join(roots[:3])
+            joined = trc("between items of a list", ", ").join(roots[:3])
             # Demo mode: root paths can reveal real infra structure — scrub
             # before rendering, same guard the scan status line uses.
             if self.app.demo_mode and self.app.redaction_service:
@@ -265,12 +278,17 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
             shown = escape(joined) + (
                 f" +{len(roots) - 3}" if len(roots) > 3 else ""
             )
-            line.update(f"[dim]Looks in: {shown} ([b]p[/b] to change).[/dim]")
+            line.update(tr(
+                "[dim]Looks in: {folders} ([b]{key}[/b] to change).[/dim]",
+                folders=shown,
+                key="p",
+            ))
         else:
-            line.update(
+            line.update(tr(
                 "[dim]Looks in the usual web folders. App somewhere else? Add "
-                "its folder with [b]p[/b] (Scan roots).[/dim]"
-            )
+                "its folder with [b]{key}[/b] (Scan roots).[/dim]",
+                key="p",
+            ))
 
     # ------------------------------------------------------------------
     # Status helper
@@ -296,11 +314,13 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
     def _tools(self):
         return getattr(self.app, "servonaut_tools", None)
 
-    def _store_name(self) -> str:
-        """Where a stored password lands, named like the CLI names it."""
+    def _stored_notice(self, name: str) -> str:
+        """Say where a stored password landed, naming the store like the CLI does."""
         describe = getattr(self._tools(), "describe_secret_store", None)
-        name = describe() if callable(describe) else None
-        return name if isinstance(name, str) and name else "your secret store"
+        store = describe() if callable(describe) else None
+        if isinstance(store, str) and store:
+            return tr("Stored {name} in {store}.", name=name, store=store)
+        return tr("Stored {name} in your secret store.", name=name)
 
     # ------------------------------------------------------------------
     # Rows
@@ -323,11 +343,11 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
             str(candidate.get("label") or "").strip(),
             engine_display_name(str(candidate.get("engine") or "?")),
             connection_text(candidate),
-            f"password {candidate.get('password_preview') or '****'}",
-            f"from {source}" if source else "",
+            tr("password {password}", password=candidate.get('password_preview') or '****'),
+            tr("from {file}", file=source) if source else "",
         ]
         row = "  ".join(part for part in parts if part)
-        return (_STORED_BADGE if stored else "") + escape(row)
+        return (f"{_STORED_BADGE}  " if stored else "") + escape(row)
 
     def _render_row(self, token: str) -> None:
         candidate = self._candidate(token)
@@ -356,14 +376,38 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
         stored = sum(1 for c in self._candidates if c.get("token") in self._stored)
         if count == 1:
             if stored:
-                return "Found 1 database; it is already stored. Press Enter to store it again."
-            return "Found 1 database. Press Enter to store it."
-        found = f"Found {count} databases"
+                return tr(
+                    "Found 1 database; it is already stored. Press {key} to store it again.",
+                    key="Enter",  # not-ui: key name
+                )
+            return tr(
+                "Found 1 database. Press {key} to store it.",
+                key="Enter",  # not-ui: key name
+            )
         if stored == count:
-            return f"{found}; all are already stored. Pick one to store it again."
+            return trn(
+                "Found {count} database; all are already stored. Pick one to store it again.",
+                "Found {count} databases; all are already stored. Pick one to store it again.",
+                count=count,
+            )
         if stored:
-            found += f", {stored} already stored"
-        return f"{found}. Pick one and press Enter to store it; each is saved under its own name."
+            return trn(
+                "Found {count} database, {stored} already stored. Pick one and press "
+                "{key} to store it; each is saved under its own name.",
+                "Found {count} databases, {stored} already stored. Pick one and press "
+                "{key} to store it; each is saved under its own name.",
+                count=count,
+                stored=stored,
+                key="Enter",  # not-ui: key name
+            )
+        return trn(
+            "Found {count} database. Pick one and press {key} to store it; "
+            "each is saved under its own name.",
+            "Found {count} databases. Pick one and press {key} to store it; "
+            "each is saved under its own name.",
+            count=count,
+            key="Enter",  # not-ui: key name
+        )
 
     # ------------------------------------------------------------------
     # Workers
@@ -379,13 +423,15 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
         tools = self._tools()
         if tools is None:
             self._set_status(
-                "Database setup is unavailable. Sign in with a Solo or Teams "
-                "plan (they include a secret store) and try again.",
+                tr(
+                    "Database setup is unavailable. Sign in with a Solo or Teams "
+                    "plan (they include a secret store) and try again."
+                ),
                 error=True,
             )
             return
         name = self._display_name()
-        self._set_status(f"Scanning {name} for database settings (read-only)…")
+        self._set_status(tr("Scanning {server} for database settings (read-only)…", server=name))
         option_list = self.query_one("#db_scan_candidates", OptionList)
         option_list.clear_options()
         self._candidates = []
@@ -400,22 +446,27 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("db_scan_stage failed: %s", exc)
-            self._set_status(f"Could not scan {name}: {exc}", error=True)
+            self._set_status(
+                tr("Could not scan {server}: {error}", server=name, error=exc), error=True,
+            )
             return
         if result.get("error"):
             kind, _, detail = str(result["error"]).partition(": ")
             message = (
-                f"Could not scan {name} over SSH: {detail}" if kind == "ssh_error"
+                tr("Could not scan {server} over SSH: {error}", server=name, error=detail)
+                if kind == "ssh_error"
                 else str(result["error"])
             )
             self._set_status(message, error=True)
             return
         candidates = result.get("candidates") or []
         if not candidates:
-            self._set_status(
-                f"No database settings found on {name}. If the app lives "
-                "somewhere else, add its folder with p (Scan roots).",
-            )
+            self._set_status(tr(
+                "No database settings found on {server}. If the app lives "
+                "somewhere else, add its folder with {key} (Scan roots).",
+                server=name,
+                key="p",
+            ))
             return
         self._candidates = candidates
         stored_labels, has_default = self._stored_label_info()
@@ -434,35 +485,45 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _store_worker(self, token: str, label: str = "") -> None:
         candidate = self._candidate(token)
         if candidate is None:
-            self._set_status("Pick a database first.", error=True)
+            self._set_status(tr("Pick a database first."), error=True)
             return
         tools = self._tools()
         if tools is None:
-            self._set_status("Database setup is unavailable.", error=True)
+            self._set_status(tr("Database setup is unavailable."), error=True)
             return
         name = label or connection_text(candidate)
-        self._set_status(f"Storing {name}…")
+        self._set_status(tr("Storing {name}…", name=name))
         try:
             out = await tools.db_setup_save(
                 token, instance_id=self._instance_ref(), label=label,
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("db_setup_save failed: %s", exc)
-            self._set_status(f"Could not store {name}: {exc}", error=True)
+            self._set_status(
+                tr("Could not store {name}: {error}", name=name, error=exc), error=True,
+            )
             return
         # db_setup_save returns a human string starting with "Saved" on success.
-        if not (isinstance(out, str) and out.startswith("Saved")):
-            self._set_status(f"Could not store {name}: {_store_error(out)}", error=True)
+        if not (isinstance(out, str) and out.startswith("Saved")):  # not-ui: the tool's reply
+            self._set_status(_store_error(name, out), error=True)
             return
         self._mark_stored(token, label)
         remaining = sum(
             1 for c in self._candidates if c.get("token") not in self._stored
         )
-        more = f" {remaining} more to store." if remaining else ""
-        self._set_status(f"Stored {name}. Agents and the TUI can now use it.{more}")
+        if remaining:
+            status = trn(
+                "Stored {name}. Agents and the TUI can now use it. {count} more to store.",
+                "Stored {name}. Agents and the TUI can now use it. {count} more to store.",
+                count=remaining,
+                name=name,
+            )
+        else:
+            status = tr("Stored {name}. Agents and the TUI can now use it.", name=name)
+        self._set_status(status)
         # markup=False: the name comes from a config file on the server.
         self.notify(
-            f"Stored {name} in {self._store_name()}.",
+            self._stored_notice(name),
             severity="information", markup=False,
         )
         # Keep storing the OTHER sites on this instance (one box can host
@@ -522,7 +583,7 @@ class DbCredentialScanScreen(ButtonKeysMixin, WorkspaceScreen):
         token = self._selected_token
         candidate = self._candidate(token)
         if candidate is None:
-            self._set_status("Pick a database first.", error=True)
+            self._set_status(tr("Pick a database first."), error=True)
             return
         derived = (candidate.get("label") or "").strip()
 

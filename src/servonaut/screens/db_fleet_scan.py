@@ -19,6 +19,7 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.services.db_fleet_scan_service import (
     DbFleetScanService,
@@ -32,6 +33,21 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
+# Screen wording for the fixed status values of a scan row.
+_STATUS_WORDS = {
+    "vaulted": trc("database scan result", "vaulted"),
+    "error": trc("database scan result", "error"),
+    "none found": trc("database scan result", "none found"),
+}
+
+
+def _status_text(row: FleetDbScanRow) -> str:
+    """The status of a scan row as the table shows it."""
+    total = len(row.candidates)
+    if row.status == f"{total} found":
+        return trn("{count} found", "{count} found", count=total)
+    return _STATUS_WORDS.get(row.status, row.status)
+
 
 class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
     """Bulk-scan the fleet for DB credentials and commit them to the vault."""
@@ -43,10 +59,10 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 84
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("s", "rescan", "Rescan", show=True),
-        Binding("a", "commit_all", "Commit all", show=True),
-        Binding("c", "press_button('fleet_commit_selected')", "Commit selected", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("s", "rescan", tr("Rescan"), show=True),
+        Binding("a", "commit_all", tr("Commit all"), show=True),
+        Binding("c", "press_button('fleet_commit_selected')", tr("Commit selected"), show=True),
     ]
 
     def __init__(self, instances: List[Dict[str, Any]]) -> None:
@@ -61,28 +77,31 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("DB fleet scan")
+        yield WorkspaceControls(tr("DB fleet scan"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield VerticalScroll(
                 Container(
-                    Static("Fleet database scan", id="fleet_db_title"),
+                    Static(tr("Fleet database scan"), id="fleet_db_title"),
                     Static(
-                        f"Read-only discovery across {len(self._instances)} instance(s). "
-                        "Review masked credentials before storing them. "
-                        "Commit all skips servers already in the vault.",
+                        tr(
+                            "Read-only discovery across {total} instance(s). "
+                            "Review masked credentials before storing them. "
+                            "Commit all skips servers already in the vault.",
+                            total=len(self._instances),
+                        ),
                         id="fleet_db_subtitle",
                     ),
                     classes="db-view-heading",
                 ),
                 Horizontal(
                     VerticalScroll(
-                        Static("Review and store", classes="db-section-title"),
-                        Static("Scanning…", id="fleet_db_status", classes="db-status-band"),
+                        Static(tr("Review and store"), classes="db-section-title"),
+                        Static(tr("Scanning…"), id="fleet_db_status", classes="db-status-band"),
                         Horizontal(
-                            Button(action_label("Commit selected", "c"), id="fleet_commit_selected"),
-                            Button("Commit all", id="fleet_commit_all", variant="success"),
-                            Button("Rescan", id="fleet_rescan"),
+                            Button(action_label(tr("Commit selected"), "c"), id="fleet_commit_selected"),
+                            Button(tr("Commit all"), id="fleet_commit_all", variant="success"),
+                            Button(tr("Rescan"), id="fleet_rescan"),
                             id="fleet_db_buttons",
                             classes="db-action-row",
                         ),
@@ -90,7 +109,7 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
                         classes="db-review-tools",
                     ),
                     Container(
-                        Static("Scanning…", id="fleet_db_empty"),
+                        Static(tr("Scanning…"), id="fleet_db_empty"),
                         RedrawnTable(id="fleet_db_table", cursor_type="row", zebra_stripes=True),
                         id="fleet_db_body",
                         classes="db-records",
@@ -104,9 +123,13 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#fleet_db_body", Container).border_title = "Scan results"
+        self.query_one("#fleet_db_body", Container).border_title = tr("Scan results")
         table = self.query_one("#fleet_db_table", DataTable)
-        table.add_columns("Server", "Engine", "User", "DB", "Password", "Vaulted", "Status")
+        table.add_columns(
+            tr("Server"), trc("database engine", "Engine"), tr("User"),
+            trc("column title: database name", "DB"), tr("Password"),
+            trc("column title: stored in the vault", "Vaulted"), tr("Status"),
+        )
         self._start_scan()
 
     # ------------------------------------------------------------------
@@ -158,8 +181,8 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
                 escape(str(top.get("user", "—"))) if top else "—",
                 escape(str(top.get("database", "—") or "—")) if top else "—",
                 escape(str(top.get("password_preview", "—"))) if top else "—",
-                "yes" if row.already_vaulted else "—",
-                escape(row.status),
+                trc("answer", "yes") if row.already_vaulted else "—",
+                escape(_status_text(row)),
                 key=row.instance_id,
             )
 
@@ -177,39 +200,47 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
         svc = self._service()
         if svc is None:
             self._set_status(
-                "DB tooling unavailable — sign in (secret store is a "
-                "Solo/Teams feature) and retry.",
+                tr(
+                    "DB tooling unavailable — sign in (secret store is a "
+                    "Solo/Teams feature) and retry."
+                ),
                 error=True,
             )
             return
-        self._set_status(f"Scanning {len(self._instances)} instance(s)…")
+        self._set_status(tr("Scanning {total} instance(s)…", total=len(self._instances)))
 
         def _progress(done: int, total: int, name: str) -> None:
             # Called from the worker's own task — safe to touch the widget.
-            self._set_status(f"Scanning… {done}/{total} ({name})")
+            self._set_status(
+                tr("Scanning… {done}/{total} ({name})", done=done, total=total, name=name)
+            )
 
         self._result = await svc.scan(self._instances, on_progress=_progress)
         self._repaint_table()
         n_found = len(self._result.committable)
         n_vaulted = sum(1 for r in self._result.rows if r.already_vaulted)
-        self._set_status(
-            f"Done. {n_found} instance(s) with new credentials, "
-            f"{n_vaulted} already vaulted."
-        )
+        self._set_status(tr(
+            "Done. {found} instance(s) with new credentials, "
+            "{vaulted} already vaulted.",
+            found=n_found,
+            vaulted=n_vaulted,
+        ))
 
     async def _commit_all_worker(self) -> None:
         if self._result is None:
             return
         svc = self._service()
         if svc is None:
-            self._set_status("DB tooling unavailable.", error=True)
+            self._set_status(tr("DB tooling unavailable."), error=True)
             return
-        self._set_status("Committing all…")
+        self._set_status(tr("Committing all…"))
         summary = await svc.commit_all(self._result)
         self._repaint_table()
-        msg = (
-            f"Committed {summary.stored}, skipped {summary.skipped}, "
-            f"failed {summary.failed}."
+        msg = tr(
+            "Committed {stored}, skipped {skipped}, failed {failed}.",
+            stored=summary.stored,
+            skipped=summary.skipped,
+            failed=summary.failed,
         )
         self._set_status(msg, error=summary.failed > 0)
         self.notify(msg, severity="information", markup=False)
@@ -220,13 +251,16 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         svc = self._service()
         if svc is None:
-            self._set_status("DB tooling unavailable.", error=True)
+            self._set_status(tr("DB tooling unavailable."), error=True)
             return
         ok, why = await svc.commit_row(row)
         if ok:
             self._repaint_table()
-            self._set_status(f"Stored credential for {row.instance_name}.")
-            self.notify(f"Stored {row.instance_name}.", severity="information", markup=False)
+            self._set_status(tr("Stored credential for {server}.", server=row.instance_name))
+            self.notify(
+                tr("Stored {name}.", name=row.instance_name),
+                severity="information", markup=False,
+            )
         else:
             self._set_status(f"{row.instance_name}: {why}", error=True)
 
@@ -253,7 +287,7 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
         elif event.button.id == "fleet_commit_selected":
             iid = self._selected_instance_id()
             if not iid:
-                self._set_status("Select a row first.", error=True)
+                self._set_status(tr("Select a row first."), error=True)
                 return
             self.run_worker(
                 self._commit_selected_worker(iid),
