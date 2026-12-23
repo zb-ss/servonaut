@@ -60,11 +60,7 @@ CARD_MIN_WIDTH = 34
 MAX_CARD_COLUMNS = 3
 # At this panel width the preview sits beside the cards instead of below them.
 SIDE_DETAILS_MIN_WIDTH = 104
-# Below this panel width the three action buttons drop their borders to fit one row.
-COMPACT_ACTIONS_MAX_WIDTH = 64
 DETAILS_WIDTH = 36
-# At this panel width the title, hint and the three buttons share one row.
-HEADER_ROW_MIN_WIDTH = 120
 SWATCH_MIN_CELLS = 2
 _EDIT_LABEL = tr("Edit file")
 # The room the "Edit file" link and its gap need beside a path.
@@ -85,6 +81,11 @@ _ACTION_LABELS = {
     "appearance_open": (tr("Open themes folder"), trc("short button label", "Folder")),
     "appearance_reload": (tr("Reload themes"), tr("Reload")),
 }
+# Below this panel width the three action buttons take their short labels: the full
+# ones with their padding and gaps no longer fit one row.
+COMPACT_ACTIONS_MAX_WIDTH = sum(cell_len(label) for label, _short in _ACTION_LABELS.values()) + 10
+# At this panel width the title, hint and the three buttons share one row.
+HEADER_ROW_MIN_WIDTH = COMPACT_ACTIONS_MAX_WIDTH + 56
 
 
 def _swatch_fills(theme: Theme) -> List[str]:

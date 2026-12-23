@@ -33,3 +33,8 @@ def test_the_sample_table_lines_up_with_longer_words(monkeypatch: pytest.MonkeyP
     assert len({cell_len(line) for line in (header, *rows)}) == 1
     assert start(header, "Zustand") == start(rows[0], "wird") == start(rows[1], "停止")
     assert start(header, "Provider") == start(rows[0], "AWS") == start(rows[1], "AWS")
+
+
+def test_the_layout_limits_follow_the_button_labels() -> None:
+    """They are measured, so a longer translation takes the short labels in time."""
+    assert (appearance.COMPACT_ACTIONS_MAX_WIDTH, appearance.HEADER_ROW_MIN_WIDTH) == (64, 120)
