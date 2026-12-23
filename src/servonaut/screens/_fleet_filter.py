@@ -14,6 +14,7 @@ from typing import Callable, Collection, Dict, Iterable, List, Optional, Tuple
 from servonaut.i18n import tr, trc
 from servonaut.providers.descriptors import descriptor_for, registered, title_for
 from servonaut.screens._demo_resolve import row_source
+from servonaut.services.shared_servers import SHARED_STATE, is_shared_row
 
 ALL = "all"
 
@@ -62,6 +63,14 @@ def row_state(row: dict) -> str:
     return state if state in (STATE_RUNNING, STATE_STOPPED) else STATE_OTHER
 
 
+def state_label(row: dict) -> str:
+    """What the State column shows: the provider's own word, or that a team shares the server."""
+    state = str(row.get("state") or "")
+    if state == SHARED_STATE and is_shared_row(row):
+        return trc("fleet row mark", "shared")
+    return state
+
+
 def row_provider(row: dict) -> str:
     """The provider group of a row (a custom server counts as custom, whatever its label)."""
     return row_source(row)
@@ -74,6 +83,9 @@ def provider_label(row: dict) -> str:
     "Team" when it has none), as does a server of an unrecognised provider
     ("Unknown" when it has none).
     """
+    if is_shared_row(row):
+        team = str(row.get("team_name") or "").strip()
+        return tr("Team {team}", team=team) if team else tr("Team")
     group = row_provider(row)
     if group in ("aws", "ovh", "hetzner", "hetzner-robot"):
         return PROVIDER_LABELS[group]

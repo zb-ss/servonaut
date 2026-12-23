@@ -3,10 +3,10 @@ import subprocess
 
 import pytest
 
+from servonaut.screens.console import exit_line
 from servonaut.services.console_session import (
     WorkingFolder,
     cd_probe_command,
-    exit_line,
     full_screen_program,
     parse_cd,
     prompt_text,

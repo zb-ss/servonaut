@@ -8,7 +8,7 @@ user's own and passes through untouched.
 from __future__ import annotations
 
 import shlex
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 from servonaut.utils.remote_shell import shell_path
 
@@ -125,14 +125,3 @@ class WorkingFolder:
 
     def changed_message(self) -> str:
         return f'working folder is now {self.path or "~"}'
-
-
-def exit_line(returncode: Optional[int], duration: float, stopped: bool) -> Tuple[str, str]:
-    """Return ``(text, kind)`` for a finished command; kind is ok/error/stopped."""
-    if stopped:
-        return f'■ stopped · {duration:.1f} s', 'stopped'
-    if returncode is None:  # nobody stopped it and it has no exit code: it failed
-        return f'✗ failed · {duration:.1f} s', 'error'
-    if returncode == 0:
-        return f'✓ exit 0 · {duration:.1f} s', 'ok'
-    return f'✗ exit {returncode} · {duration:.1f} s', 'error'

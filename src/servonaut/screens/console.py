@@ -12,7 +12,7 @@ import asyncio
 import inspect
 import logging
 import os
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -56,7 +56,6 @@ from servonaut.services.connection_service import hinted_login
 from servonaut.services.console_session import (
     WorkingFolder,
     cd_probe_command,
-    exit_line,
     full_screen_program,
     parse_cd,
     prompt_text,
@@ -147,6 +146,18 @@ _REFOCUS_OUTPUT = frozenset({
     "console_pause", "console_copy", "console_select", "console_send_ai",
     "console_clear",
 })
+
+
+def exit_line(code: Optional[int], duration: float, stopped: bool) -> Tuple[str, str]:
+    """``(text, kind)`` for a finished command; kind is ok/error/stopped."""
+    seconds = f"{duration:.1f}"
+    if stopped:
+        return tr("■ stopped · {seconds} s", seconds=seconds), "stopped"
+    if code is None:  # nobody stopped it and it has no exit code: it failed
+        return tr("✗ failed · {seconds} s", seconds=seconds), "error"
+    if code == 0:
+        return tr("✓ exit {code} · {seconds} s", code=code, seconds=seconds), "ok"
+    return tr("✗ exit {code} · {seconds} s", code=code, seconds=seconds), "error"
 
 
 class _Refused(Exception):

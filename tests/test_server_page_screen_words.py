@@ -7,12 +7,16 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Input, OptionList, Static
 
-from servonaut.screens import _power_adapter, findings, instance_list, log_picker, memory_drift, power_confirm
+from servonaut.screens import (
+    _fleet_filter, _power_adapter, findings, instance_list, log_picker, login, memory_drift, power_confirm,
+)
 from servonaut.screens.bug_report import BugReportScreen
 from servonaut.screens.login import LoginScreen
 from servonaut.services.bug_report_service import BugReportReceipt
 from servonaut.services.findings_service import FINDING_SEVERITIES, FINDING_STATUSES
-from servonaut.widgets import instance_table
+from servonaut.services.plan_labels import FEATURE_LABELS
+from servonaut.services.shared_servers import shared_row
+from servonaut.widgets import fleet_values, instance_table
 from tests._async_bounds import wait_until
 from tests.test_basic_dialogs import BasicDialogHost
 from tests.test_log_dialogs_presentation import INSTANCE, _service
@@ -114,3 +118,27 @@ async def test_the_receipt_of_a_report_shows_its_address_as_sent(
     shown = "\n".join(Static(call.args[0]).visual.plain for call in row.update.call_args_list)
     assert receipt.url in shown
     assert (receipt.report_id in shown) == (channel == "backend")
+
+
+def test_the_sign_in_page_names_every_feature_as_the_other_messages_do() -> None:
+    """The page has its own list so that the names can be translated."""
+    assert login._FEATURE_LABELS == FEATURE_LABELS
+
+
+def test_a_team_server_is_labelled_and_found_in_the_language_of_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = shared_row({"id": "srv-1", "name": "build-1", "hostname": "build.example.com"}, {"slug": "ops", "name": "Ops"})
+    # In English the labels are the ones the row itself carries.
+    assert _fleet_filter.provider_label(row) == row["provider"] == "Team Ops"
+    assert _fleet_filter.state_label(row) == row["state"] == "shared"
+
+    monkeypatch.setattr(_fleet_filter, "tr", lambda text, **values: f"<{text.format(**values)}>")
+    monkeypatch.setattr(_fleet_filter, "trc", lambda _context, text: f"<{text}>")
+    values = fleet_values.instance_values(row)
+    assert (values["provider"], values["state"]) == ("<Team Ops>", "<shared>")
+    assert "<team ops>" in instance_table._search_fields(row)
+
+
+def test_the_state_a_provider_reports_is_shown_as_it_is() -> None:
+    assert _fleet_filter.state_label({"state": "shared"}) == "shared"
+    assert _fleet_filter.state_label({"state": "running"}) == "running"
+    assert _fleet_filter.state_label({"state": None}) == ""

@@ -58,7 +58,11 @@ def instance_values(instance: Optional[dict]) -> dict[str, str]:
     if not instance:
         return {}
     qualified = bool(instance.get("account_qualified") and instance.get("account"))
+    # The screens package imports the server table, so the import waits.
+    from servonaut.screens._fleet_filter import provider_label, state_label
+
     values: dict[str, str] = {}
+    shared = instance.get("is_shared") is True
     for key, _label, _short in VALUE_FIELDS:
         if key in _ACCOUNT_FIELDS and not qualified:
             continue
@@ -66,10 +70,12 @@ def instance_values(instance: Optional[dict]) -> dict[str, str]:
             value = display_name(instance)
         elif key == "team_name":
             value = (
-                (instance.get("team_name") or instance.get("team_slug"))
-                if instance.get("is_shared") is True
-                else None
+                (instance.get("team_name") or instance.get("team_slug")) if shared else None
             )
+        elif key == "provider" and shared:
+            value = provider_label(instance)
+        elif key == "state":
+            value = state_label(instance)
         elif key == "provider" and is_contract_row(instance):
             value = title_for(instance)
         elif key == "hostname":

@@ -25,12 +25,8 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._account_refresh import account_check_due, refresh_account
 from servonaut.screens._browser import browser_window_available, launch_browser, open_browser_url
 from servonaut.services import device_flow
-from servonaut.services.plan_coverage import (
-    OPEN_BILLING_LABEL,
-    REDUNDANT_OFFER_TEXT,
-    PlanCoverage,
-)
-from servonaut.services.plan_labels import FEATURE_LABELS, billing_url
+from servonaut.services.plan_coverage import PlanCoverage
+from servonaut.services.plan_labels import billing_url
 from servonaut.utils.markup import inert_text, is_web_url, message_content
 from servonaut.utils.endpoints import API_URL_ENV, EndpointOverrideError, endpoint_override_errors
 from servonaut.utils.platform_utils import CopyOutcome, copy_text
@@ -70,11 +66,27 @@ _ADMIN_ONLY_FEATURES = {
     "allow_dangerous_ai_tools",
 }
 
-# Human-readable feature names for the Account screen (shared with every
-# other message that names a feature). Unreleased features are filtered out
-# so the user doesn't see things they can't use yet, even if the backend's
-# plan map still lists them.
-_FEATURE_LABELS = FEATURE_LABELS
+# Human-readable feature names for the Account screen: the names in
+# ``plan_labels`` (a test keeps the two in step), in the app's language.
+# Unreleased features are filtered out so the user doesn't see things they
+# can't use yet, even if the backend's plan map still lists them.
+_FEATURE_LABELS = {
+    "config_sync": tr("Config sync across machines"),
+    "premium_ai": tr("Premium AI providers"),
+    "team_workspaces": tr("Team workspaces"),
+    "memory_sync": tr("Memory Sync (encrypted memory backup)"),
+    "memory_drift": tr("Drift detection across re-probes"),
+    "memory_digest": tr("Periodic email digests of memory changes"),
+    "memory_team_share": tr("Share encrypted memory with team-mates"),
+    "memory_ai_summary": tr("AI-generated memory summaries"),
+    "memory_compliance_export": tr("Signed compliance export tarball"),
+    "secrets_management": tr("Secrets management"),
+    "secrets_team_shared": tr("Team-shared secrets"),
+    "personal_vault": tr("Personal vault for SSH keys and secrets"),
+    "team_vault": tr("Team vault shared with your team"),
+    "ssh_ca": tr("SSH certificates for team servers"),
+    "proactive_monitoring": tr("Proactive monitoring and findings"),
+}
 
 
 def _with_address(message: str, url: str) -> Content:
@@ -320,9 +332,15 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                             Static("", id="account_info"),
                             Static("", id="plan_info"),
                             BusyIndicator(id="account_refresh_busy"),
-                            Static(REDUNDANT_OFFER_TEXT, id="plan_offer"),
+                            Static(
+                                tr(
+                                    "Your team covers everything in Solo. "
+                                    "You can cancel Solo at the end of this billing period."
+                                ),
+                                id="plan_offer",
+                            ),
                             ActionButton(
-                                OPEN_BILLING_LABEL,
+                                tr("Open billing"),
                                 id="btn_open_billing",
                                 tooltip=tr("Opens your billing page in the browser"),
                                 compact=True,

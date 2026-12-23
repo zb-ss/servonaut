@@ -57,6 +57,7 @@ from servonaut.widgets.dialogs import (
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._fleet_filter import provider_label
 from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
 from servonaut.services.vault.auto_bind import MATCHED_BY_KEY_FILE, MATCHED_BY_KEY_PAIR, match_ssh_key
 from servonaut.config.schema import (
@@ -1667,7 +1668,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         facts: list[str] = []
         if self._instance.get("is_shared") is True:
             team = field("team_name", "")
-            provider = field("provider", tr("Team {team}", team=team) if team else tr("Team"))
+            provider = provider_label(self._instance)
             state = Content.styled(tr("N/A (shared by the team)"), "dim")
             # The provider label ("Team <name>") usually names the team already.
             facts = [team] if team and team not in provider else []

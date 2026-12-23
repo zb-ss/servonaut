@@ -139,6 +139,11 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
         instance.get("private_ip"),
         ssh_hints(instance).hostname,
     ]
+    if instance.get("is_shared") is True:
+        # The screens package imports this table, so the import waits.
+        from servonaut.screens._fleet_filter import provider_label
+
+        fields.append(provider_label(instance))
     if shared_with:
         fields.extend(["shared", _SHARED, *shared_with])
     return [str(value).lower() for value in fields if value]
@@ -450,7 +455,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
     ) -> Dict[str, Any]:
         """Every column's cell for one server, by column key."""
         # The screens package imports this table, so the import waits.
-        from servonaut.screens._fleet_filter import provider_label
+        from servonaut.screens._fleet_filter import provider_label, state_label
 
         limits = {column.key: column.max_width for column in COLUMNS}
         cap = self._name_cap if name_cap == -1 else name_cap
@@ -460,7 +465,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         def plain(key: str, value: Any) -> Text:
             return _fit(str(value or "") or _EMPTY, limits[key])
 
-        state = instance.get("state", "") or ""
+        state = state_label(instance)
         coloured = self._colorize_state(state)
         return {
             "index": str(idx + 1),

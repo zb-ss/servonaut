@@ -40,7 +40,7 @@ from servonaut.widgets.dialogs import (
     DialogNotificationSpace,
 )
 from servonaut.screens._fleet_filter import (
-    group_title, provider_label,
+    group_title, provider_label, state_label,
     ALL, STATES, STATE_LABELS, STATE_OTHER, STATE_RUNNING, STATE_STOPPED,
     FleetFacets, FleetFilter, facets, next_choice, provider_choices, row_provider, row_state,
     summary,
@@ -2088,7 +2088,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
     @staticmethod
     def _inspector_state_badge(instance: dict) -> Content:
         """The state marker; a server without a state reads as unknown, not running."""
-        state = str(instance.get("state") or "").strip()
+        state = state_label(instance).strip()
         if state == "running":
             return literal(f"● {state}", "$text-success")
         return literal(f"○ {state or trc('server state', 'unknown')}", "dim")
