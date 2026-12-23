@@ -22,7 +22,7 @@ import signal
 
 from typing import List, Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
@@ -289,6 +289,11 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         can_auto_install = bool(install_cmd and argv)
         token_env = self._token_env()
         token_ok = bws.token_is_set(token_env)
+        # Demo mode: a custom token env-var name may embed a path. Scrubbed
+        # before escaping, which would stop it matching.
+        shown_env = token_env
+        if self.app.demo_mode and self.app.redaction_service:
+            shown_env = self.app.redaction_service.scrub_stream(token_env)
         lines.append(
             f"{'✓' if entitled else '✗'} Entitled to secrets management"
             if entitled
@@ -302,13 +307,10 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             bws_line = "✗ bws CLI installed — install bws manually and add it to PATH"
         lines.append(bws_line)
         lines.append(
-            f"{'✓' if token_ok else '✗'} {escape(token_env)} set in environment"
+            f"{'✓' if token_ok else '✗'} {escape(shown_env)} set in environment"
             + ("" if token_ok else " — export it, then List projects")
         )
         text = "\n".join(lines)
-        # Demo mode: scrub in case a custom token env-var name embeds a path.
-        if self.app.demo_mode and self.app.redaction_service:
-            text = self.app.redaction_service.scrub_stream(text)
         try:
             self.query_one("#setup_preflight", Static).update(text)
         except Exception:  # noqa: BLE001

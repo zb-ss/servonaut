@@ -47,7 +47,6 @@ import webbrowser
 from copy import deepcopy
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
-from rich.markup import escape as _rich_escape
 from textual.css.query import NoMatches
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -63,7 +62,7 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.link_button import LinkButton
 from servonaut.utils.demo_display import connection_instance, display_text
 from servonaut.utils.instance_resolver import AmbiguousInstanceError
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup, literal
 from servonaut.widgets.chat_tool_result import (
     result_content, result_header, shown_lines, tool_result_widget,
 )
@@ -968,7 +967,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         instance_id = inst.get("id") or ""
         instance_name = inst.get("name") or ""
         provider = instance_provider(inst)
-        shown_id = _rich_escape(display_text(self.app, instance_id))
+        shown_id = escape_markup(display_text(self.app, instance_id))
 
         try:
             config = self.app.config_manager.get()
@@ -1035,7 +1034,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                 banner.add_class("hidden")
             return
 
-        module_list = ", ".join(_rich_escape(m) for m in stale)
+        module_list = ", ".join(escape_markup(m) for m in stale)
         banner.update(
             f"[$text-warning]Memory is stale for[/$text-warning] [bold]{shown_id}[/bold] "
             f"(modules: {module_list}). "
@@ -1084,7 +1083,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         label = self._team_label()
         lines: List[str] = []
         if lookup.state is SharedState.AVAILABLE:
-            names = ", ".join(_rich_escape(label(n)) for n in lookup.teams if n)
+            names = ", ".join(escape_markup(label(n)) for n in lookup.teams if n)
             lines.append(
                 f"Using memory shared by {names}" if names else "Using memory shared by your team"
             )
@@ -1098,11 +1097,11 @@ class ChatPanel(ButtonKeysMixin, Widget):
         else:
             text = SharedMemoryLookup.notice(lookup, "app")
             if text:
-                lines.append(_rich_escape(text))
+                lines.append(escape_markup(text))
         for team in lookup.withheld:
             lines.append(
-                f"Not using {_rich_escape(label(team.team_name))}'s memory "
-                f"for {_rich_escape(label(team.own_name))}"
+                f"Not using {escape_markup(label(team.team_name))}'s memory "
+                f"for {escape_markup(label(team.own_name))}"
             )
         return "\n".join(lines)
 
@@ -1322,7 +1321,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
         model = safe_terminal_text(self._model)
         if model:
-            parts = [f"[dim]Model:[/dim] [bold]{_rich_escape(model)}[/bold]"]
+            parts = [f"[dim]Model:[/dim] [bold]{escape_markup(model)}[/bold]"]
         else:
             parts = [f"[dim]Model:[/dim] [dim italic]not configured[/dim italic]"]
 
@@ -1374,7 +1373,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
                     parts.insert(
                         0,
                         "[dim]Last turn debit:[/dim] "
-                        f"[bold]{_rich_escape(debit_label)}[/bold]",
+                        f"[bold]{escape_markup(debit_label)}[/bold]",
                     )
 
         msg_count = 0
@@ -1393,7 +1392,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             )
             if badge:
                 colour = "$text-error" if self._last_hard_capped else "$text-warning"
-                parts.append(f"[{colour}]{_rich_escape(badge)}[/{colour}]")
+                parts.append(f"[{colour}]{escape_markup(badge)}[/{colour}]")
         except Exception:  # pragma: no cover \u2014 defensive
             pass
 
@@ -1421,7 +1420,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         if not isinstance(level, str) or not level:
             return "[dim italic]Tools off[/dim italic]"
         label = _TOOL_GUARD_LABELS.get(level, level)
-        return f"[dim]Tools:[/dim] {_rich_escape(label)}"
+        return f"[dim]Tools:[/dim] {escape_markup(label)}"
 
     # ------------------------------------------------------------------
     # Wave-3 helpers — provider selection, quota, banners, T10 watcher
@@ -1510,11 +1509,11 @@ class ChatPanel(ButtonKeysMixin, Widget):
             parts = []
             member_limit = balance.member_limit_summary()
             if member_limit:
-                parts.append(f"[dim]Your limit:[/dim] [bold]{_rich_escape(member_limit)}[/bold]")
+                parts.append(f"[dim]Your limit:[/dim] [bold]{escape_markup(member_limit)}[/bold]")
             pool_label = "Team balance:" if balance.payer_is_team else "Balance:"
-            parts.append(f"[dim]{pool_label}[/dim] [bold]{_rich_escape(remaining)}[/bold]")
+            parts.append(f"[dim]{pool_label}[/dim] [bold]{escape_markup(remaining)}[/bold]")
             if balance.state_label:
-                parts.append(f"[dim]{_rich_escape(balance.state_label)}[/dim]")
+                parts.append(f"[dim]{escape_markup(balance.state_label)}[/dim]")
             if balance.approx_requests_remaining is not None:
                 parts.append(
                     f"[dim]≈ {balance.approx_requests_remaining} requests left[/dim]"
@@ -1543,9 +1542,9 @@ class ChatPanel(ButtonKeysMixin, Widget):
             footer.add_class("hidden")
             return
 
-        parts = [f"[dim]Quota:[/dim] [bold]{_rich_escape(tokens_label)}[/bold]"]
+        parts = [f"[dim]Quota:[/dim] [bold]{escape_markup(tokens_label)}[/bold]"]
         if resets_label:
-            parts.append(f"[dim]resets {_rich_escape(resets_label)}[/dim]")
+            parts.append(f"[dim]resets {escape_markup(resets_label)}[/dim]")
         footer.update("  │  ".join(parts))
         footer.remove_class("hidden")
 
@@ -2265,7 +2264,8 @@ class ChatPanel(ButtonKeysMixin, Widget):
             return
 
         for s in sessions:
-            title = s["title"]
+            # Demo mode replaces names first; then cut, then escape.
+            title = display_text(self.app, s["title"])
             session_id = s["id"]
             is_current = self._session is not None and self._session.id == session_id
             marker = "[bold $text-accent]▸[/bold $text-accent] " if is_current else "  "
@@ -2283,7 +2283,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
 
             row = Horizontal(classes="chat-history-item")
             load_btn = Button(
-                f"{marker}{title[:30]}{'…' if len(title) > 30 else ''} [dim]{date_str}[/dim]",
+                f"{marker}{escape_markup(title[:30])}{'…' if len(title) > 30 else ''} [dim]{date_str}[/dim]",
                 id=f"btn-session-{session_id}",
                 classes="chat-history-btn",
             )
@@ -5428,7 +5428,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
             )
         elif action == UserFacingAction.CLIENT_UPDATE_REQUIRED:
             self._set_banner(
-                f"[$text-warning]{_rich_escape(payload.user_message)}[/$text-warning]"
+                f"[$text-warning]{escape_markup(payload.user_message)}[/$text-warning]"
             )
             self.app.notify(
                 payload.user_message,
@@ -5438,11 +5438,11 @@ class ChatPanel(ButtonKeysMixin, Widget):
             )
         elif action == UserFacingAction.BANNER_FEATURE_OFF:
             self._set_banner(
-                f"[$text-warning]{_rich_escape(payload.user_message)}[/$text-warning]"
+                f"[$text-warning]{escape_markup(payload.user_message)}[/$text-warning]"
             )
         elif action == UserFacingAction.BANNER_UPSTREAM_FLAKY:
             self._set_banner(
-                f"[$text-warning]{_rich_escape(payload.user_message)}[/$text-warning]"
+                f"[$text-warning]{escape_markup(payload.user_message)}[/$text-warning]"
             )
         elif action == UserFacingAction.TOAST_WARNING:
             self.app.notify(

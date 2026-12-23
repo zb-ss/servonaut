@@ -39,9 +39,10 @@ async def _choose(page, desktop, selector: str, label: str) -> None:
     menu = select.query_one("SelectOverlay")
     while menu.highlighted != wanted:
         current = menu.highlighted if menu.highlighted is not None else -1
-        direction = "ArrowDown" if current < wanted else "ArrowUp"
-        await page.press(direction)
-        await tui.wait_until(lambda: menu.highlighted != current, desc="next option highlighted")
+        step = 1 if current < wanted else -1
+        await page.press("ArrowDown" if step == 1 else "ArrowUp")
+        # Wait for the exact row: nothing highlighted yet (None) also differs from -1.
+        await tui.wait_until(lambda: menu.highlighted == current + step, desc="next option highlighted")
     await page.press("Enter")
     await tui.wait_until(lambda: not select.expanded, desc="selected option confirmed")
 

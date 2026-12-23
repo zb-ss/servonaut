@@ -15,7 +15,7 @@ Pinned design invariants:
   asserts no rendered string ever contains the values returned by a
   mocked provider.
 - All user-controlled strings (cached project IDs, team slugs from the
-  server) are passed through ``rich.markup.escape`` before being
+  server) are passed through ``escape_markup`` before being
   interpolated into Rich markup.
 - Workers carry ``group="secrets_*"`` so the relay/AI worker queue
   doesn't share group lifecycle with this screen's reactive UI.
@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll

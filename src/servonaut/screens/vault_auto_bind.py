@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding

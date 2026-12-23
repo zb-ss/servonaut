@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from typing import List, Optional, TYPE_CHECKING
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
@@ -13,7 +12,7 @@ from textual.content import Content
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
 from servonaut.utils.provider_errors import describe_provider_error
-from servonaut.utils.markup import literal, with_bold_values
+from servonaut.utils.markup import escape_markup as escape, literal, with_bold_values
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin

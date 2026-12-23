@@ -13,7 +13,7 @@ import logging
 from dataclasses import replace
 from typing import Any, List, Optional, Tuple
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal

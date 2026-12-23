@@ -26,6 +26,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical, VerticalScroll
+from textual.content import Content
 from textual.css.query import NoMatches
 from textual.events import Resize
 from textual.widgets import (
@@ -44,6 +45,7 @@ from contextlib import nullcontext
 from rich.cells import cell_len
 from servonaut.utils.text_fit import cut
 from servonaut.utils.markup import inert_text, literal, with_bold_values
+from servonaut.screens._demo_resolve import display_text
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
@@ -332,7 +334,10 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("Failed to load OVH project SSH keys: %s", exc)
             if load == self._loads:
                 self._set_status(
-                    f"[$text-error]Failed to load keys: {self._short_err(exc)}[/$text-error]"
+                    literal(
+                        display_text(self.app, f"Failed to load keys: {self._short_err(exc)}"),
+                        "$text-error",
+                    )
                 )
             return
         if load != self._loads:
@@ -601,7 +606,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     # ------------------------------------------------------------------
 
     async def _do_add(self, name: str, public_key: str) -> None:
-        self._set_status(f"[dim]Adding key {name}…[/dim]")
+        self._set_status(literal(f"Adding key {display_text(self.app, name)}…", "dim"))
         cloud_svc = self._cloud_service()
         if cloud_svc is None:
             return
@@ -614,7 +619,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("OVH project SSH key add failed for %s: %s",
                          name, exc)
             self._set_status(
-                f"[$text-error]Add failed: {self._short_err(exc)}[/$text-error]"
+                literal(display_text(self.app, f"Add failed: {self._short_err(exc)}"), "$text-error")
             )
             self.notify(f"Add failed: {self._short_err(exc)}", severity="error",
                         markup=False)
@@ -685,7 +690,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     # Helpers
     # ------------------------------------------------------------------
 
-    def _set_status(self, text: str) -> None:
+    def _set_status(self, text: str | Content) -> None:
         try:
             self.query_one(
                 "#ovh_ssh_keys_status", Static,

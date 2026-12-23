@@ -17,7 +17,7 @@ import dataclasses
 import logging
 from typing import Any, Dict, List, Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalGroup
 from textual.widgets import Button, DataTable, Input, Select, Static
@@ -302,8 +302,8 @@ class ConnectionsPanel(SettingsPanel):
             if rule.profile_name not in known_names:
                 raise ValidationError(
                     "rl_profile_name",
-                    f"Rule '{escape(rule.name)}' references unknown profile "
-                    f"'{escape(rule.profile_name)}'. Add the profile first.",
+                    f"Rule '{rule.name}' references unknown profile "
+                    f"'{rule.profile_name}'. Add the profile first.",
                 )
         return {
             "connection_profiles": self._profiles,
@@ -507,7 +507,7 @@ class ConnectionsPanel(SettingsPanel):
             if existing.name == name and i != self._editing_profile_idx:
                 raise ValidationError(
                     "pf_name",
-                    f"A profile named '{escape(name)}' already exists",
+                    f"A profile named '{name}' already exists",
                 )
 
         port_raw = self.query_one("#pf_ssh_port", Input).value.strip() or "22"
@@ -575,7 +575,7 @@ class ConnectionsPanel(SettingsPanel):
             if existing.name == name and i != self._editing_rule_idx:
                 raise ValidationError(
                     "rl_name",
-                    f"A rule named '{escape(name)}' already exists",
+                    f"A rule named '{name}' already exists",
                 )
 
         try:
@@ -598,7 +598,7 @@ class ConnectionsPanel(SettingsPanel):
         if profile_name not in known:
             raise ValidationError(
                 "rl_profile_name",
-                f"Profile '{escape(profile_name)}' does not exist. "
+                f"Profile '{profile_name}' does not exist. "
                 "Add the profile first.",
             )
 
@@ -646,7 +646,7 @@ class ConnectionsPanel(SettingsPanel):
                 return
             self._editing_profile_idx = idx
             self._populate_profile_form(self._profiles[idx])
-            self._show_profile_form(f"Edit Profile: {escape(self._profiles[idx].name)}")
+            self._show_profile_form(f"Edit Profile: {self._profiles[idx].name}")
 
         elif btn_id == "btn_profile_remove":
             idx = self._selected_profiles_row()
@@ -657,9 +657,9 @@ class ConnectionsPanel(SettingsPanel):
             # Warn if any rule references this profile
             referencing = [r.name for r in self._rules if r.profile_name == removed_name]
             if referencing:
-                rule_list = ", ".join(escape(r) for r in referencing)
+                rule_list = ", ".join(referencing)
                 self.app.notify(
-                    f"Profile '{escape(removed_name)}' is used by rule(s): {rule_list}. "
+                    f"Profile '{removed_name}' is used by rule(s): {rule_list}. "
                     "Remove or update those rules first.",
                     severity="error",
                     markup=False,
@@ -697,7 +697,7 @@ class ConnectionsPanel(SettingsPanel):
                 return
             self._editing_rule_idx = idx
             self._populate_rule_form(self._rules[idx])
-            self._show_rule_form(f"Edit Rule: {escape(self._rules[idx].name)}")
+            self._show_rule_form(f"Edit Rule: {self._rules[idx].name}")
 
         elif btn_id == "btn_rule_remove":
             idx = self._selected_rules_row()

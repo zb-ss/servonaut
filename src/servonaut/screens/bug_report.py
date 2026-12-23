@@ -17,7 +17,7 @@ import logging
 import webbrowser
 from typing import Optional
 
-from rich.markup import escape as _esc
+from servonaut.utils.markup import escape_markup as _esc
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll

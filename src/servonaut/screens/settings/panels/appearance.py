@@ -13,7 +13,6 @@ from functools import partial
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from rich.markup import escape
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -47,7 +46,7 @@ from servonaut.styles.user_themes import (
     resolved_colours,
     themes_dir,
 )
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets._layout_refit import LayoutRefitMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.utils.platform_utils import open_path

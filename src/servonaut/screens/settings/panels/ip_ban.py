@@ -20,12 +20,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, Vertical
 from textual.widgets import Button, DataTable, Input, Select, Static
 
 from servonaut.config.schema import IPBanConfig
+from servonaut.screens._demo_resolve import display_text
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_ref,
@@ -36,6 +36,7 @@ from servonaut.screens._provider_accounts import (
 from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.settings.forms import setting_row
 from servonaut.services.accounts.aws_account import aws_client
+from servonaut.utils.markup import literal
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
@@ -559,7 +560,7 @@ class IpBanPanel(SettingsPanel):
             self.app.config_manager.save(config)
             self._populate_ipban_table()
             self.app.notify(
-                f"Removed IP ban config: {escape(name)}",
+                f"Removed IP ban config: {name}",
                 severity="information",
                 markup=False,
             )
@@ -670,7 +671,7 @@ class IpBanPanel(SettingsPanel):
         else:
             if any(c.name == name for c in config.ip_ban_configs):
                 self.app.notify(
-                    f"A configuration named '{escape(name)}' already exists",
+                    f"A configuration named '{name}' already exists",
                     severity="error",
                     markup=False,
                 )
@@ -682,7 +683,7 @@ class IpBanPanel(SettingsPanel):
         self._populate_ipban_table()
         self._hide_form()
         self.app.notify(
-            f"Saved IP ban config: {escape(name)}",
+            f"Saved IP ban config: {name}",
             severity="information",
             markup=False,
         )
@@ -806,7 +807,10 @@ class IpBanPanel(SettingsPanel):
         else:
             select.set_options(
                 [
-                    (f"{s['name']} ({s['id'][:8]}...)", f"{s['id']}|{s['name']}")
+                    (
+                        literal(display_text(self.app, f"{s['name']} ({s['id'][:8]}...)")),
+                        f"{s['id']}|{s['name']}",
+                    )
                     for s in ip_sets
                 ]
             )
@@ -852,7 +856,7 @@ class IpBanPanel(SettingsPanel):
             )
         else:
             select.set_options(
-                [(f"{s['name']} ({s['id']})", s["id"]) for s in sgs]
+                [(literal(display_text(self.app, f"{s['name']} ({s['id']})")), s["id"]) for s in sgs]
             )
             select.prompt = f"Select from {len(sgs)} SG(s)"
             self.app.notify(
@@ -898,7 +902,7 @@ class IpBanPanel(SettingsPanel):
             )
         else:
             select.set_options(
-                [(f"{n['name']} ({n['id']})", n["id"]) for n in nacls]
+                [(literal(display_text(self.app, f"{n['name']} ({n['id']})")), n["id"]) for n in nacls]
             )
             select.prompt = f"Select from {len(nacls)} NACL(s)"
             self.app.notify(

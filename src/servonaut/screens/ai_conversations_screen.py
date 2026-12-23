@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from rich.markup import escape as _rich_escape
+from servonaut.utils.markup import escape_markup
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -397,7 +397,7 @@ class AIConversationsScreen(WorkspaceScreen):
             # A5 — exc may carry a server-controlled APIError.message with
             # Rich markup. ``markup=False`` keeps it literal in the toast.
             # The status line below interpolates into Rich markup so it
-            # uses ``_rich_escape`` instead.
+            # uses ``escape_markup`` instead.
             self.app.notify(
                 f"Failed to load conversations: {self._short_err(exc)}",
                 severity="error",
@@ -405,7 +405,7 @@ class AIConversationsScreen(WorkspaceScreen):
             )
             self._set_status(
                 f"[$text-error]Failed to load conversations: "
-                f"{_rich_escape(self._short_err(exc))}[/$text-error]"
+                f"{escape_markup(self._short_err(exc))}[/$text-error]"
             )
             return
         finally:
@@ -484,7 +484,7 @@ class AIConversationsScreen(WorkspaceScreen):
                     self._format_title_cell(scrubbed_conv, group_name),
                     self._format_age(conv.updated_at),
                     str(conv.message_count),
-                    _rich_escape(conv.last_model or "—"),
+                    escape_markup(conv.last_model or "—"),
                     self._format_status_cell(conv.status),
                     key=conv.id,
                 )
@@ -496,7 +496,7 @@ class AIConversationsScreen(WorkspaceScreen):
         as a dim prefix on the row's title. It's not perfect but it keeps
         the user oriented when paginating long lists.
         """
-        title = _rich_escape(conv.title or "(untitled)")
+        title = escape_markup(conv.title or "(untitled)")
         return f"[dim]{group}[/dim] · {title}" if group else title
 
     def _format_status_cell(self, status: str) -> Text:
@@ -734,8 +734,9 @@ class AIConversationsScreen(WorkspaceScreen):
             except Exception:
                 pass
             self.app.notify(
-                f"Opening conversation: {_rich_escape(conv.title or conv.id)}",
+                f"Opening conversation: {conv.title or conv.id}",
                 severity="information",
+                markup=False,
             )
         else:
             self.app.notify(
@@ -791,7 +792,7 @@ class AIConversationsScreen(WorkspaceScreen):
             _ConfirmModal(
                 title="Archive conversation",
                 message=(
-                    f"Archive [bold]{_rich_escape(title)}[/bold]?\n"
+                    f"Archive [bold]{escape_markup(title)}[/bold]?\n"
                     "[dim]Archived conversations stay on the server but are "
                     "hidden from this list. You can restore them via the "
                     "API.[/dim]"
@@ -825,8 +826,9 @@ class AIConversationsScreen(WorkspaceScreen):
         self._render_table()
         self._update_status()
         self.app.notify(
-            f"Archived: {_rich_escape(conv.title or conv.id)}",
+            f"Archived: {conv.title or conv.id}",
             severity="information",
+            markup=False,
         )
 
     def action_delete(self) -> None:
@@ -842,7 +844,7 @@ class AIConversationsScreen(WorkspaceScreen):
             _ConfirmModal(
                 title="Delete conversation",
                 message=(
-                    f"Permanently delete [bold]{_rich_escape(title)}[/bold]?\n"
+                    f"Permanently delete [bold]{escape_markup(title)}[/bold]?\n"
                     "[dim]This cannot be undone from the TUI.[/dim]"
                 ),
                 danger=True,
@@ -874,8 +876,9 @@ class AIConversationsScreen(WorkspaceScreen):
         self._render_table()
         self._update_status()
         self.app.notify(
-            f"Deleted: {_rich_escape(conv.title or conv.id)}",
+            f"Deleted: {conv.title or conv.id}",
             severity="information",
+            markup=False,
         )
 
     def action_export(self) -> None:
@@ -1046,10 +1049,10 @@ class AIConversationsScreen(WorkspaceScreen):
             )
             provider = s.get("last_provider") or "—"
             table.add_row(
-                _rich_escape(_scrub(s.get("title") or "(untitled)")),
+                escape_markup(_scrub(s.get("title") or "(untitled)")),
                 self._format_age(s.get("updated_at") or ""),
                 str(s.get("message_count", 0)),
-                _rich_escape(provider),
+                escape_markup(provider),
                 where,
                 key=s.get("id") or "",
             )
@@ -1124,8 +1127,9 @@ class AIConversationsScreen(WorkspaceScreen):
         except Exception:
             pass
         self.app.notify(
-            f"Opening: {_rich_escape(row.get('title') or row['id'])}",
+            f"Opening: {row.get('title') or row['id']}",
             severity="information",
+            markup=False,
         )
 
     def action_delete_local(self) -> None:
@@ -1136,7 +1140,7 @@ class AIConversationsScreen(WorkspaceScreen):
         title = row.get("title") or row["id"]
         paired = bool(row.get("remote_conversation_id"))
         msg = (
-            f"Permanently delete [bold]{_rich_escape(title)}[/bold]?\n"
+            f"Permanently delete [bold]{escape_markup(title)}[/bold]?\n"
             "[dim]Local file will be removed."
             + (
                 " The paired Cloud conversation will also be deleted."
@@ -1212,8 +1216,9 @@ class AIConversationsScreen(WorkspaceScreen):
                 pass
         self._reload_local_table()
         self.app.notify(
-            f"Deleted: {_rich_escape(row.get('title') or row['id'])}",
+            f"Deleted: {row.get('title') or row['id']}",
             severity="information",
+            markup=False,
         )
 
     def action_refresh_local(self) -> None:

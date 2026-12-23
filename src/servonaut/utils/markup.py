@@ -11,14 +11,30 @@ if TYPE_CHECKING:
     from textual.content import Content
 
 
-def escape_markup(text: str) -> str:
-    """*text* with every ``[`` literal.
+# The look-behind keeps a long run of backslashes from being rescanned from each
+# of its positions, which made the match quadratic.
+_BEFORE_BRACKET = re.compile(r"(?<!\\)(\\*)\[")
 
-    Names and fingerprints from the service must never be read as markup.
-    Rich's ``escape`` leaves an unterminated ``[link=...`` alone, and Textual
-    then refuses to render it (``MarkupError``), so every bracket is escaped.
+
+def escape_markup(text: str) -> str:
+    """*text* with every ``[`` literal, for both Textual and Rich markup.
+
+    Rich's ``escape`` only covers what Rich reads as a tag, and Textual reads
+    more as one, so text such as ``[INFO]`` would disappear. Every bracket is
+    escaped instead. Rich also pairs up backslashes before a bracket and at the
+    end of a value (where a closing tag may follow), so those runs are doubled.
+    The only visible cost: an extra backslash when the value itself has one
+    directly before a bracket or at its end.
+
+    Textual reads any backslash before ``[`` as an escape, so a value that ends
+    in one also swallows a tag placed right after it: put a space in between.
+
+    Only for text that is then parsed as markup; anywhere else the added
+    backslashes would show.
     """
-    return text.replace("[", "\\[")
+    escaped = _BEFORE_BRACKET.sub(lambda match: match[1] * 2 + "\\[", text)
+    trailing = len(escaped) - len(escaped.rstrip("\\"))
+    return escaped + "\\" * trailing
 
 
 # Characters a terminal acts on instead of drawing (C0 and C1 controls, DEL)

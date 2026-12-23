@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalGroup
 from textual.widgets import Button, Static
