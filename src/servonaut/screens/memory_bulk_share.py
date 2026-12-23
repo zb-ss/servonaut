@@ -246,11 +246,12 @@ class BulkShareScreen(WorkspaceScreen):
                                         yield Select(
                                             options=[(tr("Loading..."), "__loading__")],
                                             value="__loading__",
+                                            prompt=tr("Select"),
                                             id="bulk-team-select",
                                         )
                                     with Container(classes="bulk-field-row"):
                                         yield Label(tr("Lowest role that may read"))
-                                        yield Select(options=_ROLE_OPTIONS, value="viewer",
+                                        yield Select(options=_ROLE_OPTIONS, value="viewer", prompt=tr("Select"),
                                                      id="bulk-role-select")
                                     yield Static("", id="bulk-readers")
                                 with Container(id="bulk-modules-panel") as modules:

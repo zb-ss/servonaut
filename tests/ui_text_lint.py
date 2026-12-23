@@ -378,6 +378,15 @@ def _not_ui_comments(source: str) -> dict[int, str]:
     }
 
 
+def _shows_the_default_prompt(node: ast.AST) -> bool:
+    """Whether a menu that can be empty shows Textual's own "Select", which is always English."""
+    if not (isinstance(node, ast.Call) and _name(node.func) == "Select"):
+        return False
+    given = {keyword.arg: keyword.value for keyword in node.keywords}
+    never_blank = isinstance(blank := given.get("allow_blank"), ast.Constant) and blank.value is False
+    return "prompt" not in given and None not in given and not never_blank
+
+
 def check_source(source: str) -> list[Problem]:
     """Return every problem found in one Python source file."""
     tree = ast.parse(source)
@@ -390,6 +399,8 @@ def check_source(source: str) -> list[Problem]:
     for node in ast.walk(tree):
         if _is_hand_made_plural(node):
             text_problems.append((node.lineno, "hand-made plural; use trn()"))
+        if _shows_the_default_prompt(node):
+            found.add(Problem(node.lineno, 'a menu without a prompt shows an English "Select"; pass prompt='))
         if _is_translation(node):
             found.update(Problem(node.lineno, r) for r in _message_problems(node))
         if _formats_translation(node):

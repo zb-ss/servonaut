@@ -365,6 +365,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
                                     Select(
                                         options=[(tr("Loading..."), "__loading__")],
                                         value="__loading__",
+                                        prompt=tr("Select"),
                                         id="share-team-select",
                                     ),
                                     classes="share-field-row",
@@ -374,6 +375,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
                                     Select(
                                         options=_ROLE_OPTIONS,
                                         value="viewer",
+                                        prompt=tr("Select"),
                                         id="share-role-select",
                                     ),
                                     classes="share-field-row",

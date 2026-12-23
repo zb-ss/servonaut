@@ -64,6 +64,8 @@ def test_converted_file_has_no_untranslated_text(relative: str) -> None:
     ('widget.update("loading")', "not translated"),
     ('Select([("Running", "running")])', "not translated"),
     ('def f():\n    return "Unknown"', "not translated"),
+    ('Select(options, id="team")', "pass prompt="),
+    ('Select(options, allow_blank=not options)', "pass prompt="),
     ('label = "Stopped" if x else "Running"', "not translated"),
     ('ConfirmDialog("Delete", id="x")', "not translated"),
     ('x = f"{len(servers)} servers"', "not translated"),

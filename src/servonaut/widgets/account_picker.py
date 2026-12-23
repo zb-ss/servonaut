@@ -105,6 +105,7 @@ class AccountPicker(Vertical):
             [(ref.label, ref.label) for ref in self._accounts],
             value=self._value if self._accounts else Select.NULL,
             allow_blank=not self._accounts,
+            prompt=tr("Select"),
             id=f"{self.id}_select" if self.id else None,
             # A hidden widget still counts as focusable (Textual checks
             # visibility, not display), so a picker with nothing to choose
