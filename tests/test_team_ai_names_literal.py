@@ -47,8 +47,9 @@ async def test_the_list_of_team_configs_shows_the_whole_text(no_backstop, field:
     app.team_service.list_team_configs.return_value = [config]
     async with app.run_test(size=(160, 50)) as pilot:
         page = await _open_team(app, pilot)
-        row = page.query_one("#configs_table", DataTable).get_row_at(0)
-        assert PAYLOADS[kind] in [str(value) for value in row]
+        page.query_one("#configs_table", DataTable).scroll_visible(animate=False, immediate=True)
+        await pilot.pause()
+        assert_literal(app, PAYLOADS[kind])
 
 
 @pytest.mark.asyncio
