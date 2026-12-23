@@ -13,6 +13,7 @@ import logging
 from dataclasses import replace
 from typing import Any, List, Optional, Tuple
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -81,15 +82,15 @@ class AwsAccountsSection(AccountsSection):
     """AWS accounts: the primary one and extra named profiles."""
 
     PROVIDER = "aws"
-    HELP = "Each extra account is a named profile from ~/.aws/config."
-    COLUMNS = ("Label", "Profile", "Regions")
+    HELP = tr("Each extra account is a named profile from ~/.aws/config.")
+    COLUMNS = (tr("Label"), tr("Profile"), tr("Regions"))
 
     # Repeats the base keys: the input guard reads only the host class's own list.
     BINDINGS = [
-        Binding("n", "account_add", "Add", show=False),
-        Binding("e", "account_edit", "Edit", show=False),
-        Binding("d", "account_remove", "Remove", show=False),
-        Binding("p", "press_button('btn_aws_account_add_profile')", "From profiles", show=False),
+        Binding("n", "account_add", tr("Add"), show=False),
+        Binding("e", "account_edit", tr("Edit"), show=False),
+        Binding("d", "account_remove", tr("Remove"), show=False),
+        Binding("p", "press_button('btn_aws_account_add_profile')", tr("From profiles"), show=False),
     ]
 
     DEFAULT_CSS = """
@@ -157,7 +158,7 @@ class AwsAccountsSection(AccountsSection):
     def action_buttons(self) -> List[Button]:
         add, edit, remove = super().action_buttons()
         detected = Button(
-            action_label("Add from profiles", "p"), id="btn_aws_account_add_profile", classes="accounts-action"
+            action_label(tr("Add from profiles"), "p"), id="btn_aws_account_add_profile", classes="accounts-action"
         )
         return [add, detected, edit, remove]
 
@@ -165,10 +166,10 @@ class AwsAccountsSection(AccountsSection):
         yield Container(
             Static("", id="aws_account_form_title"),
             Horizontal(
-                Static("Detected profile", classes="label"),
+                Static(tr("Detected profile"), classes="label"),
                 Select(
                     [],
-                    prompt="Choose a profile",
+                    prompt=tr("Choose a profile"),
                     allow_blank=True,
                     id="aws_account_detected",
                 ),
@@ -176,17 +177,17 @@ class AwsAccountsSection(AccountsSection):
                 classes="setting_row",
             ),
             setting_row(
-                "Label",
-                Input(placeholder="e.g. prod", id="aws_account_label"),
+                tr("Label"),
+                Input(placeholder=tr("e.g. prod"), id="aws_account_label"),
             ),
             setting_row(
-                "Profile",
-                Input(placeholder="named profile in ~/.aws/config", id="aws_account_profile"),
+                tr("Profile"),
+                Input(placeholder=tr("named profile in ~/.aws/config"), id="aws_account_profile"),
             ),
             setting_row(
-                "Regions",
+                tr("Regions"),
                 Input(
-                    placeholder="all enabled regions, or e.g. eu-west-1, us-east-1",
+                    placeholder=tr("all enabled regions, or e.g. eu-west-1, us-east-1"),
                     id="aws_account_regions",
                 ),
             ),
@@ -194,12 +195,12 @@ class AwsAccountsSection(AccountsSection):
             Static("", id="aws_account_form_error"),
             Horizontal(
                 Button(
-                    action_label("Save", "ctrl+s"),
+                    action_label(tr("Save"), "ctrl+s"),
                     id="btn_aws_account_save",
                     variant="primary",
                     classes="aws-account-form-action",
                 ),
-                Button(action_label("Cancel", "esc"), id="btn_aws_account_cancel", classes="aws-account-form-action"),
+                Button(action_label(tr("Cancel"), "esc"), id="btn_aws_account_cancel", classes="aws-account-form-action"),
                 id="aws_account_form_actions",
             ),
             id="aws_account_form",
@@ -219,10 +220,10 @@ class AwsAccountsSection(AccountsSection):
         if profile:
             profile = shown_profile(self.app, profile)
         elif row.primary:
-            profile = "default credentials"
+            profile = tr("default credentials")
         else:
-            profile = "missing"
-        regions = ", ".join(account.regions) if account.regions else "all enabled"
+            profile = trc("credential state", "missing")
+        regions = ", ".join(account.regions) if account.regions else trc("regions", "all enabled")
         return (shown_label(self.app, row.label), profile, regions)
 
     def refresh_after_demo_toggle(self) -> None:
@@ -249,12 +250,17 @@ class AwsAccountsSection(AccountsSection):
         self._open_form(row, detected=[])
 
     def _add_from_profiles(self) -> None:
-        if self.refused_in_demo_mode("Listing the AWS profiles"):
+        if self.refused_in_demo_mode(
+            tr(
+                "Listing the AWS profiles is disabled in demo mode — the form would show the real "
+                "account names. Press ctrl+shift+d to turn demo mode off."
+            )
+        ):
             return
         profiles = detected_aws_profiles()
         if profiles is None:
             self.app.notify(
-                "Could not read the AWS profiles; see the log for details.",
+                tr("Could not read the AWS profiles; see the log for details."),
                 severity="error",
                 markup=False,
             )
@@ -262,8 +268,10 @@ class AwsAccountsSection(AccountsSection):
         free = unconfigured_profiles(self.app.config_manager.get(), profiles)
         if not free:
             self.app.notify(
-                "No AWS profiles to add: every profile in ~/.aws/config and "
-                "~/.aws/credentials is already an account.",
+                tr(
+                    "No AWS profiles to add: every profile in ~/.aws/config and "
+                    "~/.aws/credentials is already an account."
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -297,29 +305,29 @@ class AwsAccountsSection(AccountsSection):
         self.query_one("#aws_account_detected_row").display = bool(detected)
 
         if row is None:
-            title = "Add an AWS account"
-            hint = "The profile must exist in ~/.aws/config or ~/.aws/credentials."
+            title = tr("Add an AWS account")
+            hint = tr("The profile must exist in ~/.aws/config or ~/.aws/credentials.")
             label_input.value = profile_input.value = regions_input.value = ""
-            label_input.placeholder = "e.g. prod"
-            profile_input.placeholder = "named profile in ~/.aws/config"
+            label_input.placeholder = tr("e.g. prod")
+            profile_input.placeholder = tr("named profile in ~/.aws/config")
         else:
             account = config.aws if row.primary else config.aws.accounts[row.index]
-            title = f"Edit the AWS account '{row.label}'"
+            title = tr("Edit the AWS account '{name}'", name=row.label)
             label_input.value = (account.label or "").strip()
             profile_input.value = (account.profile or "").strip()
             regions_input.value = ", ".join(account.regions)
             if row.primary:
-                hint = (
+                hint = tr(
                     "The primary account. Leave the label empty to show it as "
                     "'aws' and the profile empty to use the default credentials "
                     "(environment, ~/.aws, instance role)."
                 )
-                label_input.placeholder = "aws"
-                profile_input.placeholder = "default credentials"
+                label_input.placeholder = "aws"  # not-ui: the default label itself
+                profile_input.placeholder = tr("default credentials")
             else:
-                hint = "The profile must exist in ~/.aws/config or ~/.aws/credentials."
-                label_input.placeholder = "e.g. prod"
-                profile_input.placeholder = "named profile in ~/.aws/config"
+                hint = tr("The profile must exist in ~/.aws/config or ~/.aws/credentials.")
+                label_input.placeholder = tr("e.g. prod")
+                profile_input.placeholder = tr("named profile in ~/.aws/config")
         self.query_one("#aws_account_form_title", Static).update(escape(title))
         self.query_one("#aws_account_form_hint", Static).update(hint)
         self._set_error(config, "")
@@ -406,7 +414,7 @@ class AwsAccountsSection(AccountsSection):
             redaction.keep_as_authored(label, profile)
         self._close_form()
         shown = shown_label(self.app, label or "aws")
-        self.accounts_changed(f"Saved AWS account '{shown}'")
+        self.accounts_changed(tr("Saved AWS account '{name}'", name=shown))
 
     def _profile_problem(
         self, config: Any, profile: str, *, primary: bool, index: Optional[int]
@@ -414,19 +422,23 @@ class AwsAccountsSection(AccountsSection):
         if not profile:
             if primary:
                 return None
-            return (
+            return tr(
                 "An extra account needs a named profile; without one it would "
                 "list the primary account again."
             )
         for other_index, extra in enumerate(config.aws.accounts):
             if (extra.profile or "").strip() == profile and (primary or other_index != index):
-                return f"The profile {profile!r} is already the account {extra.label!r}."
+                return tr(
+                    "The profile {profile} is already the account {account}.",
+                    profile=repr(profile),
+                    account=repr(extra.label),
+                )
         if not primary and (config.aws.profile or "").strip() == profile:
-            return f"The profile {profile!r} is already the primary account."
+            return tr("The profile {profile} is already the primary account.", profile=repr(profile))
         known = detected_aws_profiles()
         if known is not None and profile not in known:
-            return (
-                f"No profile named {profile!r} in ~/.aws/config or "
-                "~/.aws/credentials."
+            return tr(
+                "No profile named {profile} in ~/.aws/config or ~/.aws/credentials.",
+                profile=repr(profile),
             )
         return None

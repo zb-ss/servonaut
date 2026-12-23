@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[2]
 _WARNING = (
     "This will connect over SSH to {} and run your default directory listings "
@@ -116,3 +118,57 @@ def test_the_manual_keeps_its_shape_in_every_language(tmp_path: Path) -> None:
         assert [topic for topic, found in shown["topics"].items() if not found] == []
     assert english["manual"]["table"] >= 9
     assert translated["manual"] == english["manual"]
+
+
+_TRANSLATED = re.compile("⟦[^⟦⟧]*⟧")
+# An example in an empty field: a path, an address, a host or an id, never a plain word.
+_EXAMPLE = re.compile(r"\S*[/~.:=_\d-]\S*|EUR|en|auto|Servonaut")
+# The Google Cloud and Azure pages are a preview and not converted yet.
+_PAGES_NOT_CONVERTED = {"gcp", "azure"}
+
+
+def _untranslated(text: str, values: list[str]) -> str:
+    """What is left of *text* without its translated parts, key hints and known values."""
+    left = _MARKS.sub("", text)
+    while _TRANSLATED.search(left):
+        left = _TRANSLATED.sub("", left)
+    for value in sorted(values, key=len, reverse=True):
+        left = left.replace(value, "")
+    return left.strip() if any(char.isalpha() for char in left) else ""
+
+
+@pytest.fixture(scope="module")
+def translated_settings(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    """Every settings page in the test language; mounting them all takes seconds."""
+    return _run_child("_settings_child", tmp_path_factory.mktemp("settings"), "x-test")
+
+
+def test_settings_pages_are_translated_completely(translated_settings: dict) -> None:
+    shown = translated_settings
+    assert len(shown["pages"]) > 20
+    pages = {
+        **{page: groups for page, groups in shown["pages"].items() if page not in _PAGES_NOT_CONVERTED},
+        "navigation": shown["navigation"], "discard": shown["discard"],
+    }
+    left = [
+        (page, _untranslated(text, shown["values"]))
+        for page, groups in pages.items() for group, texts in groups.items() for text in texts
+        if not (group == "placeholders" and _EXAMPLE.fullmatch(text))
+    ]
+    assert [entry for entry in left if entry[1]] == []
+    assert shown["warnings"] == []
+
+
+def test_settings_search_finds_a_page_by_its_translated_words(
+    tmp_path: Path, translated_settings: dict,
+) -> None:
+    english = _run_child("_settings_child", tmp_path, None)
+    translated = translated_settings
+    assert english["keywords"]["ip_ban"] == [
+        "ip", "ban", "waf", "security", "group", "nacl", "block",
+    ]
+    for shown in (english, translated):
+        assert shown["unfound"] == []
+    for page, words in english["keywords"].items():
+        assert len(translated["keywords"][page]) == len(words), page
+        assert translated["keywords"][page] != words, page

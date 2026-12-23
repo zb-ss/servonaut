@@ -21,6 +21,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_session_service import BwAuthState, BwSessionService
 from servonaut.widgets.dialogs import (
@@ -31,7 +32,7 @@ from servonaut.widgets.secret_input import SecretInput
 logger = logging.getLogger(__name__)
 
 #: Who can use the keys once Bitwarden is unlocked; shown wherever the user unlocks.
-BW_UNLOCK_SCOPE_NOTE = (
+BW_UNLOCK_SCOPE_NOTE = tr(
     "Unlocking also lets the app's AI chat and relay tools connect with your "
     "Bitwarden SSH keys until the app quits."
 )

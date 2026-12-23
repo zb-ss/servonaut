@@ -11,6 +11,7 @@ from typing import List, Mapping, Optional
 from rich.terminal_theme import TerminalTheme
 from textual.theme import Theme
 
+from servonaut.i18n import tr
 from servonaut.styles.themes import (
     SERVONAUT_ANSI_DARK,
     SERVONAUT_ANSI_LIGHT,
@@ -74,13 +75,15 @@ def render_theme_file(info: ThemeInfo, name: Optional[str] = None) -> str:
     """
     theme = info.theme
     if theme.ansi:
-        raise ValueError(f'"{info.label}" follows the terminal colours and has no colour values to export')
+        raise ValueError(tr(
+            '"{theme}" follows the terminal colours and has no colour values to export', theme=info.label,
+        ))
     colours = resolved_colours(theme)
     lines = [
-        "# Servonaut colour theme. Every key is explained in",
+        "# Servonaut colour theme. Every key is explained in",  # not-ui: written to a file
         f"# {GUIDE_PATH} ({GUIDE_URL})",
-        f'name = "{name or info.name}"',
-        f"dark = {'true' if theme.dark else 'false'}",
+        f'name = "{name or info.name}"',  # not-ui: written to a file
+        f"dark = {'true' if theme.dark else 'false'}",  # not-ui: written to a file
     ]
     lines += [f'{key} = "{colours[key].hex}"' for key in COLOUR_KEYS if key in colours]
     variables = {key: value for key, value in theme.variables.items() if key in VARIABLE_KEYS}
@@ -110,16 +113,18 @@ def write_theme_file(name: str, text: str, overwrite: bool = False, folder: Opti
     separator; the file is only ever created inside the themes folder.
     """
     if not is_valid_theme_name(name):
-        raise ThemeFileError("Use 1-40 lowercase letters, digits or dashes, starting with a letter or digit")
+        raise ThemeFileError(
+            tr("Use 1-40 lowercase letters, digits or dashes, starting with a letter or digit")
+        )
     folder = folder or themes_dir()
     target = folder / f"{name}{THEME_FILE_SUFFIX}"
     try:
         folder.mkdir(parents=True, exist_ok=True)
         if target.exists() and not overwrite:
-            raise ThemeFileError(f'"{target.name}" already exists')
+            raise ThemeFileError(tr('"{file}" already exists', file=target.name))
         _replace_atomically(target, text)
     except OSError as exc:
-        raise ThemeFileError(f"Could not write the file: {exc.strerror or exc}") from exc
+        raise ThemeFileError(tr("Could not write the file: {error}", error=exc.strerror or exc)) from exc
     return target
 
 

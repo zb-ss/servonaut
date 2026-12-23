@@ -19,6 +19,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Static
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 
@@ -27,8 +28,8 @@ class HistoryPathsPanel(SettingsPanel):
     """Edit keyword store, command history, and chat history paths."""
 
     PANEL_ID = "history_paths"
-    TITLE = "History & paths"
-    DESCRIPTION = "Local files for scan keywords, commands and chat history."
+    TITLE = tr("History & paths")
+    DESCRIPTION = tr("Local files for scan keywords, commands and chat history.")
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -40,36 +41,36 @@ class HistoryPathsPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield the form rows for history and path settings."""
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Scan keywords', classes="settings-group-title", markup=False)
+            yield Static(tr('Scan keywords'), classes="settings-group-title", markup=False)
             yield setting_row(
-                "Keyword store path",
+                tr("Keyword store path"),
                 Input(
-                    placeholder="~/.servonaut/keywords.json",
+                    placeholder="~/.servonaut/keywords.json",  # not-ui: file path
                     id="hp_keyword_store_path",
                 ),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Command history', classes="settings-group-title", markup=False)
+            yield Static(tr('Command history'), classes="settings-group-title", markup=False)
             yield setting_row(
-                "Command history path",
+                tr("Command history path"),
                 Input(
-                    placeholder="~/.servonaut/command_history.json",
+                    placeholder="~/.servonaut/command_history.json",  # not-ui: file path
                     id="hp_command_history_path",
                 ),
             )
             yield setting_row(
-                "Max command history",
+                tr("Max command history"),
                 Input(
                     placeholder="50",
                     id="hp_max_command_history",
                 ),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Chat history', classes="settings-group-title", markup=False)
+            yield Static(tr('Chat history'), classes="settings-group-title", markup=False)
             yield setting_row(
-                "Chat history path",
+                tr("Chat history path"),
                 Input(
-                    placeholder="~/.servonaut/chats",
+                    placeholder="~/.servonaut/chats",  # not-ui: file path
                     id="hp_chat_history_path",
                 ),
             )
@@ -111,13 +112,13 @@ class HistoryPathsPanel(SettingsPanel):
         keyword_store_path = self._field_value("hp_keyword_store_path").strip()
         if not keyword_store_path:
             raise ValidationError(
-                "hp_keyword_store_path", "Keyword store path cannot be empty"
+                "hp_keyword_store_path", tr("Keyword store path cannot be empty")
             )
 
         command_history_path = self._field_value("hp_command_history_path").strip()
         if not command_history_path:
             raise ValidationError(
-                "hp_command_history_path", "Command history path cannot be empty"
+                "hp_command_history_path", tr("Command history path cannot be empty")
             )
 
         max_history_raw = self.query_one(
@@ -128,18 +129,18 @@ class HistoryPathsPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "hp_max_command_history",
-                "Max command history must be a whole number",
+                tr("Max command history must be a whole number"),
             ) from exc
         if max_command_history < 1:
             raise ValidationError(
                 "hp_max_command_history",
-                "Max command history must be at least 1",
+                tr("Max command history must be at least 1"),
             )
 
         chat_history_path = self._field_value("hp_chat_history_path").strip()
         if not chat_history_path:
             raise ValidationError(
-                "hp_chat_history_path", "Chat history path cannot be empty"
+                "hp_chat_history_path", tr("Chat history path cannot be empty")
             )
 
         return {

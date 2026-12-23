@@ -26,6 +26,7 @@ import dataclasses
 import logging
 from typing import Any, Dict
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -41,6 +42,20 @@ logger = logging.getLogger(__name__)
 _MAX_SECONDS = 365 * 24 * 3600  # 1 year
 _MAX_CHAR_CAP = 10_000_000
 
+# Keyed by field id: what an integer field says about a value it cannot take.
+_NOT_A_NUMBER = {
+    "memory_snapshot_stale": tr("Snapshot stale threshold must be a whole number (seconds)."),
+    "memory_first_connect_reprompt": tr("First-connect reprompt must be a whole number (seconds)."),
+    "memory_auto_scan_interval": tr("Auto-scan interval must be a whole number (seconds)."),
+    "memory_findings_index_char_cap": tr("Findings index char cap must be a whole number (seconds)."),
+}
+_NEGATIVE = {
+    "memory_snapshot_stale": tr("Snapshot stale threshold must be zero or greater."),
+    "memory_first_connect_reprompt": tr("First-connect reprompt must be zero or greater."),
+    "memory_auto_scan_interval": tr("Auto-scan interval must be zero or greater."),
+    "memory_findings_index_char_cap": tr("Findings index char cap must be zero or greater."),
+}
+
 
 class MemoryPanel(SettingsPanel):
     """Settings panel for the Memory & Sync subsystem.
@@ -53,8 +68,8 @@ class MemoryPanel(SettingsPanel):
     """
 
     PANEL_ID = "memory"
-    TITLE = "Memory & sync"
-    DESCRIPTION = 'Local memory collection, privacy, freshness and agent findings.'
+    TITLE = tr("Memory & sync")
+    DESCRIPTION = tr('Local memory collection, privacy, freshness and agent findings.')
 
     DEFAULT_CSS = """
     MemoryPanel .memory-section-label {
@@ -89,105 +104,107 @@ class MemoryPanel(SettingsPanel):
         """Yield all Memory & Sync form rows."""
         with Vertical(classes="settings-form-section settings-operations-section"):
             # ---- Master switches ----------------------------------------
-            yield Static("Master switches", classes="memory-section-label settings-group-title")
+            yield Static(tr("Master switches"), classes="memory-section-label settings-group-title")
             yield setting_row(
-                "Memory enabled",
+                tr("Memory enabled"),
                 Switch(id="memory_enabled"),
             )
             yield setting_row(
-                "Sync encryption enabled",
+                tr("Sync encryption enabled"),
                 Switch(id="memory_sync_encryption"),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static("Device auto-unlock", classes="memory-section-label settings-group-title")
+            yield Static(tr("Device auto-unlock"), classes="memory-section-label settings-group-title")
             yield Horizontal(
-                Static("Remembered unlock", classes="label"),
+                Static(tr("Remembered unlock"), classes="label"),
                 Static("", id="memory_device_auto_unlock_status"),
-                Button("Manage…", id="memory_manage_device_auto_unlock"),
+                Button(tr("Manage…"), id="memory_manage_device_auto_unlock"),
                 classes="setting_row",
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # ---- Redaction -----------------------------------------------
-            yield Static("Privacy", classes="memory-section-label settings-group-title")
+            yield Static(tr("Privacy"), classes="memory-section-label settings-group-title")
             yield setting_row(
-                "Redaction enabled",
+                tr("Redaction enabled"),
                 Switch(id="memory_redaction_enabled"),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # ---- Module control ------------------------------------------
-            yield Static("Module control", classes="memory-section-label settings-group-title")
+            yield Static(tr("Module control"), classes="memory-section-label settings-group-title")
             yield Horizontal(
-                Static("Disabled modules", classes="label"),
+                Static(tr("Disabled modules"), classes="label"),
                 classes="setting_row",
             )
             yield StringListEditor(
-                placeholder="module name (e.g. containers)",
+                placeholder=tr("module name (e.g. containers)"),
                 id="memory_disabled_modules",
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # ---- TTL overrides -------------------------------------------
-            yield Static("TTL overrides (seconds)", classes="memory-section-label settings-group-title")
+            yield Static(tr("TTL overrides (seconds)"), classes="memory-section-label settings-group-title")
             yield Horizontal(
-                Static("Default TTL overrides", classes="label"),
+                Static(tr("Default TTL overrides"), classes="label"),
                 classes="setting_row",
             )
             yield KeyValueEditor(
-                key_placeholder="module name",
-                value_placeholder="seconds",
+                key_placeholder=tr("module name"),
+                value_placeholder=tr("seconds"),
                 value_is_int=True,
                 id="memory_ttl_overrides",
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # ---- Staleness thresholds ------------------------------------
-            yield Static("Staleness thresholds", classes="memory-section-label settings-group-title")
+            yield Static(tr("Staleness thresholds"), classes="memory-section-label settings-group-title")
             yield setting_row(
-                "Snapshot stale (seconds)",
+                tr("Snapshot stale (seconds)"),
                 Input(placeholder="604800", id="memory_snapshot_stale"),
             )
             yield setting_row(
-                "First-connect reprompt (seconds)",
+                tr("First-connect reprompt (seconds)"),
                 Input(placeholder="1209600", id="memory_first_connect_reprompt"),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # ---- Background automation -----------------------------------
-            yield Static("Background automation", classes="memory-section-label settings-group-title")
+            yield Static(tr("Background automation"), classes="memory-section-label settings-group-title")
             yield setting_row(
-                "Background fleet auto-scan",
+                tr("Background fleet auto-scan"),
                 Switch(id="memory_auto_scan_enabled"),
             )
             yield setting_row(
-                "Auto-scan interval (seconds)",
+                tr("Auto-scan interval (seconds)"),
                 Input(placeholder="86400", id="memory_auto_scan_interval"),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # ---- Agent findings ------------------------------------------
-            yield Static("Agent findings", classes="memory-section-label settings-group-title")
+            yield Static(tr("Agent findings"), classes="memory-section-label settings-group-title")
             yield setting_row(
-                "Findings sync enabled",
+                tr("Findings sync enabled"),
                 Switch(id="memory_findings_sync"),
             )
             yield setting_row(
-                "Confidence threshold (0–1)",
+                tr("Confidence threshold (0–1)"),
                 Input(placeholder="0.6", id="memory_findings_confidence"),
             )
             yield Static(
-                "Findings with a score below this are omitted from injected context.",
+                tr("Findings with a score below this are omitted from injected context."),
                 classes="memory-confidence-hint",
             )
             yield setting_row(
-                "Findings index char cap",
+                tr("Findings index char cap"),
                 Input(placeholder="1200", id="memory_findings_index_char_cap"),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # ---- Per-server overrides (read-only summary) ----------------
-            yield Static("Per-server overrides", classes="memory-section-label settings-group-title")
+            yield Static(tr("Per-server overrides"), classes="memory-section-label settings-group-title")
             yield Static(
                 "", id="memory_per_server_summary", classes="memory-per-server-note"
             )
             yield Static(
-                "Per-server overrides (memory_disabled, module exclusions) are "
-                "managed via the instance context menu or by editing config.json "
-                "directly.",
+                tr(
+                    "Per-server overrides (memory_disabled, module exclusions) are "
+                    "managed via the instance context menu or by editing config.json "
+                    "directly."
+                ),
                 classes="memory-per-server-note",
             )
 
@@ -250,9 +267,13 @@ class MemoryPanel(SettingsPanel):
         # Per-server overrides summary
         override_count = len(mem.per_server_overrides)
         summary = (
-            f"{override_count} server override(s) configured."
+            trn(
+                "{count} server override(s) configured.",
+                "{count} server override(s) configured.",
+                count=override_count,
+            )
             if override_count
-            else "No per-server overrides configured."
+            else tr("No per-server overrides configured.")
         )
         self.query_one("#memory_per_server_summary", Static).update(escape(summary))
 
@@ -316,26 +337,22 @@ class MemoryPanel(SettingsPanel):
         """
         # snapshot_stale_seconds
         stale_raw = self.query_one("#memory_snapshot_stale", Input).value.strip()
-        stale_seconds = self._parse_non_negative_int(
-            stale_raw, "memory_snapshot_stale", "Snapshot stale threshold"
-        )
+        stale_seconds = self._parse_non_negative_int(stale_raw, "memory_snapshot_stale")
         if stale_seconds > _MAX_SECONDS:
             raise ValidationError(
                 "memory_snapshot_stale",
-                f"Snapshot stale threshold must be at most {_MAX_SECONDS} seconds.",
+                tr("Snapshot stale threshold must be at most {maximum} seconds.", maximum=_MAX_SECONDS),
             )
 
         # first_connect_reprompt_seconds
         reprompt_raw = self.query_one(
             "#memory_first_connect_reprompt", Input
         ).value.strip()
-        reprompt_seconds = self._parse_non_negative_int(
-            reprompt_raw, "memory_first_connect_reprompt", "First-connect reprompt"
-        )
+        reprompt_seconds = self._parse_non_negative_int(reprompt_raw, "memory_first_connect_reprompt")
         if reprompt_seconds > _MAX_SECONDS:
             raise ValidationError(
                 "memory_first_connect_reprompt",
-                f"First-connect reprompt must be at most {_MAX_SECONDS} seconds.",
+                tr("First-connect reprompt must be at most {maximum} seconds.", maximum=_MAX_SECONDS),
             )
 
         # auto_scan_interval_seconds
@@ -345,12 +362,11 @@ class MemoryPanel(SettingsPanel):
         auto_scan_interval = self._parse_non_negative_int(
             auto_scan_interval_raw,
             "memory_auto_scan_interval",
-            "Auto-scan interval",
         )
         if auto_scan_interval < 60 or auto_scan_interval > _MAX_SECONDS:
             raise ValidationError(
                 "memory_auto_scan_interval",
-                f"Auto-scan interval must be between 60 and {_MAX_SECONDS} seconds.",
+                tr("Auto-scan interval must be between 60 and {maximum} seconds.", maximum=_MAX_SECONDS),
             )
 
         # findings_confidence_threshold
@@ -362,25 +378,23 @@ class MemoryPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "memory_findings_confidence",
-                "Confidence threshold must be a number (e.g. 0.6).",
+                tr("Confidence threshold must be a number (e.g. 0.6)."),
             ) from exc
         if not (0.0 <= confidence <= 1.0):
             raise ValidationError(
                 "memory_findings_confidence",
-                "Confidence threshold must be between 0 and 1.",
+                tr("Confidence threshold must be between 0 and 1."),
             )
 
         # findings_index_char_cap
         char_cap_raw = self.query_one(
             "#memory_findings_index_char_cap", Input
         ).value.strip()
-        char_cap = self._parse_non_negative_int(
-            char_cap_raw, "memory_findings_index_char_cap", "Findings index char cap"
-        )
+        char_cap = self._parse_non_negative_int(char_cap_raw, "memory_findings_index_char_cap")
         if char_cap > _MAX_CHAR_CAP:
             raise ValidationError(
                 "memory_findings_index_char_cap",
-                f"Findings index char cap must be at most {_MAX_CHAR_CAP}.",
+                tr("Findings index char cap must be at most {maximum}.", maximum=_MAX_CHAR_CAP),
             )
 
         # TTL overrides (raises ValueError on non-int value)
@@ -391,7 +405,7 @@ class MemoryPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "memory_ttl_overrides",
-                f"TTL overrides: {exc}",
+                tr("TTL overrides: {error}", error=exc),
             ) from exc
 
         return {
@@ -513,26 +527,23 @@ class MemoryPanel(SettingsPanel):
             from servonaut.services.memory import passphrase_store
 
             if not passphrase_store.keyring_available():
-                return "Unavailable (no trusted OS keychain)"
+                return tr("Unavailable (no trusted OS keychain)")
         except Exception:
-            return "Unavailable (no trusted OS keychain)"
+            return tr("Unavailable (no trusted OS keychain)")
 
         if not getattr(memory_config, "sync_remember_device", False):
-            return "Off"
+            return trc("auto-unlock", "Off")
 
         from servonaut.config.schema import DEFAULT_REMEMBER_TTL_DAYS
 
-        return f"On ({DEFAULT_REMEMBER_TTL_DAYS}-day re-prompt)"
+        return tr("On ({days}-day re-prompt)", days=DEFAULT_REMEMBER_TTL_DAYS)
 
-    def _parse_non_negative_int(
-        self, raw: str, field_id: str, label: str
-    ) -> int:
+    def _parse_non_negative_int(self, raw: str, field_id: str) -> int:
         """Parse *raw* as a non-negative integer or raise :class:`ValidationError`.
 
         Args:
             raw: The raw string value from the widget.
             field_id: The widget id to highlight on error.
-            label: Human-readable label for the error message.
 
         Returns:
             The parsed non-negative integer.
@@ -545,11 +556,11 @@ class MemoryPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 field_id,
-                f"{label} must be a whole number (seconds).",
+                _NOT_A_NUMBER[field_id],
             ) from exc
         if value < 0:
             raise ValidationError(
                 field_id,
-                f"{label} must be zero or greater.",
+                _NEGATIVE[field_id],
             )
         return value

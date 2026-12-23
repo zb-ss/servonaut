@@ -25,6 +25,7 @@ from textual.containers import Container, Horizontal, Vertical
 from textual.widgets import Button, DataTable, Input, Select, Static
 
 from servonaut.config.schema import IPBanConfig
+from servonaut.i18n import tr, trn
 from servonaut.screens._demo_resolve import display_text
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -42,26 +43,26 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 logger = logging.getLogger(__name__)
 
 _AWS_REGIONS: List[tuple[str, str]] = [
-    ("US East (N. Virginia)", "us-east-1"),
-    ("US East (Ohio)", "us-east-2"),
-    ("US West (N. California)", "us-west-1"),
-    ("US West (Oregon)", "us-west-2"),
-    ("EU (Ireland)", "eu-west-1"),
-    ("EU (Frankfurt)", "eu-central-1"),
-    ("EU (London)", "eu-west-2"),
-    ("EU (Paris)", "eu-west-3"),
-    ("EU (Stockholm)", "eu-north-1"),
-    ("EU (Milan)", "eu-south-1"),
-    ("Asia Pacific (Tokyo)", "ap-northeast-1"),
-    ("Asia Pacific (Seoul)", "ap-northeast-2"),
-    ("Asia Pacific (Singapore)", "ap-southeast-1"),
-    ("Asia Pacific (Sydney)", "ap-southeast-2"),
-    ("Asia Pacific (Mumbai)", "ap-south-1"),
-    ("Asia Pacific (Hong Kong)", "ap-east-1"),
-    ("Canada (Central)", "ca-central-1"),
-    ("South America (Sao Paulo)", "sa-east-1"),
-    ("Middle East (Bahrain)", "me-south-1"),
-    ("Africa (Cape Town)", "af-south-1"),
+    (tr("US East (N. Virginia)"), "us-east-1"),
+    (tr("US East (Ohio)"), "us-east-2"),
+    (tr("US West (N. California)"), "us-west-1"),
+    (tr("US West (Oregon)"), "us-west-2"),
+    (tr("EU (Ireland)"), "eu-west-1"),
+    (tr("EU (Frankfurt)"), "eu-central-1"),
+    (tr("EU (London)"), "eu-west-2"),
+    (tr("EU (Paris)"), "eu-west-3"),
+    (tr("EU (Stockholm)"), "eu-north-1"),
+    (tr("EU (Milan)"), "eu-south-1"),
+    (tr("Asia Pacific (Tokyo)"), "ap-northeast-1"),
+    (tr("Asia Pacific (Seoul)"), "ap-northeast-2"),
+    (tr("Asia Pacific (Singapore)"), "ap-southeast-1"),
+    (tr("Asia Pacific (Sydney)"), "ap-southeast-2"),
+    (tr("Asia Pacific (Mumbai)"), "ap-south-1"),
+    (tr("Asia Pacific (Hong Kong)"), "ap-east-1"),
+    (tr("Canada (Central)"), "ca-central-1"),
+    (tr("South America (Sao Paulo)"), "sa-east-1"),
+    (tr("Middle East (Bahrain)"), "me-south-1"),
+    (tr("Africa (Cape Town)"), "af-south-1"),
 ]
 
 
@@ -74,8 +75,8 @@ class IpBanPanel(SettingsPanel):
     """
 
     PANEL_ID = "ip_ban"
-    TITLE = "IP ban configurations"
-    DESCRIPTION = 'Reusable AWS targets for WAF, security-group and network-ACL bans.'
+    TITLE = tr("IP ban configurations")
+    DESCRIPTION = tr('Reusable AWS targets for WAF, security-group and network-ACL bans.')
 
     DEFAULT_CSS = """
     IpBanPanel .ipban-action-row {
@@ -129,37 +130,39 @@ class IpBanPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield the IP ban CRUD form rows."""
         account_row = setting_row(
-            "Account:",
+            tr("Account:"),
             Select(
                 [],
-                prompt="Select account...",
+                prompt=tr("Select account..."),
                 id="ipban_select_account",
                 allow_blank=True,
             ),
         )
         account_row.id = "ipban_account_row"
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static("Configured targets", classes="settings-group-title", markup=False)
+            yield Static(tr("Configured targets"), classes="settings-group-title", markup=False)
             yield Static(
-                "Configure WAF IP sets, security groups or NACLs for IP banning. "
-                "WAF IP sets are the recommended method.",
+                tr(
+                    "Configure WAF IP sets, security groups or NACLs for IP banning. "
+                    "WAF IP sets are the recommended method."
+                ),
                 classes="note",
             )
             yield RedrawnTable(id="ipban_table")
             yield Horizontal(
-                Button("Add", id="btn_ipban_add", variant="primary"),
-                Button("Edit", id="btn_ipban_edit"),
-                Button("Remove", id="btn_ipban_remove", variant="error"),
+                Button(tr("Add"), id="btn_ipban_add", variant="primary"),
+                Button(tr("Edit"), id="btn_ipban_edit"),
+                Button(tr("Remove"), id="btn_ipban_remove", variant="error"),
                 classes="ipban-action-row",
             )
         # Inline CRUD form — hidden until Add / Edit is pressed.
         yield Container(
-            Static("Target details", classes="settings-group-title", markup=False),
+            Static(tr("Target details"), classes="settings-group-title", markup=False),
             # Common fields
             setting_row(
-                "Name:",
+                tr("Name:"),
                 Input(
-                    placeholder="e.g. production-waf-blocklist",
+                    placeholder=tr("e.g. production-waf-blocklist"),
                     id="ipban_input_name",
                 ),
             ),
@@ -167,31 +170,31 @@ class IpBanPanel(SettingsPanel):
             # _fill_account_select).
             account_row,
             setting_row(
-                "Method:",
+                tr("Method:"),
                 Select(
                     options=[
-                        ("WAF IP Set (recommended)", "waf"),
-                        ("Security Group", "security_group"),
-                        ("Network ACL", "nacl"),
+                        (tr("WAF IP Set (recommended)"), "waf"),
+                        (tr("Security Group"), "security_group"),
+                        (tr("Network ACL"), "nacl"),
                     ],
-                    prompt="Select method...",
+                    prompt=tr("Select method..."),
                     id="ipban_select_method",
                 ),
             ),
             setting_row(
-                "Region:",
+                tr("Region:"),
                 Select(
                     [(f"{label} ({value})", value) for label, value in _AWS_REGIONS],
-                    prompt="Select region...",
+                    prompt=tr("Select region..."),
                     id="ipban_select_region",
                     allow_blank=True,
                 ),
             ),
             # Discover button row
             Horizontal(
-                Button("Discover from AWS", id="btn_ipban_discover", variant="default"),
+                Button(tr("Discover from AWS"), id="btn_ipban_discover", variant="default"),
                 Static(
-                    "Select a method and region first, then discover available resources",
+                    tr("Select a method and region first, then discover available resources"),
                     id="ipban_discover_hint",
                     classes="note",
                 ),
@@ -200,36 +203,37 @@ class IpBanPanel(SettingsPanel):
             # WAF-specific fields
             Container(
                 setting_row(
-                    "WAF IP Set:",
+                    tr("WAF IP Set:"),
                     Select(
                         [],
-                        prompt="Discover or enter manually below",
+                        prompt=tr("Discover or enter manually below"),
                         id="ipban_select_ip_set",
                         allow_blank=True,
                     ),
                 ),
                 setting_row(
-                    "IP Set ID:",
+                    tr("IP Set ID:"),
                     Input(
-                        placeholder="e.g. 12345678-abcd-1234-efgh-123456789012",
+                        placeholder=tr("e.g. 12345678-abcd-1234-efgh-123456789012"),
                         id="ipban_input_ip_set_id",
                     ),
                 ),
                 setting_row(
-                    "IP Set Name:",
+                    tr("IP Set Name:"),
                     Input(
-                        placeholder="e.g. my-blocklist",
+                        placeholder=tr("e.g. my-blocklist"),
                         id="ipban_input_ip_set_name",
                     ),
                 ),
                 setting_row(
-                    "WAF Scope:",
+                    tr("WAF Scope:"),
                     Select(
                         options=[
-                            ("Regional (ALB, API Gateway)", "REGIONAL"),
-                            ("CloudFront (Global)", "CLOUDFRONT"),
+                            (tr("Regional (ALB, API Gateway)"), "REGIONAL"),
+                            (tr("CloudFront (Global)"), "CLOUDFRONT"),
                         ],
                         value="REGIONAL",
+                        prompt=tr("Select"),
                         id="ipban_select_waf_scope",
                     ),
                 ),
@@ -239,18 +243,18 @@ class IpBanPanel(SettingsPanel):
             # Security Group fields
             Container(
                 setting_row(
-                    "Security Group:",
+                    tr("Security Group:"),
                     Select(
                         [],
-                        prompt="Discover or enter manually below",
+                        prompt=tr("Discover or enter manually below"),
                         id="ipban_select_sg",
                         allow_blank=True,
                     ),
                 ),
                 setting_row(
-                    "Security Group ID:",
+                    tr("Security Group ID:"),
                     Input(
-                        placeholder="e.g. sg-0123456789abcdef0",
+                        placeholder=tr("e.g. sg-0123456789abcdef0"),
                         id="ipban_input_sg_id",
                     ),
                 ),
@@ -260,23 +264,23 @@ class IpBanPanel(SettingsPanel):
             # NACL fields
             Container(
                 setting_row(
-                    "Network ACL:",
+                    tr("Network ACL:"),
                     Select(
                         [],
-                        prompt="Discover or enter manually below",
+                        prompt=tr("Discover or enter manually below"),
                         id="ipban_select_nacl",
                         allow_blank=True,
                     ),
                 ),
                 setting_row(
-                    "NACL ID:",
+                    tr("NACL ID:"),
                     Input(
-                        placeholder="e.g. acl-0123456789abcdef0",
+                        placeholder=tr("e.g. acl-0123456789abcdef0"),
                         id="ipban_input_nacl_id",
                     ),
                 ),
                 setting_row(
-                    "Rule Number Start:",
+                    tr("Rule Number Start:"),
                     Input(placeholder="100", id="ipban_input_rule_number_start"),
                 ),
                 id="ipban_nacl_fields",
@@ -284,8 +288,8 @@ class IpBanPanel(SettingsPanel):
             ),
             # Form action buttons
             Horizontal(
-                Button("Save entry", id="btn_ipban_save", variant="primary"),
-                Button("Cancel", id="btn_ipban_cancel"),
+                Button(tr("Save entry"), id="btn_ipban_save", variant="primary"),
+                Button(tr("Cancel"), id="btn_ipban_cancel"),
                 classes="ipban-form-actions",
             ),
             id="ipban-form-container",
@@ -322,7 +326,7 @@ class IpBanPanel(SettingsPanel):
         panel, but the method must exist so the contract is satisfied and the
         dirty-marker clears correctly after explicit form saves.
         """
-        self._finish_save("IP ban configurations are saved per entry.")
+        self._finish_save(tr("IP ban configurations are saved per entry."))
 
     def is_dirty(self) -> bool:
         """Always False: dirty state is managed per entry via inline form."""
@@ -359,9 +363,11 @@ class IpBanPanel(SettingsPanel):
         table.clear(columns=True)
         multi = len(provider_accounts(self.app, "aws")) > 1
         if multi:
-            table.add_columns("Name", "Account", "Method", "Region", "Details")
+            table.add_columns(
+                tr("Name"), tr("Account"), tr("Method"), tr("Region"), tr("Details")
+            )
         else:
-            table.add_columns("Name", "Method", "Region", "Details")
+            table.add_columns(tr("Name"), tr("Method"), tr("Region"), tr("Details"))
         table.cursor_type = "row"
         redaction = (
             getattr(self.app, "redaction_service", None)
@@ -371,7 +377,7 @@ class IpBanPanel(SettingsPanel):
         for cfg in config.ip_ban_configs:
             name = redaction.redact_name(cfg.name) if redaction else cfg.name
             details = _entry_details(cfg, redaction)
-            cells = [name, cfg.method, cfg.region or "N/A", details]
+            cells = [name, cfg.method, cfg.region or tr("N/A"), details]
             if multi:
                 cells.insert(1, self._account_cell(cfg.account))
             table.add_row(*cells)
@@ -384,7 +390,7 @@ class IpBanPanel(SettingsPanel):
         try:
             ref = account_ref(self.app, "aws", account)
         except UnknownAccountError:
-            return f"{shown_label(self.app, account)} (not configured)"
+            return tr("{account} (not configured)", account=shown_label(self.app, account))
         return shown_label(self.app, ref.label if ref is not None else account)
 
     def _get_selected_name(self) -> Optional[str]:
@@ -400,9 +406,11 @@ class IpBanPanel(SettingsPanel):
         if not getattr(self.app, "demo_mode", False):
             return False
         self.app.notify(
-            "Editing and discovery are disabled in demo mode — the form "
-            "would show the real names and ids. Press ctrl+shift+d to turn "
-            "demo mode off.",
+            tr(
+                "Editing and discovery are disabled in demo mode — the form "
+                "would show the real names and ids. Press ctrl+shift+d to turn "
+                "demo mode off."
+            ),
             severity="warning",
             markup=False,
         )
@@ -460,7 +468,12 @@ class IpBanPanel(SettingsPanel):
         chosen = next((ref.label for ref in refs if ref.key == wanted), None)
         missing = bool(current) and chosen is None
         if missing:
-            options.append((f"{shown_label(self.app, current)} (not configured)", current))
+            options.append(
+                (
+                    tr("{account} (not configured)", account=shown_label(self.app, current)),
+                    current,
+                )
+            )
             chosen = current
         select.set_options(options)
         if chosen is not None:
@@ -482,8 +495,11 @@ class IpBanPanel(SettingsPanel):
             ref = account_ref(self.app, "aws", value)
         except UnknownAccountError:
             self.app.notify(
-                f"AWS account '{shown_label(self.app, value)}' is not configured. "
-                "Choose a configured account.",
+                tr(
+                    "AWS account '{account}' is not configured. "
+                    "Choose a configured account.",
+                    account=shown_label(self.app, value),
+                ),
                 severity="error",
                 markup=False,
             )
@@ -516,13 +532,13 @@ class IpBanPanel(SettingsPanel):
             return
         name = self._get_selected_name()
         if not name:
-            self.app.notify("Select a configuration to edit", severity="warning", markup=False)
+            self.app.notify(tr("Select a configuration to edit"), severity="warning", markup=False)
             return
 
         config = self.app.config_manager.get()
         cfg = next((c for c in config.ip_ban_configs if c.name == name), None)
         if not cfg:
-            self.app.notify("Configuration not found", severity="error", markup=False)
+            self.app.notify(tr("Configuration not found"), severity="error", markup=False)
             return
 
         self._editing_ipban_name = name
@@ -549,7 +565,7 @@ class IpBanPanel(SettingsPanel):
         """Remove the selected entry from config immediately."""
         name = self._get_selected_name()
         if not name:
-            self.app.notify("Select a configuration to remove", severity="warning", markup=False)
+            self.app.notify(tr("Select a configuration to remove"), severity="warning", markup=False)
             return
 
         config = self.app.config_manager.get()
@@ -560,12 +576,12 @@ class IpBanPanel(SettingsPanel):
             self.app.config_manager.save(config)
             self._populate_ipban_table()
             self.app.notify(
-                f"Removed IP ban config: {name}",
+                tr("Removed IP ban config: {name}", name=name),
                 severity="information",
                 markup=False,
             )
         else:
-            self.app.notify("Configuration not found", severity="error", markup=False)
+            self.app.notify(tr("Configuration not found"), severity="error", markup=False)
 
     def _handle_ipban_save(self) -> None:
         """Validate the form and upsert the entry into config."""
@@ -574,12 +590,12 @@ class IpBanPanel(SettingsPanel):
         region_value = self.query_one("#ipban_select_region", Select).value
 
         if not name:
-            self.app.notify("Name is required", severity="error", markup=False)
+            self.app.notify(tr("Name is required"), severity="error", markup=False)
             self.query_one("#ipban_input_name", Input).focus()
             return
 
         if method_value is Select.BLANK or not method_value:
-            self.app.notify("Method is required", severity="error", markup=False)
+            self.app.notify(tr("Method is required"), severity="error", markup=False)
             self.query_one("#ipban_select_method", Select).focus()
             return
 
@@ -593,7 +609,7 @@ class IpBanPanel(SettingsPanel):
         if method == "waf":
             if not self.query_one("#ipban_input_ip_set_id", Input).value.strip():
                 self.app.notify(
-                    "IP Set ID is required for WAF method",
+                    tr("IP Set ID is required for WAF method"),
                     severity="error",
                     markup=False,
                 )
@@ -601,7 +617,7 @@ class IpBanPanel(SettingsPanel):
                 return
             if not self.query_one("#ipban_input_ip_set_name", Input).value.strip():
                 self.app.notify(
-                    "IP Set Name is required for WAF method",
+                    tr("IP Set Name is required for WAF method"),
                     severity="error",
                     markup=False,
                 )
@@ -610,7 +626,7 @@ class IpBanPanel(SettingsPanel):
         elif method == "security_group":
             if not self.query_one("#ipban_input_sg_id", Input).value.strip():
                 self.app.notify(
-                    "Security group ID is required",
+                    tr("Security group ID is required"),
                     severity="error",
                     markup=False,
                 )
@@ -619,7 +635,7 @@ class IpBanPanel(SettingsPanel):
         elif method == "nacl":
             if not self.query_one("#ipban_input_nacl_id", Input).value.strip():
                 self.app.notify(
-                    "NACL ID is required",
+                    tr("NACL ID is required"),
                     severity="error",
                     markup=False,
                 )
@@ -671,7 +687,7 @@ class IpBanPanel(SettingsPanel):
         else:
             if any(c.name == name for c in config.ip_ban_configs):
                 self.app.notify(
-                    f"A configuration named '{name}' already exists",
+                    tr("A configuration named '{name}' already exists", name=name),
                     severity="error",
                     markup=False,
                 )
@@ -683,7 +699,7 @@ class IpBanPanel(SettingsPanel):
         self._populate_ipban_table()
         self._hide_form()
         self.app.notify(
-            f"Saved IP ban config: {name}",
+            tr("Saved IP ban config: {name}", name=name),
             severity="information",
             markup=False,
         )
@@ -701,10 +717,10 @@ class IpBanPanel(SettingsPanel):
         region_value = self.query_one("#ipban_select_region", Select).value
 
         if method_value is Select.BLANK or not method_value:
-            self.app.notify("Select a method first", severity="warning", markup=False)
+            self.app.notify(tr("Select a method first"), severity="warning", markup=False)
             return
         if region_value is Select.BLANK or not region_value:
-            self.app.notify("Select a region first", severity="warning", markup=False)
+            self.app.notify(tr("Select a region first"), severity="warning", markup=False)
             return
 
         method = str(method_value)
@@ -720,7 +736,7 @@ class IpBanPanel(SettingsPanel):
         context = aws_context(self.app, account)
 
         self.query_one("#btn_ipban_discover", Button).disabled = True
-        self.query_one("#ipban_discover_hint", Static).update("Discovering...")
+        self.query_one("#ipban_discover_hint", Static).update(tr("Discovering..."))
         # Keep the trigger and pending status visible after the hint reflows.
         self.call_after_refresh(
             self.query_one(".ipban-discover-row").scroll_visible,
@@ -752,7 +768,7 @@ class IpBanPanel(SettingsPanel):
                 await self._discover_nacls(region, account)
         except Exception as exc:
             self.app.notify(
-                f"Discovery failed: {exc}",
+                tr("Discovery failed: {error}", error=exc),
                 severity="error",
                 markup=False,
             )
@@ -760,7 +776,7 @@ class IpBanPanel(SettingsPanel):
         finally:
             self.query_one("#btn_ipban_discover", Button).disabled = False
             self.query_one("#ipban_discover_hint", Static).update(
-                "Select a method and region first, then discover available resources"
+                tr("Select a method and region first, then discover available resources")
             )
 
     async def _discover_waf_ip_sets(
@@ -798,9 +814,9 @@ class IpBanPanel(SettingsPanel):
         select = self.query_one("#ipban_select_ip_set", Select)
         if not ip_sets:
             select.set_options([])
-            select.prompt = "No IP sets found"
+            select.prompt = tr("No IP sets found")
             self.app.notify(
-                f"No WAF IP sets found in {region} ({scope})",
+                tr("No WAF IP sets found in {region} ({scope})", region=region, scope=scope),
                 severity="warning",
                 markup=False,
             )
@@ -814,9 +830,17 @@ class IpBanPanel(SettingsPanel):
                     for s in ip_sets
                 ]
             )
-            select.prompt = f"Select from {len(ip_sets)} IP set(s)"
+            select.prompt = trn(
+                "Select from {count} IP set(s)",
+                "Select from {count} IP set(s)",
+                count=len(ip_sets),
+            )
             self.app.notify(
-                f"Found {len(ip_sets)} WAF IP set(s)",
+                trn(
+                    "Found {count} WAF IP set(s)",
+                    "Found {count} WAF IP set(s)",
+                    count=len(ip_sets),
+                ),
                 markup=False,
             )
 
@@ -848,9 +872,9 @@ class IpBanPanel(SettingsPanel):
         select = self.query_one("#ipban_select_sg", Select)
         if not sgs:
             select.set_options([])
-            select.prompt = "No security groups found"
+            select.prompt = tr("No security groups found")
             self.app.notify(
-                f"No security groups found in {region}",
+                tr("No security groups found in {region}", region=region),
                 severity="warning",
                 markup=False,
             )
@@ -858,9 +882,15 @@ class IpBanPanel(SettingsPanel):
             select.set_options(
                 [(literal(display_text(self.app, f"{s['name']} ({s['id']})")), s["id"]) for s in sgs]
             )
-            select.prompt = f"Select from {len(sgs)} SG(s)"
+            select.prompt = trn(
+                "Select from {count} SG(s)", "Select from {count} SG(s)", count=len(sgs)
+            )
             self.app.notify(
-                f"Found {len(sgs)} security group(s)",
+                trn(
+                    "Found {count} security group(s)",
+                    "Found {count} security group(s)",
+                    count=len(sgs),
+                ),
                 markup=False,
             )
 
@@ -879,7 +909,7 @@ class IpBanPanel(SettingsPanel):
                 vpc: str = acl.get("VpcId", "")
                 is_default: bool = acl.get("IsDefault", False)
                 name = ""
-                for tag in acl.get("Tags", []):
+                for tag in acl.get("Tags", []):  # not-ui: AWS response key
                     if tag["Key"] == "Name":
                         name = tag["Value"]
                         break
@@ -894,9 +924,9 @@ class IpBanPanel(SettingsPanel):
         select = self.query_one("#ipban_select_nacl", Select)
         if not nacls:
             select.set_options([])
-            select.prompt = "No NACLs found"
+            select.prompt = tr("No NACLs found")
             self.app.notify(
-                f"No NACLs found in {region}",
+                tr("No NACLs found in {region}", region=region),
                 severity="warning",
                 markup=False,
             )
@@ -904,9 +934,11 @@ class IpBanPanel(SettingsPanel):
             select.set_options(
                 [(literal(display_text(self.app, f"{n['name']} ({n['id']})")), n["id"]) for n in nacls]
             )
-            select.prompt = f"Select from {len(nacls)} NACL(s)"
+            select.prompt = trn(
+                "Select from {count} NACL(s)", "Select from {count} NACL(s)", count=len(nacls)
+            )
             self.app.notify(
-                f"Found {len(nacls)} NACL(s)",
+                trn("Found {count} NACL(s)", "Found {count} NACL(s)", count=len(nacls)),
                 markup=False,
             )
 
@@ -980,9 +1012,12 @@ def _entry_details(cfg: IPBanConfig, redaction=None) -> str:
         return redaction.redact_name(value) if redaction and value else value
 
     if cfg.method == "waf":
-        return f"IP Set: {_name(cfg.ip_set_name) or _id(cfg.ip_set_id) or 'N/A'}"
+        name = _name(cfg.ip_set_name) or _id(cfg.ip_set_id)
+        return tr("IP Set: {name}", name=name) if name else tr("IP Set: N/A")
     if cfg.method == "security_group":
-        return f"SG: {_id(cfg.security_group_id) or 'N/A'}"
+        group_id = _id(cfg.security_group_id)
+        return tr("SG: {id}", id=group_id) if group_id else tr("SG: N/A")
     if cfg.method == "nacl":
-        return f"NACL: {_id(cfg.nacl_id) or 'N/A'}"
+        nacl_id = _id(cfg.nacl_id)
+        return tr("NACL: {id}", id=nacl_id) if nacl_id else tr("NACL: N/A")
     return ""

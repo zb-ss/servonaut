@@ -24,6 +24,7 @@ from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static, Switch
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.accounts import (
     OvhAccountsSection,
     rebuild_accounts,
@@ -39,7 +40,7 @@ class OvhPanel(SettingsPanel):
     """OVHcloud provider-wide settings plus the list of accounts."""
 
     PANEL_ID = "ovh"
-    TITLE = "OVHcloud"
+    TITLE = "OVHcloud"  # not-ui: a product name
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -80,41 +81,43 @@ class OvhPanel(SettingsPanel):
             yield Static("", id="ovh_status_display", classes="ovh-status")
         with Vertical(classes="settings-form-section settings-provider-section"):
             # The account form
-            yield Static("Account settings", classes="ovh-section-header settings-group-title")
+            yield Static(tr("Account settings"), classes="ovh-section-header settings-group-title")
             yield Static(
-                "Credentials, projects, SSH defaults and object storage keys are "
-                "in each account's form: Setup OVHcloud for the primary account, "
-                "Accounts below for the others.",
+                tr(
+                    "Credentials, projects, SSH defaults and object storage keys are "
+                    "in each account's form: Setup OVHcloud for the primary account, "
+                    "Accounts below for the others."
+                ),
                 classes="ovh-note",
             )
             yield Horizontal(
-                Button("Setup OVHcloud", id="ovh_btn_setup", variant="primary"),
+                Button(tr("Setup OVHcloud"), id="ovh_btn_setup", variant="primary"),
                 classes="ovh-setup-row",
             )
         with Vertical(classes="settings-form-section settings-provider-section"):
             # Provider toggle
-            yield Static("Provider", classes="ovh-section-header settings-group-title")
+            yield Static(tr("Provider"), classes="ovh-section-header settings-group-title")
             yield setting_row(
-                "Enable OVHcloud",
+                tr("Enable OVHcloud"),
                 Switch(value=False, id="ovh_enabled"),
             )
         with Vertical(classes="settings-form-section settings-provider-section"):
             # Audit + cost
-            yield Static("Audit & cost alerts", classes="ovh-section-header settings-group-title")
+            yield Static(tr("Audit & cost alerts"), classes="ovh-section-header settings-group-title")
             yield setting_row(
-                "Audit log path",
+                tr("Audit log path"),
                 Input(
-                    placeholder="~/.servonaut/ovh_audit.json",
+                    placeholder="~/.servonaut/ovh_audit.json",  # not-ui: default path
                     id="ovh_audit_path",
                 ),
             )
             yield setting_row(
-                "Cost alert threshold",
+                tr("Cost alert threshold"),
                 Input(placeholder="0.0", id="ovh_cost_threshold"),
             )
             yield setting_row(
-                "Cost alert currency",
-                Input(placeholder="EUR", id="ovh_cost_currency"),
+                tr("Cost alert currency"),
+                Input(placeholder="EUR", id="ovh_cost_currency"),  # not-ui: currency code
             )
 
         # Accounts (each one edited in its own form)
@@ -187,11 +190,11 @@ class OvhPanel(SettingsPanel):
             threshold = float(threshold_raw) if threshold_raw else 0.0
         except ValueError as exc:
             raise ValidationError(
-                "ovh_cost_threshold", "Cost alert threshold must be a number (e.g. 50.0)"
+                "ovh_cost_threshold", tr("Cost alert threshold must be a number (e.g. 50.0)")
             ) from exc
         if threshold < 0:
             raise ValidationError(
-                "ovh_cost_threshold", "Cost alert threshold must be zero or greater"
+                "ovh_cost_threshold", tr("Cost alert threshold must be zero or greater")
             )
 
         return {
@@ -226,7 +229,7 @@ class OvhPanel(SettingsPanel):
         self.query_one(OvhAccountsSection).refresh_accounts()
 
         self._set_status(new_ovh)
-        self._finish_save("OVHcloud settings saved")
+        self._finish_save(tr("OVHcloud settings saved"))
 
     # ------------------------------------------------------------------
     # Dirty marker refresh
@@ -260,11 +263,11 @@ class OvhPanel(SettingsPanel):
         except Exception:
             return
         if not ovh.enabled:
-            label.update("Status: Not configured")
+            label.update(tr("Status: Not configured"))
         elif ovh.application_key or ovh.client_id:
-            label.update("Status: Configured (enabled)")
+            label.update(tr("Status: Configured (enabled)"))
         else:
-            label.update("Status: Enabled but no credentials set")
+            label.update(tr("Status: Enabled but no credentials set"))
 
     def _open_ovh_setup(self) -> None:
         """Push the primary account's form."""

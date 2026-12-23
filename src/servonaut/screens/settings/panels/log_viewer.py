@@ -31,9 +31,26 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Static, Switch
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 from servonaut.screens.settings.widgets import KeyValueEditor, StringListEditor
+
+# Keyed by field id: (not a whole number, below 1).
+_INT_ERRORS: Dict[str, tuple[str, str]] = {
+    "lv_scan_max_depth": (
+        tr("Max scan depth must be a whole number"),
+        tr("Max scan depth must be 1 or greater"),
+    ),
+    "lv_max_lines": (
+        tr("Max lines to load must be a whole number"),
+        tr("Max lines to load must be 1 or greater"),
+    ),
+    "lv_tail_lines": (
+        tr("Tail lines must be a whole number"),
+        tr("Tail lines must be 1 or greater"),
+    ),
+}
 
 
 class LogViewerPanel(SettingsPanel):
@@ -46,8 +63,8 @@ class LogViewerPanel(SettingsPanel):
     """
 
     PANEL_ID = "log_viewer"
-    TITLE = "Console logs"
-    DESCRIPTION = "Reading limits and paths used for remote log discovery."
+    TITLE = tr("Console logs")
+    DESCRIPTION = tr("Reading limits and paths used for remote log discovery.")
 
     DEFAULT_CSS = """
     LogViewerPanel .lv-section-header {
@@ -71,59 +88,61 @@ class LogViewerPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield the log-viewer form rows."""
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Output", classes="lv-section-header")
+            yield Static(tr("Output"), classes="lv-section-header")
             yield setting_row(
-                "Show colours from the server",
+                tr("Show colours from the server"),
                 Switch(value=True, id="lv_console_colours"),
             )
             yield Static(
-                "Colours a command or log prints (red errors, green passes). "
-                "Off shows plain text.",
+                tr(
+                    "Colours a command or log prints (red errors, green passes). "
+                    "Off shows plain text."
+                ),
                 classes="lv-help",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Scan limits", classes="lv-section-header")
+            yield Static(tr("Scan limits"), classes="lv-section-header")
             yield setting_row(
-                "Max scan depth",
+                tr("Max scan depth"),
                 Input(placeholder="2", id="lv_scan_max_depth"),
             )
             yield setting_row(
-                "Max lines to load",
+                tr("Max lines to load"),
                 Input(placeholder="10000", id="lv_max_lines"),
             )
             yield setting_row(
-                "Tail lines (follow mode)",
+                tr("Tail lines (follow mode)"),
                 Input(placeholder="100", id="lv_tail_lines"),
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Default log paths", classes="lv-section-header")
+            yield Static(tr("Default log paths"), classes="lv-section-header")
             yield Static(
-                "Paths offered in the log-viewer path picker by default.",
+                tr("Paths offered in the log-viewer path picker by default."),
                 classes="lv-help",
             )
             yield StringListEditor(
-                placeholder="/var/log/syslog",
+                placeholder="/var/log/syslog",  # not-ui: file path
                 id="lv_default_paths",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Scan directories", classes="lv-section-header")
+            yield Static(tr("Scan directories"), classes="lv-section-header")
             yield Static(
-                "Directories searched when scanning for log files.",
+                tr("Directories searched when scanning for log files."),
                 classes="lv-help",
             )
             yield StringListEditor(
-                placeholder="/var/log",
+                placeholder="/var/log",  # not-ui: directory path
                 id="lv_scan_directories",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Custom paths (per label)", classes="lv-section-header")
+            yield Static(tr("Custom paths (per label)"), classes="lv-section-header")
             yield Static(
-                "Map a label (e.g. instance name) to a comma-separated list of paths.",
+                tr("Map a label (e.g. instance name) to a comma-separated list of paths."),
                 classes="lv-help",
             )
             yield KeyValueEditor(
-                key_placeholder="label",
-                value_placeholder="/path/one,/path/two",
+                key_placeholder=tr("label"),
+                value_placeholder="/path/one,/path/two",  # not-ui: example paths
                 value_is_int=False,
                 id="lv_custom_paths",
             )
@@ -190,14 +209,10 @@ class LogViewerPanel(SettingsPanel):
             ValidationError: When a numeric field is not a valid positive integer.
         """
         scan_max_depth = self._parse_positive_int(
-            "#lv_scan_max_depth", "lv_scan_max_depth", "Max scan depth"
+            "#lv_scan_max_depth", "lv_scan_max_depth"
         )
-        max_lines = self._parse_positive_int(
-            "#lv_max_lines", "lv_max_lines", "Max lines to load"
-        )
-        tail_lines = self._parse_positive_int(
-            "#lv_tail_lines", "lv_tail_lines", "Tail lines"
-        )
+        max_lines = self._parse_positive_int("#lv_max_lines", "lv_max_lines")
+        tail_lines = self._parse_positive_int("#lv_tail_lines", "lv_tail_lines")
 
         default_paths: List[str] = self.query_one(
             "#lv_default_paths", StringListEditor
@@ -245,15 +260,13 @@ class LogViewerPanel(SettingsPanel):
     # Private helpers
     # ------------------------------------------------------------------
 
-    def _parse_positive_int(
-        self, query: str, field_id: str, label: str
-    ) -> int:
+    def _parse_positive_int(self, query: str, field_id: str) -> int:
         """Parse a required positive integer from the named Input.
 
         Args:
             query: CSS query for the Input widget (e.g. ``"#lv_max_lines"``).
-            field_id: Widget id used by :meth:`mark_field_error` on failure.
-            label: Human-readable field name included in the error message.
+            field_id: Widget id used by :meth:`mark_field_error` on failure;
+                also selects the error message.
 
         Returns:
             The parsed integer value (>= 1).
@@ -265,11 +278,7 @@ class LogViewerPanel(SettingsPanel):
         try:
             value = int(raw)
         except ValueError as exc:
-            raise ValidationError(
-                field_id, f"{label} must be a whole number"
-            ) from exc
+            raise ValidationError(field_id, _INT_ERRORS[field_id][0]) from exc
         if value < 1:
-            raise ValidationError(
-                field_id, f"{label} must be 1 or greater"
-            )
+            raise ValidationError(field_id, _INT_ERRORS[field_id][1])
         return value

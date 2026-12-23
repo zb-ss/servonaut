@@ -17,6 +17,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Static
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.settings.forms import setting_row
 from servonaut.screens.settings.widgets import EnvVarInput
@@ -26,8 +27,8 @@ class IpLookupPanel(SettingsPanel):
     """Settings panel for IP lookup integrations (AbuseIPDB)."""
 
     PANEL_ID = "ip_lookup"
-    TITLE = "IP lookup"
-    DESCRIPTION = 'API credentials used when you inspect an IP address.'
+    TITLE = tr("IP lookup")
+    DESCRIPTION = tr('API credentials used when you inspect an IP address.')
 
     DEFAULT_CSS = """
     IpLookupPanel .ip-lookup-help {
@@ -47,21 +48,25 @@ class IpLookupPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield the IP Lookup form rows."""
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('AbuseIPDB credentials', classes="settings-group-title", markup=False)
+            yield Static(tr('AbuseIPDB credentials'), classes="settings-group-title", markup=False)
             yield Static(
-                "AbuseIPDB enriches IP addresses with abuse report data. "
-                "Press 'i' on any IP in the CloudWatch Top IPs view to look it up.",
+                tr(
+                    "AbuseIPDB enriches IP addresses with abuse report data. "
+                    "Press 'i' on any IP in the CloudWatch Top IPs view to look it up."
+                ),
                 classes="ip-lookup-help",
             )
             yield Static(
-                "A free API key (up to 1000 checks/day) is available at abuseipdb.com. "
-                "Supports $ENV_VAR syntax (e.g. $ABUSEIPDB_API_KEY).",
+                tr(
+                    "A free API key (up to 1000 checks/day) is available at abuseipdb.com. "
+                    "Supports $ENV_VAR syntax (e.g. $ABUSEIPDB_API_KEY)."
+                ),
                 classes="ip-lookup-subhelp",
             )
             yield setting_row(
-                "AbuseIPDB API key",
+                tr("AbuseIPDB API key"),
                 EnvVarInput(
-                    placeholder="your-api-key or $ABUSEIPDB_API_KEY",
+                    placeholder=tr("your-api-key or $ABUSEIPDB_API_KEY"),
                     id="ip_lookup_abuseipdb_key",
                     password=True,
                 ),

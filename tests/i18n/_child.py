@@ -28,12 +28,10 @@ from servonaut.widgets.dialogs import DialogFrame  # noqa: E402
 from servonaut.widgets.safe_header import SafeHeader  # noqa: E402
 
 
-def screen_texts(screen) -> dict[str, list[str]]:
-    """What *screen* shows: its buttons, texts, titles and own shortcuts."""
-    # Textual's Screen adds bindings of its own, which are not ours to translate.
-    keys = {binding.key for binding in type(screen).BINDINGS}
+def widget_texts(root) -> dict[str, list[str]]:
+    """What the widgets under *root* show: buttons, texts and titles."""
     own = [
-        widget for widget in screen.query("Static, Button")
+        widget for widget in root.query("Static, Button")
         if not any(isinstance(node, SafeHeader) for node in widget.ancestors_with_self)
     ]
     return {
@@ -43,8 +41,17 @@ def screen_texts(screen) -> dict[str, list[str]]:
             if isinstance(w, Static) and str(w.render()).strip()
         ],
         "titles": [
-            str(f.border_title) for f in screen.query(DialogFrame) if f.border_title
+            str(f.border_title) for f in root.query(DialogFrame) if f.border_title
         ],
+    }
+
+
+def screen_texts(screen) -> dict[str, list[str]]:
+    """What *screen* shows: its buttons, texts, titles and own shortcuts."""
+    # Textual's Screen adds bindings of its own, which are not ours to translate.
+    keys = {binding.key for binding in type(screen).BINDINGS}
+    return {
+        **widget_texts(screen),
         "bindings": [
             active.binding.description
             for key, active in screen.active_bindings.items()

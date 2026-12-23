@@ -23,6 +23,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Select, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 from servonaut.utils.endpoints import (
@@ -35,13 +36,13 @@ from servonaut.utils.endpoints import (
 logger = logging.getLogger(__name__)
 
 _AUTO_APPROVE_OPTIONS: List[tuple] = [
-    ("Read-only", "readonly"),
-    ("Standard", "standard"),
-    ("Dangerous", "dangerous"),
+    (trc("guard level", "Read-only"), "readonly"),
+    (trc("guard level", "Standard"), "standard"),
+    (trc("guard level", "Dangerous"), "dangerous"),
 ]
 
 # Shown inline when ai_tool_auto_approve is set to 'dangerous'.
-_WARN_DANGEROUS_AUTO_APPROVE = (
+_WARN_DANGEROUS_AUTO_APPROVE = tr(
     "Warning: 'Dangerous' auto-approve grants the relay executor elevated "
     "tool access without human confirmation. Use only when you fully trust "
     "the AI agent dispatching commands over the relay."
@@ -59,8 +60,8 @@ class RelayPanel(SettingsPanel):
     """
 
     PANEL_ID = "relay"
-    TITLE = "Relay"
-    DESCRIPTION = 'Cloud relay connection and tool execution limits.'
+    TITLE = tr("Relay")
+    DESCRIPTION = tr('Cloud relay connection and tool execution limits.')
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -88,44 +89,46 @@ class RelayPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield the Relay form rows."""
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Relay endpoints', classes="settings-group-title", markup=False)
+            yield Static(tr('Relay endpoints'), classes="settings-group-title", markup=False)
             yield Static(
-                "Configure the relay listener that executes AI tool calls dispatched "
-                "from the cloud. Leave URLs empty to use the defaults from environment.",
+                tr(
+                    "Configure the relay listener that executes AI tool calls dispatched "
+                    "from the cloud. Leave URLs empty to use the defaults from environment."
+                ),
                 classes="relay-help",
             )
 
             # base_url
             yield setting_row(
-                "API base URL",
+                tr("API base URL"),
                 Input(
-                    placeholder="https://api.servonaut.dev",
+                    placeholder="https://api.servonaut.dev",  # not-ui: example URL
                     id="relay_base_url",
                 ),
             )
 
             # mercure_url
             yield setting_row(
-                "Mercure hub URL",
+                tr("Mercure hub URL"),
                 Input(
-                    placeholder="https://servonaut.dev/.well-known/mercure",
+                    placeholder="https://servonaut.dev/.well-known/mercure",  # not-ui: example URL
                     id="relay_mercure_url",
                 ),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Listener timing', classes="settings-group-title", markup=False)
+            yield Static(tr('Listener timing'), classes="settings-group-title", markup=False)
 
             # heartbeat_interval
             yield setting_row(
-                "Heartbeat interval (seconds)",
+                tr("Heartbeat interval (seconds)"),
                 Input(placeholder="30", id="relay_heartbeat_interval"),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Execution approvals', classes="settings-group-title", markup=False)
+            yield Static(tr('Execution approvals'), classes="settings-group-title", markup=False)
 
             # ai_tool_auto_approve
             yield setting_row(
-                "AI tool auto-approve tier",
+                tr("AI tool auto-approve tier"),
                 Select(
                     _AUTO_APPROVE_OPTIONS,
                     value="standard",
@@ -139,8 +142,10 @@ class RelayPanel(SettingsPanel):
                 classes="relay-warn",
             )
             yield Static(
-                "Maximum guard tier the relay listener will auto-approve when executing "
-                "AI tool calls without human confirmation. Tools above this tier are refused.",
+                tr(
+                    "Maximum guard tier the relay listener will auto-approve when executing "
+                    "AI tool calls without human confirmation. Tools above this tier are refused."
+                ),
                 classes="relay-help",
             )
 
@@ -203,12 +208,12 @@ class RelayPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "relay_heartbeat_interval",
-                "Heartbeat interval must be a whole number of seconds",
+                tr("Heartbeat interval must be a whole number of seconds"),
             ) from exc
         if heartbeat < 1:
             raise ValidationError(
                 "relay_heartbeat_interval",
-                "Heartbeat interval must be at least 1 second",
+                tr("Heartbeat interval must be at least 1 second"),
             )
 
         tier = str(self.query_one("#relay_ai_tool_auto_approve", Select).value)

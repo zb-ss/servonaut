@@ -26,6 +26,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
@@ -38,16 +39,16 @@ logger = logging.getLogger(__name__)
 
 # Digest frequency options — labels shown in the UI.
 _DIGEST_OPTIONS: list[tuple[str, str]] = [
-    ("Off", "off"),
-    ("Weekly", "weekly"),
-    ("Monthly", "monthly"),
+    (trc("digest frequency", "Off"), "off"),
+    (tr("Weekly"), "weekly"),
+    (tr("Monthly"), "monthly"),
 ]
 
 # AI consent mode options.
 _AI_CONSENT_OPTIONS: list[tuple[str, str]] = [
-    ("Off (no AI summaries)", "off"),
-    ("Client-side processing", "client"),
-    ("Server-side, 60s window", "server_60s"),
+    (tr("Off (no AI summaries)"), "off"),
+    (tr("Client-side processing"), "client"),
+    (tr("Server-side, 60s window"), "server_60s"),
 ]
 
 _SELECT_BLANK = Select.NULL  # sentinel for un-set Select values
@@ -55,7 +56,7 @@ _SELECT_BLANK = Select.NULL  # sentinel for un-set Select values
 
 # Shown instead of the form when the account has no Memory Sync. Same wording as
 # the Memory screen's banner and the feature prompt.
-_NOT_AVAILABLE_NOTE = (
+_NOT_AVAILABLE_NOTE = tr(
     "Memory Sync is off. It is available with the Solo plan: encrypted backup, "
     "drift detection and AI-queryable history, so server memory can be reached "
     "from other devices. Upgrade your plan to enable it."
@@ -72,8 +73,8 @@ class MemorySyncPanel(SettingsPanel):
     """
 
     PANEL_ID = "memory_sync"
-    TITLE = "Memory Sync"
-    DESCRIPTION = 'Account delivery and AI consent preferences for encrypted memory.'
+    TITLE = tr("Memory Sync")
+    DESCRIPTION = tr('Account delivery and AI consent preferences for encrypted memory.')
 
     DEFAULT_CSS = """
     MemorySyncPanel #msync_info_note {
@@ -134,9 +135,11 @@ class MemorySyncPanel(SettingsPanel):
         yield Container(
             Container(
                 Static(
-                    "These settings are stored on your servonaut.dev account, "
-                    "not in config.json. Set up the encryption keypair in "
-                    "Vault & sync → Memory Sync before editing here.",
+                    tr(
+                        "These settings are stored on your servonaut.dev account, "
+                        "not in config.json. Set up the encryption keypair in "
+                        "Vault & sync → Memory Sync before editing here."
+                    ),
                     id="msync_info_note",
                     classes="note",
                 ),
@@ -144,33 +147,33 @@ class MemorySyncPanel(SettingsPanel):
                 classes="settings-operations-context",
             ),
             Container(
-                Static("Delivery preferences", classes="settings-group-title", markup=False),
+                Static(tr("Delivery preferences"), classes="settings-group-title", markup=False),
                 setting_row(
-                    "Digest Frequency",
+                    tr("Digest Frequency"),
                     Select(
                         _DIGEST_OPTIONS,
-                        prompt="Choose digest cadence",
+                        prompt=tr("Choose digest cadence"),
                         allow_blank=True,
                         id="settings_msync_digest",
                     ),
                 ),
                 setting_row(
-                    "Mercure Push",
+                    tr("Mercure Push"),
                     Switch(value=False, id="settings_msync_mercure"),
                 ),
                 setting_row(
-                    "Auto-sync (60s, app open)",
+                    tr("Auto-sync (60s, app open)"),
                     Switch(value=False, id="settings_msync_auto_sync"),
                 ),
                 classes="settings-form-section settings-operations-section",
             ),
             Container(
-                Static("AI consent", classes="settings-group-title", markup=False),
+                Static(tr("AI consent"), classes="settings-group-title", markup=False),
                 setting_row(
-                    "AI Consent Mode",
+                    tr("AI Consent Mode"),
                     Select(
                         _AI_CONSENT_OPTIONS,
-                        prompt="Choose AI consent mode",
+                        prompt=tr("Choose AI consent mode"),
                         allow_blank=True,
                         id="settings_msync_ai_mode",
                     ),
@@ -178,8 +181,8 @@ class MemorySyncPanel(SettingsPanel):
                 classes="settings-form-section settings-operations-section",
             ),
             Horizontal(
-                Button("Save", id="btn_msync_save", variant="primary", disabled=True),
-                Button("Reload", id="btn_msync_reload", variant="default"),
+                Button(tr("Save"), id="btn_msync_save", variant="primary", disabled=True),
+                Button(tr("Reload"), id="btn_msync_reload", variant="default"),
                 classes="setting_row settings-operations-remote-actions",
             ),
             id="settings_msync_section",
@@ -204,10 +207,12 @@ class MemorySyncPanel(SettingsPanel):
 
         if not self._is_enrolled():
             self._disable_widgets(
-                "Memory Sync is locked on this device. "
-                "Open Vault & sync → Memory Sync and click "
-                "Unlock Memory Sync (you will be asked for your passphrase), "
-                "then return here to manage these settings."
+                tr(
+                    "Memory Sync is locked on this device. "
+                    "Open Vault & sync → Memory Sync and click "
+                    "Unlock Memory Sync (you will be asked for your passphrase), "
+                    "then return here to manage these settings."
+                )
             )
             self._snapshot_now()
             return
@@ -244,7 +249,7 @@ class MemorySyncPanel(SettingsPanel):
         if not self._is_entitled() or not self._is_enrolled():
             return
         if self._original_settings is None:
-            self._set_status("[$text-warning]Reload settings before saving.[/$text-warning]")
+            self._set_status(f"[$text-warning]{tr('Reload settings before saving.')}[/$text-warning]")
             return
         self.run_worker(
             self._do_save(),
@@ -315,7 +320,7 @@ class MemorySyncPanel(SettingsPanel):
             except Exception as exc:
                 logger.error("Memory Sync save failed: %s", exc)
                 self.app.notify(
-                    f"Could not save {self.TITLE} settings: {exc}",
+                    tr("Could not save Memory Sync settings: {error}", error=exc),
                     severity="error",
                     markup=False,
                 )
@@ -414,18 +419,19 @@ class MemorySyncPanel(SettingsPanel):
         """Fetch settings from the backend and populate widgets."""
         svc = getattr(self.app, "memory_settings_service", None)
         if svc is None:
-            self._set_status("[$text-error]Memory settings service unavailable.[/$text-error]")
+            self._set_status(f"[$text-error]{tr('Memory settings service unavailable.')}[/$text-error]")
             return
         if not force:
-            self._set_status("[dim]Loading…[/dim]")
+            self._set_status(f"[dim]{tr('Loading…')}[/dim]")
         try:
             settings = await svc.get_settings(force_refresh=force)
         except Exception as exc:
             logger.error("Memory Sync settings load failed: %s", exc)
-            self._set_status(f"[$text-error]Could not load: {escape(str(exc))}[/$text-error]")
+            message = tr("Could not load: {error}", error=escape(str(exc)))
+            self._set_status(f"[$text-error]{message}[/$text-error]")
             return
         self._populate_from_settings(settings)
-        self._set_status("[$success]● Loaded[/$success]")
+        self._set_status(f"[$success]● {trc('settings state', 'Loaded')}[/$success]")
 
     def _populate_from_settings(self, settings: Any) -> None:
         """Write MemorySettings values into the widgets and re-snapshot."""
@@ -459,7 +465,7 @@ class MemorySyncPanel(SettingsPanel):
 
         svc = getattr(self.app, "memory_settings_service", None)
         if svc is None:
-            self._set_status("[$text-error]Memory settings service unavailable.[/$text-error]")
+            self._set_status(f"[$text-error]{tr('Memory settings service unavailable.')}[/$text-error]")
             return
         try:
             digest_val = self.query_one("#settings_msync_digest", Select).value
@@ -469,7 +475,8 @@ class MemorySyncPanel(SettingsPanel):
             ai_val = self.query_one("#settings_msync_ai_mode", Select).value
             ai_mode = ai_val if ai_val is not _SELECT_BLANK else "off"
         except Exception as exc:
-            self._set_status(f"[$text-error]Could not read form: {escape(str(exc))}[/$text-error]")
+            message = tr("Could not read form: {error}", error=escape(str(exc)))
+            self._set_status(f"[$text-error]{message}[/$text-error]")
             return
 
         orig = self._original_settings
@@ -484,24 +491,26 @@ class MemorySyncPanel(SettingsPanel):
             delta["ai_consent_mode"] = ai_mode
 
         if not delta:
-            self._set_status("[dim]No changes to save.[/dim]")
+            self._set_status(f"[dim]{tr('No changes to save.')}[/dim]")
             return
 
-        self._set_status("[$accent]⏳ Saving…[/$accent]")
+        self._set_status(f"[$accent]⏳ {tr('Saving…')}[/$accent]")
         try:
             updated = await svc.patch_settings(delta)
         except ValidationFailed as exc:
             self._surface_validation_errors(exc)
-            self._set_status("[$text-error]Save failed: validation error (see notifications).[/$text-error]")
+            message = tr("Save failed: validation error (see notifications).")
+            self._set_status(f"[$text-error]{message}[/$text-error]")
             return
         except Exception as exc:
             logger.error("Memory Sync settings save failed: %s", exc)
-            self._set_status(f"[$text-error]Save failed: {escape(str(exc))}[/$text-error]")
+            message = tr("Save failed: {error}", error=escape(str(exc)))
+            self._set_status(f"[$text-error]{message}[/$text-error]")
             return
 
         self._populate_from_settings(updated)
-        self._set_status("[$success]● Saved[/$success]")
-        self.app.notify("Memory Sync settings saved.", severity="information", markup=False)
+        self._set_status(f"[$success]● {trc('settings state', 'Saved')}[/$success]")
+        self.app.notify(tr("Memory Sync settings saved."), severity="information", markup=False)
 
         # Re-evaluate the drain loop now that auto_sync_enabled may have changed.
         # guarded with getattr so a test host or older app version can't crash the save.
@@ -520,14 +529,14 @@ class MemorySyncPanel(SettingsPanel):
                 key = "?"
                 message = str(err)
             self.app.notify(
-                f"Validation error [{key}]: {message}",
+                tr("Validation error [{key}]: {message}", key=key, message=message),
                 severity="error",
                 markup=False,
             )
 
     def _reload(self) -> None:
         """Force-reload settings from the backend."""
-        self._set_status("[dim]Reloading…[/dim]")
+        self._set_status(f"[dim]{tr('Reloading…')}[/dim]")
         self.run_worker(
             self._fetch_and_populate(force=True),
             group="memory_settings",

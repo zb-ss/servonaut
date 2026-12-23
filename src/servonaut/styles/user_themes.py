@@ -23,6 +23,7 @@ from rich.terminal_theme import TerminalTheme
 from textual.color import Color, ColorParseError
 from textual.theme import Theme
 
+from servonaut.i18n import tr, trn
 from servonaut.runtime import data_root_for_home
 
 if sys.version_info >= (3, 11):
@@ -98,6 +99,8 @@ class ThemeError:
     file: str
     line: Optional[int]
     message: str
+    # Set on the note that ends a capped list: how many faults it stands for.
+    hidden: int = 0
 
 
 @dataclass(frozen=True)
@@ -120,10 +123,11 @@ class LoadResult:
 class _FileProblem(Exception):
     """A problem in one theme file, carrying the line it belongs to."""
 
-    def __init__(self, message: str, line: Optional[int] = None) -> None:
+    def __init__(self, message: str, line: Optional[int] = None, hidden: int = 0) -> None:
         super().__init__(message)
         self.message = message
         self.line = line
+        self.hidden = hidden
 
 
 def _shown(value: object) -> str:
@@ -240,7 +244,7 @@ def _read_ansi(table: Mapping[str, Any], theme: Theme) -> Tuple[TerminalTheme, L
     problems: List[str] = []
     for key in table:
         if key not in ANSI_KEYS:
-            problems.append(f'[ansi] has an unknown key {_shown(key)}; use "normal" and "bright"')
+            problems.append(tr('[ansi] has an unknown key {key}; use "normal" and "bright"', key=_shown(key)))
     palettes: Dict[str, List[Color]] = {}
     for key in ANSI_KEYS:
         palette = _read_ansi_list(key, table.get(key), problems)
@@ -249,7 +253,7 @@ def _read_ansi(table: Mapping[str, Any], theme: Theme) -> Tuple[TerminalTheme, L
     if problems:
         return derive_ansi_palette(theme), problems
     if set(palettes) != set(ANSI_KEYS):
-        return derive_ansi_palette(theme), ['[ansi] needs both "normal" and "bright" lists']
+        return derive_ansi_palette(theme), [tr('[ansi] needs both "normal" and "bright" lists')]
     colours = resolved_colours(theme)
     background, foreground = colours["background"], colours["foreground"]
     return (
@@ -265,12 +269,15 @@ def _read_ansi_list(key: str, value: object, problems: List[str]) -> Optional[Li
     if value is None:
         return None
     if not isinstance(value, list) or len(value) != ANSI_SLOTS:
-        problems.append(f'[ansi] "{key}" must be a list of {ANSI_SLOTS} colours')
+        problems.append(tr('[ansi] "{key}" must be a list of {slots} colours', key=key, slots=ANSI_SLOTS))
         return None
     colours = [parse_colour(item) for item in value]
     for index, colour in enumerate(colours):
         if colour is None:
-            problems.append(f'[ansi] "{key}" entry {index + 1} is not a colour ({_shown(value[index])})')
+            problems.append(tr(
+                '[ansi] "{key}" entry {number} is not a colour ({value})',
+                key=key, number=index + 1, value=_shown(value[index]),
+            ))
     return None if None in colours else colours  # type: ignore[return-value]
 
 
@@ -300,20 +307,20 @@ def _read_source(path: Path) -> str:
     try:
         size = path.stat().st_size
     except OSError as exc:
-        raise _FileProblem(f"Could not be read: {exc.strerror or exc}") from exc
+        raise _FileProblem(tr("Could not be read: {error}", error=exc.strerror or exc)) from exc
     if size > MAX_THEME_FILE_BYTES:
-        raise _FileProblem(f"Is larger than {MAX_THEME_FILE_BYTES // 1024} KiB")
+        raise _FileProblem(tr("Is larger than {size} KiB", size=MAX_THEME_FILE_BYTES // 1024))
     try:
         # Read one byte past the cap so a file that grew after the stat still fails.
         with path.open("rb") as handle:
             raw = handle.read(MAX_THEME_FILE_BYTES + 1)
         if len(raw) > MAX_THEME_FILE_BYTES:
-            raise _FileProblem(f"Is larger than {MAX_THEME_FILE_BYTES // 1024} KiB")
+            raise _FileProblem(tr("Is larger than {size} KiB", size=MAX_THEME_FILE_BYTES // 1024))
         return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise _FileProblem("Is not valid UTF-8 text") from exc
+        raise _FileProblem(tr("Is not valid UTF-8 text")) from exc
     except OSError as exc:
-        raise _FileProblem(f"Could not be read: {exc.strerror or exc}") from exc
+        raise _FileProblem(tr("Could not be read: {error}", error=exc.strerror or exc)) from exc
 
 
 def _parse_toml(source: str) -> Dict[str, Any]:
@@ -321,17 +328,21 @@ def _parse_toml(source: str) -> Dict[str, Any]:
         return tomllib.loads(source)
     except tomllib.TOMLDecodeError as exc:
         found = _TOML_LINE.search(str(exc))
-        raise _FileProblem(f"Is not valid TOML: {exc}", int(found.group(1)) if found else None) from exc
+        raise _FileProblem(
+            tr("Is not valid TOML: {error}", error=exc), int(found.group(1)) if found else None,
+        ) from exc
     except RecursionError as exc:
-        raise _FileProblem("Is nested too deeply") from exc
+        raise _FileProblem(tr("Is nested too deeply")) from exc
 
 
 def _theme_name(data: Mapping[str, Any], path: Path, lines: Mapping[str, int]) -> str:
     name = data.get(_NAME_KEY, path.stem)
     if not is_valid_theme_name(name):
         raise _FileProblem(
-            'The theme name must be 1-40 characters: lowercase letters, digits and "-", '
-            "starting with a letter or digit",
+            tr(
+                'The theme name must be 1-40 characters: lowercase letters, digits and "-", '
+                "starting with a letter or digit"
+            ),
             _find_line(lines, _NAME_KEY) if _NAME_KEY in data else None,
         )
     return str(name)
@@ -341,7 +352,7 @@ def _check_keys(data: Mapping[str, Any], lines: Mapping[str, int], problems: Lis
     known = {_NAME_KEY, _DARK_KEY, *COLOUR_KEYS, *_TABLE_KEYS}
     for key in data:
         if key not in known:
-            problems.append(_FileProblem(f"Unknown key {_shown(key)}", _find_line(lines, key)))
+            problems.append(_FileProblem(tr("Unknown key {key}", key=_shown(key)), _find_line(lines, key)))
 
 
 def _read_colours(data: Mapping[str, Any], lines: Mapping[str, int], problems: List[_FileProblem]) -> Dict[str, str]:
@@ -349,12 +360,16 @@ def _read_colours(data: Mapping[str, Any], lines: Mapping[str, int], problems: L
     for key in COLOUR_KEYS:
         if key not in data:
             if key in _REQUIRED_COLOURS:
-                problems.append(_FileProblem(f'Missing the required colour "{key}"'))
+                problems.append(_FileProblem(tr('Missing the required colour "{key}"', key=key)))
             continue
         colour = parse_colour(data[key])
         if colour is None:
             problems.append(_FileProblem(
-                f'"{key}" is not a colour ({_shown(data[key])}); write it like "#RRGGBB"', _find_line(lines, key),
+                tr(
+                    '"{key}" is not a colour ({value}); write it like "#RRGGBB"',
+                    key=key, value=_shown(data[key]),
+                ),
+                _find_line(lines, key),
             ))
             continue
         colours[key] = colour.hex
@@ -364,25 +379,31 @@ def _read_colours(data: Mapping[str, Any], lines: Mapping[str, int], problems: L
 def _read_variables(data: Mapping[str, Any], lines: Mapping[str, int], problems: List[_FileProblem]) -> Dict[str, str]:
     table = data.get("variables", {})
     if not isinstance(table, dict):
-        problems.append(_FileProblem('"variables" must be a table', _find_line(lines, "variables")))
+        problems.append(_FileProblem(tr('"variables" must be a table'), _find_line(lines, "variables")))
         return {}
     variables: Dict[str, str] = {}
     for key, value in table.items():
         line = _find_line(lines, key)
         if key not in VARIABLE_KEYS:
-            problems.append(_FileProblem(f"[variables] has an unknown key {_shown(key)}", line))
+            problems.append(_FileProblem(tr("[variables] has an unknown key {key}", key=_shown(key)), line))
         elif key == TEXT_STYLE_KEY:
             style = _read_text_style(value)
             if style is None:
                 problems.append(_FileProblem(
-                    f'"{key}" must use only: {", ".join(sorted(TEXT_STYLE_WORDS))}', line,
+                    tr(
+                        '"{key}" must use only: {words}',
+                        key=key, words=", ".join(sorted(TEXT_STYLE_WORDS)),
+                    ),
+                    line,
                 ))
             else:
                 variables[key] = style
         else:
             colour = _parse_variable_colour(value)
             if colour is None:
-                problems.append(_FileProblem(f'"{key}" is not a colour ({_shown(value)})', line))
+                problems.append(_FileProblem(
+                    tr('"{key}" is not a colour ({value})', key=key, value=_shown(value)), line,
+                ))
             else:
                 variables[key] = colour
     return variables
@@ -401,7 +422,7 @@ def _read_dark(data: Mapping[str, Any], lines: Mapping[str, int], problems: List
     value = data.get(_DARK_KEY, True)
     if isinstance(value, bool):
         return value
-    problems.append(_FileProblem('"dark" must be true or false', _find_line(lines, _DARK_KEY)))
+    problems.append(_FileProblem(tr('"dark" must be true or false'), _find_line(lines, _DARK_KEY)))
     return True
 
 
@@ -413,7 +434,9 @@ def _inspect(path: Path, taken: Iterable[str]) -> Tuple[Optional[UserTheme], Lis
         lines = _line_index(source)
         name = _theme_name(data, path, lines)
         if name in set(taken):
-            raise _FileProblem(f'The theme name "{name}" is already used', _find_line(lines, _NAME_KEY))
+            raise _FileProblem(
+                tr('The theme name "{name}" is already used', name=name), _find_line(lines, _NAME_KEY),
+            )
     except _FileProblem as problem:
         return None, [problem]
     problems: List[_FileProblem] = []
@@ -423,7 +446,7 @@ def _inspect(path: Path, taken: Iterable[str]) -> Tuple[Optional[UserTheme], Lis
     dark = _read_dark(data, lines, problems)
     ansi_table = data.get("ansi")
     if ansi_table is not None and not isinstance(ansi_table, dict):
-        problems.append(_FileProblem('"ansi" must be a table', _find_line(lines, "ansi")))
+        problems.append(_FileProblem(tr('"ansi" must be a table'), _find_line(lines, "ansi")))
         ansi_table = None
     if problems:
         return None, _capped(problems + _ansi_problems(ansi_table, lines))
@@ -441,7 +464,8 @@ def _capped(problems: List[_FileProblem]) -> List[_FileProblem]:
     if len(problems) <= MAX_PROBLEMS_PER_FILE:
         return problems
     hidden = len(problems) - MAX_PROBLEMS_PER_FILE
-    return problems[:MAX_PROBLEMS_PER_FILE] + [_FileProblem(f"…and {hidden} more problems")]
+    note = trn("…and {count} more problem", "…and {count} more problems", count=hidden)
+    return problems[:MAX_PROBLEMS_PER_FILE] + [_FileProblem(note, hidden=hidden)]
 
 
 def _ansi_problems(table: Optional[Mapping[str, Any]], lines: Mapping[str, int], theme: Optional[Theme] = None) -> List[_FileProblem]:
@@ -459,7 +483,11 @@ def check_theme_file(path: Path, taken: Iterable[str] = ()) -> List[ThemeError]:
     what someone editing it wants.
     """
     _, problems = _inspect(path, taken)
-    return [ThemeError(path.name, problem.line, problem.message) for problem in problems]
+    return _theme_errors(path, problems)
+
+
+def _theme_errors(path: Path, problems: Iterable[_FileProblem]) -> List[ThemeError]:
+    return [ThemeError(path.name, p.line, p.message, p.hidden) for p in problems]
 
 
 # ----------------------------------------------------------------------
@@ -477,13 +505,19 @@ def _theme_files(folder: Path) -> Tuple[List[Path], List[ThemeError]]:
     except FileNotFoundError:
         return [], []
     except OSError as exc:
-        return [], [ThemeError(folder.name, None, f"The themes folder could not be read: {exc.strerror or exc}")]
+        return [], [ThemeError(
+            folder.name, None,
+            tr("The themes folder could not be read: {error}", error=exc.strerror or exc),
+        )]
     files = [entry for entry in entries if entry.is_file()]
     if len(files) <= MAX_THEME_FILES:
         return files, []
     note = ThemeError(
         folder.name, None,
-        f"Only the first {MAX_THEME_FILES} theme files are read; {len(files) - MAX_THEME_FILES} were skipped",
+        tr(
+            "Only the first {limit} theme files are read; {skipped} were skipped",
+            limit=MAX_THEME_FILES, skipped=len(files) - MAX_THEME_FILES,
+        ),
     )
     return files[:MAX_THEME_FILES], [note]
 
@@ -502,25 +536,22 @@ def load_user_themes(reserved: Iterable[str] = (), folder: Optional[Path] = None
         try:
             loaded, problems = _inspect(path, taken)
         except RecursionError:
-            errors.append(ThemeError(path.name, None, "Is nested too deeply"))
+            errors.append(ThemeError(path.name, None, tr("Is nested too deeply")))
             continue
         except Exception:  # noqa: BLE001 - a theme file must never stop the app
             logger.exception("Theme file %s failed to load", path.name)
-            errors.append(ThemeError(path.name, None, "Could not be loaded"))
+            errors.append(ThemeError(path.name, None, tr("Could not be loaded")))
             continue
-        errors.extend(ThemeError(path.name, problem.line, problem.message) for problem in problems)
+        errors.extend(_theme_errors(path, problems))
         if loaded is not None:
             taken.add(loaded.theme.name)
             themes.append(loaded)
     return LoadResult(tuple(themes), tuple(errors))
 
 
-_MORE_PROBLEMS = re.compile(r"^…and (\d+) more problems$")
-
-
 def is_more_problems_note(error: ThemeError) -> bool:
     """Whether *error* is the note that counts the faults a file's list left out."""
-    return _MORE_PROBLEMS.match(error.message) is not None
+    return error.hidden > 0
 
 
 def errors_by_file(errors: Iterable[ThemeError]) -> Dict[str, List[ThemeError]]:
@@ -534,8 +565,4 @@ def errors_by_file(errors: Iterable[ThemeError]) -> Dict[str, List[ThemeError]]:
 
 def problem_count(errors: Iterable[ThemeError]) -> int:
     """How many faults a file has, counting those its list left out."""
-    total = 0
-    for error in errors:
-        found = _MORE_PROBLEMS.match(error.message)
-        total += int(found.group(1)) if found else 1
-    return total
+    return sum(error.hidden or 1 for error in errors)
