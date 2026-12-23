@@ -2,7 +2,8 @@
 
 This is the single place that decides the key a ref lives under
 (``/api/v1/me/instances/{provider}/{instance_id}/ssh-ref``). Cloud instances
-use their lower-cased provider (``aws`` when the row has none) and their id.
+use their lower-cased provider and their id; a row that names none is keyed,
+under ``aws``, only when it is an EC2 instance.
 A custom server uses provider ``custom`` and the id Servonaut Vault bindings
 use, whatever its provider label says. Refs saved earlier for a custom server
 labelled aws, ovh or hetzner live under ``{label}/custom-<name>``, and those
@@ -19,6 +20,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Mapping, NamedTuple, Optional
 
+from servonaut.providers.descriptors import is_aws_row
 from servonaut.utils.validation import (
     ValidationError,
     validate_instance_id,
@@ -26,6 +28,10 @@ from servonaut.utils.validation import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The labels under which a custom server's ref was saved by earlier releases.
+# Fixed: accepting another provider must not add a key to read or delete.
+_LEGACY_LABELS = frozenset({"aws", "ovh", "hetzner"})
 
 
 class RefKey(NamedTuple):
@@ -76,23 +82,23 @@ def ref_target(instance: Mapping[str, Any]) -> Optional[RefTarget]:
             return None
         label = str(instance.get("provider") or "").strip().lower()
         # Earlier releases saved an unlabelled server under ``custom``.
-        try:
-            legacy_provider = (
-                CUSTOM_PROVIDER
-                if label in ("", CUSTOM_PROVIDER)
-                else validate_provider(label)
-            )
-            legacy: Optional[RefKey] = RefKey(
-                legacy_provider, validate_instance_id(raw_id)
-            )
-        except ValidationError:
-            legacy = None
+        legacy: Optional[RefKey] = None
+        if label in ("", CUSTOM_PROVIDER) or label in _LEGACY_LABELS:
+            try:
+                legacy = RefKey(label or CUSTOM_PROVIDER, validate_instance_id(raw_id))
+            except ValidationError:
+                pass
         return RefTarget(primary, legacy)
 
+    provider = str(instance.get("provider") or "")
+    if not provider:
+        if not is_aws_row({**instance, "id": raw_id}):
+            return None
+        provider = "aws"
     try:
         return RefTarget(
             RefKey(
-                validate_provider(str(instance.get("provider") or "aws")),
+                validate_provider(provider),
                 validate_instance_id(str(raw_id or "")),
             )
         )

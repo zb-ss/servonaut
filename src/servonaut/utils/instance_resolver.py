@@ -4,7 +4,9 @@ Every surface that turns a user- or agent-supplied reference into a server
 (TUI, CLI, MCP tools, AI chat, relay) resolves it here, so the contract is
 defined once and tested once:
 
-- an instance id always wins (ids are unique within a provider);
+- an instance id wins (ids are unique within a provider). A registered
+  provider chooses the text of its ids, so such an id never wins over another
+  server's name: both are reported as ambiguous;
 - ``<account>/<name>`` or ``<account>/<id>`` picks a server of one account
   (account labels are unique across providers; a primary account's default
   label is the provider name, so ``hetzner/web-1`` always works);
@@ -21,6 +23,8 @@ from __future__ import annotations
 import re
 from typing import Dict, Iterable, List, Optional, Sequence
 
+from servonaut.providers import descriptors
+
 # Row keys (kept in sync with servonaut.services.accounts.fleet).
 _ACCOUNT_KEY = "account"
 _QUALIFIED_KEY = "account_qualified"
@@ -32,9 +36,6 @@ _PROVIDER_TITLES = {
     "hetzner-robot": "Hetzner Robot",
 }
 
-# The flags a server row of each non-AWS source carries. EC2 rows carry
-# none, so a row with none of them is an AWS instance.
-NON_AWS_FLAGS = ("is_custom", "is_ovh", "is_hetzner", "is_hetzner_robot", "is_shared")
 _ROBOT_INSTANCE_ID_RE = re.compile(r"hetzner-robot-(?:v2-)?[0-9a-f]{20}-[1-9][0-9]{0,18}")
 
 
@@ -44,8 +45,8 @@ def is_robot_instance_id(instance_id: str) -> bool:
 
 
 def is_aws_row(row: dict) -> bool:
-    """Whether *row* is an EC2 instance (no other source's flag)."""
-    return not any(row.get(flag) for flag in NON_AWS_FLAGS)
+    """Whether *row* is an EC2 instance."""
+    return descriptors.is_aws_row(row)
 
 
 class AmbiguousInstanceError(LookupError):
@@ -59,20 +60,6 @@ class AmbiguousInstanceError(LookupError):
             f"{reference!r} matches {len(self.candidates)} servers: {options}. "
             f"Use one of these references or an instance ID."
         )
-
-
-def _provider(row: dict) -> str:
-    if row.get("is_shared") is True:
-        return "shared"
-    if row.get("is_custom"):
-        return "custom"
-    if row.get("is_ovh"):
-        return "ovh"
-    if row.get("is_hetzner_robot"):
-        return "hetzner-robot"
-    if row.get("is_hetzner"):
-        return "hetzner"
-    return "aws"
 
 
 def display_name(row: dict) -> str:
@@ -111,10 +98,15 @@ def candidate_reference(row: dict, candidates: Sequence[dict] = ()) -> str:
     ``account/name`` when that picks this row alone; the instance id when
     another candidate has the same ``account/name`` (two servers of one
     account sharing a name, e.g. an auto-scaling group).
+    A registered provider's row is named ``account/id`` when neither of those
+    picks it alone.
     """
     ref = qualified_reference(row)
     if sum(1 for other in candidates if qualified_reference(other) == ref) > 1:
-        return str(row.get("id") or ref)
+        ref = str(row.get("id") or ref)
+    qualifier = _qualifier(row)
+    if qualifier and is_contract_row(row) and len(match_instances(ref, candidates)) > 1:
+        return f"{qualifier}/{row.get('id')}"
     return ref
 
 
@@ -122,20 +114,42 @@ def describe_candidate(row: dict, candidates: Sequence[dict] = ()) -> str:
     """``prod/web-1 (i-0abc, AWS)`` for an ambiguity message."""
     ref = candidate_reference(row, candidates)
     instance_id = str(row.get("id") or "")
-    provider = _provider(row)
-    title = _PROVIDER_TITLES.get(provider, provider)
+    provider = descriptors.row_family(row)
+    if is_contract_row(row):
+        title = descriptors.title_for(provider)
+    else:
+        title = _PROVIDER_TITLES.get(provider) or str(row.get("provider") or "").strip() or provider
     details = ", ".join(part for part in (instance_id if instance_id != ref else "", title) if part)
     return f"{ref} ({details})" if details else ref
 
 
 def _key(row: dict) -> tuple:
-    return (_provider(row), str(row.get("id") or ""), str(row.get(_ACCOUNT_KEY) or ""))
+    return (descriptors.row_family(row), str(row.get("id") or ""), str(row.get(_ACCOUNT_KEY) or ""))
+
+
+def is_contract_row(row: dict) -> bool:
+    """Whether *row* belongs to a registered provider."""
+    descriptor = descriptors.descriptor_for(row)
+    return descriptor is not None and not descriptor.legacy
+
+
+def with_hidden_names(by_id: Sequence[dict], rows: Iterable[dict], needle: str) -> List[dict]:
+    """The id matches *by_id*, plus the servers an id must not hide.
+
+    When a registered provider's row is among them, every row of *rows* named
+    *needle* (lower case) is returned too.
+    """
+    matches = list(by_id)
+    if any(is_contract_row(row) for row in matches):
+        matches.extend(row for row in rows if str(row.get("name") or "").lower() == needle)
+    return _unique(matches)
 
 
 def match_instances(reference: str, rows: Iterable[dict]) -> List[dict]:
     """Every row *reference* could mean (see the module docstring).
 
-    Returns only the id matches when there are any. Otherwise returns the
+    Returns the id matches when there are any (see :func:`with_hidden_names`
+    for a registered provider's ids). Otherwise returns the
     union of ``account/...`` matches and plain name matches, so a custom
     server literally named ``prod/web-1`` and account ``prod``'s ``web-1``
     are both reported rather than one silently shadowing the other.
@@ -147,7 +161,7 @@ def match_instances(reference: str, rows: Iterable[dict]) -> List[dict]:
 
     by_id = [row for row in rows if str(row.get("id") or "").lower() == needle]
     if by_id:
-        return _unique(by_id)
+        return with_hidden_names(by_id, rows, needle)
 
     matches: List[dict] = []
     if "/" in needle:

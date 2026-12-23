@@ -42,8 +42,6 @@ def authenticated_service(tmp_path, monkeypatch):
             "features": {
                 "config_sync": True,
                 "premium_ai": True,
-                "gcp_support": True,
-                "azure_support": True,
             },
         },
         "entitlements_fetched_at": time.time(),

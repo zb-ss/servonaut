@@ -15,6 +15,7 @@ from typing import Any, List, Optional, Sequence
 
 from servonaut.utils.demo_display import fleet_rows, team_rows
 from servonaut.services.bw_key_notice import BW_KEY_UNAVAILABLE, bw_key_notice, uses_bw_key
+from servonaut.services.connection_service import hinted_login
 from servonaut.services.ssh_host_keys import (
     SCP_REFUSAL_EXIT_CODES,
     SSH_FAILURE_EXIT_CODE,
@@ -66,7 +67,7 @@ def transfer_options(app: Any, conn: dict) -> TransferOptions:
         key_path = conn.get('ssh_key') or None
     else:
         username = (
-            (profile.username if profile else None)
+            hinted_login(conn, profile)
             or app.config_manager.get().default_username
         )
         key_path = None

@@ -39,7 +39,8 @@ from e2e.harness import child_guard
 SCHEMA = 2
 SINGLE = "single"
 MULTI_ACCOUNT = "multi-account"
-SCENARIOS = (SINGLE, MULTI_ACCOUNT)
+CONTRACT_PROVIDER = "contract-provider"
+SCENARIOS = (SINGLE, MULTI_ACCOUNT, CONTRACT_PROVIDER)
 STATE_FILE = "state.json"
 MARKER = ".servonaut-qa-sandbox"
 POINTER_DIR = "servonaut-qa"

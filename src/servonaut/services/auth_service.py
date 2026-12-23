@@ -744,8 +744,6 @@ class AuthService(AuthServiceInterface):
         "solo": {
             "config_sync": True,
             "premium_ai": True,
-            "gcp_provider": False,
-            "azure_provider": False,
             "team_workspaces": False,
             "memory_sync": True,
             "memory_drift": True,
@@ -767,8 +765,6 @@ class AuthService(AuthServiceInterface):
         "teams": {
             "config_sync": True,
             "premium_ai": True,
-            "gcp_provider": True,
-            "azure_provider": True,
             "team_workspaces": True,
             "memory_sync": True,
             "memory_drift": True,
@@ -845,8 +841,6 @@ class AuthService(AuthServiceInterface):
         "config_sync",
         "premium_ai",
         "allow_dangerous_ai_tools",  # F4 — Teams admin custom_limit, gates dangerous AI tools
-        "gcp_provider",
-        "azure_provider",
         "team_workspaces",
         "memory_sync",
         "memory_drift",

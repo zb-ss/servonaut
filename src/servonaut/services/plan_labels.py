@@ -38,8 +38,6 @@ PRICING_URL = f"{site_url()}/pricing"
 FEATURE_LABELS = {
     "config_sync": "Config sync across machines",
     "premium_ai": "Premium AI providers",
-    "gcp_provider": "GCP provider support",
-    "azure_provider": "Azure provider support",
     "team_workspaces": "Team workspaces",
     "memory_sync": "Memory Sync (encrypted memory backup)",
     "memory_drift": "Drift detection across re-probes",

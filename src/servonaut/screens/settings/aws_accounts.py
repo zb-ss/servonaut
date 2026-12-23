@@ -280,7 +280,7 @@ class AwsAccountsSection(AccountsSection):
 
     def on_select_changed(self, event: Select.Changed) -> None:
         """Fill the form from the picked profile."""
-        if event.select.id != "aws_account_detected" or event.value is Select.BLANK:
+        if event.select.id != "aws_account_detected" or event.value is Select.NULL:
             return
         profile = str(event.value)
         self.query_one("#aws_account_profile", Input).value = profile

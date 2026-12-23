@@ -462,6 +462,20 @@ class TestAwsAccounts:
             await pilot.pause()
             assert app.panel.query_one("#aws_account_label", Input).value == "sandbox"
 
+    async def test_going_back_to_no_profile_keeps_the_form(self, tmp_path, monkeypatch) -> None:
+        _profiles(monkeypatch, ["dev-1", "dev-2"])
+        app = Host(AwsPanel, _manager(tmp_path, _aws_config()))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.pause()
+            await _press(pilot, app.panel, "btn_aws_account_add_profile")
+            picker = app.panel.query_one("#aws_account_detected", Select)
+            picker.value = "dev-2"
+            await pilot.pause()
+            picker.clear()
+            await pilot.pause()
+            assert app.panel.query_one("#aws_account_profile", Input).value == "dev-2"
+            assert app.panel.query_one("#aws_account_label", Input).value == "dev-2"
+
     async def test_no_new_profiles_says_so(self, tmp_path, monkeypatch) -> None:
         _profiles(monkeypatch, ["prod-admin"])
         app = Host(AwsPanel, _manager(tmp_path, _aws_config()))

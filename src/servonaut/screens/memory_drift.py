@@ -135,7 +135,7 @@ def resolve_drift_target_detail(
             get_all = getattr(memory_service, "get_all_modules", None)
             if callable(get_all):
                 provider_hits: list[tuple[str, dict]] = []
-                for provider in ("aws", "ovh", "hetzner", "custom"):
+                for provider in ("aws", "ovh", "hetzner", "hetzner-robot", "custom"):
                     try:
                         modules = get_all(instance_id, provider)
                     except Exception:
