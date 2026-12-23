@@ -20,6 +20,7 @@ from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
 from servonaut.providers.descriptors import FAMILY_MAX_LENGTH, FAMILY_RE
+from servonaut.utils.invisible_text import visible_text
 
 __all__ = [
     "CONTRACT_VERSION",
@@ -170,8 +171,11 @@ class ProviderBackend(Protocol):
 
 
 def clean_text(text: str) -> str:
-    """*text* without control characters."""
-    return _UNSAFE_RE.sub("", text)
+    """*text* without control and invisible characters.
+
+    Two names that look the same must compare the same.
+    """
+    return visible_text(_UNSAFE_RE.sub("", text))
 
 
 def server_id(family: str, native_id: str) -> str:
@@ -212,7 +216,8 @@ def validate_record(record: ServerRecord) -> ServerRecord:
         raise _invalid("state")
     return ServerRecord(
         id=native,
-        name=_text(record.name, "name", _NAME_MAX_LENGTH),
+        # Blanks at either end cannot be seen, so they cannot tell two names apart.
+        name=_text(record.name, "name", _NAME_MAX_LENGTH).strip(),
         state=state,
         type=_text(record.type, "type", _SHORT_TEXT_MAX_LENGTH),
         region=_text(record.region, "region", _SHORT_TEXT_MAX_LENGTH),
@@ -228,8 +233,10 @@ def validate_record(record: ServerRecord) -> ServerRecord:
 def validate_listing(family: str, listing: ServerListing) -> ServerListing:
     """*listing* with every record checked; bad ones are reported instead.
 
-    Leaving a record out does not make the listing incomplete. Two ids that
-    differ only in case are both kept and reported.
+    Leaving a record out does not make the listing incomplete. Its problem
+    does not name it: the id of a server that is not listed is unknown to
+    whatever hides server ids. Two ids that differ only in case are both kept
+    and reported.
 
     Raises:
         ProviderError: The backend did not return a listing at all.
@@ -258,7 +265,7 @@ def check_listing(
         try:
             record = validate_record(entry)
         except RecordProblem as exc:
-            rejected.append(ListingProblem(_scope_of(entry), ErrorCode.INTERNAL, str(exc)))
+            rejected.append(ListingProblem("", ErrorCode.INTERNAL, str(exc)))
             problems.append(rejected[-1])
             continue
         full_id = server_id(family, record.id)
@@ -352,14 +359,6 @@ def _tags(value: Any) -> Dict[str, str]:
         ):
             tags[key] = text
     return tags
-
-
-def _scope_of(entry: Any) -> str:
-    """What to call a left-out record in its problem."""
-    native = getattr(entry, "id", None)
-    if not isinstance(native, str):
-        return ""
-    return clean_text(native)[:_NAME_MAX_LENGTH]
 
 
 def _checked_problems(problems: Any) -> List[ListingProblem]:

@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import socket
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, FrozenSet, List, Mapping, Optional, Sequence
@@ -31,6 +33,7 @@ from servonaut.providers.contract import (
 )
 from servonaut.providers.descriptors import title_for
 from servonaut.providers.scrub import scrub, secret_values
+from servonaut.utils.network_errors import is_no_answer
 
 if TYPE_CHECKING:
     from servonaut.services.accounts.listing_record import ListingRecord
@@ -69,6 +72,37 @@ def _all_entries_rejected(provider: str, count: int, problem: str) -> str:
     ).format(provider=provider, count=count, problem=problem)
 
 
+def _no_reason(provider: str) -> str:
+    return "{provider} gave no reason for the failure.".format(provider=provider)
+
+
+def _error_code(value: Any) -> ErrorCode:
+    """*value* as a code of the contract; a backend may pass any word, or none."""
+    try:
+        return ErrorCode(value)
+    except (TypeError, ValueError):
+        return ErrorCode.INTERNAL
+
+
+def _text_of(value: Any) -> str:
+    """``str(value)``, empty for None and for a value that cannot be written out."""
+    try:
+        return "" if value is None else str(value)
+    except Exception:  # noqa: BLE001 - a class we did not write
+        return ""
+
+
+def _retry_after(value: Any) -> Optional[float]:
+    """*value* as a wait in seconds, or None when it cannot be one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
 class CachedProvider:
     """A backend's servers, cached on disk, plus its power actions."""
 
@@ -93,6 +127,9 @@ class CachedProvider:
         self.last_fetch_exception: Optional[BaseException] = None
         # True when the last listing left part of the account out.
         self.last_fetch_partial: bool = False
+        # Counts power calls begun and ended: a listing that overlaps one may
+        # hold the state from before it.
+        self._power_changes = 0
 
     def has(self, capability: str) -> bool:
         """Whether the provider declares *capability*."""
@@ -109,7 +146,8 @@ class CachedProvider:
         raises only when there are none. An incomplete listing is returned
         but never saved: the cache would lose the servers it left out. A
         complete one with rejected records is saved and reported as partial;
-        one whose every entry was rejected counts as failed.
+        one whose every entry was rejected counts as failed. One that a power
+        action overlapped is saved as stale.
 
         Raises:
             ConnectionError: The provider could not be reached and nothing
@@ -122,6 +160,7 @@ class CachedProvider:
                 return cached
 
         failure: Optional[ProviderError] = None
+        power_changes = self._power_changes
         try:
             listing, rejected = check_listing(self.family, await self._backend.list_servers())
         except Exception as exc:  # noqa: BLE001 - a backend is code we did not write
@@ -132,9 +171,7 @@ class CachedProvider:
             return self._cached_after(failure)
 
         listed = [rows.record_to_row(self.family, record) for record in listing.servers]
-        problems = [self._problem_line(problem) for problem in listing.problems]
-        for line in problems:
-            logger.warning("%s listing: %s", title_for(self.family), line)
+        problems = self._report(listing, rejected)
         self.last_fetch_exception = None
         if not listing.complete:
             self.last_fetch_error = self._scrub(
@@ -144,8 +181,27 @@ class CachedProvider:
             return listed
         self.last_fetch_error = self._left_out(rejected) if rejected else None
         self.last_fetch_partial = bool(rejected)
-        self._save_cache(listed, datetime.now())
+        overlapped = power_changes != self._power_changes
+        self._save_cache(listed, datetime.min if overlapped else datetime.now())
         return listed
+
+    def _report(
+        self, listing: ServerListing, rejected: Sequence[ListingProblem],
+    ) -> List[str]:
+        """Log what a listing could not report; returns the same sentences.
+
+        The rejected records are told as one sentence, with their count.
+        """
+        skipped = {id(problem) for problem in rejected}
+        lines = [
+            self._problem_line(problem) for problem in listing.problems
+            if id(problem) not in skipped
+        ]
+        if rejected:
+            lines.append(self._left_out(rejected))
+        for line in lines:
+            logger.warning("%s listing: %s", title_for(self.family), line)
+        return lines
 
     def get_cached_instances(self) -> List[dict]:
         """Whatever is cached, regardless of age."""
@@ -203,6 +259,9 @@ class CachedProvider:
     async def power(self, row: Mapping[str, Any], action: PowerAction) -> None:
         """Start, stop or reboot the server; returns once the provider accepts.
 
+        Once the provider has been called the cached rows are stale, whatever
+        the outcome: a call that failed or was cancelled may have taken effect.
+
         Raises:
             ProviderError: The action is not supported, or the call failed.
         """
@@ -216,13 +275,16 @@ class CachedProvider:
             )
         native = rows.native_id(row)
         failure: Optional[ProviderError] = None
+        self._power_changes += 1
         try:
             await self._backend.power(native, action)
         except Exception as exc:  # noqa: BLE001 - see fetch_instances_cached
             failure = self._failure(exc)
+        finally:
+            self._power_changes += 1
+            self._expire_cache()
         if failure is not None:
             raise failure
-        self._expire_cache()
 
     # ------------------------------------------------------------------
     # Messages
@@ -235,14 +297,19 @@ class CachedProvider:
     def _failure(self, exc: Exception) -> ProviderError:
         """*exc* as a ProviderError that is safe to show and log."""
         if isinstance(exc, ProviderError):
-            code, message = exc.code, exc.message
-            retry_after = exc.retry_after_seconds
+            code = _error_code(getattr(exc, "code", None))
+            message = _text_of(getattr(exc, "message", None))
+            retry_after = _retry_after(getattr(exc, "retry_after_seconds", None))
         else:
-            unreachable = isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError))
+            # asyncio's timeout is a class of its own before Python 3.11.
+            unreachable = is_no_answer(exc, also=(asyncio.TimeoutError, socket.gaierror))
             code = ErrorCode.PROVIDER_UNAVAILABLE if unreachable else ErrorCode.INTERNAL
-            message, retry_after = str(exc) or type(exc).__name__, None
+            message, retry_after = _text_of(exc) or type(exc).__name__, None
+        text = self._scrub(message)
+        if not text.strip():
+            text = _no_reason(title_for(self.family))
         # A new error: the original's text and traceback may hold a secret.
-        return ProviderError(code, self._scrub(str(message)), retry_after_seconds=retry_after)
+        return ProviderError(code, text, retry_after_seconds=retry_after)
 
     def _problem_line(self, problem: ListingProblem) -> str:
         if not problem.scope:

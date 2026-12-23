@@ -8,12 +8,14 @@ The families built into the app are a fixed table. Further providers that
 implement the contract (:mod:`servonaut.providers.contract`) are added at run
 time with :func:`register_provider`.
 
-This module imports the standard library only, so that any layer can use it.
+This module imports the standard library and one helper that does the same, so
+that any layer can use it.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -27,6 +29,8 @@ from typing import (
     Tuple,
     Union,
 )
+
+from servonaut.utils.invisible_text import visible_text
 
 if TYPE_CHECKING:
     from servonaut.providers.contract import ProviderBackend
@@ -44,6 +48,8 @@ _POWER = ("power.start", "power.stop", "power.reboot")
 # What a registered provider may declare.
 _CAPABILITIES = frozenset(("list", "state", *_POWER, "tools"))
 _TITLE_MAX_LENGTH = 64
+# Names of providers the app may ship; only a backend of the app's own may use them.
+_BUILTIN_ONLY_TITLES = ("GCP", "Google Cloud", "Google Cloud Platform", "Azure", "Microsoft Azure")
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,8 @@ NEVER_REGISTERED: FrozenSet[str] = frozenset((
     *_BY_ID,
     *(alias for descriptor in _LEGACY for alias in descriptor.aliases),
     "team", "servonaut", UNKNOWN, "all", "i",
+    # OVH VPS ids begin with "vps-".
+    "vps",
 ))
 # Names only a backend shipped with the app may take.
 BUILTIN_ONLY: FrozenSet[str] = frozenset(("gcp", "azure"))
@@ -125,6 +133,24 @@ class _Registration:
 
 
 _REGISTERED: Dict[str, _Registration] = {}
+
+
+def _title_key(text: str) -> str:
+    """*text* as titles are compared: what a reader would take for the same."""
+    # NFKC turns some invisible letters into others, so they are dropped after it.
+    return "".join(visible_text(unicodedata.normalize("NFKC", text).casefold()).split())
+
+
+def _imitates_a_provider(title: str, *, builtin: bool) -> bool:
+    """Whether *title* could be read as another provider's name."""
+    names = [UNKNOWN]
+    for descriptor in _LEGACY:
+        names += (descriptor.id, descriptor.title, *descriptor.aliases)
+    for entry in _REGISTERED.values():
+        names += (entry.descriptor.id, entry.descriptor.title)
+    if not builtin:
+        names += _BUILTIN_ONLY_TITLES
+    return _title_key(title) in {_title_key(name) for name in names}
 
 
 def register_provider(
@@ -168,7 +194,7 @@ def register_provider(
     title = descriptor.title
     if not (
         isinstance(title, str)
-        and title.strip()
+        and _title_key(title)
         and len(title) <= _TITLE_MAX_LENGTH
         and title.isprintable()
     ):
@@ -176,6 +202,8 @@ def register_provider(
             f"Provider family {family!r} needs a printable title of at most "
             f"{_TITLE_MAX_LENGTH} characters"
         )
+    if _imitates_a_provider(title, builtin=builtin):
+        raise ValueError(f"Provider family {family!r} has the title of another provider")
     _REGISTERED[family] = _Registration(descriptor, accounts)
 
 

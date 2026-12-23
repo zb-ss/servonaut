@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from servonaut.config.schema import AppConfig, HetznerAccount
+from servonaut.config.schema import AppConfig, HetznerAccount, OVHAccount
 from servonaut.providers.cached import CachedProvider
 from servonaut.providers.descriptors import (
     ProviderAccount,
@@ -356,3 +356,21 @@ def test_rebuild_follows_the_registrations() -> None:
         unregister_provider("examplecloud")
     registry.rebuild(AppConfig())
     assert registry.fleet("examplecloud") is None
+
+
+def test_a_broken_section_is_not_read_when_nothing_is_registered() -> None:
+    config = AppConfig()
+    config.ovh.enabled = False
+    config.ovh.accounts = [OVHAccount(label="other", cloud_project_ids=None)]
+    AccountRegistry(config)
+
+
+def test_a_broken_section_never_stops_the_registry(
+    registered_fake, caplog,  # noqa: F811
+) -> None:
+    config = AppConfig()
+    config.ovh.enabled = False
+    config.ovh.accounts = [OVHAccount(label="other", cloud_project_ids=None)]
+    registry = AccountRegistry(config)
+    assert registry.fleet("examplecloud") is None
+    assert "ExampleCloud is not available" in caplog.text

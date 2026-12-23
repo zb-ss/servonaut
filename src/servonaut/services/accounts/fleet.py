@@ -229,7 +229,7 @@ class AccountFleet:
         self.last_fetch_partial = partial or (bool(errors) and clean > 0)
         kept = self._dedupe(rows)
         if self._report_repeats and self._repeats:
-            errors.extend(self._repeat_messages())
+            errors.extend(self.repeat_messages())
             self.last_fetch_error = "; ".join(errors)
             self.last_fetch_partial = True
         return kept
@@ -260,9 +260,18 @@ class AccountFleet:
     def _labelled(self, binding: AccountBinding, message: str) -> str:
         return f"{binding.ref.label}: {message}" if self.multi else message
 
-    def _repeat_messages(self) -> List[str]:
+    def repeat_messages(self, account: Optional[str] = None) -> List[str]:
+        """What the last read left out for a repeated id, one sentence per pair.
+
+        Empty unless ``report_repeats`` is set. With *account* (a label, in
+        lower case), only that account's servers.
+        """
+        if not self._report_repeats:
+            return []
         messages = []
         for (later, earlier), count in self._repeats.items():
+            if account is not None and later.lower() != account:
+                continue
             template = (
                 "{label}: 1 server has the same id as a server of {earlier} and is not listed"
                 if count == 1 else

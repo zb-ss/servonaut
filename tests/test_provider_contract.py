@@ -222,3 +222,26 @@ def test_a_tag_that_is_no_text_drops_the_record_even_beyond_the_limit() -> None:
     tags["extra"] = 1
     with pytest.raises(RecordProblem):
         validate_record(record("1", "web-1", tags=tags))
+
+
+@pytest.mark.parametrize("name", [
+    "web-1\u200b", "web\u00ad-1\ufeff", "w\U000e0041eb-1", "web-1\u2028", "web\u2029-1",
+    "\u115fweb\u1160-\u31641\uffa0", "web-1\ufe0f", "web\u034f-1", "w\u180beb-1",
+    "web-1\U000e0100", "web-1\u2800", "web-1\u2065", "web-1\ufff0", "\u00a0web-1 ", "web-1\u3000",
+])
+def test_invisible_characters_cannot_tell_two_names_apart(name: str) -> None:
+    listing = validate_listing("examplecloud", ServerListing((record("1", name),), True))
+    assert [r.name for r in listing.servers] == ["web-1"]
+
+
+def test_a_name_of_invisible_characters_is_an_empty_name() -> None:
+    listing = validate_listing("examplecloud", ServerListing((record("1", "\u200b"),), True))
+    assert [r.name for r in listing.servers] == [""]
+
+
+def test_a_rejected_record_is_not_named_but_a_listed_one_is() -> None:
+    listing = validate_listing("examplecloud", ServerListing((
+        record("acme-db", "db", state="deallocating"), record("1", "a"), record("1", "a"),
+    ), True))
+    assert [p.scope for p in listing.problems] == ["", "1"]
+    assert "acme-db" not in str(listing.problems)

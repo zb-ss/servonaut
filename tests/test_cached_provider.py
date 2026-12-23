@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import stat
 
 import pytest
@@ -15,7 +16,7 @@ from servonaut.providers.contract import (
     PowerAction,
     ProviderError,
 )
-from servonaut.services.accounts import headless
+from servonaut.utils.network_errors import is_no_answer
 
 from .contract_fakes import (
     CAPABILITIES,
@@ -90,7 +91,7 @@ def test_a_failure_without_a_cache_raises(make, backend) -> None:
     provider = make()
     with pytest.raises(ProviderError, match="Token refused."):
         _run(provider.fetch_instances_cached())
-    assert not headless._is_no_answer(provider.last_fetch_exception)
+    assert not is_no_answer(provider.last_fetch_exception)
 
 
 @pytest.mark.parametrize("failure", [
@@ -102,7 +103,7 @@ def test_an_unreachable_provider_reads_as_no_answer(make, backend, failure) -> N
     backend.fail_with = failure
     with pytest.raises(ConnectionError, match="No answer.") as caught:
         _run(make().fetch_instances_cached())
-    assert headless._is_no_answer(caught.value)
+    assert is_no_answer(caught.value)
 
 
 def test_a_bug_in_a_backend_is_reported_not_raised_raw(make, backend) -> None:
@@ -154,17 +155,17 @@ def test_a_bad_record_is_reported_and_the_rest_is_saved(
     assert provider.get_cached_instances() == rows and provider.is_cache_fresh()
     assert provider.last_fetch_error == (
         "One ExampleCloud server was left out of the list. "
-        "102: Not listed because its ssh_port is not valid."
+        "Not listed because its ssh_port is not valid."
     )
     assert provider.last_fetch_partial is True
     assert provider.last_fetch_exception is None
-    assert "102: Not listed because its ssh_port is not valid." in caplog.text
+    assert provider.last_fetch_error in caplog.text
 
     backend.servers.append(record("103", "web-3", state="active"))
     _run(provider.fetch_instances_cached(force_refresh=True))
     assert provider.last_fetch_error == (
         "2 ExampleCloud servers were left out of the list. "
-        "The first problem: 102: Not listed because its ssh_port is not valid."
+        "The first problem: Not listed because its ssh_port is not valid."
     )
 
 
@@ -190,7 +191,7 @@ def test_a_listing_with_every_entry_rejected_has_failed(
     assert provider.last_fetch_error.startswith(
         "No ExampleCloud server could be listed, because "
     )
-    assert "0: Not listed because its state is not valid." in provider.last_fetch_error
+    assert "Not listed because its state is not valid." in provider.last_fetch_error
     assert provider.last_fetch_partial is False
     assert provider.last_fetch_exception.code == ErrorCode.INTERNAL
 
@@ -296,13 +297,14 @@ def test_power_uses_the_native_id_and_keeps_the_rows_as_stale(make, backend, cac
     assert backend.list_calls == 2
 
 
-def test_a_refused_power_call_leaves_the_cache_fresh(make, backend) -> None:
+def test_a_failed_power_call_leaves_the_cache_stale(make, backend) -> None:
     provider = make()
     rows = _run(provider.fetch_instances_cached())
     backend.fail_with = ProviderError(ErrorCode.CONFLICT, "Busy.")
     with pytest.raises(ProviderError, match="Busy."):
         _run(provider.power(rows[0], PowerAction.STOP))
-    assert provider.is_cache_fresh()
+    assert not provider.is_cache_fresh()
+    assert provider.get_cached_instances() == rows
 
 
 def test_server_state_reads_the_backend(make, backend) -> None:
@@ -329,3 +331,184 @@ def test_the_listing_record_sits_beside_the_cache(make, cache) -> None:
     record_ = make().listing_record()
     record_.save("failed", "refused", [])
     assert cache.with_name(cache.name + ".listing").exists()
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("conflict", ErrorCode.CONFLICT),
+    ("busy", ErrorCode.INTERNAL),
+    (None, ErrorCode.INTERNAL),
+    ([], ErrorCode.INTERNAL),
+])
+def test_a_raised_error_carries_a_real_code(make, backend, code, expected) -> None:
+    provider = make()
+    row = _run(provider.fetch_instances_cached())[0]
+    backend.fail_with = ProviderError(code, "The server is busy.")
+    with pytest.raises(ProviderError) as caught:
+        _run(provider.power(row, PowerAction.STOP))
+    assert type(caught.value.code) is ErrorCode and caught.value.code == expected
+
+
+class _Unprintable(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("cannot be written out")
+
+
+@pytest.mark.parametrize("message", ["", "\n", "\x1b\u200b", None, _Unprintable()])
+def test_an_error_without_a_reason_says_so(
+    make, backend, message, registered_fake,  # noqa: F811
+) -> None:
+    provider = make()
+    rows = _run(provider.fetch_instances_cached())
+    backend.fail_with = ProviderError(ErrorCode.AUTH_FAILED, "x")
+    backend.fail_with.message = message
+    assert _run(provider.fetch_instances_cached(force_refresh=True)) == rows
+    assert provider.last_fetch_error == "ExampleCloud gave no reason for the failure."
+
+
+def test_an_exception_that_cannot_be_written_out_is_named(make, backend) -> None:
+    backend.fail_with = _Unprintable()
+    with pytest.raises(ProviderError) as caught:
+        _run(make().fetch_instances_cached())
+    assert caught.value.message == "_Unprintable"
+
+
+@pytest.mark.parametrize("given,kept", [
+    (30, 30.0), (0, 0.0), (1.5, 1.5), (-1, None), (float("nan"), None),
+    (float("inf"), None), (10 ** 400, None), ("30", None), (True, None), (None, None),
+])
+def test_a_retry_wait_is_a_finite_number_or_none(make, backend, given, kept) -> None:
+    backend.fail_with = ProviderError(
+        ErrorCode.RATE_LIMITED, "Slow down.", retry_after_seconds=given,
+    )
+    with pytest.raises(ProviderError) as caught:
+        _run(make().fetch_instances_cached())
+    assert caught.value.retry_after_seconds == kept
+
+
+class _HeldListing(FakeBackend):
+    """A backend whose listing and power calls wait until they are released."""
+
+    async def list_servers(self):
+        listing = await super().list_servers()
+        await self.listing_gate.wait()
+        return listing
+
+    async def power(self, native_id, action) -> None:
+        await super().power(native_id, action)
+        await self.power_gate.wait()
+
+
+@pytest.mark.parametrize("order", [
+    ("list", "power", "power ends", "list ends"),
+    ("list", "power", "list ends", "power ends"),
+    ("power", "list", "power ends", "list ends"),
+])
+def test_a_listing_that_overlaps_a_power_action_is_saved_as_stale(tmp_path, order) -> None:
+    backend = _HeldListing([record("101", "web-1")])
+    provider = CachedProvider(
+        "examplecloud", backend, cache_path=tmp_path / "cache.json",
+        cache_ttl_seconds=3600, capabilities=CAPABILITIES,
+    )
+    row = {"id": "examplecloud-101", "native_id": "101", "provider": "examplecloud"}
+
+    async def scenario() -> list:
+        backend.listing_gate, backend.power_gate = asyncio.Event(), asyncio.Event()
+        calls = {}
+        for step in order:
+            if step == "list":
+                calls[step] = asyncio.ensure_future(provider.fetch_instances_cached(True))
+            elif step == "power":
+                calls[step] = asyncio.ensure_future(provider.power(row, PowerAction.STOP))
+            else:
+                name = step.split()[0]
+                gate = backend.listing_gate if name == "list" else backend.power_gate
+                gate.set()
+                await calls[name]
+            await asyncio.sleep(0)
+        return calls["list"].result()
+
+    rows = _run(scenario())
+    assert [r["name"] for r in rows] == ["web-1"]
+    assert provider.get_cached_instances() == rows
+    assert not provider.is_cache_fresh()
+
+    # A listing that starts afterwards is fresh again.
+    async def again() -> None:
+        backend.listing_gate = asyncio.Event()
+        backend.listing_gate.set()
+        await provider.fetch_instances_cached(True)
+
+    _run(again())
+    assert provider.is_cache_fresh()
+
+
+@pytest.mark.parametrize("outcome", [
+    RuntimeError("Lost the reply."), asyncio.CancelledError(),
+])
+def test_a_power_call_that_did_not_return_leaves_the_cache_stale(make, backend, outcome) -> None:
+    provider = make()
+    row = _run(provider.fetch_instances_cached())[0]
+    backend.fail_with = outcome
+    with pytest.raises((ProviderError, asyncio.CancelledError)):
+        _run(provider.power(row, PowerAction.REBOOT))
+    assert not provider.is_cache_fresh()
+
+
+def test_a_refusal_before_the_call_leaves_the_cache_fresh(make, backend) -> None:
+    provider = make(capabilities=frozenset(("list",)))
+    row = _run(provider.fetch_instances_cached())[0]
+    with pytest.raises(ProviderError):
+        _run(provider.power(row, PowerAction.STOP))
+    assert provider.is_cache_fresh() and backend.power_calls == []
+
+
+def test_a_left_out_server_is_counted_but_not_named(
+    make, backend, caplog, registered_fake,  # noqa: F811
+) -> None:
+    backend.servers = [
+        record("101", "web-1"), record("acme-billing-db", "db-1", state="deallocating"),
+    ]
+    provider = make()
+    for complete in (True, False):
+        backend.complete = complete
+        _run(provider.fetch_instances_cached(force_refresh=True))
+        assert provider.last_fetch_error == (
+            "One ExampleCloud server was left out of the list. "
+            "Not listed because its state is not valid."
+        )
+    backend.servers = backend.servers[1:]
+    _run(provider.fetch_instances_cached(force_refresh=True))
+    assert "acme-billing-db" not in provider.last_fetch_error + caplog.text
+
+
+def _network_errors():
+    import requests
+    import urllib.error
+
+    wrapped = urllib.error.URLError("lookup failed")
+    wrapped.__context__ = socket.gaierror("Name or service not known")
+    return [
+        requests.exceptions.ConnectionError("Connection refused."),
+        requests.exceptions.ReadTimeout("Read timed out."),
+        socket.gaierror("Name or service not known"),
+        wrapped,
+        asyncio.TimeoutError(),
+    ]
+
+
+@pytest.mark.parametrize("failure", _network_errors(), ids=lambda e: type(e).__name__)
+def test_a_network_error_of_any_library_is_no_answer(make, backend, failure) -> None:
+    backend.fail_with = failure
+    provider = make()
+    with pytest.raises(ConnectionError):
+        _run(provider.fetch_instances_cached())
+    assert provider.last_fetch_exception.__cause__.code == ErrorCode.PROVIDER_UNAVAILABLE
+
+
+def test_a_tls_failure_is_an_answer(make, backend) -> None:
+    import requests
+
+    backend.fail_with = requests.exceptions.SSLError("Certificate refused.")
+    with pytest.raises(ProviderError) as caught:
+        _run(make().fetch_instances_cached())
+    assert caught.value.code == ErrorCode.INTERNAL

@@ -357,11 +357,15 @@ class AccountRegistry:
         Runs after the built-in providers, so an account that already has a
         label keeps it.
         """
-        taken = {ref.key for ref in all_account_refs(state.config)}
+        # The labels in use, collected only when a provider needs them: the
+        # config may be hand-edited, and nothing here may stop the app.
+        taken: Optional[set[str]] = None
         for descriptor in registered():
             # Filled while building, so a failure's message can be scrubbed.
             secrets: List[str] = []
             try:
+                if taken is None:
+                    taken = {ref.key for ref in all_account_refs(state.config)}
                 _build_registered(state, descriptor, taken, secrets)
             except Exception as exc:  # noqa: BLE001 - one provider never breaks another
                 logger.warning(

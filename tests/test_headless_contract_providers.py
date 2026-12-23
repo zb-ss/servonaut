@@ -16,7 +16,7 @@ from servonaut.utils.instance_resolver import (
     resolve_unique,
 )
 
-from .contract_fakes import record, registered_fake  # noqa: F401
+from .contract_fakes import fake_provider, record, registered_fake  # noqa: F401
 
 
 def _run(coro):
@@ -167,3 +167,19 @@ def test_a_provider_call_uses_the_providers_own_id(registered_fake) -> None:  # 
     for reference in ("lab/web-1", "examplecloud-202"):
         target = _run(headless.resolve_provider_target(registry, "examplecloud", reference))
         assert (target.account.label, target.native_id) == ("lab", "202")
+
+
+def test_a_repeated_id_is_reported_to_a_command_as_to_a_refresh() -> None:
+    servers = {
+        "prod": [record("7", "api")],
+        "lab": [record("7", "db"), record("8", "cache")],
+    }
+    words = "lab: 1 server has the same id as a server of prod and is not listed"
+    with fake_provider(servers=servers):
+        fleet = _fleet()
+        # The bare name first: it lists both accounts, the qualified one its own.
+        for reference in ("db", "lab/db"):
+            checked = _run(fleet.checked_rows(reference))
+            assert fleet.resolve(reference, checked.rows) is None
+            assert "Note: " + words in checked.notes
+        assert not any(words in note for note in _run(fleet.checked_rows("prod/x")).notes)

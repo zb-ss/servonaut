@@ -43,6 +43,7 @@ from servonaut.utils.instance_resolver import (
     resolve_unique,
     with_hidden_names,
 )
+from servonaut.utils.network_errors import is_no_answer as _is_no_answer
 
 logger = logging.getLogger(__name__)
 
@@ -375,6 +376,7 @@ class CachedFleet:
             rows = self.instances()
             known = {_row_key(row) for row in rows}
             rows.extend(row for row in fetched if _row_key(row) not in known)
+        notes.extend(self._repeat_notes(only))
         if only is None:
             notes.extend(self._unavailable_notes(needle))
         return CheckedRows(rows, notes)
@@ -386,6 +388,26 @@ class CachedFleet:
     def _retry_seconds(self) -> float:
         """How long a failed listing is left alone before it is tried again (config)."""
         return _seconds_setting(self._registry, "account_retry_seconds")
+
+    def _repeat_notes(self, only: Optional[AccountRef]) -> List[str]:
+        """A note for the servers the rows leave out for a repeated id.
+
+        The same words a refresh reports them in. With *only*, just that
+        account's.
+        """
+        notes: List[str] = []
+        for provider in listed_providers():
+            inventory = self._inventories.get(provider)
+            if not isinstance(inventory, AccountFleet):
+                continue
+            if only is not None and only.provider != provider:
+                continue
+            account = only.key if only is not None else None
+            notes.extend(
+                "Note: {message}".format(message=message)
+                for message in inventory.repeat_messages(account)
+            )
+        return notes
 
     def _unavailable_notes(self, reference: str) -> List[str]:
         """A note for every configured account that cannot connect."""
@@ -900,67 +922,6 @@ async def _checked_listing(
     if record is not None:
         record.save(outcome, detail, [], keep_seconds=keep)
     return [], _not_checked(binding.ref, f"could not be listed ({detail})", reference)
-
-
-def _is_no_answer(error: BaseException) -> bool:
-    """Whether *error*, or one it was raised from, is a timeout or a failed connection.
-
-    Then nothing answered, and a little later something may. Anything else
-    is an error response (or a local one, like a missing profile). A TLS or
-    proxy failure is one too, though the HTTP libraries count it as a
-    connection error: a TLS-intercepting or wrongly set proxy does not heal
-    in seconds.
-    """
-    answered, no_answer = _error_response_types(), _no_answer_types()
-    seen = set()
-    while error is not None and id(error) not in seen:
-        seen.add(id(error))
-        if isinstance(error, answered):
-            return False
-        if isinstance(error, no_answer):
-            return True
-        error = error.__cause__ or error.__context__
-    return False
-
-
-def _error_response_types() -> Tuple[type, ...]:
-    """TLS and proxy errors, which the HTTP libraries file under connection errors."""
-    import ssl
-
-    types: List[type] = [ssl.SSLError]
-    try:
-        import requests
-
-        types += [requests.exceptions.SSLError, requests.exceptions.ProxyError]
-    except ImportError:
-        pass
-    try:
-        import botocore.exceptions as botocore_errors
-
-        types += [botocore_errors.SSLError, botocore_errors.ProxyConnectionError]
-    except ImportError:
-        pass
-    return tuple(types)
-
-
-def _no_answer_types() -> Tuple[type, ...]:
-    """Timeout and connection errors of Python and of the provider SDKs' HTTP layers."""
-    types: List[type] = [TimeoutError, ConnectionError]
-    try:
-        import requests
-
-        types += [requests.exceptions.Timeout, requests.exceptions.ConnectionError]
-    except ImportError:
-        pass
-    try:
-        import botocore.exceptions as botocore_errors
-
-        # ConnectTimeoutError and EndpointConnectionError are ConnectionErrors.
-        types += [botocore_errors.ConnectionError, botocore_errors.ReadTimeoutError,
-                  botocore_errors.ConnectionClosedError]
-    except ImportError:
-        pass
-    return tuple(types)
 
 
 def _partly_listed(

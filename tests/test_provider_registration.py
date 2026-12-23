@@ -112,7 +112,7 @@ def test_what_only_a_built_in_family_may_say_is_refused(fields) -> None:
     _refused(_descriptor("othercloud", **fields))
 
 
-@pytest.mark.parametrize("title", ["", "   ", "t" * 65, "Other\x1b[31m", "Other\nCloud", None])
+@pytest.mark.parametrize("title", ["", "   ", "\u3164", "\ufe0f", "t" * 65, "Other\x1b[31m", "Other\nCloud", None])
 def test_an_unprintable_or_oversized_title_is_refused(title) -> None:
     _refused(ProviderDescriptor("othercloud", title, frozenset(("list",))))
 
@@ -123,5 +123,39 @@ def test_every_declarable_capability_is_accepted() -> None:
     ))
     register_provider(
         ProviderDescriptor("othercloud", "t" * 64, capabilities), accounts=_no_accounts,
+    )
+    unregister_provider("othercloud")
+
+
+def test_the_family_of_ovh_vps_ids_is_reserved() -> None:
+    _refused(_descriptor("vps"), builtin=True)
+    _refused(_descriptor("vps-x"), builtin=True)
+
+
+@pytest.mark.parametrize("title", [
+    "AWS", " aws ", "EC2", "Amazon", "OVHcloud", "Hetzner  Robot", "hetzner-robot",
+    "Team", "Shared", "Custom", "Unknown", "\uff21\uff37\uff33", "A\u3164WS",
+    "AWS\ufe0f", "A\u034fWS", "A\u180bWS", "EC2\U000e0100", "AWS\u2800", "Google\u2800Cloud",
+    "GoogleCloud", "ExampleCloud\ufe00", "examplecloud", "ExampleCloud", "Google Cloud", "GCP", "microsoft azure", "Azure",
+])
+def test_a_title_that_imitates_another_provider_is_refused(
+    title, registered_fake,  # noqa: F811
+) -> None:
+    _refused(ProviderDescriptor("othercloud", title, frozenset(("list",))))
+
+
+@pytest.mark.parametrize("family,title", [("gcp", "Google Cloud"), ("azure", "Microsoft Azure")])
+def test_the_app_may_take_the_names_it_reserves(family: str, title: str) -> None:
+    register_provider(
+        ProviderDescriptor(family, title, frozenset(("list",))),
+        accounts=_no_accounts, builtin=True,
+    )
+    unregister_provider(family)
+
+
+def test_a_title_in_any_script_is_allowed() -> None:
+    register_provider(
+        ProviderDescriptor("othercloud", "\u4e91\u670d\u52a1", frozenset(("list",))),
+        accounts=_no_accounts,
     )
     unregister_provider("othercloud")
