@@ -287,6 +287,7 @@ class Host(QuietApp):
         registry.ovh_services.side_effect = lambda label=None: ovh[label or FIRST]
         registry.aws_services.side_effect = lambda label=None: aws
         registry.settings.side_effect = lambda provider, label=None: getattr(self.config_manager.get(), provider)
+        registry.fleet.return_value = None
         registry.config, registry.unavailable, registry.problems = self.config_manager.get(), {}, []
         return registry
 
