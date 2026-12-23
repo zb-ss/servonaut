@@ -105,6 +105,18 @@ _WIDE_FOOTER_KEYS = ("l", "8")
 # The cards stack into one column when the content column is narrower than this.
 _STACK_CARDS_BELOW = 96
 
+# Why connecting once left this machine without the server's host key, when ssh gave no reason.
+_HOST_KEY_NOT_RECORDED: dict[str, str] = {
+    "unreachable": tr(
+        "Could not record this server's host key: Could not connect to the server. Connect to it once with SSH "
+        "and check its fingerprint, or paste verified host keys below."
+    ),
+    "nothing recorded": tr(
+        "Could not record this server's host key: the connection worked, but no host key was recorded for it. "
+        "Connect to it once with SSH and check its fingerprint, or paste verified host keys below."
+    ),
+}
+
 _LIVE_ALREADY_UPDATING = tr("Monitoring is already updating")
 
 # Seconds a failed one-off sample stays on the live card before it clears.
@@ -691,6 +703,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
             return False
 
     def _no_trusted_keys_text(self, failure: str | None) -> str:
+        if failure in _HOST_KEY_NOT_RECORDED:
+            return _HOST_KEY_NOT_RECORDED[failure]
         if failure:
             # ssh's own last line may lack the full stop the next sentence needs.
             reason = failure.strip().rstrip(".")
@@ -718,10 +732,8 @@ class VaultBindingModal(ButtonKeysMixin, ModalScreen[Optional[dict]]):
                 failure = await visit(target, login=login)
         except Exception:
             logger.debug("Recording the host key for the vault binding failed", exc_info=True)
-            failure = tr("Could not connect to the server.")
-        await self._load_trusted_host_keys(
-            failure=failure or tr("the connection worked, but no host key was recorded for it."),
-        )
+            failure = "unreachable"  # not-ui: a key of _HOST_KEY_NOT_RECORDED
+        await self._load_trusted_host_keys(failure=failure or "nothing recorded")  # not-ui: as above
         if self._trusted_keys:
             try:
                 self.query_one("#vault_bind_use_trusted" if not self._team else "#vault_bind_confirm").focus()

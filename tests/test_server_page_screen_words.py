@@ -7,8 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 from textual.widgets import Input, OptionList, Static
 
-from servonaut import i18n
-from servonaut.screens import _power_adapter, findings, log_picker, memory_drift, power_confirm
+from servonaut.screens import _power_adapter, findings, instance_list, log_picker, memory_drift, power_confirm
 from servonaut.screens.bug_report import BugReportScreen
 from servonaut.screens.login import LoginScreen
 from servonaut.services.bug_report_service import BugReportReceipt
@@ -41,6 +40,11 @@ def test_the_words_for_starting_a_server_are_unchanged() -> None:
     assert question == "Start [bold]${server}[/bold] (${provider})?"
 
 
+def test_the_words_of_the_state_filter_are_not_used_for_a_provider() -> None:
+    assert {group for group, _value in instance_list._CHIP_COUNTS} == {"state", "provider"}
+    assert ("provider", "other") not in instance_list._CHIP_COUNTS
+
+
 def test_a_shared_server_is_found_by_the_word_its_row_shows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(instance_table, "_SHARED", "geteilt")
     fields = instance_table._search_fields({"name": "web-1"}, ("ops",))
@@ -49,13 +53,8 @@ def test_a_shared_server_is_found_by_the_word_its_row_shows(monkeypatch: pytest.
 
 @pytest.mark.asyncio
 async def test_the_rows_for_own_paths_are_found_by_their_translated_words(monkeypatch: pytest.MonkeyPatch) -> None:
-    words = {
-        "Add custom path...": "Eigenen Pfad eintragen...",
-        "Manage custom paths... [dim](browse, add, remove)[/dim]": "Eigene Pfade verwalten... [dim](suchen)[/dim]",
-    }
-    monkeypatch.setattr(
-        log_picker, "tr", lambda message, **values: words.get(message) or i18n.tr(message, **values),
-    )
+    monkeypatch.setattr(log_picker, "_ADD_WORDS", log_picker._ADD_WORDS | {"eintragen"})
+    monkeypatch.setattr(log_picker, "_MANAGE_WORDS", log_picker._MANAGE_WORDS | {"suchen"})
     picker = log_picker.LogPickerModal(
         available_logs=["/var/log/syslog"], discovered_logs=[], instance=dict(INSTANCE), log_viewer_service=_service(),
     )
@@ -72,7 +71,8 @@ async def test_the_rows_for_own_paths_are_found_by_their_translated_words(monkey
         for query, expected in (
             ("eintragen", {"action:add_path"}),
             ("suchen", {"action:manage_paths"}),
-            ("dim", set()),
+            ("a", set()),
+            ("st", set()),
             ("custom", {"action:add_path", "action:manage_paths"}),
         ):
             picker.query_one("#log_picker_search", Input).value = query

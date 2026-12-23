@@ -41,7 +41,7 @@ from servonaut.widgets.dialogs import (
 )
 from servonaut.screens._fleet_filter import (
     group_title, provider_label,
-    ALL, STATES, STATE_LABELS, STATE_OTHER,
+    ALL, STATES, STATE_LABELS, STATE_OTHER, STATE_RUNNING, STATE_STOPPED,
     FleetFacets, FleetFilter, facets, next_choice, provider_choices, row_provider, row_state,
     summary,
 )
@@ -130,12 +130,12 @@ def _no_selection_header() -> str:
 # The chips that count one of the app's own words; a provider chip is its name
 # followed by the number.
 _CHIP_COUNTS = {
-    ALL: lambda total: tr("All {total}", total=total),
-    "running": lambda total: tr("Running {total}", total=total),
-    "stopped": lambda total: tr("Stopped {total}", total=total),
-    STATE_OTHER: lambda total: tr("Other {total}", total=total),
-    "custom": lambda total: tr("Custom {total}", total=total),
-    "shared": lambda total: tr("Team {total}", total=total),
+    ("state", ALL): lambda total: tr("All {total}", total=total),
+    ("state", STATE_RUNNING): lambda total: tr("Running {total}", total=total),
+    ("state", STATE_STOPPED): lambda total: tr("Stopped {total}", total=total),
+    ("state", STATE_OTHER): lambda total: tr("Other {total}", total=total),
+    ("provider", "custom"): lambda total: tr("Custom {total}", total=total),
+    ("provider", "shared"): lambda total: tr("Team {total}", total=total),
 }
 
 # The badge of a key or certificate, by kind, with and without an unlocked
@@ -1646,7 +1646,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         glyphs = {"running": ("●", "$text-success"), "stopped": ("●", "$text-error"),
                   STATE_OTHER: ("○", "$text-muted")}
         glyph = glyphs.get(chip.value) if chip.group == "state" else None
-        counted = _CHIP_COUNTS.get(chip.value)
+        counted = _CHIP_COUNTS.get((chip.group, chip.value))
         text = counted(number) if counted else f"{chip.base_label} {number}"
         if glyph is None:
             return Content(text)
@@ -2296,7 +2296,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                     "Instance is {state}. Only running instances can connect.",
                     state=instance.get('state'),
                 ),
-                severity="warning"
+                severity="warning", markup=False,
             )
             return None
 

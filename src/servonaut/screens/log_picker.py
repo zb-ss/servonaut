@@ -48,6 +48,18 @@ _MAX_VISIBLE = 50
 # Debounce delay in seconds for search input
 _DEBOUNCE_SECONDS = 0.15
 
+# Words that keep the rows for own paths in a filtered list, in the user's
+# language and always in English.
+# TRANSLATORS: words someone may type to find "Add custom path", separated by spaces.
+_ADD_WORDS = frozenset(trc("search words", "add custom path").lower().split()) | {"add", "custom", "path"}
+# TRANSLATORS: words someone may type to find "Manage custom paths", separated by spaces.
+_MANAGE_WORDS = frozenset(trc("search words", "manage custom browse").lower().split()) | {"manage", "custom", "browse"}
+
+
+def _names_row(query: str, words: frozenset[str]) -> bool:
+    """Whether *query* holds one of the *words* that find a row."""
+    return any(word in query for word in words)
+
 
 class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
     """Modal for picking a log file from available and discovered logs.
@@ -309,10 +321,7 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
 
         # --- Action options ---
         add_label = tr("Add custom path...")
-        if (
-            not query or "add" in query or "custom" in query or "path" in query
-            or query in add_label.lower()
-        ):
+        if not query or _names_row(query, _ADD_WORDS):
             option_id = "action:add_path"
             self._option_map[option_id] = ADD_PATH_SENTINEL
             all_options.append(
@@ -324,8 +333,7 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
 
         manage_label = tr("Manage custom paths... [dim](browse, add, remove)[/dim]")
         if (self._instance and self._log_viewer_service) and (
-            not query or "manage" in query or "custom" in query or "browse" in query
-            or query in Content.from_markup(manage_label).plain.lower()
+            not query or _names_row(query, _MANAGE_WORDS)
         ):
             option_id = "action:manage_paths"
             self._option_map[option_id] = "__manage_paths__"
