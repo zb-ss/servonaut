@@ -115,7 +115,10 @@ def describe_candidate(row: dict, candidates: Sequence[dict] = ()) -> str:
     ref = candidate_reference(row, candidates)
     instance_id = str(row.get("id") or "")
     provider = descriptors.row_family(row)
-    title = _PROVIDER_TITLES.get(provider) or str(row.get("provider") or "").strip() or provider
+    if is_contract_row(row):
+        title = descriptors.title_for(provider)
+    else:
+        title = _PROVIDER_TITLES.get(provider) or str(row.get("provider") or "").strip() or provider
     details = ", ".join(part for part in (instance_id if instance_id != ref else "", title) if part)
     return f"{ref} ({details})" if details else ref
 

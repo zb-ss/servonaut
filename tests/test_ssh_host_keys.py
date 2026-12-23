@@ -63,6 +63,7 @@ from servonaut.services.ssh_stream import StreamController
 from servonaut.utils.remote_shell import posix_command
 from servonaut.utils.ssh_utils import SSHOutput, run_ssh_subprocess
 from tests._console_support import console_argv
+from tests.contract_fakes import registered_fake  # noqa: F401
 
 # Captured before the autouse fixture in conftest replaces it per test.
 _REAL_SERVONAUT_KNOWN_HOSTS_PATH = ssh_host_keys.servonaut_known_hosts_path
@@ -554,6 +555,16 @@ class TestHostKeyAlias:
             capture_output=True, text=True, timeout=10, check=True,
         ).stdout.splitlines()
         assert f"hostkeyalias {AWS_ALIAS}" in resolved
+
+    def test_a_name_reported_in_lower_case_is_still_this_server(self, known_hosts):
+        instance = {"id": "vm-1", "region": "GRA7", "is_ovh": True}
+        target = HostKeyTarget.for_connection("10.0.0.5", instance=instance)
+        reported = target.name.lower()
+        assert reported != target.name
+        changed = _detect(_changed_stderr(reported, str(known_hosts.servonaut)), target=target)
+        assert (changed.kind, changed.host) == (HOST_KEY_CHANGED, reported)
+        unknown = _detect(_unknown_stderr(reported), target=target)
+        assert (unknown.kind, unknown.host) == (HOST_KEY_UNKNOWN, reported)
 
     def test_alias_is_the_expected_name_and_in_the_recovery_command(self, known_hosts):
         target = HostKeyTarget.for_connection("10.0.0.5", instance=AWS_INSTANCE)
@@ -1720,3 +1731,56 @@ def test_trusted_host_keys_reads_servonaut_and_user_known_hosts_including_hashed
 
     assert keys == [key_one, key_two]
     assert ssh_host_keys.trusted_host_keys({}, "unknown.example", 22) == []
+
+
+class TestRegisteredProviderAlias:
+    ROW = {
+        "id": "examplecloud-101", "provider": "examplecloud", "region": "eu-1",
+        "public_ip": "9.9.9.9",
+    }
+
+    def test_the_name_holds_neither_region_nor_address(
+        self, registered_fake,  # noqa: F811
+    ):
+        alias = "examplecloud:examplecloud-101"
+        assert host_key_alias(self.ROW) == alias
+        moved = {**self.ROW, "region": "somewhere else", "public_ip": "1.1.1.1", "port": 2222}
+        assert host_key_alias(moved) == alias
+        assert host_key_alias({**self.ROW, "id": "examplecloud-a b"}) == "examplecloud:examplecloud-a_b"
+        assert HostKeyTarget.for_connection("9.9.9.9", 2222, instance=self.ROW).name == alias
+
+    def test_custom_and_shared_rows_stay_as_they_were(self, registered_fake):  # noqa: F811
+        assert host_key_alias({**self.ROW, "is_custom": True}) is None
+        assert host_key_alias({**self.ROW, "is_shared": True}) is None
+
+    def test_ids_that_differ_only_in_case_have_different_names(self, registered_fake):  # noqa: F811
+        # OpenSSH writes and compares a known_hosts name in lower case.
+        names = [
+            host_key_alias({**self.ROW, "id": f"examplecloud-{native}"})
+            for native in ("db1", "DB1", "Db1")
+        ]
+        assert names == [name.lower() for name in names]
+        assert len(set(names)) == 3
+        assert names[0] == "examplecloud:examplecloud-db1"
+
+    @pytest.mark.real_ssh_process  # runs the real client only to evaluate its configuration
+    @pytest.mark.skipif(shutil.which("ssh") is None, reason="OpenSSH client not installed")
+    def test_openssh_keeps_the_name_as_it_is(self, known_hosts, registered_fake):  # noqa: F811
+        row = {**self.ROW, "id": "examplecloud-VM.Prod_01"}
+        options = ssh_host_keys.host_key_alias_options(row, _policy())
+        resolved = subprocess.run(
+            ["ssh", "-F", "/dev/null", "-G", "-o", *options, "9.9.9.9"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout.splitlines()
+        assert f"hostkeyalias {host_key_alias(row)}" in resolved
+
+    @pytest.mark.real_ssh_process  # runs ssh-keygen to read a known_hosts file
+    @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="OpenSSH not installed")
+    def test_a_moved_server_is_checked_against_the_key_already_trusted(
+        self, known_hosts, registered_fake,  # noqa: F811
+    ):
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+        known_hosts.servonaut.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        known_hosts.servonaut.write_text(f"examplecloud:examplecloud-101 {key}\n")
+        known_hosts.servonaut.chmod(0o600)
+        assert ssh_host_keys.trusted_host_keys(self.ROW, "1.1.1.1", 2222) == [key]

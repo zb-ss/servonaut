@@ -148,3 +148,10 @@ def test_a_provider_id_alone_and_a_built_in_id_still_win(registered_fake) -> Non
     ec2 = {"id": "i-0ddd", "name": "web-1"}
     lookalike = {**CONTRACT_ROW, "name": "i-0ddd"}
     assert resolve_unique("i-0ddd", [ec2, lookalike]) is ec2
+
+
+def test_a_registered_providers_server_is_described_by_its_title(
+    registered_fake,  # noqa: F811
+) -> None:
+    row = {"id": "examplecloud-101", "name": "web-1", "provider": "examplecloud", "account": "lab"}
+    assert describe_candidate(row, [row]) == "lab/web-1 (examplecloud-101, ExampleCloud)"
