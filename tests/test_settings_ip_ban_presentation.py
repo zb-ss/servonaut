@@ -18,7 +18,7 @@ from textual.widgets import Button, DataTable, Input, Select, Static
 from servonaut.config import manager as manager_module
 from servonaut.config import secrets as config_secrets
 from servonaut.config.manager import ConfigManager
-from servonaut.config.schema import AppConfig
+from servonaut.config.schema import AppConfig, IPBanConfig
 from servonaut.screens.settings.panels import ip_ban as panel_module
 from servonaut.services.accounts import aws_account
 from tests._account_fixtures import build_registry
@@ -304,3 +304,54 @@ async def test_pointer_discovery_paints_pending_and_recovers_without_implicit_sa
                         await worker.wait()
     finally:
         fake.release.set()
+
+
+@pytest.mark.asyncio
+async def test_an_entry_without_a_method_is_refused(monkeypatch, manager) -> None:
+    app = _host(monkeypatch, manager, True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _ready(app, pilot)
+        panel = app.screen.query_one(panel_module.IpBanPanel)
+        panel._handle_ipban_add()
+        panel.query_one("#ipban_input_name", Input).value = "office"
+        panel._handle_ipban_save()
+        await pilot.pause()
+        assert app.notes[-1] == "Method is required"
+        assert manager.get().ip_ban_configs == []
+
+
+@pytest.mark.asyncio
+async def test_discovery_asks_for_a_method_and_a_region(monkeypatch, manager) -> None:
+    app = _host(monkeypatch, manager, True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _ready(app, pilot)
+        panel = app.screen.query_one(panel_module.IpBanPanel)
+        panel._handle_ipban_add()
+        panel._handle_ipban_discover()
+        assert app.notes[-1] == "Select a method first"
+        panel.query_one("#ipban_select_method", Select).value = "waf"
+        panel._handle_ipban_discover()
+        assert app.notes[-1] == "Select a region first"
+
+
+@pytest.mark.asyncio
+async def test_an_entry_saved_without_its_choices_can_be_edited(monkeypatch, manager) -> None:
+    """Earlier versions stored the empty choice as the text "Select.NULL"."""
+    config = manager.get()
+    config.ip_ban_configs = [
+        IPBanConfig(name="office", method="Select.NULL", region="Select.NULL", waf_scope="Select.NULL"),
+    ]
+    app = _host(monkeypatch, manager, True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _ready(app, pilot)
+        panel = app.screen.query_one(panel_module.IpBanPanel)
+        await wait_until(lambda: panel.query_one("#ipban_table", DataTable).row_count == 1)
+        panel._handle_ipban_edit()
+        await pilot.pause()
+        assert panel.query_one("#ipban_input_name", Input).value == "office"
+        assert panel.query_one("#ipban_select_method", Select).is_blank()
+        assert panel.query_one("#ipban_select_region", Select).is_blank()
+        assert panel.query_one("#ipban_select_waf_scope", Select).value == "REGIONAL"
+        panel._handle_ipban_save()
+        await pilot.pause()
+        assert app.notes[-1] == "Method is required"
