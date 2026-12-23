@@ -4160,6 +4160,7 @@ class ChatPanel(ButtonKeysMixin, Widget):
         )
 
         # The "Allow all" button only where it would cover the call.
+        # TRANSLATORS: starts the sentence "{requester} wants to run this tool."
         requester = trc("who asks to run a tool", "The AI model")
         ask_covered = build_modal_confirm(self.app, offer_allow_all=True, requester=requester)
         ask_plain = build_modal_confirm(self.app, requester=requester)
