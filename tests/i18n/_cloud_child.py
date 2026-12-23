@@ -84,7 +84,7 @@ CLOUD = Pages(
     typed={
         "sequence": "5", "size": "10", "ttl": "600", "port": "443", "source": "10.0.0.0/8", "protocol": "tcp",
         "action": "permit", "type": "A", "target": "9.9.9.9", "hostname": "mail.example.net", "rdns": "mail.example.net",
-        "ip": "9.9.9.14", "public_key": KEY, "filter": "", "search": "",
+        "ip": "10.0.0.14", "public_key": KEY, "filter": "", "search": "",
     },
 )
 

@@ -46,10 +46,10 @@ VPS_ROW = {
 }
 CLOUD_ROW = {
     **VPS_ROW, "id": f"{CLOUD_PROJECT}/inst-1", "name": "batch-1", "type": "b3-8", "state": "running",
-    "provider_type": "cloud", "public_ip": "9.9.9.10", "region": "GRA7",
+    "provider_type": "cloud", "public_ip": "1.1.1.1", "region": "GRA7",
 }
 AWS_ROW = {
-    "id": "i-0123456789abcdef0", "name": "web-1", "type": "t3.micro", "state": "running", "public_ip": "9.9.9.11",
+    "id": "i-0123456789abcdef0", "name": "web-1", "type": "t3.micro", "state": "running", "public_ip": "8.8.8.8",
     "private_ip": "10.0.0.2", "region": "us-east-1", "key_name": "key-1", "provider": "AWS", "account": FIRST,
 }
 VOLUME = {
@@ -61,10 +61,10 @@ CANDIDATE = {
 }
 EVENT = {
     "event_time": datetime(2026, 1, 2, 3, 4, 5), "event_name": "StopInstances", "username": "user-1",
-    "source_ip": "9.9.9.12", "resource_type": "AWS::EC2::Instance", "resource_name": AWS_ROW["id"],
+    "source_ip": "8.8.4.4", "resource_type": "AWS::EC2::Instance", "resource_name": AWS_ROW["id"],
     "error_code": "", "raw_event": {"eventName": "StopInstances"}, "region": "us-east-1", "event_id": "event-1",
 }
-WAF_LINE = {"action": "BLOCK", "httpRequest": {"clientIp": "9.9.9.13", "uri": "/login", "httpMethod": "GET"}}
+WAF_LINE = {"action": "BLOCK", "httpRequest": {"clientIp": "10.0.0.13", "uri": "/login", "httpMethod": "GET"}}
 LOG_EVENT = {"timestamp": datetime(2026, 1, 2, 3, 4, 5), "log_stream": "stream-1", "message": json.dumps(WAF_LINE)}
 # What the two public services answer about an address.
 GEO = {
@@ -72,7 +72,7 @@ GEO = {
     "org": "org-1", "as": "AS1", "hosting": True, "proxy": True,
 }
 BANS = [
-    {"timestamp": "2026-01-02T03:04:05", "action": action, "ip_address": "9.9.9.14", "config": "ban-1",
+    {"timestamp": "2026-01-02T03:04:05", "action": action, "ip_address": "10.0.0.14", "config": "ban-1",
      "success": action == "ban", "message": "set-1"}
     for action in ("ban", "unban")
 ]
@@ -158,9 +158,9 @@ def _ovh(label: str) -> OVHAccountServices:
             OVHIPService,
             list_ips=[
                 {"ip": "9.9.9.9/32", "type": "failover", "routedTo": {"serviceName": "server-1"}, "reverse": "mail.example.net"},
-                {"ip": "9.9.9.10/32", "type": "failover", "routedTo": None, "reverse": ""},
+                {"ip": "1.1.1.1/32", "type": "failover", "routedTo": None, "reverse": ""},
             ],
-            list_reverse_dns=[{"ipReverse": "9.9.9.9", "reverse": "mail.example.net"}, {"ipReverse": "9.9.9.10", "reverse": ""}],
+            list_reverse_dns=[{"ipReverse": "9.9.9.9", "reverse": "mail.example.net"}, {"ipReverse": "1.1.1.1", "reverse": ""}],
             get_firewall={"enabled": label == FIRST}, toggle_firewall=True, move_failover_ip=True, set_reverse_dns=True,
             delete_reverse_dns=True, add_firewall_rule={}, delete_firewall_rule=True,
             list_firewall_rules=[{
@@ -248,8 +248,8 @@ class Host(QuietApp):
         self.redaction_service = RedactionService()
         self.connection_service = ConnectionService(self.config_manager)
         self.ip_ban_service = _service(
-            IPBanService, get_configs=_config().ip_ban_configs, list_banned=["9.9.9.14/32"],
-            ban_ip={"success": True, "message": "ban-1: 9.9.9.14/32"}, unban_ip={"success": True, "message": "ban-1"},
+            IPBanService, get_configs=_config().ip_ban_configs, list_banned=["10.0.0.14/32"],
+            ban_ip={"success": True, "message": "ban-1: 10.0.0.14/32"}, unban_ip={"success": True, "message": "ban-1"},
         )
         self.ovh_audit = self.aws_audit = Mock()
         self.aws_service = self.accounts.service("aws")

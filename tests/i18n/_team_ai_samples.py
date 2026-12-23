@@ -32,7 +32,7 @@ OWNED = {
 }
 FLEET = [
     OWNED,
-    {**OWNED, "id": "i-0123456789abcdef1", "name": "db-1", "public_ip": "9.9.9.10", "private_ip": ""},
+    {**OWNED, "id": "i-0123456789abcdef1", "name": "db-1", "public_ip": "1.1.1.1", "private_ip": ""},
     {**OWNED, "id": "i-0123456789abcdef2", "name": "batch-1", "public_ip": "", "private_ip": ""},
 ]
 TEAMS = [
@@ -59,9 +59,9 @@ MEMBERS = [
 SHARED_SERVERS = [
     {"id": "shared-1", "name": "web-1", "hostname": "9.9.9.9", "instance_id": OWNED["id"], "username": "user-1",
      "port": 2222, "region": "us-east-1", "status": "active"},
-    {"id": "shared-2", "name": "app-1", "hostname": "9.9.9.12", "username": None, "status": "active",
+    {"id": "shared-2", "name": "app-1", "hostname": "8.8.4.4", "username": None, "status": "active",
      "credential_binding": {"source": "servonaut_vault", "key_name": "key-1"}},
-    {"id": "shared-3", "name": "app-2", "hostname": "9.9.9.13", "ssh_ca": {"enrolled": True}},
+    {"id": "shared-3", "name": "app-2", "hostname": "10.0.0.13", "ssh_ca": {"enrolled": True}},
 ]
 
 VALUES = [
@@ -90,8 +90,8 @@ def _service(cls: type, **answers: Any) -> Any:
 def _config() -> AppConfig:
     config = AppConfig()
     config.custom_servers = [
-        CustomServer(name="edge-1", host="9.9.9.14", username="user-1"),
-        CustomServer(name="app-2", host="9.9.9.13", username="user-1"),
+        CustomServer(name="edge-1", host="10.0.0.14", username="user-1"),
+        CustomServer(name="app-2", host="10.0.0.13", username="user-1"),
     ]
     config.connection_profiles = [ConnectionProfile(name="profile-1", bastion_host="bastion-1", bastion_user="user-1")]
     config.connection_rules = [
@@ -106,7 +106,7 @@ def _config() -> AppConfig:
 def _teams() -> Any:
     team = {**TEAMS[0], "members": MEMBERS, "max_seats": 5}
     others = _config()
-    others.custom_servers = [CustomServer(name="web-2", host="9.9.9.15", username="user-1")]
+    others.custom_servers = [CustomServer(name="web-2", host="10.0.0.15", username="user-1")]
     others.connection_profiles = []
     pushed, _summary = build_shareable_subset(others, custom_servers=["web-2"])
     configs = [

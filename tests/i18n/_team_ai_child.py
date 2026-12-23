@@ -75,7 +75,7 @@ TEAM_AI = Pages(
         "chats, cloud": _tab("tab_cloud"), "chats, local": _tab("tab_local"),
     },
     answers={
-        "ShareServersConfirmModal": [{"name": "web-1", "hostname": "9.9.9.9"}, {"name": "db-1", "hostname": "9.9.9.10"}],
+        "ShareServersConfirmModal": [{"name": "web-1", "hostname": "9.9.9.9"}, {"name": "db-1", "hostname": "1.1.1.1"}],
         "BulkActionModal": ["0"], "_ExportPathModal": "/srv/app/chat-1.md", "LogPickerModal": "/srv/app/app.log",
         "AddPathModal": "/srv/app/old.log",
     },
