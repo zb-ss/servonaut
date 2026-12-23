@@ -114,6 +114,12 @@ def _role_name(role: object) -> str:
     return _ROLE_NAME.get(str(role).strip().lower()) or role_label(role)
 
 
+def _member_address(member: dict) -> str:
+    """The e-mail address or name of a member row, ``""`` when it has neither."""
+    user = member.get("user") or {}
+    return member.get("invitation_email") or member.get("email") or user.get("name") or user.get("email") or ""
+
+
 class _TeamBindPromptModal(ModalScreen[bool]):
     """Lightweight yes/no prompt offering to bind a team vault key after sharing."""
 
@@ -936,13 +942,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         (pending and accepted), plus an optional ``user`` object with ``name``.
         Older shapes used ``email`` directly — we tolerate both.
         """
-        return (
-            member.get("invitation_email")
-            or member.get("email")
-            or (member.get("user") or {}).get("name")
-            or (member.get("user") or {}).get("email")
-            or trc("member without a name", "unknown")
-        )
+        return _member_address(member) or trc("member without a name", "unknown")
 
     @staticmethod
     def _format_seat_line(team: dict, members: list[dict]) -> str:
@@ -2147,7 +2147,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                         tr("Remove [bold]{email}[/bold] from the team?", email="${email}"), email=email,
                     ),
                     consequences=[tr("Member will lose access to all shared servers")],
-                    confirm_text=email,
+                    confirm_text=_member_address(member) or "unknown",  # not-ui: typed to confirm
                     action_label=tr("Remove"),
                     severity="warning",
                 )
@@ -2932,7 +2932,6 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 removed += 1
             else:
                 failures.append(failure)
-                logger.warning("Shared server removal failed: %s", failure)
         sentences = [tr("Removed {total} shared server(s).", total=removed)]
         if failures:
             sentences.append(tr("Failed: {total}.", total=len(failures)))
@@ -2948,22 +2947,26 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         name = self._display_server_name(server.get("name") or "")
         try:
             if slug != self._loaded_team_slug or slug != self._current_team_slug:
-                raise ValueError(tr("the selected team's inventory changed; reload and try again"))
+                logger.warning("Shared server removal refused: %s: the team's inventory changed", name)
+                return tr("{server}: the selected team's inventory changed; reload and try again", server=name)
             server_id = str(server.get("id") or "")
             if not server_id:
-                raise ValueError(tr("the shared server has no ID; reload and try again"))
+                logger.warning("Shared server removal refused: %s: the shared server has no ID", name)
+                return tr("{server}: the shared server has no ID; reload and try again", server=name)
             await service.remove_shared_server(slug, server_id)
         except APIError as exc:
             if exc.status == 404:
                 try:
                     remaining = await service.list_shared_servers(slug)
-                except Exception:
+                except Exception as check_error:
+                    logger.warning("Shared server removal could not be checked: %s", name, exc_info=check_error)
                     return tr("{server}: the team's inventory could not be checked; reload and try again", server=name)
                 if not any(str(row.get("id")) == server_id for row in remaining):
                     return None
+            logger.warning("Shared server removal failed: %s: %s (HTTP %s)", name, exc.message, exc.status)
             return f"{name}: {exc.message}"
         except Exception as exc:
-            logger.warning("Shared server removal failed", exc_info=exc)
+            logger.warning("Shared server removal failed: %s", name, exc_info=exc)
             return f"{name}: {exc}"
         return None
 

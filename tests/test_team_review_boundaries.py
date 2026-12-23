@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from textual.widgets import Button, DataTable, Input, SelectionList, Static
 
+from servonaut.screens import team_management
+from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.api_client import APIError
 from servonaut.services.team_sharing import already_shared
 from tests.test_team_management_screen import _WrapperApp, _make_auth_service, _make_team_service, _until
@@ -76,6 +78,36 @@ async def test_removal_404_rechecks_the_loaded_team_before_claiming_success(inve
         service.remove_shared_server.assert_awaited_once_with("eng", "s1")
         service.list_shared_servers.assert_awaited_once_with("eng")
         assert (result is None) == (inventory == "already-gone")
+
+
+async def test_the_word_that_removes_a_member_without_an_address_is_the_same_in_every_language(monkeypatch):
+    monkeypatch.setattr(team_management, "trc", lambda _context, text, **_values: f"<{text}>")
+    service = _make_team_service()
+    service.get_team.return_value = {"name": "Eng", "role": "owner", "members": [{"id": "m1", "role": "member"}]}
+    app = _app(service)
+    async with app.run_test() as pilot:
+        screen = await _open_team(app, pilot)
+        await screen._load_team_detail("eng")
+        screen._action_remove_member()
+        await _until(pilot, lambda: isinstance(app.screen, ConfirmActionScreen), "remove confirmation")
+        assert "<unknown>" in _text(app.screen.query_one("#modal_description", Static))
+        assert app.screen._confirm_text == "unknown"
+
+
+@pytest.mark.parametrize("server, english", [
+    ({"id": "", "name": "web-1"}, "web-1: the shared server has no ID"),
+    ({"id": "s1", "name": "web-1"}, "web-1: Down (HTTP 503)"),
+])
+async def test_a_failed_removal_is_logged_in_english(monkeypatch, caplog, server, english):
+    monkeypatch.setattr(team_management, "tr", lambda _text, **_values: "translated")
+    service = _make_team_service()
+    service.remove_shared_server = AsyncMock(side_effect=APIError(code="down", message="Down", status=503))
+    app = _app(service)
+    async with app.run_test() as pilot:
+        screen = await _open_team(app, pilot)
+        with caplog.at_level("WARNING", logger=team_management.logger.name):
+            assert await screen._remove_one_shared_server(service, "eng", server)
+    assert english in caplog.text and "translated" not in caplog.text
 
 
 @pytest.mark.parametrize("provider", ["hetzner", "ovh", "aws"])
