@@ -1765,7 +1765,7 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
                     ),
                     *(
                         [self._kv_row(
-                            tr("Key"), tr("kept in your vault"), value_id="msync_key_value"
+                            trc("encryption key", "Key"), tr("kept in your vault"), value_id="msync_key_value"
                         )]
                         if in_vault else []
                     ),

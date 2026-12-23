@@ -92,9 +92,9 @@ class MemoryPrompt(Widget):
         return message_content(
             tr(
                 "[bold]Build memory[/bold] for [$text-accent]{server}[/$text-accent]?  "
-                "Press [bold $text-warning]B[/bold $text-warning] to probe, "
-                "[bold]N[/bold] to dismiss.",
-                server="${server}",
+                "Press [bold $text-warning]{probe_key}[/bold $text-warning] to probe, "
+                "[bold]{dismiss_key}[/bold] to dismiss.",
+                server="${server}", probe_key="B", dismiss_key="N",
             ),
             server=name,
         )

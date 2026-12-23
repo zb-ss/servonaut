@@ -102,7 +102,7 @@ def notes_renderable(
         out.append(f"{heading}\n", style="dim italic")  # not-ui: style name
         out.append_text(_preview(redact.text(shared_text), preview_lines, False))
     if not out.plain:
-        message = tr("No notes yet. Press a to add some.") if can_edit else tr("No notes shared.")
+        message = tr("No notes yet. Press {key} to add some.", key="a") if can_edit else tr("No notes shared.")
         out.append(message, style="dim")
     for notice in notices:
         out.append(f"\n\n{notice}", style="dim italic")  # not-ui: style name
@@ -117,9 +117,9 @@ def _preview(text: str, preview_lines: int, can_edit: bool) -> Text:
     if hidden > 0:
         if can_edit:
             more = trn(
-                "… {count} more line. Press a to read them all.",
-                "… {count} more lines. Press a to read them all.",
-                count=hidden,
+                "… {count} more line. Press {key} to read them all.",
+                "… {count} more lines. Press {key} to read them all.",
+                count=hidden, key="a",
             )
         else:
             more = trn("… {count} more line.", "… {count} more lines.", count=hidden)
@@ -205,15 +205,15 @@ def findings_heading(active: int, superseded: int, show_superseded: bool) -> Tex
     if superseded:
         if show_superseded:
             hint = trn(
-                "· {count} superseded — press f to hide",
-                "· {count} superseded — press f to hide",
-                count=superseded,
+                "· {count} superseded — press {key} to hide",
+                "· {count} superseded — press {key} to hide",
+                count=superseded, key="f",
             )
         else:
             hint = trn(
-                "· {count} superseded — press f to show",
-                "· {count} superseded — press f to show",
-                count=superseded,
+                "· {count} superseded — press {key} to show",
+                "· {count} superseded — press {key} to show",
+                count=superseded, key="f",
             )
         heading.append(f"  {hint}", style="dim")
     return heading

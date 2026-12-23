@@ -75,7 +75,9 @@ LATER_MEMBERS_TEXT = tr(
 )
 
 # What the screen says while a batch runs and the user tries to leave.
-_HOLD_TEXT = tr("Sharing is in progress. Press s (Stop) to end it after the current server.")
+_HOLD_TEXT = tr(
+    "Sharing is in progress. Press {key} (Stop) to end it after the current server.", key="s"
+)
 
 # The headline counts, in the order the summary lists the groups.
 _GROUPS = (

@@ -172,9 +172,10 @@ class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
                 ),
                 Static(
                     tr(
-                        "[dim]Press Esc to decide later: this turn goes out "
+                        "[dim]Press {key} to decide later: this turn goes out "
                         "with what you agreed to before (nothing, if you never "
-                        "did), and you are asked again next time.[/dim]"
+                        "did), and you are asked again next time.[/dim]",
+                        key="Esc",
                     ),
                     classes="consent_para",
                 ),

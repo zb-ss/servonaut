@@ -26,6 +26,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.styles import CSS_FILES as _APP_CSS_FILES
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
@@ -125,6 +126,9 @@ _CARD_RECHECK_SECONDS = 2.0
 _ID_CAP = 20
 _SHARED_WIDTH = 14
 _REASON_WIDTH = 20
+# Columns of fixed words grow with a longer translation instead of cutting it.
+_SOURCE_WIDTH = max(8, *(cell_len(word) for word, _ in _SOURCE_CELL.values()))
+_STATUS_WIDTH = max(16, *(cell_len(word) for word, _ in _STATUS_CELL.values()))
 
 
 # ---------------------------------------------------------------------------
@@ -541,7 +545,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     # TRANSLATORS: tab listing changes found on servers.
                     with TabPane(tr("Drift"), id="mem_tab_drift"):
                         yield MemoryDriftPane(busy=self._read_loading, id="memory_drift_pane")
-                    with TabPane(tr("Export"), id="mem_tab_export"):
+                    with TabPane(trc("tab title", "Export"), id="mem_tab_export"):
                         yield MemoryExportPane(id="memory_export_pane")
         yield Footer()
 
@@ -594,8 +598,10 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         table.add_column(tr("Name"), key="name")
         table.add_column(tr("ID"), key="id")
         table.add_column(tr("Provider"), key="provider", width=10)
-        table.add_column(tr("Source"), key="source", width=8)
-        table.add_column(tr("Memory"), key="status", width=16)
+        table.add_column(
+            trc("memory source", "Source"), key="source", width=_SOURCE_WIDTH
+        )
+        table.add_column(tr("Memory"), key="status", width=_STATUS_WIDTH)
         table.add_column(tr("Shared with"), key="shared_with", width=_SHARED_WIDTH)
         table.add_column(tr("Modules"), key="modules", width=10)
         table.add_column(tr("Drift 7d"), key="drift_7d", width=6)
@@ -1684,7 +1690,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             "[bold $text-accent]{count} marked[/bold $text-accent]",
             count=count,
         )
-        hint = tr("(S shares them)")
+        hint = tr("({key} shares them)", key="S")
         return f"{marked}[dim] {hint}  ·  [/dim]{line}"
 
     def action_toggle_mark(self) -> None:

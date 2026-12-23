@@ -221,10 +221,10 @@ def _age_of(probed_at_str: str) -> Optional[Tuple[str, int]]:
 
 
 _AGE_TEXT = {
-    "s": lambda number: tr("{number}s ago", number=number),
-    "m": lambda number: tr("{number}m ago", number=number),
-    "h": lambda number: tr("{number}h ago", number=number),
-    "d": lambda number: tr("{number}d ago", number=number),
+    "s": lambda number: tr("{seconds}s ago", seconds=number),
+    "m": lambda number: tr("{minutes}m ago", minutes=number),
+    "h": lambda number: tr("{hours}h ago", hours=number),
+    "d": lambda number: tr("{days}d ago", days=number),
 }
 
 _LAST_PROBE_TEXT = {
@@ -760,7 +760,8 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     Static(
                         tr(
                             "[bold $text-warning]No memory captured yet.[/bold $text-warning]\n\n"
-                            "[dim]Press [b]r[/b] or click below to probe this server.[/dim]"
+                            "[dim]Press [b]{key}[/b] or click below to probe this server.[/dim]",
+                            key="r",
                         ),
                         id="memory-empty-state-label",
                     ),
@@ -898,7 +899,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one("#memory-table", DataTable)
         table.cursor_type = "row"
         table.add_column(tr("Module"), key="module")
-        table.add_column(tr("Key"), key="key")
+        table.add_column(trc("name of a recorded fact", "Key"), key="key")
         table.add_column(tr("Observed"), key="observed")
         table.add_column(tr("Declared"), key="declared")
         # TRANSLATORS: column title: when the server was last probed.
@@ -907,7 +908,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         findings = self.query_one("#memory-findings-table", DataTable)
         findings.cursor_type = "row"
         findings.add_column(tr("Title"), key="title")
-        findings.add_column(tr("Source"), key="source")
+        findings.add_column(trc("who recorded a finding", "Source"), key="source")
         findings.add_column(tr("Confidence"), key="confidence")
         findings.add_column(tr("Created"), key="created")
         self._render_table()
@@ -1131,7 +1132,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     f"{tr('Observed')}\n{inert_text(obs_str)}\n\n"
                     f"{tr('Declared')}\n{inert_text(decl_str)}\n\n"
                     f"{tr('Last probed')}\n{probed_at_detail}\n\n"
-                    f"{tr('Source')}\n{source}"
+                    f"{trc('memory source', 'Source')}\n{source}"
                 )
                 # The table shows one line of each value, ended with an ellipsis
                 # when cut; the detail pane below has the whole value.
@@ -1476,7 +1477,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         if not text:
             label.add_class("hidden")
             return
-        hint = tr("To change it, select the server in Fleet memory and press S.")
+        hint = tr("To change it, select the server in Fleet memory and press {key}.", key="S")
         label.update(Text.assemble((text, ""), (f"\n{hint}", "dim")))
         label.remove_class("hidden")
 
