@@ -23,6 +23,7 @@ from textual.reactive import reactive
 from textual import events
 from textual.screen import ModalScreen
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.runtime import DistributionKind, RuntimeLayout, detect_runtime
 from servonaut.providers.descriptors import registered
 from servonaut.services.plan_labels import PRICING_URL
@@ -201,24 +202,24 @@ class ServonautApp(App):
     """Servonaut TUI application."""
 
     CSS_PATH = CSS_FILES
-    TITLE = "Servonaut"
+    TITLE = "Servonaut"  # not-ui: product name
     BINDINGS = [
         # Tooltips double as the key descriptions on the help screen.
-        Binding("q", "quit_from_content", "Quit", show=True, tooltip="Quit Servonaut"),
-        Binding("question_mark", "show_help", "Help", show=True,
-                tooltip="This help screen"),
-        Binding("f2", "toggle_chat", "Chat", show=True, tooltip="Show or hide the chat panel"),
+        Binding("q", "quit_from_content", tr("Quit"), show=True, tooltip=tr("Quit Servonaut")),
+        Binding("question_mark", "show_help", tr("Help"), show=True,
+                tooltip=tr("This help screen")),
+        Binding("f2", "toggle_chat", tr("Chat"), show=True, tooltip=tr("Show or hide the chat panel")),
         # Fallback for terminals/multiplexers that swallow F-keys.
-        Binding("ctrl+g", "toggle_chat", "Chat", show=False),
-        Binding("f3", "end_chat", "End chat", show=False,
-                tooltip="End chat and stop its reply, including while collapsed"),
-        Binding("shift+f6", "focus_navigation", "Navigation", show=False,
-                tooltip="Focus navigation; press again or Esc to return to content"),
-        Binding("ctrl+shift+d", "toggle_demo", "Demo mode", show=False,
-                tooltip="Demo mode: stand-ins for every identifier on screen"),
+        Binding("ctrl+g", "toggle_chat", tr("Chat"), show=False),
+        Binding("f3", "end_chat", tr("End chat"), show=False,
+                tooltip=tr("End chat and stop its reply, including while collapsed")),
+        Binding("shift+f6", "focus_navigation", tr("Navigation"), show=False,
+                tooltip=tr("Focus navigation; press again or {key} to return to content", key="Esc")),
+        Binding("ctrl+shift+d", "toggle_demo", tr("Demo mode"), show=False,
+                tooltip=tr("Demo mode: stand-ins for every identifier on screen")),
         # Fallback: many terminals (xterm.js/ttyd, some multiplexers) cannot
         # deliver ctrl+shift chords, and browsers reserve Ctrl+Shift+D.
-        Binding("ctrl+e", "toggle_demo", "Demo mode", show=False),
+        Binding("ctrl+e", "toggle_demo", tr("Demo mode"), show=False),
     ]
 
     # Service instances - created in on_mount
@@ -612,7 +613,7 @@ class ServonautApp(App):
 
         for message in endpoint_override_errors(ACCOUNT_ENDPOINT_ENVS):
             self.notify(
-                f"{message} Requests that need it are refused until it is fixed.",
+                f"{message} {tr('Requests that need it are refused until it is fixed.')}",
                 severity="error",
                 timeout=20,
                 markup=False,
@@ -698,9 +699,13 @@ class ServonautApp(App):
         if not hidden:
             return
         self.notify(
-            f"AWS is switched off in Settings, so {hidden} AWS "
-            f"{'server is' if hidden == 1 else 'servers are'} hidden. "
-            "Switch it on in Settings → AWS to list them again.",
+            trn(
+                "AWS is switched off in Settings, so {count} AWS server is hidden. "
+                "Switch it on in Settings → AWS to list them again.",
+                "AWS is switched off in Settings, so {count} AWS servers are hidden. "
+                "Switch it on in Settings → AWS to list them again.",
+                count=hidden,
+            ),
             severity="warning",
             timeout=20,
         )
@@ -1146,8 +1151,10 @@ class ServonautApp(App):
         ):
             try:
                 self.notify(
-                    "Servonaut session expired. Click the relay "
-                    "indicator (sidebar) to sign in again.",
+                    tr(
+                        "Servonaut session expired. Click the relay "
+                        "indicator (sidebar) to sign in again."
+                    ),
                     severity="warning",
                     timeout=12,
                     markup=False,
@@ -1176,13 +1183,14 @@ class ServonautApp(App):
                 logger.debug("Failed to surface update-required toast", exc_info=True)
 
     def _notify_saved_team_options(self, recorded: int) -> None:
-        lead = (
-            f"{recorded} SSH option that runs a program was saved before this version and needs"
-            if recorded == 1 else
-            f"{recorded} SSH options that run programs were saved before this version and need"
-        )
         self.notify(
-            lead + " your approval: Settings > Connections.",
+            trn(
+                "{count} SSH option that runs a program was saved before this version and needs"
+                " your approval: Settings > Connections.",
+                "{count} SSH options that run programs were saved before this version and need"
+                " your approval: Settings > Connections.",
+                count=recorded,
+            ),
             severity="warning", timeout=15, markup=False,
         )
 
@@ -1267,29 +1275,29 @@ class ServonautApp(App):
         from servonaut.services.relay_manager import RelayState
         result = await self.relay_manager.start()
         if result.state is RelayState.CONNECTING:
-            self.notify("Connecting to Servonaut relay…",
+            self.notify(tr("Connecting to Servonaut relay…"),
                         severity="information", timeout=3)
         elif result.state is RelayState.EXTERNAL:
             self.notify(
-                f"MCP relay: using external listener (PID {result.external_owner.pid}).",
+                tr("MCP relay: using external listener (PID {pid}).", pid=result.external_owner.pid),
                 severity="information", timeout=4,
                 markup=False,
             )
         elif result.state is RelayState.NO_ENTITLEMENT:
             self.notify(
-                f"MCP relay disabled by your plan. Upgrade at {PRICING_URL}",
+                tr("MCP relay disabled by your plan. Upgrade at {url}", url=PRICING_URL),
                 severity="warning", timeout=6,
             )
         elif result.state is RelayState.NOT_CONFIGURED:
             self.notify(
-                "MCP relay URLs not configured. See ~/.servonaut/config.json.",
+                tr("MCP relay URLs not configured. See ~/.servonaut/config.json."),
                 severity="warning", timeout=6,
             )
         elif result.state is RelayState.ERROR:
             # Long enough to read a refused-URL reason; also kept on the
             # relay status screen. The message is plain text, not markup.
             self.notify(
-                f"MCP relay failed to start: {result.message}",
+                tr("MCP relay failed to start: {error}", error=result.message),
                 severity="error", timeout=20, markup=False,
             )
 
@@ -1320,7 +1328,7 @@ class ServonautApp(App):
             refresh_gates()
         try:
             self.notify(
-                "Your Servonaut sign-in has ended. Sign in again from Account / login.",
+                tr("Your Servonaut sign-in has ended. Sign in again from Account / login."),
                 severity="warning",
                 timeout=15,
                 markup=False,
@@ -1514,7 +1522,7 @@ class ServonautApp(App):
         from servonaut.services.vault.display import granted_access_lines
 
         for line in granted_access_lines(results):
-            self.notify(scrub_for_demo(self, line), title="Access granted", timeout=10, markup=False)
+            self.notify(scrub_for_demo(self, line), title=tr("Access granted"), timeout=10, markup=False)
         runs = [run for run in results if isinstance(run, dict)] if isinstance(results, list) else []
         for run in runs:
             vault = run.get("vault") if isinstance(run.get("vault"), dict) else {}
@@ -1523,8 +1531,8 @@ class ServonautApp(App):
                 continue
             self._announced_blocked_vaults.add(vault_id)
             self.notify(
-                scrub_for_demo(self, "A team vault needs you to approve a vault identity. Open Vault and choose Process grants."),
-                title="Vault", severity="warning", timeout=10, markup=False,
+                scrub_for_demo(self, tr("A team vault needs you to approve a vault identity. Open Vault and choose Process grants.")),
+                title=tr("Vault"), severity="warning", timeout=10, markup=False,
             )
 
     async def _run_vault_background(self) -> None:
@@ -1556,7 +1564,7 @@ class ServonautApp(App):
             self.vault_available = False
             self.notify(
                 format_update_required_message(exc, runtime=self.runtime_layout),
-                title="Vault", severity="warning", timeout=12, markup=False,
+                title=tr("Vault"), severity="warning", timeout=12, markup=False,
             )
         except TransportError as exc:
             # An optional Vault endpoint can be temporarily unavailable while
@@ -1573,9 +1581,9 @@ class ServonautApp(App):
             # A locked store or unverified server state must never grant keys.
             logger.warning("Vault background processing stopped: %s", type(exc).__name__)
             if self.vault_available or self.vault_update_required:
-                message = "Vault background access needs attention. Open Vault to review it."
+                message = tr("Vault background access needs attention. Open Vault to review it.")
             else:
-                message = "Vault is unavailable. Restart Servonaut to retry."
+                message = tr("Vault is unavailable. Restart Servonaut to retry.")
             self.notify(
                 message,
                 severity="warning", markup=False,
@@ -1591,7 +1599,7 @@ class ServonautApp(App):
 
     def _on_ca_enrollment_requested(self, notice) -> None:
         """Point the user at waiting SSH CA jobs; carrying one out needs their confirmation."""
-        self.notify(notice["message"], title="SSH certificates", severity="information", timeout=30, markup=False)
+        self.notify(notice["message"], title=tr("SSH certificates"), severity="information", timeout=30, markup=False)
 
     def _wire_vault_ssh(self) -> None:
         """Let every in-app SSH path use a server's Servonaut Vault key.
@@ -1792,7 +1800,7 @@ class ServonautApp(App):
                         maybe_install_demo_chat_replay,
                     )
                     if maybe_install_demo_chat_replay(self.api_client, True) is not None:
-                        self.notify("Demo chat replay active", severity="information")
+                        self.notify(tr("Demo chat replay active"), severity="information")
                 except Exception as e:  # pragma: no cover - defensive
                     logger.debug("Demo chat replay not installed: %s", e)
             # T4.5 — provider preference resolver. Pure (no I/O) — safe
@@ -1956,8 +1964,10 @@ class ServonautApp(App):
                 def _on_key_mismatch_notify() -> None:
                     try:
                         self.notify(
-                            "Memory Sync key changed on another device — "
-                            "re-unlock from the Memory Sync screen to resume sync.",
+                            tr(
+                                "Memory Sync key changed on another device — "
+                                "re-unlock from the Memory Sync screen to resume sync."
+                            ),
                             severity="warning",
                             timeout=10,
                             markup=False,
@@ -2208,7 +2218,7 @@ class ServonautApp(App):
         from servonaut.services.memory.custody_errors import custody_error_message
 
         self.notify(
-            custody_error_message(exc) or "Memory Sync is locked.",
+            custody_error_message(exc) or tr("Memory Sync is locked."),
             severity="information", timeout=8, markup=False,
         )
 
@@ -2692,7 +2702,7 @@ class ServonautApp(App):
                     "sync stays dormant"
                 )
                 self.notify(
-                    "Memory Sync locked — open Memory Sync to unlock.",
+                    tr("Memory Sync locked — open Memory Sync to unlock."),
                     severity="information",
                     timeout=5,
                 )
@@ -2701,7 +2711,7 @@ class ServonautApp(App):
                 if not is_wrong_passphrase(exc):
                     logger.warning("prompt_memory_sync_unlock: unlock failed: %s", exc)
                     self.notify(
-                        describe_sync_error(exc, failure_prefix="Could not unlock Memory Sync"),
+                        describe_sync_error(exc, failure_prefix=tr("Could not unlock Memory Sync")),
                         severity="error",
                         timeout=8,
                         markup=False,
@@ -2710,7 +2720,10 @@ class ServonautApp(App):
                 if os.environ.get(MEMORY_PASSPHRASE_ENV):
                     # No dialog to reopen: asking again would reuse the same passphrase.
                     self.notify(
-                        f"The passphrase in {MEMORY_PASSPHRASE_ENV} does not unlock Memory Sync.",
+                        tr(
+                            "The passphrase in {variable} does not unlock Memory Sync.",
+                            variable=MEMORY_PASSPHRASE_ENV,
+                        ),
                         severity="error",
                         timeout=8,
                         markup=False,
@@ -2720,7 +2733,7 @@ class ServonautApp(App):
                 self.notify(WRONG_PASSPHRASE_MESSAGE, severity="error", timeout=6, markup=False)
                 continue
             await self._after_memory_unlock()
-            self.notify("Memory Sync unlocked.", severity="information", timeout=4)
+            self.notify(tr("Memory Sync unlocked."), severity="information", timeout=4)
             return
 
     def _refresh_fleet_auto_scan_loop(self) -> None:
@@ -3061,7 +3074,7 @@ class ServonautApp(App):
         try:
             fleet_scan_service = getattr(self, "fleet_scan_service", None)
             if fleet_scan_service is None:
-                self.notify("Fleet scan service not available.", severity="error")
+                self.notify(tr("Fleet scan service not available."), severity="error")
                 return
 
             result = await fleet_scan_service.scan(
@@ -3076,7 +3089,7 @@ class ServonautApp(App):
         except Exception:
             logger.exception("Fleet manual scan crashed")
             self.notify(
-                "Fleet scan crashed — check logs for details.",
+                tr("Fleet scan crashed — check logs for details."),
                 severity="error",
                 markup=False,
             )
@@ -3095,7 +3108,7 @@ class ServonautApp(App):
 
         # Success path: notify and hand off to the screen.
         self.notify(
-            f"Fleet scan done: {result.summary_text()}.",
+            tr("Fleet scan done: {summary}.", summary=result.summary_text()),
             markup=False,
         )
         self._refresh_fleet_panels_after_scan(result, quiet=False)
@@ -3158,12 +3171,23 @@ class ServonautApp(App):
         demo = bool(self.demo_mode) and self.redaction_service is not None
         rows = (self._instances_pristine if demo else self.instances) or []
         row = next((r for r in rows if isinstance(r, dict) and r.get("id") == pending.instance_id), None)
-        label = str(row.get("name") or row.get("id")) if row else "a server"
-        if row and demo:
-            label = self.redaction_service.redact_name(label)
+        if row:
+            label = str(row.get("name") or row.get("id"))
+            if demo:
+                label = self.redaction_service.redact_name(label)
+            message = tr(
+                "A team member's memory key changed, so {server} is not shared with "
+                "them yet. Confirm it in Fleet memory: select the server, then {key}.",
+                server=label, key="S",
+            )
+        else:
+            message = tr(
+                "A team member's memory key changed, so a server is not shared with "
+                "them yet. Confirm it in Fleet memory: select the server, then {key}.",
+                key="S",
+            )
         self.notify(
-            f"A team member's memory key changed, so {label} is not shared with "
-            "them yet. Confirm it in Fleet memory: select the server, then S.",
+            message,
             severity="warning",
             markup=False,
         )
@@ -3232,7 +3256,7 @@ class ServonautApp(App):
         result = await self.push_screen_wait(PassphraseEnrolModal(mode=mode))
         if result is None:
             raise RuntimeError(
-                f"Memory keypair {mode} cancelled by user"
+                f"Memory keypair {mode} cancelled by user"  # not-ui: the setup screen looks for "cancelled"
             )
         # Honor the "Remember on this device" opt-in: store the passphrase
         # in the OS keychain and flag it in config for startup reactivation.
@@ -3264,8 +3288,10 @@ class ServonautApp(App):
                     # keychain backend on this machine — be honest rather than
                     # silently re-prompting on every launch.
                     self.notify(
-                        "No OS keychain available on this device — couldn't "
-                        "save the passphrase. You'll be asked again next time.",
+                        tr(
+                            "No OS keychain available on this device — couldn't "
+                            "save the passphrase. You'll be asked again next time."
+                        ),
                         severity="warning",
                         timeout=7,
                     )
@@ -3301,7 +3327,7 @@ class ServonautApp(App):
             self._notify_vault_custody_locked(VaultCustodyLocked("vault_locked"))
         else:
             self.notify(
-                "Memory Sync is locked. Open Memory Sync to unlock it, then try again.",
+                tr("Memory Sync is locked. Open Memory Sync to unlock it, then try again."),
                 severity="warning", markup=False,
             )
         return False
@@ -3367,11 +3393,15 @@ class ServonautApp(App):
         from servonaut.utils.platform_utils import copy_to_clipboard
         if copy_to_clipboard(clean):
             lines = len(clean.splitlines())
-            label = f"{lines} lines" if lines > 1 else f"{len(clean)} chars"
-            self.notify(f"Copied {label}", severity="information")
+            message = (
+                trn("Copied {count} line", "Copied {count} lines", count=lines)
+                if lines > 1
+                else trn("Copied {count} char", "Copied {count} chars", count=len(clean))
+            )
+            self.notify(message, severity="information")
         else:
             self.copy_to_clipboard(clean)
-            self.notify("Copied (via terminal)", severity="information")
+            self.notify(tr("Copied (via terminal)"), severity="information")
 
     def action_show_help(self) -> None:
         """Show help screen from any context, scrolled to the active screen's topic."""
@@ -3476,7 +3506,7 @@ class ServonautApp(App):
             self._restore_instances_in_place()
             self.demo_mode = False
             self.redaction_service = None
-            self.notify("Demo mode OFF — real data restored.", severity="warning", timeout=4)
+            self.notify(tr("Demo mode OFF — real data restored."), severity="warning", timeout=4)
         else:
             import copy
 
@@ -3493,8 +3523,10 @@ class ServonautApp(App):
             self.redaction_service.redact_instances(self.instances)
             self.demo_mode = True
             self.notify(
-                "Demo mode ON — open screens redrawn; reopen any dialog or "
-                "form that was already open.",
+                tr(
+                    "Demo mode ON — open screens redrawn; reopen any dialog or "
+                    "form that was already open."
+                ),
                 severity="information",
                 timeout=6,
             )
@@ -3595,41 +3627,76 @@ class ServonautApp(App):
     # Destinations remain available from the palette on every screen, including
     # those whose sidebar has not adopted explicit keyboard navigation yet.
     _PALETTE_NAVIGATION = (
-        ("Instances", "nav_list", "Fleet table: every server across providers"),
-        ("Custom servers", "nav_custom_servers", "Add, edit and remove non-cloud servers"),
-        ("Local SSH keys", "nav_keys", "Local ~/.ssh keys, overrides and agent"),
-        ("Fleet memory", "nav_memory", "Fleet-wide server memory"),
-        ("Config sync", "nav_sync_config", "Push or pull your config across devices"),
-        ("Memory Sync", "nav_memory_sync", "Encrypted server-memory backup across devices"),
-        ("Secrets", "nav_secrets", "Secrets provider and DB-credential vault"),
-        ("Vault", "nav_vault", "Encrypted vault identities, SSH keys and secrets"),
-        ("SSH certificates", "nav_ca", "Team SSH certificate authority and audit"),
-        ("BW SSH vault", "nav_bw_vault", "Bitwarden SSH-key items and the servers using them"),
-        ("Findings", "nav_findings", "Proactive monitoring findings across the fleet"),
-        ("Agent activity", "nav_agent_activity", "Read-only audit log of MCP, UI chat, and proactive agent calls"),
-        ("Drift events", "nav_drift", "Configuration drift and anomaly events"),
-        ("Memory export", "nav_memory_export", "Signed compliance export of server memory"),
-        ("Settings", "nav_settings", "Configuration, scan rules and AI provider"),
-        ("AWS manage", "nav_aws_manage", "Create, start, stop, reboot and terminate EC2 instances"),
-        ("AWS object storage", "nav_aws_s3", "S3 buckets and objects"),
-        ("CloudWatch", "nav_cloudwatch", "CloudWatch log groups and events"),
-        ("IP ban manager", "nav_ip_ban", "Ban IPs via WAF, security groups or NACLs"),
-        ("CloudTrail", "nav_cloudtrail", "AWS API activity and events"),
-        ("OVH manage", "nav_ovh_manage", "Create, start, stop, reboot and delete OVH instances"),
-        ("OVH DNS zones", "nav_ovh_dns", "OVH DNS zones and records"),
-        ("OVH IP management", "nav_ovh_ips", "OVH IP blocks and failover IPs"),
-        ("OVH block storage", "nav_ovh_storage", "OVH block storage volumes"),
-        ("OVH billing", "nav_ovh_billing", "OVH invoices and consumption"),
-        ("OVH SSH keys", "nav_ovh_ssh_keys", "SSH keys on OVH cloud projects"),
-        ("OVH object storage", "nav_ovh_s3", "OVH Object Storage buckets"),
-        ("Hetzner manage", "nav_hetzner_manage", "Create, start, stop, reboot and delete Hetzner servers"),
-        ("Hetzner networks", "nav_hetzner_networks", "Manage private networks, subnets, routes and server attachments"),
-        ("Hetzner Robot", "nav_hetzner_robot", "Inspect Robot dedicated servers and review resets"),
-        ("Hetzner SSH keys", "nav_hetzner_ssh_keys", "Hetzner project SSH keys"),
-        ("Hetzner object storage", "nav_hetzner_s3", "Hetzner Object Storage buckets"),
-        ("Account", "nav_login", "Sign in to your Servonaut account"),
-        ("Teams", "nav_teams", "Team members and shared access"),
-        ("Report a bug", "nav_bug_report", "Send a bug report after reviewing what it contains"),
+        (tr("Go to Instances"), "nav_list",
+         tr("Fleet table: every server across providers")),
+        (tr("Go to Custom servers"), "nav_custom_servers",
+         tr("Add, edit and remove non-cloud servers")),
+        (tr("Go to Local SSH keys"), "nav_keys",
+         tr("Local ~/.ssh keys, overrides and agent")),
+        (tr("Go to Fleet memory"), "nav_memory",
+         tr("Fleet-wide server memory")),
+        (tr("Go to Config sync"), "nav_sync_config",
+         tr("Push or pull your config across devices")),
+        (tr("Go to Memory Sync"), "nav_memory_sync",
+         tr("Encrypted server-memory backup across devices")),
+        (tr("Go to Secrets"), "nav_secrets",
+         tr("Secrets provider and DB-credential vault")),
+        (tr("Go to Vault"), "nav_vault",
+         tr("Encrypted vault identities, SSH keys and secrets")),
+        (tr("Go to SSH certificates"), "nav_ca",
+         tr("Team SSH certificate authority and audit")),
+        (tr("Go to BW SSH vault"), "nav_bw_vault",
+         tr("Bitwarden SSH-key items and the servers using them")),
+        (tr("Go to Findings"), "nav_findings",
+         tr("Proactive monitoring findings across the fleet")),
+        (tr("Go to Agent activity"), "nav_agent_activity",
+         tr("Read-only audit log of MCP, UI chat, and proactive agent calls")),
+        (tr("Go to Drift events"), "nav_drift",
+         tr("Configuration drift and anomaly events")),
+        (tr("Go to Memory export"), "nav_memory_export",
+         tr("Signed compliance export of server memory")),
+        (tr("Go to Settings"), "nav_settings",
+         tr("Configuration, scan rules and AI provider")),
+        (tr("Go to AWS manage"), "nav_aws_manage",
+         tr("Create, start, stop, reboot and terminate EC2 instances")),
+        (tr("Go to AWS object storage"), "nav_aws_s3",
+         tr("S3 buckets and objects")),
+        (tr("Go to CloudWatch"), "nav_cloudwatch",
+         tr("CloudWatch log groups and events")),
+        (tr("Go to IP ban manager"), "nav_ip_ban",
+         tr("Ban IPs via WAF, security groups or NACLs")),
+        (tr("Go to CloudTrail"), "nav_cloudtrail",
+         tr("AWS API activity and events")),
+        (tr("Go to OVH manage"), "nav_ovh_manage",
+         tr("Create, start, stop, reboot and delete OVH instances")),
+        (tr("Go to OVH DNS zones"), "nav_ovh_dns",
+         tr("OVH DNS zones and records")),
+        (tr("Go to OVH IP management"), "nav_ovh_ips",
+         tr("OVH IP blocks and failover IPs")),
+        (tr("Go to OVH block storage"), "nav_ovh_storage",
+         tr("OVH block storage volumes")),
+        (tr("Go to OVH billing"), "nav_ovh_billing",
+         tr("OVH invoices and consumption")),
+        (tr("Go to OVH SSH keys"), "nav_ovh_ssh_keys",
+         tr("SSH keys on OVH cloud projects")),
+        (tr("Go to OVH object storage"), "nav_ovh_s3",
+         tr("OVH Object Storage buckets")),
+        (tr("Go to Hetzner manage"), "nav_hetzner_manage",
+         tr("Create, start, stop, reboot and delete Hetzner servers")),
+        (tr("Go to Hetzner networks"), "nav_hetzner_networks",
+         tr("Manage private networks, subnets, routes and server attachments")),
+        (tr("Go to Hetzner Robot"), "nav_hetzner_robot",
+         tr("Inspect Robot dedicated servers and review resets")),
+        (tr("Go to Hetzner SSH keys"), "nav_hetzner_ssh_keys",
+         tr("Hetzner project SSH keys")),
+        (tr("Go to Hetzner object storage"), "nav_hetzner_s3",
+         tr("Hetzner Object Storage buckets")),
+        (tr("Go to Account"), "nav_login",
+         tr("Sign in to your Servonaut account")),
+        (tr("Go to Teams"), "nav_teams",
+         tr("Team members and shared access")),
+        (tr("Go to Report a bug"), "nav_bug_report",
+         tr("Send a bug report after reviewing what it contains")),
     )
 
     def get_system_commands(self, screen):
@@ -3642,27 +3709,29 @@ class ServonautApp(App):
         if (self._transfers_active() and type(screen).__name__ != "FilesScreen"
                 and not isinstance(screen, ModalScreen)):
             yield SystemCommand(
-                "Show transfers", "Open Files with the transfer queue",
+                tr("Show transfers"), tr("Open Files with the transfer queue"),
                 self._show_transfers,
             )
         if (not isinstance(screen, ModalScreen) and not self._navigation_hold_reason()
                 and screen.query("#chat-panel")):
             yield SystemCommand(
-                "End chat", "End this chat and stop its reply, even when collapsed (F3)",
+                tr("End chat"),
+                tr("End this chat and stop its reply, even when collapsed ({key})", key="F3"),
                 self.action_end_chat,
             )
         if isinstance(screen, WorkspaceScreen) and not self._navigation_hold_reason():
             yield SystemCommand(
-                "Toggle navigation", "Show or hide the navigation pane",
+                tr("Toggle navigation"), tr("Show or hide the navigation pane"),
                 self.action_toggle_navigation,
             )
             yield SystemCommand(
-                "Focus navigation", "Move to navigation; Esc returns to content",
+                tr("Focus navigation"),
+                tr("Move to navigation; {key} returns to content", key="Esc"),
                 self.action_focus_navigation,
             )
             if self.apt_upgrade_state is not None and self.apt_upgrade_state.restart_version:
                 yield SystemCommand(
-                    "Restart Servonaut", "Close this window and start the installed version",
+                    tr("Restart Servonaut"), tr("Close this window and start the installed version"),
                     self.request_apt_restart,
                 )
 
@@ -3672,7 +3741,7 @@ class ServonautApp(App):
             if not is_nav_route_visible(self, target_id):
                 continue
             yield SystemCommand(
-                f"Go to {title}",
+                title,
                 help_text,
                 lambda target=target_id: self.post_message(Sidebar.NavigationRequested(target)),
             )
@@ -3683,39 +3752,39 @@ class ServonautApp(App):
             if isinstance(screen, HetznerManagerScreen):
                 yield from screen.project_workspace_commands()
             for spec in PANELS:
-                kw = ", ".join(spec.keywords[:5])
+                kw = trc("between items of a list", ", ").join(spec.keywords[:5])
                 desc = f"{spec.group} — {kw}" if kw else spec.group
                 yield SystemCommand(
-                    f"Settings: {spec.title}",
+                    tr("Settings: {category}", category=spec.title),
                     desc,
                     lambda pid=spec.id: self.open_settings_screen(pid),
                 )
             yield SystemCommand(
-                "Add custom server",
-                "Open Custom servers and start adding a new host",
+                tr("Add custom server"),
+                tr("Open Custom servers and start adding a new host"),
                 self._open_add_custom_server,
             )
             yield SystemCommand(
-                "Scan all servers for keywords",
-                "Run configured keyword scans across all running servers",
+                tr("Scan all servers for keywords"),
+                tr("Run configured keyword scans across all running servers"),
                 self._run_global_scan,
             )
             if aws_on:
                 yield SystemCommand(
-                    "Launch AWS EC2 instance",
-                    "Open the EC2 instance launch wizard",
+                    tr("Launch AWS EC2 instance"),
+                    tr("Open the EC2 instance launch wizard"),
                     self._open_aws_create_wizard,
                 )
             if self.provider_available("hetzner"):
                 yield SystemCommand(
-                    "Create Hetzner Cloud server",
-                    "Open the Hetzner server creation wizard",
+                    tr("Create Hetzner Cloud server"),
+                    tr("Open the Hetzner server creation wizard"),
                     self._open_hetzner_create_wizard,
                 )
             if self.provider_available("ovh"):
                 yield SystemCommand(
-                    "Create OVH Public Cloud instance",
-                    "Open the OVH instance creation wizard",
+                    tr("Create OVH Public Cloud instance"),
+                    tr("Open the OVH instance creation wizard"),
                     self._open_ovh_create_wizard,
                 )
 
@@ -3724,8 +3793,8 @@ class ServonautApp(App):
         from servonaut.widgets.relay_indicator import open_relay_status
 
         yield SystemCommand(
-            "Relay status",
-            "MCP relay connection: its state, restart and stop",
+            tr("Relay status"),
+            tr("MCP relay connection: its state, restart and stop"),
             lambda: open_relay_status(self),
         )
 
@@ -3936,7 +4005,7 @@ class ServonautApp(App):
     def open_url(self, url: str, *, new_tab: bool = True) -> None:
         """Open a web address; a link may name any scheme, only http/https are opened."""
         if not is_web_url(url):
-            self.notify("Only web links (http/https) can be opened.", severity="warning", markup=False)
+            self.notify(tr("Only web links (http/https) can be opened."), severity="warning", markup=False)
             return
         super().open_url(url, new_tab=new_tab)
 
@@ -4001,7 +4070,7 @@ class ServonautApp(App):
         summary = self.transfer_manager.summary()
         unfinished = [
             text for count, text in (
-                (summary.running, f"{summary.running} running"),
+                (summary.running, trn("{count} running", "{count} running", count=summary.running)),
                 (summary.queued, queued_text(summary)),
             ) if count
         ]
@@ -4017,11 +4086,14 @@ class ServonautApp(App):
 
         self.push_screen(
             ConfirmActionScreen(
-                title="Quit with unfinished transfers",
-                description=f"Transfers are not finished: {' · '.join(unfinished)}. Quit and stop them?",
-                consequences=["Stop every running and queued transfer"],
-                confirm_text="quit",
-                action_label="Quit",
+                title=tr("Quit with unfinished transfers"),
+                description=tr(
+                    "Transfers are not finished: {transfers}. Quit and stop them?",
+                    transfers=" · ".join(unfinished),
+                ),
+                consequences=[tr("Stop every running and queued transfer")],
+                confirm_text="quit",  # not-ui: typed to confirm
+                action_label=tr("Quit"),
                 severity="warning",
             ),
             callback=_answer,
@@ -4054,8 +4126,8 @@ class ServonautApp(App):
                 )
 
         self.push_screen(ConfirmModal(
-            "Install on quit",
-            "Servonaut will close to install the update. Save your work before continuing.",
+            tr("Install on quit"),
+            tr("Servonaut will close to install the update. Save your work before continuing."),
         ), accepted)
 
     async def _install_macos_after_confirmation(self, progress: Callable[[bool], None] | None = None) -> None:
@@ -4071,7 +4143,7 @@ class ServonautApp(App):
             def download():
                 installation = Installation.from_runtime(self.runtime_layout)
                 if installation is None:
-                    raise MacUpdateError("This installation needs a guided update.")
+                    raise MacUpdateError("This installation needs a guided update.")  # not-ui: replaced by the message below
                 installation.validate_offer()
                 return self.update_service.stage_macos_desktop_update()
 
@@ -4080,7 +4152,7 @@ class ServonautApp(App):
             try:
                 staged = await asyncio.to_thread(download)
             except (OSError, RuntimeCapabilityError, MacUpdateError, KeyError, ValueError):
-                return False, "Automatic installation is unavailable. Use Download and install in Updates."
+                return False, tr("Automatic installation is unavailable. Use Download and install in Updates.")
             finally:
                 if progress is not None:
                     progress(False)
@@ -4126,7 +4198,7 @@ class ServonautApp(App):
                 self._apt_notices_pending.add(installed)
                 self.run_worker(self._notify_apt_upgrade(installed), group="apt_upgrade_notice", exit_on_error=False)
         elif state.change is AptChange.REMOVED and (old is None or old.change is not AptChange.REMOVED):
-            self.notify("The Servonaut package was removed.", severity="warning", markup=False)
+            self.notify(tr("The Servonaut package was removed."), severity="warning", markup=False)
 
     async def _notify_apt_upgrade(self, installed: AptBuildIdentity) -> None:
         from servonaut.services.apt_runtime import package_update_notice
@@ -4155,7 +4227,7 @@ class ServonautApp(App):
         if self._apt_restart_pending or state is None or not state.restart_version or self._refuse_navigation():
             return
         if isinstance(self.screen, ModalScreen):
-            self.notify("Close the current dialog before restarting Servonaut.", severity="warning", markup=False)
+            self.notify(tr("Close the current dialog before restarting Servonaut."), severity="warning", markup=False)
             return
         from servonaut.services.apt_runtime import restart_instruction
         from servonaut.screens.snapshot_manager import ConfirmModal
@@ -4169,9 +4241,12 @@ class ServonautApp(App):
                 self._apt_restart_pending = False
 
         self.push_screen(ConfirmModal(
-            "Restart Servonaut",
-            f"{restart_instruction(self.runtime_layout.product_version, state.restart_version)}? Save your work first. "
-            "This window and its active sessions will close.",
+            tr("Restart Servonaut"),
+            tr(
+                "{question}? Save your work first. "
+                "This window and its active sessions will close.",
+                question=restart_instruction(self.runtime_layout.product_version, state.restart_version),
+            ),
         ), accepted)
 
     async def _restart_after_apt(self, target: AptBuildIdentity) -> None:
@@ -4183,7 +4258,7 @@ class ServonautApp(App):
             if state is not None and state.restart_version and state.installed == target:
                 self.exit(return_code=APT_RESTART_EXIT_CODE)
             else:
-                self.notify("The package changed. Check Settings → Updates before restarting.", severity="warning", markup=False)
+                self.notify(tr("The package changed. Check Settings → Updates before restarting."), severity="warning", markup=False)
         finally:
             self._apt_restart_pending = False
 
@@ -4277,7 +4352,7 @@ class ServonautApp(App):
             auth = getattr(self, 'auth_service', None)
             if not auth or not auth.has_feature("team_workspaces"):
                 self.notify(
-                    "Team management requires a Teams subscription.",
+                    tr("Team management requires a Teams subscription."),
                     severity="warning",
                 )
                 return
@@ -4288,14 +4363,14 @@ class ServonautApp(App):
             if not auth or not auth.is_authenticated:
                 from servonaut.screens.login import LoginScreen
                 self.notify(
-                    "Sign in to manage config snapshots.",
+                    tr("Sign in to manage config snapshots."),
                     severity="information",
                 )
                 self.switch_screen(LoginScreen(return_to="sync_config"))
                 return
             if not auth.has_feature("config_sync"):
                 self.notify(
-                    "Config sync requires a Solo or Teams subscription.",
+                    tr("Config sync requires a Solo or Teams subscription."),
                     severity="warning",
                 )
                 return
@@ -4330,7 +4405,10 @@ class ServonautApp(App):
         elif target_id == "nav_bug_report":
             if self.bug_report_service is None:
                 self.notify(
-                    "Bug reporting requires httpx. Install with: pip install 'servonaut[pro]'",
+                    tr(
+                        "Bug reporting requires httpx. Install with: {command}",
+                        command="pip install 'servonaut[pro]'",  # not-ui: a command
+                    ),
                     severity="warning",
                 )
                 return
@@ -4343,8 +4421,10 @@ class ServonautApp(App):
         elif target_id == "nav_hetzner_manage":
             if not self.provider_available("hetzner"):
                 self.notify(
-                    "Hetzner is not configured. Visit Settings → Hetzner "
-                    "to set up a token.",
+                    tr(
+                        "Hetzner is not configured. Visit Settings → Hetzner "
+                        "to set up a token."
+                    ),
                     severity="warning", markup=False,
                 )
                 return
@@ -4353,8 +4433,10 @@ class ServonautApp(App):
         elif target_id == "nav_hetzner_networks":
             if not self.provider_available("hetzner"):
                 self.notify(
-                    "Hetzner is not configured. Visit Settings → Hetzner "
-                    "to set up a token.",
+                    tr(
+                        "Hetzner is not configured. Visit Settings → Hetzner "
+                        "to set up a token."
+                    ),
                     severity="warning", markup=False,
                 )
                 return
@@ -4363,8 +4445,10 @@ class ServonautApp(App):
         elif target_id == "nav_hetzner_ssh_keys":
             if not self.provider_available("hetzner"):
                 self.notify(
-                    "Hetzner is not configured. Visit Settings → Hetzner "
-                    "to set up a token.",
+                    tr(
+                        "Hetzner is not configured. Visit Settings → Hetzner "
+                        "to set up a token."
+                    ),
                     severity="warning", markup=False,
                 )
                 return
@@ -4373,8 +4457,10 @@ class ServonautApp(App):
         elif target_id == "nav_ovh_manage":
             if not self.provider_available("ovh"):
                 self.notify(
-                    "OVHcloud is not configured. Visit Settings → OVHcloud to "
-                    "set up credentials.",
+                    tr(
+                        "OVHcloud is not configured. Visit Settings → OVHcloud to "
+                        "set up credentials."
+                    ),
                     severity="warning", markup=False,
                 )
                 return
@@ -4388,8 +4474,11 @@ class ServonautApp(App):
             svc = getattr(self, f"{provider}_object_storage_service", None)
             if svc is None:
                 self.notify(
-                    f"{provider.upper()} Object Storage is not configured. "
-                    "Visit Settings to add credentials.",
+                    tr(
+                        "{provider} Object Storage is not configured. "
+                        "Visit Settings to add credentials.",
+                        provider=provider.upper(),
+                    ),
                     severity="warning", markup=False,
                 )
                 return
@@ -4431,19 +4520,23 @@ class ServonautApp(App):
 
         instances = self.instances
         if not instances:
-            self.notify("No instances loaded. Load instances first.", severity="warning")
+            self.notify(tr("No instances loaded. Load instances first."), severity="warning")
             return
 
         targets = [i for i in instances if is_scannable(i)]
         if not targets:
-            self.notify("No running servers to scan.", severity="warning")
+            self.notify(tr("No running servers to scan."), severity="warning")
             return
 
         def _on_confirm(confirmed: Optional[bool]) -> None:
             if not confirmed:
                 return
             self.notify(
-                f"Starting keyword scan across {len(targets)} servers...",
+                trn(
+                    "Starting keyword scan across {count} server...",
+                    "Starting keyword scan across {count} servers...",
+                    count=len(targets),
+                ),
                 severity="information",
             )
             self.run_worker(
@@ -4466,20 +4559,23 @@ class ServonautApp(App):
 
         instances = self.instances
         if not instances:
-            self.notify("No instances loaded. Load instances first.", severity="warning")
+            self.notify(tr("No instances loaded. Load instances first."), severity="warning")
             return
 
         targets = [i for i in instances if is_scannable(i)]
         if not targets:
-            self.notify("No running servers to scan.", severity="warning")
+            self.notify(tr("No running servers to scan."), severity="warning")
             return
 
         total = len(targets)
         scanned = 0
         unreachable: List[str] = []
         for idx, instance in enumerate(targets, 1):
-            name = instance.get('name') or instance.get('id', 'unknown')
-            self.notify(f"Scanning {idx}/{total}: {name}...", severity="information", markup=False)
+            name = instance.get('name') or instance.get('id', tr("unknown"))
+            self.notify(
+                tr("Scanning {index}/{total}: {server}...", index=idx, total=total, server=name),
+                severity="information", markup=False,
+            )
             try:
                 # Demo mode redacts the row; connect to and key by the real one.
                 results = await self.scan_service.scan_server(
@@ -4491,19 +4587,30 @@ class ServonautApp(App):
                 # ssh's own message names the real host and user; demo mode
                 # shows only the reason category.
                 reason = e.describe(redact=bool(self.demo_mode))
-                self.notify(f"Could not connect to {name}: {reason}", severity="warning", markup=False)
+                self.notify(
+                    tr("Could not connect to {server}: {reason}", server=name, reason=reason),
+                    severity="warning", markup=False,
+                )
                 continue
             except Exception as e:
                 # markup=False: a host-key message carries "[host]:port".
-                self.notify(f"Scan failed for {name}: {e}", severity="error", markup=False)
+                self.notify(
+                    tr("Scan failed for {server}: {error}", server=name, error=e),
+                    severity="error", markup=False,
+                )
                 continue
             if results:
                 self.keyword_store.save_results(self.real_instance_id(instance['id']), results)
                 scanned += 1
 
-        summary = f"Scan complete. {scanned}/{total} servers scanned."
+        summary = trn(
+            "Scan complete. {scanned}/{count} server scanned.",
+            "Scan complete. {scanned}/{count} servers scanned.",
+            count=total, scanned=scanned,
+        )
         if unreachable:
-            summary += f" Could not connect to: {', '.join(unreachable)}."
+            names = trc("between items of a list", ", ").join(unreachable)
+            summary = f"{summary} {tr('Could not connect to: {servers}.', servers=names)}"
         self.notify(summary, severity="warning" if unreachable else "information", markup=False)
 
     async def _refresh_entitlements_on_start(self) -> None:
@@ -4653,7 +4760,10 @@ class ServonautApp(App):
             return
         self._announced_update = latest
         self.notify(
-            f"Update available: v{latest} (you have v{service.current_version})",
+            tr(
+                "Update available: v{latest} (you have v{current})",
+                latest=latest, current=service.current_version,
+            ),
             severity="information",
             timeout=8,
         )
@@ -4670,7 +4780,10 @@ class ServonautApp(App):
             if observed and before != latest:
                 return
             self.notify(
-                f"Update available: v{latest} (you have v{self.update_service.current_version})",
+                tr(
+                    "Update available: v{latest} (you have v{current})",
+                    latest=latest, current=self.update_service.current_version,
+                ),
                 severity="information",
                 timeout=8,
             )
@@ -4753,11 +4866,15 @@ class ServonautApp(App):
             self._last_generation_offer = offer
             self._latest_version = snapshot.target_version
             self._show_update_button(snapshot.target_version)
-            message = (
-                f"Servonaut {snapshot.target_version} is being prepared" if not ready
-                else f"{snapshot.target_version} is ready and postponed" if snapshot.postponed_until
-                else f"{snapshot.target_version} is ready · starts the next time you open Servonaut"
-            )
+            version = snapshot.target_version
+            if not ready:
+                message = tr("Servonaut {version} is being prepared", version=version)
+            elif snapshot.postponed_until:
+                message = tr("{version} is ready and postponed", version=version)
+            else:
+                message = tr(
+                    "{version} is ready · starts the next time you open Servonaut", version=version,
+                )
             self.notify(message, markup=False)
         if (ready or preparing) and getattr(self, "_last_generation_presentation", None) != snapshot.target_version:
             if await asyncio.to_thread(mark_update_presented, snapshot.target_version):
@@ -4770,7 +4887,7 @@ class ServonautApp(App):
         from textual.widgets import Button
         try:
             btn = self.screen.query_one("#nav_update", Button)
-            btn.label = f"Update to v{version}"
+            btn.label = tr("Update to v{version}", version=version)
             btn.disabled = self._update_in_progress or self._update_worker_running()
             btn.remove_class("hidden")
         except Exception:
@@ -4799,7 +4916,7 @@ class ServonautApp(App):
     def _run_update(self) -> None:
         """Open Updates or start the existing manual upgrade from the sidebar."""
         if self._update_in_progress or self._update_worker_running():
-            self.notify("An update is already running.", severity="information")
+            self.notify(tr("An update is already running."), severity="information")
             return
         self._set_update_button_disabled(True)
         # A dedicated, non-exclusive group: an exclusive worker in the default
@@ -4821,9 +4938,9 @@ class ServonautApp(App):
                 self.open_settings_screen("updates")
                 return
             if not self._latest_version:
-                self.notify("Already up to date!", severity="information")
+                self.notify(tr("Already up to date!"), severity="information")
                 return
-            self.notify("Updating Servonaut...", severity="information")
+            self.notify(tr("Updating Servonaut..."), severity="information")
             success, message = await self.run_requested_upgrade()
             severity = "information" if success else "error"
             # The message can quote package-manager output, which is not markup.
@@ -4844,7 +4961,7 @@ class ServonautApp(App):
         self, operation: Callable[[], Awaitable[tuple[bool, str]]],
     ) -> tuple[bool, str]:
         if self._update_in_progress:
-            return False, "An update is already running."
+            return False, tr("An update is already running.")
         self._update_in_progress = True
         self._set_update_button_disabled(True)
         task = asyncio.create_task(self._finish_requested_upgrade(operation))
@@ -4858,7 +4975,7 @@ class ServonautApp(App):
             return await operation()
         except Exception:
             logger.exception("Manual update failed")
-            return False, "Could not run the update. Try again or update Servonaut manually."
+            return False, tr("Could not run the update. Try again or update Servonaut manually.")
         finally:
             self._requested_upgrade_task = None
             self._update_in_progress = False
@@ -4877,9 +4994,9 @@ class ServonautApp(App):
                 capture_output=True, text=True, timeout=prefs.upgrade_timeout,
             )
         except (OSError, subprocess.SubprocessError):
-            return False, "Could not run the pipx update command."
+            return False, tr("Could not run the pipx update command.")
         lines = result.stdout.strip().splitlines()
-        return result.returncode == 0, lines[-1] if lines else "The pipx update command finished."
+        return result.returncode == 0, lines[-1] if lines else tr("The pipx update command finished.")
 
     def _set_update_button_disabled(self, disabled: bool) -> None:
         """Toggle the sidebar update button on every screen in the stack."""

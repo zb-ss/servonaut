@@ -32,12 +32,14 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from servonaut.utils.markup import escape_markup as escape
+from rich.cells import cell_len
 from textual.binding import Binding
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._browser import open_browser_url
@@ -57,7 +59,7 @@ from servonaut.utils.instance_resolver import (
     is_aws_row,
     resolve_unique,
 )
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import literal, message_content
 from servonaut.utils.text_fit import cut
 from servonaut.widgets.planned_table import PlannedTable, plannable_width
 from servonaut.utils.theme_text import rebuild_keeping_cursor, themed_text
@@ -88,6 +90,29 @@ _STATUS_STYLE: Dict[str, str] = {
     "remediating": "$text-primary",
     "resolved": "$text-success",
     "suppressed": "dim",
+}
+
+# Severities and states as the screen words them; others are shown as sent.
+_SEVERITY_WORDS: Dict[str, str] = {
+    "critical": trc("finding severity", "critical"),
+    "high": trc("finding severity", "high"),
+    "medium": trc("finding severity", "medium"),
+    "low": trc("finding severity", "low"),
+    "info": trc("finding severity", "info"),
+}
+_STATUS_WORDS: Dict[str, str] = {
+    "detected": trc("finding state", "detected"),
+    "acked": trc("finding state", "acked"),
+    "remediating": trc("finding state", "remediating"),
+    "resolved": trc("finding state", "resolved"),
+    "suppressed": trc("finding state", "suppressed"),
+}
+_MARKED = {
+    "detected": tr("Finding marked detected."),
+    "acked": tr("Finding marked acked."),
+    "remediating": tr("Finding marked remediating."),
+    "resolved": tr("Finding marked resolved."),
+    "suppressed": tr("Finding marked suppressed."),
 }
 
 # Severity order for the summary line, worst first.
@@ -163,25 +188,36 @@ def _recon_note(recon: Any) -> str:
     """
     if not isinstance(recon, dict) or not recon.get("profile_used"):
         return ""
-    note = " · stack-aware scan"
+    note = tr("stack-aware scan")
     skipped = recon.get("skipped_by_recon")
     if isinstance(skipped, list) and skipped:
-        note += f" ({len(skipped)} detector(s) not applicable to this stack)"
-    return note
+        note = tr(
+            "stack-aware scan ({total} detector(s) not applicable to this stack)",
+            total=len(skipped),
+        )
+    return f" · {note}"
 
 
-def _styled(styles: Dict[str, str], value: str) -> Content:
-    return literal(value or "unknown", styles.get(value, ""))
+def _word(words: Dict[str, str], value: str, unknown: str) -> str:
+    return words.get(value, value) if value else unknown
+
+
+def _column_width(width: int, words: Dict[str, str]) -> int:
+    """*width*, or more when a translated word needs it."""
+    longest = max(map(cell_len, words.values()))
+    return max(width, longest) if longest > max(map(len, words)) else width
 
 
 def _severity_markup(severity: str) -> Content:
     """*severity* in its colour, as literal content (not for a table cell)."""
-    return _styled(_SEVERITY_STYLE, severity)
+    word = _word(_SEVERITY_WORDS, severity, trc("finding severity", "unknown"))
+    return literal(word, _SEVERITY_STYLE.get(severity, ""))
 
 
 def _status_markup(status: str) -> Content:
     """*status* in its colour, as literal content (not for a table cell)."""
-    return _styled(_STATUS_STYLE, status)
+    word = _word(_STATUS_WORDS, status, trc("finding state", "unknown"))
+    return literal(word, _STATUS_STYLE.get(status, ""))
 
 
 # Below this many cells the inbox drops its detector column and trims the rest.
@@ -223,20 +259,20 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 120
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("s", "scan_now", "Scan now", show=True),
-        Binding("enter", "open_selected", "Open", show=True),
-        Binding("f", "cycle_status", "Status filter", show=True),
-        Binding("v", "cycle_severity", "Severity filter", show=True),
-        Binding("n", "next_page", "Next page", show=False),
-        Binding("p", "prev_page", "Previous page", show=False),
-        Binding("u", "open_upgrade", "Upgrade", show=False),
-        Binding("o", "open_docs", "Docs", show=False),
-        Binding("l", "open_login", "Sign in", show=False),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("s", "scan_now", tr("Scan now"), show=True),
+        Binding("enter", "open_selected", trc("verb", "Open"), show=True),
+        Binding("f", "cycle_status", tr("Status filter"), show=True),
+        Binding("v", "cycle_severity", tr("Severity filter"), show=True),
+        Binding("n", "next_page", tr("Next page"), show=False),
+        Binding("p", "prev_page", tr("Previous page"), show=False),
+        Binding("u", "open_upgrade", tr("Upgrade"), show=False),
+        Binding("o", "open_docs", tr("Docs"), show=False),
+        Binding("l", "open_login", tr("Sign in"), show=False),
         # The relay bridge row is hidden unless the relay is down; the keys follow it.
-        Binding("c", "press_button('btn_findings_reconnect_relay')", "Reconnect relay", show=True),
-        Binding("t", "press_button('btn_findings_relay_settings')", "Relay settings", show=True),
+        Binding("c", "press_button('btn_findings_reconnect_relay')", tr("Reconnect relay"), show=True),
+        Binding("t", "press_button('btn_findings_relay_settings')", tr("Relay settings"), show=True),
     ]
 
     # Actions that only make sense when the findings table is active —
@@ -289,13 +325,13 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
             name = self._display_name(self._instance)
             scope = Content.assemble(" — ", literal(name, "dim"))
         yield SafeHeader()
-        yield WorkspaceControls("Findings")
+        yield WorkspaceControls(tr("Findings"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="findings_container", classes="workspace-content"):
                 yield Horizontal(
                     Static(
-                        Content.assemble(literal("Monitoring findings", "bold"), scope),
+                        Content.assemble(literal(tr("Monitoring findings"), "bold"), scope),
                         id="findings_title",
                         classes="screen-title",
                     ),
@@ -303,28 +339,32 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
                     id="findings_heading",
                 )
                 yield Static(
-                    "Scans run in the Servonaut cloud over your connected relay. "
-                    "Review evidence and triage findings for this server."
+                    tr(
+                        "Scans run in the Servonaut cloud over your connected relay. "
+                        "Review evidence and triage findings for this server."
+                    )
                     if self._instance is not None else
-                    "Scans run in the Servonaut cloud over your connected relay. "
-                    "Review evidence and triage findings across your servers.",
+                    tr(
+                        "Scans run in the Servonaut cloud over your connected relay. "
+                        "Review evidence and triage findings across your servers."
+                    ),
                     id="findings_subtitle",
                 )
                 yield Static("", id="findings_progress", classes="hidden")
                 yield VerticalScroll(id="findings_state_body", classes="hidden")
                 yield ActionRow(
-                    ActionButton("Reconnect relay", "c", short="Reconnect", role="primary", id="btn_findings_reconnect_relay"),
-                    ActionButton("Relay settings", "t", short="Relay", id="btn_findings_relay_settings"),
+                    ActionButton(tr("Reconnect relay"), "c", short=trc("short button label", "Reconnect"), role="primary", id="btn_findings_reconnect_relay"),
+                    ActionButton(tr("Relay settings"), "t", short=tr("Relay"), id="btn_findings_relay_settings"),
                     id="findings_relay_bridge",
                     classes="hidden",
                 )
                 with Horizontal(id="findings_triage_workspace"):
                     yield ActionRow(
-                        ActionButton("Scan now", "s", role="primary", id="btn_findings_scan"),
-                        ActionButton("Refresh", "r", id="btn_findings_refresh"),
-                        ActionButton("Open", "enter", id="btn_findings_open"),
-                        ActionButton("Status filter", "f", short="Status", id="btn_findings_status_filter"),
-                        ActionButton("Severity filter", "v", short="Severity", id="btn_findings_severity_filter"),
+                        ActionButton(tr("Scan now"), "s", role="primary", id="btn_findings_scan"),
+                        ActionButton(tr("Refresh"), "r", id="btn_findings_refresh"),
+                        ActionButton(trc("verb", "Open"), "enter", id="btn_findings_open"),
+                        ActionButton(tr("Status filter"), "f", short=tr("Status"), id="btn_findings_status_filter"),
+                        ActionButton(tr("Severity filter"), "v", short=tr("Severity"), id="btn_findings_severity_filter"),
                         id="findings_actions",
                     )
                     yield Container(
@@ -336,14 +376,20 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _add_columns(self, table: DataTable, *, narrow: bool) -> None:
         """The inbox columns; a narrow content area drops the detector and trims the rest."""
-        table.add_column("Severity", key="severity", width=9 if narrow else 10)
-        table.add_column("Status", key="status", width=10 if narrow else 12)
+        table.add_column(
+            tr("Severity"), key="severity",
+            width=_column_width(9 if narrow else 10, _SEVERITY_WORDS),
+        )
+        table.add_column(
+            tr("Status"), key="status",
+            width=_column_width(10 if narrow else 12, _STATUS_WORDS),
+        )
         if self._instance is None:
-            table.add_column("Instance", key="instance", width=16 if narrow else 22)
+            table.add_column(tr("Instance"), key="instance", width=16 if narrow else 22)
         if not narrow:
-            table.add_column("Detector", key="detector", width=18)
-        table.add_column("Title", key="title", width=28 if narrow else None)
-        table.add_column("Detected", key="detected", width=10 if narrow else 16)
+            table.add_column(tr("Detector"), key="detector", width=18)
+        table.add_column(tr("Title"), key="title", width=28 if narrow else None)
+        table.add_column(tr("Detected"), key="detected", width=10 if narrow else 16)
 
     def _sync_columns(self) -> None:
         """Choose the columns from the table's own width; rebuild only on a change."""
@@ -369,7 +415,7 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def on_mount(self) -> None:
         self.app.theme_changed_signal.subscribe(self, self._restyle_rows)
-        self.query_one("#findings_table_card").border_title = "Findings inbox"
+        self.query_one("#findings_table_card").border_title = tr("Findings inbox")
         table = self.query_one("#findings_table", DataTable)
         table.cursor_type = "row"
         self._narrow_columns = False
@@ -384,7 +430,7 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
     @staticmethod
     def _display_name(instance: dict) -> str:
         return str(
-            instance.get("name") or instance.get("id") or "unknown"
+            instance.get("name") or instance.get("id") or trc("unnamed server", "unknown")
         )
 
     @property
@@ -476,14 +522,17 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if svc is None:
             self._set_gate_state("unavailable")
-            pill.update("[bold $text-error]✕ Unavailable[/bold $text-error]")
+            pill.update(tr("[bold $text-error]✕ Unavailable[/bold $text-error]"))
             self._show_state_body(True)
             self.query_one("#findings_state_body", VerticalScroll).mount(
                 self._card(
-                    "Unavailable",
+                    tr("Unavailable"),
                     Static(
-                        "Findings need the API client (httpx). Install "
-                        "with: pip install 'servonaut[pro]' and sign in.",
+                        tr(
+                            "Findings need the API client (httpx). Install "
+                            "with: {command} and sign in.",
+                            command="pip install 'servonaut[pro]'",  # not-ui: command
+                        ),
                     ),
                     warning=True,
                 ),
@@ -500,56 +549,62 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
         self.refresh_bindings()
 
     def _render_unauthenticated(self, pill: Static) -> None:
-        pill.update("[bold $text-warning]⚪ Not signed in[/bold $text-warning]")
+        pill.update(tr("[bold $text-warning]⚪ Not signed in[/bold $text-warning]"))
         self._show_state_body(True)
         body = self.query_one("#findings_state_body", VerticalScroll)
         body.mount(self._card(
-            "Sign in required",
+            tr("Sign in required"),
             Static(
-                "Sign in to your Servonaut account to see proactive "
-                "monitoring findings for your fleet.",
+                tr(
+                    "Sign in to your Servonaut account to see proactive "
+                    "monitoring findings for your fleet."
+                ),
             ),
             primary=True,
         ))
         body.mount(self._card(
-            "Actions",
+            tr("Actions"),
             ActionRow(
-                ActionButton("Open login", "l", role="primary", id="btn_findings_login"),
-                ActionButton("Open docs", "o", id="btn_findings_docs"),
+                ActionButton(tr("Open login"), "l", role="primary", id="btn_findings_login"),
+                ActionButton(tr("Open docs"), "o", id="btn_findings_docs"),
             ),
         ))
         sync_compact_buttons(self)
 
     def _render_upgrade(self, pill: Static, reason: Optional[str]) -> None:
         """Free-tier empty state — mirrors the secrets upgrade card."""
-        pill.update("[bold $text-warning]⚠ Upgrade required[/bold $text-warning]")
+        pill.update(tr("[bold $text-warning]⚠ Upgrade required[/bold $text-warning]"))
         self._show_state_body(True)
         body = self.query_one("#findings_state_body", VerticalScroll)
+        detectors = tr(
+            "Server-side detectors scan your fleet over your "
+            "connected relay."
+        )
+        cards = tr(
+            "Findings arrive as triageable cards with suggested "
+            "remediations."
+        )
         children = [
             Static(
-                "Proactive monitoring is available on the Solo and "
-                "Teams plans.",
+                tr(
+                    "Proactive monitoring is available on the Solo and "
+                    "Teams plans."
+                ),
             ),
-            Static(
-                "  • Server-side detectors scan your fleet over your "
-                "connected relay.",
-            ),
-            Static(
-                "  • Findings arrive as triageable cards with suggested "
-                "remediations.",
-            ),
+            Static(f"  • {detectors}"),
+            Static(f"  • {cards}"),
         ]
         if reason:
             children.append(Static(
                 literal(reason, "dim"),
                 classes="findings_card_note",
             ))
-        body.mount(self._card("Upgrade required", *children, primary=True))
+        body.mount(self._card(tr("Upgrade required"), *children, primary=True))
         body.mount(self._card(
-            "Actions",
+            tr("Actions"),
             ActionRow(
-                ActionButton("Open pricing", "u", role="primary", id="btn_findings_upgrade"),
-                ActionButton("Open docs", "o", id="btn_findings_docs"),
+                ActionButton(tr("Open pricing"), "u", role="primary", id="btn_findings_upgrade"),
+                ActionButton(tr("Open docs"), "o", id="btn_findings_docs"),
             ),
         ))
         sync_compact_buttons(self)
@@ -586,7 +641,7 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
         if svc is None:
             return
         pill = self.query_one("#findings_status_pill", Static)
-        pill.update("[dim]Loading findings…[/dim]")
+        pill.update(tr("[dim]Loading findings…[/dim]"))
         try:
             payload = await svc.list_findings(
                 instance=self._instance_id,
@@ -599,17 +654,17 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
             self._handle_payment_required(exc)
             return
         except APIError as exc:
-            pill.update("[bold $text-error]✕ Load failed[/bold $text-error]")
+            pill.update(tr("[bold $text-error]✕ Load failed[/bold $text-error]"))
             self.app.notify(
-                f"Could not load findings: {exc}",
+                tr("Could not load findings: {error}", error=exc),
                 severity="error", markup=False,
             )
             return
         except Exception as exc:  # noqa: BLE001 — network layer surprises
             logger.exception("Findings load failed: %s", exc)
-            pill.update("[bold $text-error]✕ Load failed[/bold $text-error]")
+            pill.update(tr("[bold $text-error]✕ Load failed[/bold $text-error]"))
             self.app.notify(
-                f"Could not load findings: {exc}",
+                tr("Could not load findings: {error}", error=exc),
                 severity="error", markup=False,
             )
             return
@@ -636,7 +691,7 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
             status = str(finding.get("status") or "")
             detector = themed_text(self.app, cut(str(finding.get("detector") or ""), 18))
             title = themed_text(self.app, redact_demo_text(
-                self.app, str(finding.get("title") or "(untitled)"),
+                self.app, str(finding.get("title") or tr("(untitled)")),
             ))
             narrow = getattr(self, "_narrow_columns", False)
             stamp = str(finding.get("detected_at") or "")
@@ -644,8 +699,16 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
             if narrow and len(title.plain) > 28:
                 title = themed_text(self.app, title.plain[:27] + "…")
             row = [
-                themed_text(self.app, severity or "unknown", _SEVERITY_STYLE.get(severity, "")),
-                themed_text(self.app, status or "unknown", _STATUS_STYLE.get(status, "")),
+                themed_text(
+                    self.app,
+                    _word(_SEVERITY_WORDS, severity, trc("finding severity", "unknown")),
+                    _SEVERITY_STYLE.get(severity, ""),
+                ),
+                themed_text(
+                    self.app,
+                    _word(_STATUS_WORDS, status, trc("finding state", "unknown")),
+                    _STATUS_STYLE.get(status, ""),
+                ),
             ]
             if self._instance is None:
                 instance_id = str(finding.get("instance_id") or "")
@@ -663,7 +726,7 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
     def _update_pill(self) -> None:
         pill = self.query_one("#findings_status_pill", Static)
         if not self._rows:
-            pill.update("[$text-success]● No findings — all clear[/$text-success]")
+            pill.update(tr("[$text-success]● No findings — all clear[/$text-success]"))
             return
         counts: Dict[str, int] = {}
         for finding in self._rows:
@@ -677,21 +740,27 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
             if sev not in FINDING_SEVERITIES:
                 parts.append(Content.assemble(literal(sev), f" {counts[sev]}"))
         pill.update(Content.assemble(
-            Content("  ").join(parts), literal(f"  · {self._total} total", "dim"),
+            Content("  ").join(parts),
+            literal(f"  · {tr('{total} total', total=self._total)}", "dim"),
         ))
 
     def _update_filter_line(self) -> None:
         line = self.query_one("#findings_filter_line", Static)
-        status = self._status_filter or "all"
-        severity = self._severity_filter or "all"
+        every = trc("finding filter", "all")
+        status = _word(_STATUS_WORDS, self._status_filter or "", every)
+        severity = _word(_SEVERITY_WORDS, self._severity_filter or "", every)
         shown = len(self._rows)
         start = self._offset + 1 if shown else 0
         end = self._offset + shown
-        line.update(
-            f"[dim]status: [b]{escape(status)}[/b] · severity: "
-            f"[b]{escape(severity)}[/b] · showing {start}–{end} of "
-            f"{self._total} ([b]f[/b]/[b]v[/b] filter, [b]n[/b]/[b]p[/b] page)[/dim]"
-        )
+        line.update(tr(
+            "[dim]status: [b]{status}[/b] · severity: "
+            "[b]{severity}[/b] · showing {start}–{end} of "
+            "{total} ([b]{status_key}[/b]/[b]{severity_key}[/b] filter, "
+            "[b]{next_key}[/b]/[b]{previous_key}[/b] page)[/dim]",
+            status=escape(status), severity=escape(severity),
+            start=start, end=end, total=self._total,
+            status_key="f", severity_key="v", next_key="n", previous_key="p",
+        ))
 
     # ------------------------------------------------------------------
     # Filters + paging
@@ -727,7 +796,7 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def action_scan_now(self) -> None:
         if self._scanning:
-            self.app.notify("A scan is already running.", severity="warning")
+            self.app.notify(tr("A scan is already running."), severity="warning")
             return
         self.run_worker(
             self._scan_worker(),
@@ -754,7 +823,7 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         self._scanning = True
         self._set_relay_bridge(False)
-        self._set_progress("[$text-accent]Scan requested…[/$text-accent]")
+        self._set_progress(tr("[$text-accent]Scan requested…[/$text-accent]"))
         # CONTRACT: GET /scan/stream is the SSE VARIANT of the scan —
         # opening it STARTS a scan and streams that scan's own progress.
         # It is NOT a passive observer, so scan-now uses the stream XOR
@@ -779,25 +848,29 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._set_relay_bridge(True)
                 self.app.notify(
                     message
-                    or "Connect your CLI (servonaut connect) to enable "
-                       "monitoring.",
+                    or tr(
+                        "Connect your CLI ({command}) to enable monitoring.",
+                        command="servonaut connect",  # not-ui: command
+                    ),
                     severity="warning", markup=False,
                 )
             else:
                 self.app.notify(
-                    f"Scan failed: {message}",
+                    tr("Scan failed: {error}", error=message),
                     severity="error", markup=False,
                 )
         except SSEStreamDead:
             self.app.notify(
-                "Scan stream went silent — the scan may still be running "
-                "server-side. Refresh in a minute to see its findings.",
+                tr(
+                    "Scan stream went silent — the scan may still be running "
+                    "server-side. Refresh in a minute to see its findings."
+                ),
                 severity="warning",
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Findings scan failed: %s", exc)
             self.app.notify(
-                f"Scan failed: {exc}", severity="error", markup=False,
+                tr("Scan failed: {error}", error=exc), severity="error", markup=False,
             )
         finally:
             self._scanning = False
@@ -812,37 +885,43 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
             name = event.get("event")
             data = event.get("data") or {}
             if name == "scan.started":
-                self._set_progress("[$text-accent]Scan started…[/$text-accent]")
+                self._set_progress(tr("[$text-accent]Scan started…[/$text-accent]"))
             elif name == "probe.started":
                 detector = str(data.get("detector") or "")
-                self._set_progress(Content.assemble(
-                    literal("Probing:", "$text-accent"), " ", literal(detector), "…",
+                self._set_progress(message_content(
+                    tr("[$text-accent]Probing:[/$text-accent] {detector}…", detector="${detector}"),
+                    detector=detector,
                 ))
             elif name == "probe.completed":
                 if data.get("ok") is False:
                     probes_failed += 1
             elif name == "finding.detected":
                 detected += 1
-                self._set_progress(
-                    f"[$text-warning]{detected} finding(s) so far…[/$text-warning]"
-                )
+                self._set_progress(tr(
+                    "[$text-warning]{total} finding(s) so far…[/$text-warning]",
+                    total=detected,
+                ))
             elif name == "scan.completed":
                 completed = True
                 count = data.get("findings_count", detected)
-                summary = f"Scan complete — {count} finding(s)"
+                summary = tr("Scan complete — {total} finding(s)", total=count)
                 if probes_failed:
-                    summary += f", {probes_failed} probe(s) returned no data"
+                    failed = tr("{total} probe(s) returned no data", total=probes_failed)
+                    summary = f"{summary}, {failed}"
                 summary += _recon_note(data.get("recon"))
                 if data.get("partial"):
-                    summary += " (partial — some detectors did not finish)"
+                    partial = tr("partial — some detectors did not finish")
+                    summary = f"{summary} ({partial})"
                 self.app.notify(summary, severity="information", markup=False)
                 break
         if not completed:
             # Graceful close without a terminal event — the findings
             # list is the source of truth either way.
             self.app.notify(
-                "Scan stream ended without a completion event — "
-                "refreshing the list.",
+                tr(
+                    "Scan stream ended without a completion event — "
+                    "refreshing the list."
+                ),
                 severity="warning",
             )
         self._offset = 0
@@ -853,18 +932,24 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
         result = await svc.scan(instance_id=self._instance_id)
         findings = list(result.get("findings") or [])
         skipped = list(result.get("skipped") or [])
-        summary = f"Scan complete — {len(findings)} finding(s)"
+        summary = tr("Scan complete — {total} finding(s)", total=len(findings))
         if skipped:
             # Surface WHY detectors were skipped (e.g. "no db configured",
             # dockerized workload) — a bare count reads as "all clear"
             # when coverage was actually thin.
-            reasons = "; ".join(
+            reasons = trc("between list items that hold commas", "; ").join(
                 f"{s.get('detector', '?')}: {s.get('reason', '?')}"
                 for s in skipped[:4] if isinstance(s, dict)
             )
             if len(skipped) > 4:
-                reasons += f"; +{len(skipped) - 4} more"
-            summary += f". Skipped {len(skipped)} detector(s) — {reasons}"
+                reasons = trc("between list items that hold commas", "; ").join(
+                    (reasons, tr("+{total} more", total=len(skipped) - 4))
+                )
+            left_out = tr(
+                "Skipped {total} detector(s) — {reasons}",
+                total=len(skipped), reasons=reasons,
+            )
+            summary = f"{summary}. {left_out}"
         summary += _recon_note(result.get("recon"))
         self.app.notify(summary, severity="information", markup=False)
         self._offset = 0
@@ -979,22 +1064,22 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("a", "ack", "Acknowledge", show=True),
-        Binding("r", "resolve", "Resolve", show=True),
-        Binding("x", "suppress", "Suppress", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("a", "ack", tr("Acknowledge"), show=True),
+        Binding("r", "resolve", tr("Resolve"), show=True),
+        Binding("x", "suppress", tr("Suppress"), show=True),
         # Run options are numbered in the order shown; e is the first one.
-        Binding("e", "run_option(1)", "Run", show=True),
+        Binding("e", "run_option(1)", tr("Run"), show=True),
         *(
-            Binding(str(n), f"run_option({n})", f"Run {n}", show=False)
+            Binding(str(n), f"run_option({n})", tr("Run {number}", number=n), show=False)
             for n in range(1, 10)
         ),
-        Binding("u", "press_button('btn_finding_revert')", "Undo", show=True),
-        Binding("i", "press_button('btn_finding_open_ip_ban')", "IP ban", show=True),
-        Binding("pageup", "body_page(-1)", "Scroll", show=False),
-        Binding("pagedown", "body_page(1)", "Scroll", show=False),
-        Binding("home", "body_home", "Top", show=False),
-        Binding("end", "body_end", "Bottom", show=False),
+        Binding("u", "press_button('btn_finding_revert')", tr("Undo"), show=True),
+        Binding("i", "press_button('btn_finding_open_ip_ban')", tr("IP ban"), show=True),
+        Binding("pageup", "body_page(-1)", tr("Scroll"), show=False),
+        Binding("pagedown", "body_page(1)", tr("Scroll"), show=False),
+        Binding("home", "body_home", tr("Top"), show=False),
+        Binding("end", "body_end", tr("Bottom"), show=False),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -1033,7 +1118,7 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Finding detail")
+        yield WorkspaceControls(tr("Finding detail"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="finding_detail_container", classes="workspace-content"):
@@ -1044,14 +1129,14 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
                 with Horizontal(id="finding_detail_workspace"):
                     yield ActionRow(
-                        ActionButton("Acknowledge", "a", short="Ack", role="primary", id="btn_finding_ack"),
-                        ActionButton("Resolve", "r", id="btn_finding_resolve"),
-                        ActionButton("Suppress", "x", id="btn_finding_suppress"),
-                        ActionButton("Back", "esc", id="btn_finding_back"),
+                        ActionButton(tr("Acknowledge"), "a", short=tr("Ack"), role="primary", id="btn_finding_ack"),
+                        ActionButton(tr("Resolve"), "r", id="btn_finding_resolve"),
+                        ActionButton(tr("Suppress"), "x", id="btn_finding_suppress"),
+                        ActionButton(tr("Back"), "esc", id="btn_finding_back"),
                         id="finding_detail_actions",
                     )
                     yield ActionRow(
-                        ActionButton("Configure IP ban", "i", short="IP ban", role="primary", id="btn_finding_open_ip_ban"),
+                        ActionButton(tr("Configure IP ban"), "i", short=tr("IP ban"), role="primary", id="btn_finding_open_ip_ban"),
                         id="finding_remediation_bridge",
                         classes="hidden",
                     )
@@ -1063,7 +1148,7 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         sync_compact_buttons(self)
 
     def on_mount(self) -> None:
-        self.query_one("#finding_detail_body").border_title = "Evidence and remediation"
+        self.query_one("#finding_detail_body").border_title = tr("Evidence and remediation")
         self._render_finding()
 
     def _card(self, title: str, *children, warning: bool = False) -> Container:
@@ -1087,11 +1172,14 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         self._remediation_buttons = {}
         self._param_pickers = {}
 
-        shown_title = redact_demo_text(self.app, str(f.get("title") or "(untitled)"))
+        shown_title = redact_demo_text(self.app, str(f.get("title") or tr("(untitled)")))
         title.update(Content.assemble("🛡 ", literal(shown_title, "bold")))
         severity = str(f.get("severity") or "")
         status = str(f.get("status") or "")
-        scope = "team" if f.get("team_scoped") else "personal"
+        scope = (
+            trc("finding scope", "team") if f.get("team_scoped")
+            else trc("finding scope", "personal")
+        )
         pill.update(Content.assemble(
             _severity_markup(severity), " · ", _status_markup(status), " · ",
             literal(scope, "dim"),
@@ -1102,15 +1190,15 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             _instance_label(self.app, instance_id) if instance_id else "—"
         )
         rows = [
-            ("Instance", literal(redact_demo_instance(self.app, instance_text))),
-            ("Detector", literal(str(f.get("detector") or "—"))),
-            ("Rule", literal(str(f.get("rule") or "—"))),
-            ("Detected", literal(str(f.get("detected_at") or "—"))),
-            ("Last seen", literal(str(f.get("last_seen_at") or "—"))),
-            ("Finding id", literal(str(f.get("id") or "—"), "dim")),
+            (tr("Instance"), literal(redact_demo_instance(self.app, instance_text))),
+            (tr("Detector"), literal(str(f.get("detector") or "—"))),
+            (trc("finding detail field", "Rule"), literal(str(f.get("rule") or "—"))),
+            (tr("Detected"), literal(str(f.get("detected_at") or "—"))),
+            (tr("Last seen"), literal(str(f.get("last_seen_at") or "—"))),
+            (tr("Finding id"), literal(str(f.get("id") or "—"), "dim")),
         ]
         cards.append(self._card(
-            "Details",
+            tr("Details"),
             Vertical(
                 *[
                     Horizontal(
@@ -1127,14 +1215,14 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         description = str(f.get("description") or "")
         if description:
             cards.append(self._card(
-                "Description",
+                tr("Description"),
                 Static(literal(redact_demo_text(self.app, description))),
             ))
 
         lines = evidence_lines(f.get("evidence"))
         if lines:
             cards.append(self._card(
-                "Evidence",
+                tr("Evidence"),
                 *[
                     Static(
                         literal(redact_demo_text(self.app, line), "dim"),
@@ -1155,15 +1243,23 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             for index, rem in enumerate(remediations):
                 if not isinstance(rem, dict):
                     continue
-                label = str(rem.get("label") or "(unnamed)")
+                label = str(rem.get("label") or tr("(unnamed)"))
                 desc = str(rem.get("description") or "")
                 action = str(rem.get("action") or "")
-                risk = str(rem.get("risk_tier") or "unknown")
-                reversible = "reversible" if rem.get("reversible") else "not reversible"
+                risk = str(rem.get("risk_tier") or "")
+                if not risk:
+                    risk_line = (
+                        tr("unknown risk · reversible") if rem.get("reversible")
+                        else tr("unknown risk · not reversible")
+                    )
+                elif rem.get("reversible"):
+                    risk_line = tr("{risk} risk · reversible", risk=risk)
+                else:
+                    risk_line = tr("{risk} risk · not reversible", risk=risk)
                 children.append(Static(
                     Content.assemble(
                         literal(label, "bold"), "  ",
-                        literal(f"({risk} risk · {reversible})", "dim"),
+                        literal(f"({risk_line})", "dim"),
                     ),
                     classes="finding_remediation_label",
                 ))
@@ -1187,9 +1283,12 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 is_automatable = True if automatable is None else bool(automatable)
                 if (can_remediate and action and action != "investigate"
                         and not is_automatable):
+                    manual = tr(
+                        "[dim]Manual action — no automated command is "
+                        "available for this option yet.[/dim]"
+                    )
                     children.append(Static(
-                        "  [dim]Manual action — no automated command is "
-                        "available for this option yet.[/dim]",
+                        f"  {manual}",
                         classes="finding_remediation_manual",
                     ))
                 # A Run button for an option that needs a value this screen
@@ -1198,12 +1297,22 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 unfillable = self._unfillable_params(rem)
                 if (can_remediate and action and action != "investigate"
                         and is_automatable and unfillable):
+                    if len(unfillable) == 1:
+                        needed = tr(
+                            "Manual action — this option needs a {name} value "
+                            "that Servonaut can't set yet.",
+                            name=unfillable[0],
+                        )
+                    else:
+                        others = trc("between items of a list", ", ").join(unfillable[:-1])
+                        needed = tr(
+                            "Manual action — this option needs a {names} and "
+                            "{last} value that Servonaut can't set yet.",
+                            names=others,
+                            last=unfillable[-1],
+                        )
                     children.append(Static(
-                        Content.assemble("  ", literal(
-                            f"Manual action — this option needs a "
-                            f"{' and '.join(unfillable)} value that Servonaut "
-                            "can't set yet.", "dim",
-                        )),
+                        Content.assemble("  ", literal(needed, "dim")),
                         classes="finding_remediation_manual",
                     ))
                     is_automatable = False
@@ -1220,7 +1329,7 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                     # text needs no escaping.
                     run_label = str(rem.get("label") or action)[:40]
                     children.append(ActionButton(
-                        f"Run: {run_label}…",
+                        tr("Run: {action}…", action=run_label),
                         # e runs the first option, a digit the Nth.
                         "e" if position == 1 else (str(position) if position < 10 else None),
                         id=button_id,
@@ -1230,16 +1339,20 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                     any_runnable = True
             if any_runnable:
                 note = (
-                    "[dim]Run… fetches a server-signed preview of the exact "
-                    "command. Nothing executes until you confirm it.[/dim]"
+                    tr(
+                        "[dim]Run… fetches a server-signed preview of the exact "
+                        "command. Nothing executes until you confirm it.[/dim]"
+                    )
                 )
             else:
                 note = (
-                    "[dim]Suggested remediations are shown for reference — "
-                    "run them manually or via a supported Run action.[/dim]"
+                    tr(
+                        "[dim]Suggested remediations are shown for reference — "
+                        "run them manually or via a supported Run action.[/dim]"
+                    )
                 )
             children.append(Static(note, classes="findings_card_note"))
-            cards.append(self._card("Suggested remediations", *children))
+            cards.append(self._card(tr("Suggested remediations"), *children))
 
         # Undo (revert): offered when the server reports this finding's
         # applied remediation is revertible AND a real handle was captured.
@@ -1248,22 +1361,24 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         # and 409s if the state has moved on since.
         if self._can_undo(f):
             cards.append(self._card(
-                "Undo",
+                tr("Undo"),
                 Static(
-                    "This finding's remediation can be reverted.",
+                    tr("This finding's remediation can be reverted."),
                     classes="finding_revert_desc",
                 ),
                 ActionButton(
-                    "Undo remediation…",
+                    tr("Undo remediation…"),
                     "u",
                     id="btn_finding_revert",
                     classes="finding_remediation_run",
                     role="warning",
                 ),
                 Static(
-                    "[dim]Undo… fetches a server-signed preview of the exact "
-                    "reversal command. Nothing changes until you confirm "
-                    "it.[/dim]",
+                    tr(
+                        "[dim]Undo… fetches a server-signed preview of the exact "
+                        "reversal command. Nothing changes until you confirm "
+                        "it.[/dim]"
+                    ),
                     classes="findings_card_note",
                 ),
             ))
@@ -1376,7 +1491,7 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         svc = getattr(self.app, "findings_service", None)
         if svc is None:
             self.app.notify(
-                "Triage unavailable — sign in first.", severity="warning",
+                tr("Triage unavailable — sign in first."), severity="warning",
             )
             return
         finding_id = str(self._finding.get("id") or "")
@@ -1388,11 +1503,11 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             else:
                 result = await svc.suppress(finding_id)
         except NotFoundError:
-            self.app.notify("Finding not found.", severity="warning")
+            self.app.notify(tr("Finding not found."), severity="warning")
             return
         except (APIError, ValueError) as exc:
             self.app.notify(
-                f"Triage failed: {exc}", severity="error", markup=False,
+                tr("Triage failed: {error}", error=exc), severity="error", markup=False,
             )
             return
         new_status = str(result.get("status") or "")
@@ -1400,7 +1515,8 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             self._finding["status"] = new_status
         self._changed = True
         self.app.notify(
-            f"Finding marked {new_status or action}.",
+            _MARKED.get(new_status)
+            or tr("Finding marked {status}.", status=new_status or action),
             severity="information", markup=False,
         )
         self._render_finding()
@@ -1586,21 +1702,30 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             })
             if not methods and account:
                 return None, (
-                    f"No IP-ban configuration acts in AWS account "
-                    f"{account!r} — add one for it under Settings ▸ IP ban "
-                    "before blocking an address."
+                    tr(
+                        "No IP-ban configuration acts in AWS account "
+                        "{account} — add one for it under Settings ▸ IP ban "
+                        "before blocking an address.",
+                        account=repr(account),
+                    )
                 )
             if not methods:
                 return None, (
-                    "No IP-ban configuration found — add one under "
-                    "Settings ▸ IP ban before blocking an address."
+                    tr(
+                        "No IP-ban configuration found — add one under "
+                        "Settings ▸ IP ban before blocking an address."
+                    )
                 )
             usable = [m for m in methods if allowed is None or m in allowed]
             if not usable:
+                accepted = trc("between items of a list", ", ").join(allowed or ())
                 return None, (
-                    f"This finding can only be blocked via "
-                    f"{', '.join(allowed or ())}, and no IP-ban configuration "
-                    "uses one of those — add one under Settings ▸ IP ban."
+                    tr(
+                        "This finding can only be blocked via "
+                        "{methods}, and no IP-ban configuration "
+                        "uses one of those — add one under Settings ▸ IP ban.",
+                        methods=accepted,
+                    )
                 )
             return usable[0], None
 
@@ -1608,8 +1733,10 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         tools = getattr(self.app, "servonaut_tools", None)
         if tools is None or not hasattr(tools, "detect_onbox_firewall"):
             return None, (
-                "Can't detect the box's firewall in this session — "
-                "on-box blocking is unavailable here."
+                tr(
+                    "Can't detect the box's firewall in this session — "
+                    "on-box blocking is unavailable here."
+                )
             )
         # The server's own id: unique even when its name is shared by
         # servers of other accounts.
@@ -1617,20 +1744,29 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         detected = await tools.detect_onbox_firewall(instance_id)
         if detected in ("nftables", "ufw", "firewalld"):
             if allowed is not None and detected not in allowed:
+                accepted = trc("between items of a list", ", ").join(allowed)
                 return None, (
-                    f"This finding can only be blocked via "
-                    f"{', '.join(allowed)}, and this box's firewall is "
-                    f"{detected}."
+                    tr(
+                        "This finding can only be blocked via "
+                        "{methods}, and this box's firewall is "
+                        "{firewall}.",
+                        methods=accepted,
+                        firewall=detected,
+                    )
                 )
             return detected, None
         if detected == "none":
             return None, (
-                "No active firewall found on this box (ufw/firewalld/"
-                "nftables) — can't apply an on-box IP ban."
+                tr(
+                    "No active firewall found on this box (ufw/firewalld/"
+                    "nftables) — can't apply an on-box IP ban."
+                )
             )
         return None, (
-            "Couldn't reach the box to detect its firewall — check the "
-            "connection and try again."
+            tr(
+                "Couldn't reach the box to detect its firewall — check the "
+                "connection and try again."
+            )
         )
 
     def _show_remediation_bridge(self) -> None:
@@ -1655,7 +1791,9 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         # cancelled by a new exclusive launch — refuse while one is live.
         if self._remediating:
             self.app.notify(
-                "A remediation is already running — wait for it to finish.",
+                tr(
+                    "A remediation is already running — wait for it to finish."
+                ),
                 severity="warning",
             )
             return
@@ -1677,7 +1815,7 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         svc = getattr(self.app, "findings_service", None)
         if svc is None:
             self.app.notify(
-                "Remediation unavailable — sign in first.", severity="warning",
+                tr("Remediation unavailable — sign in first."), severity="warning",
             )
             return
         finding_id = str(self._finding.get("id") or "")
@@ -1704,19 +1842,21 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         except NotFoundError:
             self.app.notify(
-                "Remediation execution isn't available on the server yet.",
+                tr(
+                    "Remediation execution isn't available on the server yet."
+                ),
                 severity="warning",
             )
             return
         except PaymentRequiredError as exc:
             self.app.notify(
-                f"Remediation requires an upgraded plan: {exc}",
+                tr("Remediation requires an upgraded plan: {error}", error=exc),
                 severity="warning", markup=False,
             )
             return
         except (APIError, ValueError) as exc:
             self.app.notify(
-                f"Preview failed: {exc}", severity="error", markup=False,
+                tr("Preview failed: {error}", error=exc), severity="error", markup=False,
             )
             return
 
@@ -1734,9 +1874,11 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 finding_id, action, dry_run, server_dry_run,
             )
             self.app.notify(
-                "Remediation preview didn't match the requested mode — "
-                "refusing to show a possibly misleading confirmation. "
-                "Try again.",
+                tr(
+                    "Remediation preview didn't match the requested mode — "
+                    "refusing to show a possibly misleading confirmation. "
+                    "Try again."
+                ),
                 severity="error",
             )
             return
@@ -1781,13 +1923,15 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         svc = getattr(self.app, "findings_service", None)
         if svc is None or not confirm_token:
             self.app.notify(
-                "Remediation preview expired — re-open the preview.",
+                tr(
+                    "Remediation preview expired — re-open the preview."
+                ),
                 severity="warning",
             )
             return
         self.app.notify(
-            ("Starting the dry-run test on the server…" if dry_run else
-             "Dispatching remediation to your connected CLI…"),
+            (tr("Starting the dry-run test on the server…") if dry_run else
+             tr("Dispatching remediation to your connected CLI…")),
             severity="information",
         )
         # Guard the whole async round-trip (POST 202 + poll): a concurrent
@@ -1802,15 +1946,18 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 dry_run=dry_run, method=method, **params,
             )
             self.app.notify(
-                "Remediation is running server-side — waiting for the "
-                "outcome…", severity="information",
+                tr(
+                    "Remediation is running server-side — waiting for the "
+                    "outcome…"
+                ),
+                severity="information",
             )
             finding = await svc.await_remediation_outcome(
                 finding_id,
                 instance=str(self._finding.get("instance_id") or "") or None,
             )
         except NotFoundError:
-            self.app.notify("Finding not found.", severity="warning")
+            self.app.notify(tr("Finding not found."), severity="warning")
             return
         except APIError as exc:
             code = getattr(exc, "code", "")
@@ -1818,8 +1965,10 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 # Single-use confirm token already spent (409). A fresh
                 # preview is required — re-opening the finding fetches one.
                 self.app.notify(
-                    "This remediation preview was already used. Re-open the "
-                    "finding to start a fresh preview.",
+                    tr(
+                        "This remediation preview was already used. Re-open the "
+                        "finding to start a fresh preview."
+                    ),
                     severity="warning",
                 )
             elif code == "remediation_dispatch_error" or (
@@ -1828,19 +1977,22 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 # A relay/infra failure (transient) — the server leaves the
                 # finding unchanged, so it's safe to retry.
                 self.app.notify(
-                    f"Remediation couldn't be dispatched (transient): {exc}. "
-                    "The finding is unchanged — try again.",
+                    tr(
+                        "Remediation couldn't be dispatched (transient): {error}. "
+                        "The finding is unchanged — try again.",
+                        error=exc,
+                    ),
                     severity="warning", markup=False,
                 )
             else:
                 self.app.notify(
-                    f"Remediation failed: {exc}",
+                    tr("Remediation failed: {error}", error=exc),
                     severity="error", markup=False,
                 )
             return
         except ValueError as exc:
             self.app.notify(
-                f"Remediation failed: {exc}", severity="error", markup=False,
+                tr("Remediation failed: {error}", error=exc), severity="error", markup=False,
             )
             return
         finally:
@@ -1858,8 +2010,10 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             # Still running past the poll ceiling — the worker will settle
             # it eventually; don't claim an outcome we don't have.
             self.app.notify(
-                "Remediation is still running — check back in a moment "
-                "and refresh the finding.",
+                tr(
+                    "Remediation is still running — check back in a moment "
+                    "and refresh the finding."
+                ),
                 severity="information",
             )
             return
@@ -1873,28 +2027,40 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         self._finding["last_remediation"] = last or None
 
         if outcome == "succeeded":
-            message = "Remediation succeeded — finding resolved."
+            message = tr("Remediation succeeded — finding resolved.")
             severity = "information"
         elif outcome == "dry_run_passed":
-            message = ("Dry run passed — the live remediation should work. "
-                       "Nothing changed on the box.")
+            message = tr(
+                "Dry run passed — the live remediation should work. "
+                "Nothing changed on the box."
+            )
             severity = "information"
         elif outcome == "dry_run_failed":
-            message = f"Dry run failed: {slug or 'see server evidence'}"
+            message = (
+                tr("Dry run failed: {reason}", reason=slug) if slug
+                else tr("Dry run failed: see server evidence")
+            )
             severity = "warning"
         elif outcome == "dispatch_error":
-            message = ("Remediation couldn't be dispatched (transient) — the "
-                       "finding is unchanged, try again.")
+            message = tr(
+                "Remediation couldn't be dispatched (transient) — the "
+                "finding is unchanged, try again."
+            )
             severity = "warning"
         elif outcome == "failed":
             message = (
-                "Remediation did not resolve the finding: "
-                f"{slug or 'the server re-check still sees the issue'}"
+                tr("Remediation did not resolve the finding: {reason}", reason=slug) if slug
+                else tr(
+                    "Remediation did not resolve the finding: "
+                    "the server re-check still sees the issue"
+                )
             )
             severity = "warning"
         else:
-            message = ("Remediation finished but the server didn't report a "
-                       "clear outcome — refresh the finding.")
+            message = tr(
+                "Remediation finished but the server didn't report a "
+                "clear outcome — refresh the finding."
+            )
             severity = "information"
         self.app.notify(message, severity=severity, markup=False)
         self._render_finding()
@@ -1914,7 +2080,9 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
     def _launch_revert(self, *, dry_run: bool) -> None:
         if self._reverting:
             self.app.notify(
-                "An undo is already running — wait for it to finish.",
+                tr(
+                    "An undo is already running — wait for it to finish."
+                ),
                 severity="warning",
             )
             return
@@ -1933,7 +2101,7 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         svc = getattr(self.app, "findings_service", None)
         if svc is None:
             self.app.notify(
-                "Undo unavailable — sign in first.", severity="warning",
+                tr("Undo unavailable — sign in first."), severity="warning",
             )
             return
         finding_id = str(self._finding.get("id") or "")
@@ -1942,18 +2110,18 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             preview = await svc.revert_preview(finding_id, dry_run=dry_run)
         except NotFoundError:
             self.app.notify(
-                "Undo isn't available on the server yet.", severity="warning",
+                tr("Undo isn't available on the server yet."), severity="warning",
             )
             return
         except PaymentRequiredError as exc:
             self.app.notify(
-                f"Undo requires an upgraded plan: {exc}",
+                tr("Undo requires an upgraded plan: {error}", error=exc),
                 severity="warning", markup=False,
             )
             return
         except (APIError, ValueError) as exc:
             self.app.notify(
-                f"Undo preview failed: {exc}", severity="error", markup=False,
+                tr("Undo preview failed: {error}", error=exc), severity="error", markup=False,
             )
             return
 
@@ -1968,8 +2136,10 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 finding_id, dry_run, server_dry_run,
             )
             self.app.notify(
-                "Undo preview didn't match the requested mode — refusing to "
-                "show a possibly misleading confirmation. Try again.",
+                tr(
+                    "Undo preview didn't match the requested mode — refusing to "
+                    "show a possibly misleading confirmation. Try again."
+                ),
                 severity="error",
             )
             return
@@ -1997,7 +2167,7 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         # back to the raw verb. command.human still renders verbatim.
         self.app.push_screen(
             RemediationConfirmModal(
-                preview, dry_run=dry_run, label="Undo remediation",
+                preview, dry_run=dry_run, label=tr("Undo remediation"),
             ),
             _on_decision,
         )
@@ -2010,20 +2180,22 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         svc = getattr(self.app, "findings_service", None)
         if svc is None or not confirm_token:
             self.app.notify(
-                "Undo preview expired — re-open the preview.",
+                tr(
+                    "Undo preview expired — re-open the preview."
+                ),
                 severity="warning",
             )
             return
         self.app.notify(
-            ("Starting the dry-run undo test on the server…" if dry_run else
-             "Dispatching the undo to your connected CLI…"),
+            (tr("Starting the dry-run undo test on the server…") if dry_run else
+             tr("Dispatching the undo to your connected CLI…")),
             severity="information",
         )
         self._reverting = True
         try:
             await svc.revert(finding_id, confirm_token, dry_run=dry_run)
             self.app.notify(
-                "Undo is running server-side — waiting for the outcome…",
+                tr("Undo is running server-side — waiting for the outcome…"),
                 severity="information",
             )
             finding = await svc.await_revert_outcome(
@@ -2031,32 +2203,37 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
                 instance=str(self._finding.get("instance_id") or "") or None,
             )
         except NotFoundError:
-            self.app.notify("Finding not found.", severity="warning")
+            self.app.notify(tr("Finding not found."), severity="warning")
             return
         except APIError as exc:
             code = getattr(exc, "code", "")
             if code == "remediation_token_used":
                 self.app.notify(
-                    "This undo preview was already used. Re-open the finding "
-                    "to start a fresh preview.",
+                    tr(
+                        "This undo preview was already used. Re-open the finding "
+                        "to start a fresh preview."
+                    ),
                     severity="warning",
                 )
             elif code == "remediation_dispatch_error" or (
                 getattr(exc, "is_retryable", False)
             ):
                 self.app.notify(
-                    f"Undo couldn't be dispatched (transient): {exc}. The "
-                    "finding is unchanged — try again.",
+                    tr(
+                        "Undo couldn't be dispatched (transient): {error}. The "
+                        "finding is unchanged — try again.",
+                        error=exc,
+                    ),
                     severity="warning", markup=False,
                 )
             else:
                 self.app.notify(
-                    f"Undo failed: {exc}", severity="error", markup=False,
+                    tr("Undo failed: {error}", error=exc), severity="error", markup=False,
                 )
             return
         except ValueError as exc:
             self.app.notify(
-                f"Undo failed: {exc}", severity="error", markup=False,
+                tr("Undo failed: {error}", error=exc), severity="error", markup=False,
             )
             return
         finally:
@@ -2066,8 +2243,10 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
         if status == "remediating":
             # Still running past the poll ceiling — don't claim an outcome.
             self.app.notify(
-                "Undo is still running — check back in a moment and refresh "
-                "the finding.",
+                tr(
+                    "Undo is still running — check back in a moment and refresh "
+                    "the finding."
+                ),
                 severity="information",
             )
             return
@@ -2087,31 +2266,42 @@ class FindingDetailScreen(ButtonKeysMixin, WorkspaceScreen):
             fresh = finding.get("last_remediation")
             if isinstance(fresh, dict):
                 self._finding["last_remediation"] = fresh
-            message = ("Undo succeeded — the IP is no longer blocked. The finding "
-                       "stays resolved; if the issue comes back, a new detection "
-                       "reopens it.")
+            message = tr(
+                "Undo succeeded — the IP is no longer blocked. The finding "
+                "stays resolved; if the issue comes back, a new detection "
+                "reopens it."
+            )
             severity = "information"
             self._changed = True  # inbox should re-fetch the updated finding
         elif outcome == "dry_run_passed":
-            message = ("Dry run passed — the undo should work. Nothing "
-                       "changed.")
+            message = tr(
+                "Dry run passed — the undo should work. Nothing "
+                "changed."
+            )
             severity = "information"
         elif outcome == "dry_run_failed":
-            message = f"Dry-run undo failed: {slug or 'see server evidence'}"
+            message = (
+                tr("Dry-run undo failed: {reason}", reason=slug) if slug
+                else tr("Dry-run undo failed: see server evidence")
+            )
             severity = "warning"
         elif outcome == "revert_dispatch_error":
-            message = ("Undo couldn't be dispatched (transient) — the finding "
-                       "is unchanged, try again.")
+            message = tr(
+                "Undo couldn't be dispatched (transient) — the finding "
+                "is unchanged, try again."
+            )
             severity = "warning"
         elif outcome == "failed":
             message = (
-                "Undo did not complete: "
-                f"{slug or 'the server reported no clear reason'}"
+                tr("Undo did not complete: {reason}", reason=slug) if slug
+                else tr("Undo did not complete: the server reported no clear reason")
             )
             severity = "warning"
         else:
-            message = ("Undo finished but the server didn't report a clear "
-                       "outcome — refresh the finding.")
+            message = tr(
+                "Undo finished but the server didn't report a clear "
+                "outcome — refresh the finding."
+            )
             severity = "information"
         self.app.notify(message, severity=severity, markup=False)
         self._render_finding()

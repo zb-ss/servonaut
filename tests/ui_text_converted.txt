@@ -1,5 +1,6 @@
 # Files whose text on screen is translated, relative to src/servonaut.
 # tests/test_ui_text.py checks each of them.
+app.py
 screens/_account_refresh.py
 screens/_aws_columns.py
 screens/_batch_status.py
@@ -18,6 +19,7 @@ screens/_hetzner_receipt_acknowledgement.py
 screens/_hetzner_recovery_acknowledgement.py
 screens/_hetzner_storage_box_dialogs.py
 screens/_ovh_columns.py
+screens/_power_adapter.py
 screens/_provider_actions.py
 screens/_remediation_params.py
 screens/_ssh_key_sources.py
@@ -32,6 +34,7 @@ screens/ai_topup_modal.py
 screens/aws_create.py
 screens/aws_manager.py
 screens/backup_restore.py
+screens/bug_report.py
 screens/bug_report_consent_modal.py
 screens/bulk_action.py
 screens/bw_dir_picker.py
@@ -46,6 +49,7 @@ screens/cloudtrail_browser.py
 screens/cloudwatch_browser.py
 screens/command_picker.py
 screens/confirm_action.py
+screens/console.py
 screens/copy_mode.py
 screens/custom_servers.py
 screens/db_coverage_view.py
@@ -54,6 +58,7 @@ screens/db_fleet_scan.py
 screens/files.py
 screens/files_dialogs.py
 screens/files_ends.py
+screens/findings.py
 screens/fleet_memory.py
 screens/help.py
 screens/hetzner_create.py
@@ -77,11 +82,14 @@ screens/hetzner_volume_dialogs.py
 screens/hetzner_volumes.py
 screens/ip_ban.py
 screens/key_management.py
+screens/log_picker.py
+screens/login.py
 screens/main_menu.py
 screens/memory.py
 screens/memory_authored.py
 screens/memory_bulk_share.py
 screens/memory_consent_modal.py
+screens/memory_drift.py
 screens/memory_export.py
 screens/memory_key_change.py
 screens/memory_keys.py
@@ -110,6 +118,7 @@ screens/secrets.py
 screens/secrets_clear_modal.py
 screens/secrets_list.py
 screens/secrets_setup.py
+screens/server_actions.py
 screens/server_picker.py
 screens/settings/accounts.py
 screens/settings/aws_accounts.py

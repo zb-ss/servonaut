@@ -32,6 +32,7 @@ from textual.widgets import (
     TextArea,
 )
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._demo_resolve import (
     connection_instance,
     display_text,
@@ -69,7 +70,7 @@ from servonaut.services.ssh_host_keys import (
 )
 from servonaut.services.ssh_stream import StreamController
 from servonaut.utils.instance_resolver import display_name
-from servonaut.utils.markup import literal, single_line_text
+from servonaut.utils.markup import literal, message_content, single_line_text
 from servonaut.utils.output_filter import is_shell_noise
 from servonaut.utils.remote_shell import shell_quote
 from servonaut.utils.ssh_names import SSHRefusal
@@ -87,19 +88,26 @@ WORKER_GROUP = "console"
 TAB_TITLE_MAX = 20
 BADGE_CAP = 999
 
-RUN_HINT = (
-    "Enter run · ↑↓ history · Ctrl+R saved commands · Ctrl+S save · "
-    "Ctrl+T run in a new tab · Esc to the output"
+RUN_HINT = tr(
+    "Enter run · ↑↓ history · {saved_key} saved commands · {save_key} save · "
+    "{tab_key} run in a new tab · Esc to the output",
+    saved_key="Ctrl+R", save_key="Ctrl+S", tab_key="Ctrl+T",
 )
-RUN_HINT_NARROW = "Enter run · ↑↓ history · Ctrl+R saved · Ctrl+T new tab · Esc output"
+RUN_HINT_NARROW = tr(
+    "Enter run · ↑↓ history · {saved_key} saved · {tab_key} new tab · Esc output",
+    saved_key="Ctrl+R", tab_key="Ctrl+T",
+)
 
-FULL_SCREEN_MESSAGE = (
+# Filled in with the program's name where it is shown.
+FULL_SCREEN_MESSAGE = tr(
     "{name} needs a real terminal and is not run here. "
-    "Use SSH connect to open an SSH session."
+    "Use SSH connect to open an SSH session.",
+    name="{name}",
 )
-BUSY_MESSAGE = (
-    "A command is still running. Ctrl+C stops it; "
-    "Ctrl+T runs this one in a new tab."
+BUSY_MESSAGE = tr(
+    "A command is still running. {stop_key} stops it; "
+    "{tab_key} runs this one in a new tab.",
+    stop_key="Ctrl+C", tab_key="Ctrl+T",
 )
 
 # Actions bound to a letter (or Ctrl+W): inert while a text field has focus so
@@ -116,11 +124,11 @@ _RUN_ONLY = frozenset({
 
 # (label, key hint, narrow label) of the per-tab tool buttons.
 _TOOLS = {
-    "console_pause": ("Pause", "p", "Pause"),
-    "console_copy": ("Copy all", "y", "Copy"),
-    "console_select": ("Select", "v", "Select"),
-    "console_send_ai": ("Send to AI", "a", "AI"),
-    "console_clear": ("Clear", None, "Clear"),
+    "console_pause": (tr("Pause"), "p", tr("Pause")),
+    "console_copy": (tr("Copy all"), "y", trc("verb", "Copy")),
+    "console_select": (trc("verb", "Select"), "v", trc("verb", "Select")),
+    "console_send_ai": (tr("Send to AI"), "a", tr("AI")),
+    "console_clear": (trc("verb", "Clear"), None, trc("verb", "Clear")),
 }
 _BUTTON_ACTIONS = {
     "console_server": "switch_server",
@@ -175,48 +183,51 @@ class ConsoleScreen(WorkspaceScreen):
 
     BINDINGS = [
         # Tooltips double as the key descriptions on the help screen.
-        Binding("ctrl+tab,ctrl+pagedown", "next_tab", "Next tab", show=False,
-                tooltip="Show the next tab (Ctrl+PageDown where the terminal has no Ctrl+Tab)"),
-        Binding("ctrl+shift+tab,ctrl+pageup", "prev_tab", "Previous tab", show=False,
-                tooltip="Show the previous tab"),
-        Binding("l", "follow_log", "Follow log", show=True,
-                tooltip="Follow a log file in a new tab"),
-        Binding("m", "manage_paths", "Manage paths", show=False,
-                tooltip="Manage custom log paths"),
-        Binding("slash", "filter_output", "Filter", show=True,
-                tooltip="Highlight matching lines in this tab; the stream keeps running"),
-        Binding("n", "next_match", "Next match", show=False,
-                tooltip="Jump to the next filter match"),
-        Binding("N", "prev_match", "Previous match", show=False,
-                tooltip="Jump to the previous filter match"),
-        Binding("p", "toggle_pause", "Pause", show=True,
-                tooltip="Pause or resume this tab's stream"),
-        Binding("ctrl+w", "close_tab", "Close tab", show=True,
-                tooltip="Close this tab and stop its stream"),
-        Binding("y", "copy_all", "Copy all", show=True,
-                tooltip="Copy what this tab shows to the clipboard"),
-        Binding("v", "copy_mode", "Select", show=True,
-                tooltip="Copy mode: the output in a text area you can select from"),
-        Binding("a", "send_to_ai", "Send to AI", show=True,
-                tooltip="Send what this tab shows to AI analysis"),
-        Binding("s", "ssh", "SSH", show=True,
-                tooltip="Open an SSH session in a terminal window"),
-        Binding("ctrl+o", "open_files", "Open in Files", show=False,
-                tooltip="Open Files at the working folder"),
-        Binding("ctrl+r", "show_command_picker", "Picker", show=False,
-                tooltip="Pick a saved or recent command"),
-        Binding("ctrl+s", "save_command", "Save command", show=False,
-                tooltip="Save the current command to favourites"),
-        Binding("ctrl+t", "new_tab_command", "Run in a new tab", show=False,
-                tooltip="Run the typed command in its own tab, for commands that never end"),
-        Binding("up", "history_prev", "Previous", show=False,
-                tooltip="Previous command in the history"),
-        Binding("down", "history_next", "Next", show=False,
-                tooltip="Next command in the history"),
-        Binding("ctrl+c", "stop", "Stop", show=False, priority=True,
-                tooltip="Stop the running command or stream of this tab"),
-        Binding("escape", "escape", "Back", show=True,
-                tooltip="Close the filter, leave the command input, or go back"),
+        Binding("ctrl+tab,ctrl+pagedown", "next_tab", tr("Next tab"), show=False,
+                tooltip=tr(
+                    "Show the next tab ({page_key} where the terminal has no {tab_key})",
+                    page_key="Ctrl+PageDown", tab_key="Ctrl+Tab",
+                )),
+        Binding("ctrl+shift+tab,ctrl+pageup", "prev_tab", tr("Previous tab"), show=False,
+                tooltip=tr("Show the previous tab")),
+        Binding("l", "follow_log", tr("Follow log"), show=True,
+                tooltip=tr("Follow a log file in a new tab")),
+        Binding("m", "manage_paths", tr("Manage paths"), show=False,
+                tooltip=tr("Manage custom log paths")),
+        Binding("slash", "filter_output", trc("verb", "Filter"), show=True,
+                tooltip=tr("Highlight matching lines in this tab; the stream keeps running")),
+        Binding("n", "next_match", tr("Next match"), show=False,
+                tooltip=tr("Jump to the next filter match")),
+        Binding("N", "prev_match", tr("Previous match"), show=False,
+                tooltip=tr("Jump to the previous filter match")),
+        Binding("p", "toggle_pause", tr("Pause"), show=True,
+                tooltip=tr("Pause or resume this tab's stream")),
+        Binding("ctrl+w", "close_tab", tr("Close tab"), show=True,
+                tooltip=tr("Close this tab and stop its stream")),
+        Binding("y", "copy_all", tr("Copy all"), show=True,
+                tooltip=tr("Copy what this tab shows to the clipboard")),
+        Binding("v", "copy_mode", trc("verb", "Select"), show=True,
+                tooltip=tr("Copy mode: the output in a text area you can select from")),
+        Binding("a", "send_to_ai", tr("Send to AI"), show=True,
+                tooltip=tr("Send what this tab shows to AI analysis")),
+        Binding("s", "ssh", "SSH", show=True,  # not-ui: protocol name
+                tooltip=tr("Open an SSH session in a terminal window")),
+        Binding("ctrl+o", "open_files", tr("Open in Files"), show=False,
+                tooltip=tr("Open Files at the working folder")),
+        Binding("ctrl+r", "show_command_picker", tr("Picker"), show=False,
+                tooltip=tr("Pick a saved or recent command")),
+        Binding("ctrl+s", "save_command", tr("Save command"), show=False,
+                tooltip=tr("Save the current command to favourites")),
+        Binding("ctrl+t", "new_tab_command", tr("Run in a new tab"), show=False,
+                tooltip=tr("Run the typed command in its own tab, for commands that never end")),
+        Binding("up", "history_prev", tr("Previous"), show=False,
+                tooltip=tr("Previous command in the history")),
+        Binding("down", "history_next", tr("Next"), show=False,
+                tooltip=tr("Next command in the history")),
+        Binding("ctrl+c", "stop", tr("Stop"), show=False, priority=True,
+                tooltip=tr("Stop the running command or stream of this tab")),
+        Binding("escape", "escape", tr("Back"), show=True,
+                tooltip=tr("Close the filter, leave the command input, or go back")),
     ]
 
     def __init__(
@@ -293,7 +304,7 @@ class ConsoleScreen(WorkspaceScreen):
 
     def _server_label(self) -> str:
         real = self._connection_instance() or self._instance
-        name = display_name(real) or str(real.get("id") or "server")
+        name = display_name(real) or str(real.get("id") or trc("unnamed server", "server"))
         return single_line_text(display_text(self.app, name))
 
     def _prompt(self) -> str:
@@ -325,40 +336,41 @@ class ConsoleScreen(WorkspaceScreen):
     # ------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        run_tab = self._make_pane(RUN_TAB_ID, "Run", kind="run")
+        run_tab = self._make_pane(RUN_TAB_ID, trc("console tab title", "Run"), kind="run")
         yield SafeHeader()
-        yield WorkspaceControls(f"Console · {self._server_label()}")
+        yield WorkspaceControls(tr("Console · {server}", server=self._server_label()))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="console_container", classes="workspace-content"):
                 with Horizontal(id="console_title_row"):
-                    yield Static("Console", id="console_title", markup=False)
+                    yield Static(tr("Console"), id="console_title", markup=False)
                     yield Button(
                         literal(f"{self._server_label()} ▾"), id="console_server", compact=True,
-                        tooltip="Switch to another server",
+                        tooltip=tr("Switch to another server"),
                     )
                     yield Static("", id="console_title_gap")
-                    yield Button("Open in Files", id="console_open_files", compact=True,
-                                 tooltip="Open Files at the working folder · Ctrl+O")
-                    yield Static("Ctrl+O", id="console_open_files_hint", markup=False)
+                    yield Button(tr("Open in Files"), id="console_open_files", compact=True,
+                                 tooltip=tr("Open Files at the working folder · {key}", key="Ctrl+O"))
+                    yield Static("Ctrl+O", id="console_open_files_hint", markup=False)  # not-ui: key name
                 with Horizontal(id="console_tab_row"):
-                    yield Tabs(_ConsoleTabHeader("Run", id=RUN_TAB_ID), id="console_tabs")
-                    yield Button("+ Follow log", id="console_follow_log", compact=True,
-                                 tooltip="Follow a log file in a new tab · l")
+                    yield Tabs(_ConsoleTabHeader(trc("console tab title", "Run"), id=RUN_TAB_ID), id="console_tabs")
+                    yield Button(tr("+ Follow log"), id="console_follow_log", compact=True,
+                                 tooltip=tr("Follow a log file in a new tab · {key}", key="l"))
                     with Horizontal(id="console_tools"):
                         for button_id, (label, key, _short) in _TOOLS.items():
                             yield Button(self._tool_label(label, key), id=button_id,
                                          compact=True, classes="console-tool")
-                        yield Button("Close tab", id="console_close_tab", compact=True,
-                                     classes="console-tool", tooltip="Close this tab · Ctrl+W")
+                        yield Button(tr("Close tab"), id="console_close_tab", compact=True,
+                                     classes="console-tool",
+                                     tooltip=tr("Close this tab · {key}", key="Ctrl+W"))
                 with ContentSwitcher(initial=RUN_PANE_ID, id="console_switcher"):
                     yield run_tab
                 with Vertical(id="console_run_area"):
                     with Horizontal(id="console_input_row"):
                         yield Label(literal(self._prompt()), id="console_prompt")
-                        yield Input(placeholder="command", id="console_input")
-                        yield Button("SSH connect", id="console_ssh_connect", compact=True,
-                                     tooltip="Open an SSH session in a terminal window")
+                        yield Input(placeholder=tr("command"), id="console_input")
+                        yield Button(tr("SSH connect"), id="console_ssh_connect", compact=True,
+                                     tooltip=tr("Open an SSH session in a terminal window"))
                     yield Static(RUN_HINT, id="console_run_hint", markup=False)
         yield Footer()
 
@@ -436,10 +448,10 @@ class ConsoleScreen(WorkspaceScreen):
         narrow = self.has_class("-content-narrow")
         self._narrow = narrow
         try:
-            self._set_label("#console_follow_log", "+" if narrow else "+ Follow log")
-            self._set_label("#console_open_files", "Files" if narrow else "Open in Files")
+            self._set_label("#console_follow_log", "+" if narrow else tr("+ Follow log"))
+            self._set_label("#console_open_files", tr("Files") if narrow else tr("Open in Files"))
             self.query_one("#console_run_hint", Static).update(RUN_HINT_NARROW if narrow else RUN_HINT)
-            self._set_label("#console_close_tab", "Close" if narrow else "Close tab")
+            self._set_label("#console_close_tab", tr("Close") if narrow else tr("Close tab"))
         except NoMatches:
             return
         self._update_tools()
@@ -456,8 +468,12 @@ class ConsoleScreen(WorkspaceScreen):
         self._load_history()
         run = self._panes[RUN_TAB_ID]
         run.write_line(
-            f"Run commands on {self._server_label()}. Each command is its own SSH run; "
-            "cd sets the working folder.", kind="muted",
+            tr(
+                "Run commands on {server}. Each command is its own SSH run; "
+                "{command} sets the working folder.",
+                server=self._server_label(), command="cd",
+            ),
+            kind="muted",
         )
         self._warn_missing_profile(run)
         self._update_tools()
@@ -500,8 +516,11 @@ class ConsoleScreen(WorkspaceScreen):
             return
         if missing:
             run.write_line(
-                f"Warning: Connection profile '{missing}' not found. Connecting directly "
-                "(no bastion). Add the profile in Settings if this server requires a jump host.",
+                tr(
+                    "Warning: Connection profile '{profile}' not found. Connecting directly "
+                    "(no bastion). Add the profile in Settings if this server requires a jump host.",
+                    profile=missing,
+                ),
                 kind="error",
             )
 
@@ -535,7 +554,9 @@ class ConsoleScreen(WorkspaceScreen):
         if not self.is_attached:
             return
         try:
-            self.query_one(WorkspaceControls).set_context(f"Console · {self._server_label()}")
+            self.query_one(WorkspaceControls).set_context(
+                tr("Console · {server}", server=self._server_label())
+            )
             self._set_label("#console_server", literal(f"{self._server_label()} ▾"))
         except NoMatches:
             return
@@ -625,7 +646,7 @@ class ConsoleScreen(WorkspaceScreen):
             except NoMatches:
                 return
             if button_id == "console_pause":
-                word = "Resume" if pane.paused else "Pause"
+                word = trc("verb", "Resume") if pane.paused else tr("Pause")
                 self._set_label(button, word if self._narrow else self._tool_label(word, key))
             else:
                 self._set_label(button, short if self._narrow else self._tool_label(label, key))
@@ -660,7 +681,7 @@ class ConsoleScreen(WorkspaceScreen):
 
     async def _close_tab(self, tab_id: str) -> None:
         if tab_id == RUN_TAB_ID:
-            self.notify("The Run tab cannot be closed.", severity="warning", markup=False)
+            self.notify(tr("The Run tab cannot be closed."), severity="warning", markup=False)
             return
         pane = self._panes.get(tab_id)
         if pane is None:
@@ -758,11 +779,11 @@ class ConsoleScreen(WorkspaceScreen):
     def action_toggle_pause(self) -> None:
         pane = self._active()
         if not (pane.running or pane.paused):
-            self.notify("Nothing is streaming in this tab.", severity="warning", markup=False)
+            self.notify(tr("Nothing is streaming in this tab."), severity="warning", markup=False)
             return
         pane.toggle_pause()
         self._update_tools()
-        self.notify("Streaming paused" if pane.paused else "Streaming resumed", markup=False)
+        self.notify(tr("Streaming paused") if pane.paused else tr("Streaming resumed"), markup=False)
 
     def action_clear_output(self) -> None:
         self._active().clear()
@@ -796,24 +817,24 @@ class ConsoleScreen(WorkspaceScreen):
         pane = self._active()
         text = pane.visible_text()
         if not text:
-            self.notify("Nothing to copy", severity="warning", markup=False)
+            self.notify(tr("Nothing to copy"), severity="warning", markup=False)
             return
         from servonaut.screens.copy_mode import CopyModeScreen
 
         was_paused = self._pause_for_modal(pane)
         self.app.push_screen(
-            CopyModeScreen(text, title="Console — copy mode"),
+            CopyModeScreen(text, title=tr("Console — copy mode")),
             callback=lambda _: self._resume_after_modal(pane, was_paused),
         )
 
     def action_send_to_ai(self) -> None:
         if self._ai_screen_pushed:
-            self.notify("AI analysis already open", severity="warning", markup=False)
+            self.notify(tr("AI analysis already open"), severity="warning", markup=False)
             return
         pane = self._active()
         text = pane.visible_text()
         if not text:
-            self.notify("No output to analyze", severity="warning", markup=False)
+            self.notify(tr("No output to analyze"), severity="warning", markup=False)
             return
         from servonaut.screens.ai_analysis import AIAnalysisScreen
 
@@ -835,7 +856,7 @@ class ConsoleScreen(WorkspaceScreen):
         pane = self._active()
         controller = pane.controller
         if controller is None or not controller.running:
-            self.notify("Nothing is running in this tab.", severity="warning", markup=False)
+            self.notify(tr("Nothing is running in this tab."), severity="warning", markup=False)
             return
         self._spawn(self._stop_controller(controller), "console_stop")
 
@@ -876,14 +897,18 @@ class ConsoleScreen(WorkspaceScreen):
 
         self.app.push_screen(
             ConfirmActionScreen(
-                title="Switch server",
-                description=Content.assemble(
-                    "Leave ", literal(self._server_label()), " and open the Console on ",
-                    literal(str(display_text(self.app, str(row.get("name") or row.get("id"))))), ".",
+                title=tr("Switch server"),
+                description=message_content(
+                    tr(
+                        "Leave {server} and open the Console on {target}.",
+                        server="${server}", target="${target}",
+                    ),
+                    server=self._server_label(),
+                    target=display_text(self.app, str(row.get("name") or row.get("id"))),
                 ),
-                consequences=["Stop every running command and followed log on this server"],
+                consequences=[tr("Stop every running command and followed log on this server")],
                 confirm_text="stop",
-                action_label="Stop and switch",
+                action_label=tr("Stop and switch"),
                 severity="warning",
             ),
             callback=_confirmed,
@@ -945,7 +970,7 @@ class ConsoleScreen(WorkspaceScreen):
         program = full_screen_program(command)
         target = parse_cd(command)
         if program is None and new_tab and target is not None:
-            self.notify("cd changes the Run folder: press Enter to run it.", severity="warning", markup=False)
+            self.notify(tr("{command} changes the Run folder: press Enter to run it.", command="cd"), severity="warning", markup=False)
             return
         if program is None and not new_tab and self._run_busy:
             self.notify(BUSY_MESSAGE, severity="warning", markup=False)
@@ -955,7 +980,7 @@ class ConsoleScreen(WorkspaceScreen):
         ssh_button.display = False
         if program is not None:
             run.write_line(f"{self._prompt()} {command}", kind="prompt")
-            run.write_line(FULL_SCREEN_MESSAGE.format(name=program), kind="error")
+            run.write_line(FULL_SCREEN_MESSAGE.replace("{name}", program), kind="error")
             ssh_button.display = True
             run.output.focus()
             return
@@ -1022,14 +1047,14 @@ class ConsoleScreen(WorkspaceScreen):
             return
         command = self.query_one("#console_input", Input).value.strip()
         if not command:
-            self.notify("Enter a command first", severity="warning", markup=False)
+            self.notify(tr("Enter a command first"), severity="warning", markup=False)
             return
         from servonaut.screens.command_picker import SaveCommandModal
 
         def _on_name(name: Optional[str]) -> None:
             if name:
                 history.save_command(name, command)
-                self.notify(f"Saved: {name}", markup=False)
+                self.notify(tr("Saved: {name}", name=name), markup=False)
                 self.query_one("#console_input", Input).focus()
 
         self.app.push_screen(SaveCommandModal(command), callback=_on_name)
@@ -1164,7 +1189,7 @@ class ConsoleScreen(WorkspaceScreen):
         bash -ic sources .bashrc fully, including nvm/rbenv/pyenv blocks that
         are guarded by the non-interactive check.
         """
-        return f"bash -ic {shell_quote(wrap_command(self._working.path, command))}"
+        return f"bash -ic {shell_quote(wrap_command(self._working.path, command))}"  # not-ui: command
 
     async def _run_in_new_tab(self, command: str) -> None:
         pane = await self._add_stream_tab(command[:TAB_TITLE_MAX])
@@ -1192,7 +1217,7 @@ class ConsoleScreen(WorkspaceScreen):
             started = True
         except Exception as exc:  # noqa: BLE001 - the tab shows it; the screen lives on
             logger.error("Console command failed to start: %s", exc, exc_info=True)
-            pane.write_line(self._scrub(f"Error: {exc}"), kind="error")
+            pane.write_line(self._scrub(tr("Error: {error}", error=exc)), kind="error")
         finally:
             # Once the tab has the controller, its end handler releases the Run tab.
             if is_run and not started:
@@ -1291,7 +1316,10 @@ class ConsoleScreen(WorkspaceScreen):
                     break
                 await asyncio.sleep(0.05)
             else:
-                run.write_line(f"cd {target}: timed out", kind="error")
+                run.write_line(
+                    tr("{command}: timed out", command=f"cd {target}"),  # not-ui: command
+                    kind="error",
+                )
                 return None
             code = controller.returncode
             path = next((ln.strip() for ln in reversed(lines) if ln.strip()), "")
@@ -1299,7 +1327,10 @@ class ConsoleScreen(WorkspaceScreen):
                 return path
             shown = self._report_stderr(run, controller, code, bool(lines))
             if not shown:
-                run.write_line(f"cd: could not enter {target or '~'}", kind="error")
+                run.write_line(
+                    tr("{command}: could not enter {folder}", command="cd", folder=target or "~"),
+                    kind="error",
+                )
             return None
         finally:
             await asyncio.to_thread(controller.stop)
@@ -1326,7 +1357,7 @@ class ConsoleScreen(WorkspaceScreen):
             path = await self._probe_folder(folder)
             run = self._panes[RUN_TAB_ID]
             if path is None:
-                self.notify("Could not open that folder on the server.", severity="warning", markup=False)
+                self.notify(tr("Could not open that folder on the server."), severity="warning", markup=False)
             elif not self._tearing_down:
                 run.write_line(self._working.set(path), kind="muted")
                 self._update_prompt()
@@ -1362,14 +1393,14 @@ class ConsoleScreen(WorkspaceScreen):
             return False
         except Exception as exc:  # noqa: BLE001 - shown to the user
             logger.error("Error probing log paths: %s", exc)
-            self.notify(self._scrub(f"Error probing logs: {exc}"), severity="error", markup=False)
+            self.notify(self._scrub(tr("Error probing logs: {error}", error=exc)), severity="error", markup=False)
             return False
         finally:
             self._set_follow_busy(False)
         self._available_logs = list(available or [])
         self._logs_probed = True
         if not self._available_logs:
-            self.notify("No readable log files found", severity="warning", markup=False)
+            self.notify(tr("No readable log files found"), severity="warning", markup=False)
         self._spawn(self._background_scan(), "console_scan")
         return True
 
@@ -1388,7 +1419,14 @@ class ConsoleScreen(WorkspaceScreen):
             self._log_picker.set_discovered_logs(self._discovered_logs)
         extra = len(set(self._discovered_logs) - set(self._available_logs))
         if extra > 0:
-            self.notify(f"Discovered {extra} additional log files", markup=False)
+            self.notify(
+                trn(
+                    "Discovered {count} additional log file",
+                    "Discovered {count} additional log files",
+                    count=extra,
+                ),
+                markup=False,
+            )
 
     def action_follow_log(self) -> None:
         self._spawn(self._open_log_picker(), "console_picker")
@@ -1481,7 +1519,7 @@ class ConsoleScreen(WorkspaceScreen):
         if result not in existing:
             existing.append(result)
             self._store_custom_paths(existing)
-            self.notify(f"Added custom path: {result}", markup=False)
+            self.notify(tr("Added custom path: {path}", path=result), markup=False)
         if result not in self._available_logs:
             self._available_logs.append(result)
         self._spawn(self._follow(result), "console_follow")
@@ -1498,7 +1536,7 @@ class ConsoleScreen(WorkspaceScreen):
         old_tab = self._follow_tabs.get(old_path)
         if old_tab:
             self._spawn(self._refollow(old_tab, new_path), "console_refollow")
-        self.notify(f"Updated: {new_path.split('/')[-1]}", markup=False)
+        self.notify(tr("Updated: {name}", name=new_path.split('/')[-1]), markup=False)
 
     async def _refollow(self, old_tab: str, new_path: str) -> None:
         await self._close_tab(old_tab)
@@ -1509,13 +1547,13 @@ class ConsoleScreen(WorkspaceScreen):
         if path in existing:
             existing.remove(path)
             self._store_custom_paths(existing)
-            self.notify(f"Removed: {path}", markup=False)
+            self.notify(tr("Removed: {path}", path=path), markup=False)
         if path in self._available_logs:
             self._available_logs.remove(path)
 
     async def _add_directory(self, directory: str) -> None:
         """Scan a remote directory and add its log files to the picker's list."""
-        self.notify(f"Scanning directory: {directory}...", markup=False)
+        self.notify(tr("Scanning directory: {directory}...", directory=directory), markup=False)
         try:
             discovered = await self.app.log_viewer_service.add_custom_directory(
                 self._connection_instance(), directory, self.app.ssh_service,
@@ -1523,7 +1561,10 @@ class ConsoleScreen(WorkspaceScreen):
             )
         except Exception as exc:  # noqa: BLE001 - shown to the user
             logger.error("Error adding directory %s: %s", directory, exc)
-            self.notify(f"Error scanning {directory}: {exc}", severity="error", markup=False)
+            self.notify(
+                tr("Error scanning {directory}: {error}", directory=directory, error=exc),
+                severity="error", markup=False,
+            )
             return
         new_paths = [p for p in discovered if p not in self._available_logs]
         self._available_logs.extend(new_paths)
@@ -1531,9 +1572,19 @@ class ConsoleScreen(WorkspaceScreen):
             if path not in self._discovered_logs:
                 self._discovered_logs.append(path)
         if new_paths:
-            self.notify(f"Added {len(new_paths)} log files from {directory}", markup=False)
+            self.notify(
+                trn(
+                    "Added {count} log file from {directory}",
+                    "Added {count} log files from {directory}",
+                    count=len(new_paths), directory=directory,
+                ),
+                markup=False,
+            )
         else:
-            self.notify(f"No log files found in {directory}", severity="warning", markup=False)
+            self.notify(
+                tr("No log files found in {directory}", directory=directory),
+                severity="warning", markup=False,
+            )
 
     # ------------------------------------------------------------------
     # Log tabs: following
@@ -1599,28 +1650,31 @@ class ConsoleScreen(WorkspaceScreen):
             return
         if pane.lines or pane.tab_id in self._static_tabs:
             return
-        pane.write_line("No output received — file may be empty or inactive.", kind="error")
-        pane.write_line("New lines will appear here as they are written to the log.", kind="muted")
+        pane.write_line(tr("No output received — file may be empty or inactive."), kind="error")
+        pane.write_line(
+            tr("New lines will appear here as they are written to the log."), kind="muted",
+        )
 
     def _finish_log(self, pane: ConsoleTab, controller: Any, stopped: bool) -> None:
         """A log stream ended: stopped by the user, EOF of a static file, or an error."""
         if stopped:
-            pane.write_line("■ stopped", kind="muted")
+            pane.write_line(tr("■ stopped"), kind="muted")
             return
         diagnostics = str(getattr(controller, "diagnostics", "") or "")
         full = str(getattr(controller, "stderr_text", "") or "")
         errors = [
             line for line in full.splitlines()
-            if line.strip() and not line.startswith("Warning:")
+            if line.strip() and not line.startswith("Warning:")  # not-ui: ssh output
         ]
         if errors:
-            pane.write_line(f"SSH error: {errors[-1]}", kind="error")
+            pane.write_line(tr("SSH error: {error}", error=errors[-1]), kind="error")
             if is_ssh_login_refusal(diagnostics or full):
                 notice = bw_key_notice(self._bw_key_reason)
                 if notice:
                     pane.write_line(self._scrub(notice), kind="error")
         if pane.tab_id in self._static_tabs:
             if len(pane.lines) > 0 and not errors:
-                pane.write_line("--- End of file ---", kind="muted")
+                ending = tr("End of file")
+                pane.write_line(f"--- {ending} ---", kind="muted")
             elif not errors:
-                pane.write_line("File is empty (0 lines)", kind="error")
+                pane.write_line(tr("File is empty (0 lines)"), kind="error")

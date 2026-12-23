@@ -133,7 +133,7 @@ async def test_the_picker_lists_probed_and_discovered_logs(tui, seed, journey, s
         assert cs.tab_labels(t) == ["Run"]
         await t.press("escape")
         await t.wait_for_screen("ConsoleScreen")
-        await t.wait_for_toast("^Discovered 1 additional log files$")
+        await t.wait_for_toast("^Discovered 1 additional log file$")
 
         # Reopened from the Console (the output has focus after Esc on the input).
         await t.press("escape")

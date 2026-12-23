@@ -13,6 +13,7 @@ from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import Button, Footer, Input, Label, OptionList, Static, Tree
 from textual.widgets.option_list import Option
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -23,7 +24,7 @@ from servonaut.widgets.dialogs import (
 )
 from servonaut.services.connection_service import hinted_login
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import literal, message_content
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.sidebar import Sidebar
@@ -56,10 +57,10 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("f2", "manage_paths", "Manage paths", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("f2", "manage_paths", tr("Manage paths"), show=True),
         # The search box has focus, so Add path is a ctrl+ key.
-        Binding("ctrl+n", "press_button('log_picker_add')", "Add path", show=False),
+        Binding("ctrl+n", "press_button('log_picker_add')", tr("Add path"), show=False),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -129,19 +130,19 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Vertical(
-                Static("[bold $text-accent]Log picker[/bold $text-accent]", id="log_picker_header"),
-                Static("Type to filter, Enter to select, Escape to cancel", id="log_picker_hint"),
+                Static(tr("[bold $text-accent]Log picker[/bold $text-accent]"), id="log_picker_header"),
+                Static(tr("Type to filter, Enter to select, Escape to cancel"), id="log_picker_hint"),
             ),
             body=DialogContent(
-                Input(placeholder="Search log files...", id="log_picker_search"),
+                Input(placeholder=tr("Search log files..."), id="log_picker_search"),
                 Static("", id="log_picker_count"),
                 OptionList(id="log_picker_list"),
                 id="log_picker_body",
             ),
             actions=DialogActions(
-                Button(action_label("Add path", "ctrl+n"), id="log_picker_add", variant="primary"),
-                Button("Manage paths (F2)", id="log_picker_manage"),
-                Button("Cancel", id="log_picker_cancel"),
+                Button(action_label(tr("Add path"), "ctrl+n"), id="log_picker_add", variant="primary"),
+                Button(tr("Manage paths ({key})", key="F2"), id="log_picker_manage"),
+                Button(tr("Cancel"), id="log_picker_cancel"),
             ),
             id="log_picker_container",
             size="large",
@@ -236,7 +237,7 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
 
         # --- Available logs section ---
         if filtered_available:
-            all_options.append(Option("── Available logs ──", disabled=True))
+            all_options.append(Option(tr("── Available logs ──"), disabled=True))
             idx += 1
             for path in filtered_available:
                 option_id = f"avail:{path}"
@@ -252,14 +253,15 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
             if filtered_available:
                 all_options.append(Option("", disabled=True))
                 idx += 1
-            all_options.append(Option("── Custom paths ──", disabled=True))
+            all_options.append(Option(tr("── Custom paths ──"), disabled=True))
             idx += 1
             for path in filtered_custom:
                 option_id = f"custom:{path}"
                 self._option_map[option_id] = path
                 marker = (" ●", "bold $text-success") if path == self._current_log else ""
+                saved = trc("log path tag", "saved")
                 all_options.append(Option(
-                    Content.assemble("  ", literal(path), " ", ("[saved]", "$text-accent"), marker),
+                    Content.assemble("  ", literal(path), " ", (f"[{saved}]", "$text-accent"), marker),
                     id=option_id,
                 ))
                 if self._first_selectable is None:
@@ -276,7 +278,7 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
         hidden_count = len(filtered_discovered) - len(truncated_discovered)
 
         if truncated_discovered:
-            all_options.append(Option("── Discovered logs ──", disabled=True))
+            all_options.append(Option(tr("── Discovered logs ──"), disabled=True))
             idx += 1
             for path in truncated_discovered:
                 option_id = f"disc:{path}"
@@ -285,18 +287,19 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
                 if self._classify_fn:
                     classification = self._classify_fn(path)
                     if classification == "compressed":
-                        tag = (" [zip]", "$text-warning")
+                        tag = (f" [{trc('log file tag', 'zip')}]", "$text-warning")
                     elif classification == "rotated":
-                        tag = (" [rot]", "dim")
+                        tag = (f" [{trc('log file tag', 'rot')}]", "dim")
                 all_options.append(Option(Content.assemble("  ", literal(path), tag), id=option_id))
                 if self._first_selectable is None:
                     self._first_selectable = idx
                 idx += 1
             if hidden_count > 0:
-                all_options.append(Option(
-                    f"  [dim]... {hidden_count} more — refine search to narrow[/dim]",
-                    disabled=True,
-                ))
+                more = tr(
+                    "[dim]... {total} more — refine search to narrow[/dim]",
+                    total=hidden_count,
+                )
+                all_options.append(Option(f"  {more}", disabled=True))
                 idx += 1
 
         # Separator before add
@@ -308,8 +311,9 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
         if not query or "add" in query or "custom" in query or "path" in query:
             option_id = "action:add_path"
             self._option_map[option_id] = ADD_PATH_SENTINEL
+            add_label = tr("Add custom path...")
             all_options.append(
-                Option("  [bold]+[/bold] Add custom path...", id=option_id)
+                Option(f"  [bold]+[/bold] {add_label}", id=option_id)
             )
             if self._first_selectable is None:
                 self._first_selectable = idx
@@ -320,15 +324,17 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
         ):
             option_id = "action:manage_paths"
             self._option_map[option_id] = "__manage_paths__"
+            manage_label = tr("Manage custom paths... [dim](browse, add, remove)[/dim]")
             all_options.append(
-                Option("  [bold]⚙[/bold] Manage custom paths... [dim](browse, add, remove)[/dim]", id=option_id)
+                Option(f"  [bold]⚙[/bold] {manage_label}", id=option_id)
             )
             if self._first_selectable is None:
                 self._first_selectable = idx
             idx += 1
 
         if not filtered_available and not filtered_discovered and query:
-            all_options.append(Option("  (no matches)", disabled=True))
+            no_matches = tr("(no matches)")
+            all_options.append(Option(f"  {no_matches}", disabled=True))
 
         # Single DOM operation — replaces everything at once
         option_list = self.query_one("#log_picker_list", OptionList)
@@ -341,14 +347,18 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
         # Update match count
         count_label = self.query_one("#log_picker_count", Static)
         if query:
-            count_label.update(
-                f"[dim]{total_matches} match{'es' if total_matches != 1 else ''}"
-                f" (of {len(self._available_logs) + len(self._discovered_only)} total)[/dim]"
-            )
+            count_label.update(trn(
+                "[dim]{count} match (of {total} total)[/dim]",
+                "[dim]{count} matches (of {total} total)[/dim]",
+                count=total_matches,
+                total=len(self._available_logs) + len(self._discovered_only),
+            ))
         else:
-            count_label.update(
-                f"[dim]{total_matches} log file{'s' if total_matches != 1 else ''}[/dim]"
-            )
+            count_label.update(trn(
+                "[dim]{count} log file[/dim]",
+                "[dim]{count} log files[/dim]",
+                count=total_matches,
+            ))
 
     def _handle_selection(self, value: str) -> None:
         """Route a selected value — either open manage modal or dismiss."""
@@ -378,7 +388,7 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
     def action_manage_paths(self) -> None:
         """Open the manage custom paths modal."""
         if self._instance is None or self._log_viewer_service is None:
-            self.notify("Custom path management not available", severity="warning")
+            self.notify(tr("Custom path management not available"), severity="warning")
             return
         instance_id = self._instance.get("id", "")
         current_paths = self._log_viewer_service.get_custom_paths(instance_id)
@@ -429,7 +439,7 @@ class AddPathModal(ModalScreen[str]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -437,15 +447,15 @@ class AddPathModal(ModalScreen[str]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static('[bold $text-accent]Add custom log path[/bold $text-accent]', id='add_path_header'),
+            heading=Static(tr('[bold $text-accent]Add custom log path[/bold $text-accent]'), id='add_path_header'),
             body=DialogBody(
-                Label("Remote file path", classes="log_path_field_label"),
-                Input(placeholder='/var/log/myapp/app.log', id='add_path_input'),
-                Static('[dim]Enter an absolute path to a log file on the remote server.[/dim]', id='add_path_hint'),
+                Label(tr("Remote file path"), classes="log_path_field_label"),
+                Input(placeholder='/var/log/myapp/app.log', id='add_path_input'),  # not-ui: example path
+                Static(tr('[dim]Enter an absolute path to a log file on the remote server.[/dim]'), id='add_path_hint'),
             ),
             actions=DialogActions(
-                Button("Cancel", id="add_path_cancel"),
-                Button("Add", variant="primary", id="add_path_submit"),
+                Button(tr("Cancel"), id="add_path_cancel"),
+                Button(tr("Add"), variant="primary", id="add_path_submit"),
             ),
             id="add_path_container",
             size="compact",
@@ -473,9 +483,9 @@ class AddPathModal(ModalScreen[str]):
     def _submit(self, value: str) -> None:
         path = value.strip()
         if not path:
-            self.notify("Path cannot be empty", severity="warning")
+            self.notify(tr("Path cannot be empty"), severity="warning")
         elif not path.startswith("/"):
-            self.notify("Path must be absolute (start with /)", severity="warning")
+            self.notify(tr("Path must be absolute (start with /)"), severity="warning")
         else:
             self.dismiss(path)
 
@@ -491,7 +501,7 @@ class AddDirectoryModal(ModalScreen[str]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -499,15 +509,18 @@ class AddDirectoryModal(ModalScreen[str]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static('[bold $text-accent]Add log directory[/bold $text-accent]', id='add_dir_header'),
+            heading=Static(tr('[bold $text-accent]Add log directory[/bold $text-accent]'), id='add_dir_header'),
             body=DialogBody(
-                Label("Remote directory", classes="log_path_field_label"),
-                Input(placeholder='/var/log/myapp', id='add_dir_input'),
-                Static('[dim]Enter an absolute directory path on the remote server.\nServonaut will scan it for log files (maxdepth 2).[/dim]', id='add_dir_hint'),
+                Label(tr("Remote directory"), classes="log_path_field_label"),
+                Input(placeholder='/var/log/myapp', id='add_dir_input'),  # not-ui: example path
+                Static(tr(
+                    '[dim]Enter an absolute directory path on the remote server.\n'
+                    'Servonaut will scan it for log files (maxdepth 2).[/dim]'
+                ), id='add_dir_hint'),
             ),
             actions=DialogActions(
-                Button("Cancel", id="add_dir_cancel"),
-                Button("Add", variant="primary", id="add_dir_submit"),
+                Button(tr("Cancel"), id="add_dir_cancel"),
+                Button(tr("Add"), variant="primary", id="add_dir_submit"),
             ),
             id="add_dir_container",
             size="compact",
@@ -535,9 +548,9 @@ class AddDirectoryModal(ModalScreen[str]):
     def _submit(self, value: str) -> None:
         path = value.strip()
         if not path:
-            self.notify("Path cannot be empty", severity="warning")
+            self.notify(tr("Path cannot be empty"), severity="warning")
         elif not path.startswith("/"):
-            self.notify("Path must be absolute (start with /)", severity="warning")
+            self.notify(tr("Path must be absolute (start with /)"), severity="warning")
         else:
             self.dismiss(f"adddir:{path}")
 
@@ -564,12 +577,12 @@ class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
     """
 
     BINDINGS = [
-        Binding("escape", "close_modal", "Close", show=True),
-        Binding("b", "press_button('manage_browse')", "Browse", show=False),
-        Binding("n", "press_button('manage_add_file')", "Add file", show=False),
-        Binding("N", "press_button('manage_add_dir')", "Add directory", show=False),
-        Binding("e", "press_button('manage_edit')", "Edit", show=False),
-        Binding("d", "press_button('manage_remove')", "Remove", show=False),
+        Binding("escape", "close_modal", tr("Close"), show=True),
+        Binding("b", "press_button('manage_browse')", trc("verb", "Browse"), show=False),
+        Binding("n", "press_button('manage_add_file')", tr("Add file"), show=False),
+        Binding("N", "press_button('manage_add_dir')", tr("Add directory"), show=False),
+        Binding("e", "press_button('manage_edit')", tr("Edit"), show=False),
+        Binding("d", "press_button('manage_remove')", tr("Remove"), show=False),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -588,24 +601,30 @@ class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
         yield DialogFrame(
             heading=Vertical(
                 Static(
-                    "[bold $text-accent]Manage custom paths[/bold $text-accent]",
+                    tr("[bold $text-accent]Manage custom paths[/bold $text-accent]"),
                     id="manage_paths_header",
                 ),
                 Static(
-                    "[dim]Custom log files and directories for this server.[/dim]",
+                    tr("[dim]Custom log files and directories for this server.[/dim]"),
                     id="manage_paths_subtitle",
                 ),
-                Static(f"{len(self._custom_paths)} saved paths", id="manage_paths_count"),
+                Static(
+                    trn(
+                        "{count} saved path", "{count} saved paths",
+                        count=len(self._custom_paths),
+                    ),
+                    id="manage_paths_count",
+                ),
             ),
             # The option list is its own scroll owner.
             body=OptionList(id="manage_paths_list"),
             actions=DialogActions(
-                Button(action_label("Browse", "b"), id="manage_browse", variant="primary"),
-                Button(action_label("+ File", "n"), id="manage_add_file"),
-                Button(action_label("+ Dir", "N"), id="manage_add_dir"),
-                Button(action_label("Edit", "e"), id="manage_edit"),
-                Button(action_label("Remove", "d"), id="manage_remove", variant="error"),
-                Button("Close", id="manage_close"),
+                Button(action_label(trc("verb", "Browse"), "b"), id="manage_browse", variant="primary"),
+                Button(action_label(tr("+ File"), "n"), id="manage_add_file"),
+                Button(action_label(tr("+ Dir"), "N"), id="manage_add_dir"),
+                Button(action_label(tr("Edit"), "e"), id="manage_edit"),
+                Button(action_label(tr("Remove"), "d"), id="manage_remove", variant="error"),
+                Button(tr("Close"), id="manage_close"),
                 id="manage_paths_buttons",
             ),
             id="manage_paths_container",
@@ -623,12 +642,16 @@ class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
         for path in self._custom_paths:
             is_directory = path.startswith("dir:")
             shown = display_text(self.app, path[4:] if is_directory else path)
-            tag = ("[dir]", "$text-accent") if is_directory else ("[file]", "dim")
+            tag = (
+                (f"[{trc('log path tag', 'dir')}]", "$text-accent") if is_directory
+                else (f"[{trc('log path tag', 'file')}]", "dim")
+            )
             options.append(Option(
                 Content.assemble("  ", literal(shown), " ", tag), id=f"path:{path}",
             ))
         if not options:
-            options.append(Option("  [dim](no custom paths configured)[/dim]", disabled=True))
+            none_saved = tr("[dim](no custom paths configured)[/dim]")
+            options.append(Option(f"  {none_saved}", disabled=True))
         option_list.set_options(options)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -638,7 +661,7 @@ class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
             self.action_close_modal()
         elif button_id == "manage_browse":
             if self._instance is None:
-                self.notify("Browse not available", severity="warning")
+                self.notify(tr("Browse not available"), severity="warning")
                 return
             self.app.push_screen(
                 BrowseRemoteScreen(instance=self._instance),
@@ -680,7 +703,7 @@ class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
         """Edit the highlighted path."""
         path = self._get_selected_path()
         if not path:
-            self.notify("Select a path first", severity="warning")
+            self.notify(tr("Select a path first"), severity="warning")
             return
         self.app.push_screen(
             EditPathModal(current_path=path),
@@ -696,12 +719,9 @@ class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
         """Remove the highlighted path."""
         path = self._get_selected_path()
         if not path:
-            self.notify("Select a path first", severity="warning")
+            self.notify(tr("Select a path first"), severity="warning")
             return
-        from textual.content import Content
-
         from servonaut.screens.snapshot_manager import ConfirmModal
-        from servonaut.utils.markup import literal
 
         def done(confirmed: Optional[bool]) -> None:
             if confirmed:
@@ -710,8 +730,11 @@ class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
         shown = path[4:] if path.startswith("dir:") else path
         self.app.push_screen(
             ConfirmModal(
-                title="Remove path",
-                message=Content.assemble("Remove ", literal(shown), " from this server's custom paths?"),
+                title=tr("Remove path"),
+                message=message_content(
+                    tr("Remove {path} from this server's custom paths?", path="${path}"),
+                    path=shown,
+                ),
                 danger=True,
             ),
             done,
@@ -729,7 +752,7 @@ class EditPathModal(ModalScreen[str]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -741,15 +764,15 @@ class EditPathModal(ModalScreen[str]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static('[bold $text-accent]Edit custom log path[/bold $text-accent]', id='edit_path_header'),
+            heading=Static(tr('[bold $text-accent]Edit custom log path[/bold $text-accent]'), id='edit_path_header'),
             body=DialogBody(
-                Label("Saved path", classes="log_path_field_label"),
+                Label(tr("Saved path"), classes="log_path_field_label"),
                 Input(value=self._current_path, id='edit_path_input'),
-                Static('[dim]Modify the path and press Enter to save.[/dim]', id='edit_path_hint'),
+                Static(tr('[dim]Modify the path and press Enter to save.[/dim]'), id='edit_path_hint'),
             ),
             actions=DialogActions(
-                Button("Cancel", id="edit_path_cancel"),
-                Button("Save", variant="primary", id="edit_path_submit"),
+                Button(tr("Cancel"), id="edit_path_cancel"),
+                Button(tr("Save"), variant="primary", id="edit_path_submit"),
             ),
             id="edit_path_container",
             size="compact",
@@ -778,9 +801,9 @@ class EditPathModal(ModalScreen[str]):
     def _submit(self, value: str) -> None:
         new_path = value.strip()
         if not new_path:
-            self.notify("Path cannot be empty", severity="warning")
+            self.notify(tr("Path cannot be empty"), severity="warning")
         elif not new_path.startswith("/") and not new_path.startswith("dir:"):
-            self.notify("Path must be absolute (start with /)", severity="warning")
+            self.notify(tr("Path must be absolute (start with /)"), severity="warning")
         elif new_path == self._current_path:
             self.app.pop_screen()  # No change
         else:
@@ -810,13 +833,13 @@ class BrowseRemoteScreen(WorkspaceScreen):
     AUTO_FOCUS = "#browse_tree"
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
         # priority: the focused Tree binds Enter itself (select + expand), so
         # a plain screen binding never fires. Directories are handed back to
         # the tree, so Enter still expands them.
-        Binding("enter", "select_node", "Add file / open dir", show=True, priority=True),
-        Binding("f", "select_as_file", "Add as file", show=True),
-        Binding("d", "select_as_dir", "Add as dir", show=True),
+        Binding("enter", "select_node", tr("Add file / open dir"), show=True, priority=True),
+        Binding("f", "select_as_file", tr("Add as file"), show=True),
+        Binding("d", "select_as_dir", tr("Add as dir"), show=True),
     ]
 
     def __init__(self, instance: dict) -> None:
@@ -825,7 +848,7 @@ class BrowseRemoteScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Browse remote")
+        yield WorkspaceControls(tr("Browse remote"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="browse_container", classes="workspace-content"):
@@ -836,19 +859,19 @@ class BrowseRemoteScreen(WorkspaceScreen):
                 with Horizontal(id="browse_browser"):
                     yield Container(id="browse_workspace")
                     with Vertical(id="browse_selection"):
-                        yield Static("[bold]Selected source[/bold]", id="browse_selection_title")
+                        yield Static(tr("[bold]Selected source[/bold]"), id="browse_selection_title")
                         yield VerticalScroll(
-                            Static("Select a file or directory", id="browse_path", markup=False),
+                            Static(tr("Select a file or directory"), id="browse_path", markup=False),
                             id="browse_path_scroll",
                         )
                         yield Static(
-                            "Add a file directly, or include a directory in log discovery.",
+                            tr("Add a file directly, or include a directory in log discovery."),
                             id="browse_selection_hint",
                         )
                         yield Horizontal(
-                            Button("Add as file", id="browse_add_file", variant="primary"),
-                            Button("Add directory", id="browse_add_directory"),
-                            Button("Back", id="browse_back"),
+                            Button(tr("Add as file"), id="browse_add_file", variant="primary"),
+                            Button(tr("Add directory"), id="browse_add_directory"),
+                            Button(tr("Back"), id="browse_back"),
                             id="browse_actions",
                         )
         yield Footer()
@@ -889,7 +912,7 @@ class BrowseRemoteScreen(WorkspaceScreen):
             scan_paths=scan_paths,
             id="browse_tree",
         )
-        self.query_one("#browse_workspace").border_title = "Remote files"
+        self.query_one("#browse_workspace").border_title = tr("Remote files")
         await self.query_one("#browse_workspace").mount(tree)
         if (
             self.is_attached
@@ -904,9 +927,12 @@ class BrowseRemoteScreen(WorkspaceScreen):
         from servonaut.screens._demo_resolve import display_text
         from servonaut.services.vault.display import terminal_safe
 
-        name = self._instance.get("name") or self._instance.get("id") or "Unknown server"
+        name = self._instance.get("name") or self._instance.get("id") or tr("Unknown server")
         shown = terminal_safe(display_text(self.app, str(name)))
-        return f"Browse Remote Server: {shown}\nEnter opens directories or adds a file."
+        return tr(
+            "Browse Remote Server: {server}\nEnter opens directories or adds a file.",
+            server=shown,
+        )
 
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted) -> None:
         if event.control.id == "browse_tree":
@@ -920,7 +946,7 @@ class BrowseRemoteScreen(WorkspaceScreen):
         path = data.get("path")
         shown = terminal_safe(display_text(self.app, str(path or "")))
         self.query_one("#browse_path", Static).update(
-            f"Selected path: {shown}" if path else "Select a file or directory"
+            tr("Selected path: {path}", path=shown) if path else tr("Select a file or directory")
         )
 
     def refresh_after_demo_toggle(self) -> None:
@@ -991,7 +1017,7 @@ class BrowseRemoteScreen(WorkspaceScreen):
         """Force-add the selected node as a file path."""
         data = self._get_selected_path()
         if not data or not data.get("path"):
-            self.notify("Select a node first", severity="warning")
+            self.notify(tr("Select a node first"), severity="warning")
             return
         self.dismiss(f"browse:{data['path']}")
 
@@ -999,7 +1025,7 @@ class BrowseRemoteScreen(WorkspaceScreen):
         """Force-add the selected node as a directory scan."""
         data = self._get_selected_path()
         if not data or not data.get("path"):
-            self.notify("Select a node first", severity="warning")
+            self.notify(tr("Select a node first"), severity="warning")
             return
         self.dismiss(f"adddir:{data['path']}")
 

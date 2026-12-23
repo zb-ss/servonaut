@@ -17,6 +17,7 @@ import logging
 import webbrowser
 from typing import Optional
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.markup import escape_markup as _esc
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -54,7 +55,7 @@ class BugReportScreen(WorkspaceScreen):
     AUTO_FOCUS = "#title"
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
     ]
 
     DEFAULT_CSS = """
@@ -174,61 +175,63 @@ class BugReportScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Report a bug")
+        yield WorkspaceControls(tr("Report a bug"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with VerticalScroll(id="bug-report-content", classes="workspace-content"):
-                yield Static("Report a bug", id="bug-title-header")
+                yield Static(tr("Report a bug"), id="bug-title-header")
                 yield Static(
-                    "Describe the problem, check your sharing choices, then review the exact report.",
+                    tr("Describe the problem, check your sharing choices, then review the exact report."),
                     id="bug-report-intro",
                 )
                 with VerticalScroll(id="bug-report-workflow"):
                     with Horizontal(id="bug-report-panes"):
                         with Vertical(id="bug-report-form"):
-                            yield Static("Your report", classes="bug-report-section-title")
-                            yield Label("Title", classes="field-label")
+                            yield Static(tr("Your report"), classes="bug-report-section-title")
+                            yield Label(tr("Title"), classes="field-label")
                             yield Static(
-                                "One sentence describing the problem (5-200 chars).",
+                                tr("One sentence describing the problem (5-200 chars)."),
                                 classes="field-help",
                             )
                             yield Input(
-                                placeholder="e.g. Crash when opening a log",
+                                placeholder=tr("e.g. Crash when opening a log"),
                                 id="title",
                             )
-                            yield Label("Description", classes="field-label")
+                            yield Label(tr("Description"), classes="field-label")
                             yield Static(
-                                "Include steps to reproduce, the expected result and what happened. "
-                                "Review attached diagnostics in the preview rather than pasting logs here.",
+                                tr(
+                                    "Include steps to reproduce, the expected result and what happened. "
+                                    "Review attached diagnostics in the preview rather than pasting logs here."
+                                ),
                                 classes="field-help",
                             )
                             yield TextArea("", id="description")
                         with Vertical(id="bug-report-preview-panel"):
                             with Horizontal(classes="bug-report-review-heading"):
-                                yield Static("Sharing choices", classes="bug-report-section-title")
-                                yield Button("Edit consent", id="edit-consent", variant="default")
+                                yield Static(tr("Sharing choices"), classes="bug-report-section-title")
+                                yield Button(tr("Edit consent"), id="edit-consent", variant="default")
                             yield Static(
-                                "Choose what to include in the consent dialog.",
+                                tr("Choose what to include in the consent dialog."),
                                 id="consent-summary", markup=False,
                             )
                             with Horizontal(classes="bug-report-review-heading"):
-                                yield Static("Exact report preview", classes="bug-report-section-title")
-                                yield Button("Refresh preview", id="refresh-preview", variant="default")
+                                yield Static(tr("Exact report preview"), classes="bug-report-section-title")
+                                yield Button(tr("Refresh preview"), id="refresh-preview", variant="default")
                             yield Static(
-                                "Refresh after editing your title or description.",
+                                tr("Refresh after editing your title or description."),
                                 classes="field-help",
                             )
                             with VerticalScroll(id="preview-scroll"):
                                 yield Static("", id="preview", markup=False)
                 with Vertical(id="bug-report-submit-bar"):
                     with VerticalScroll(id="bug-report-feedback"):
-                        yield Static("Diagnostics: not collected yet", id="diagnostics-status")
+                        yield Static(tr("Diagnostics: not collected yet"), id="diagnostics-status")
                         yield Static("", id="submission-error")
                         yield Static("", id="redact-warning")
                         yield Static("", id="receipt-row")
                     with Horizontal(id="btn-row"):
-                        yield Static("Review this report before submitting.", id="bug-report-submit-note")
-                        yield Button("Submit", id="submit", variant="primary", disabled=True)
+                        yield Static(tr("Review this report before submitting."), id="bug-report-submit-note")
+                        yield Button(tr("Submit"), id="submit", variant="primary", disabled=True)
         yield Footer()
 
     # ------------------------------------------------------------------
@@ -247,7 +250,7 @@ class BugReportScreen(WorkspaceScreen):
 
     def _on_consent_returned(self, consent: Optional[BugReportConsent]) -> None:
         if consent is None:
-            self.app.notify("Bug report cancelled", markup=False)
+            self.app.notify(tr("Bug report cancelled"), markup=False)
             self.app.pop_screen()
             return
         self._consent = consent
@@ -259,17 +262,17 @@ class BugReportScreen(WorkspaceScreen):
         consent = self._consent
         if consent is None:
             return
-        choices = (
-            ("Logs", consent.include_logs),
-            ("Configuration", consent.include_config),
-            ("Anonymous provider counts", consent.include_anonymous_telemetry),
+        lines = (
+            tr("Logs: included") if consent.include_logs else tr("Logs: excluded"),
+            tr("Configuration: included")
+            if consent.include_config else tr("Configuration: excluded"),
+            tr("Anonymous provider counts: included")
+            if consent.include_anonymous_telemetry
+            else tr("Anonymous provider counts: excluded"),
+            tr("Destination: GitHub issue draft")
+            if consent.channel == "github" else tr("Destination: Servonaut support"),
         )
-        summary = "\n".join(
-            f"{label}: {'included' if included else 'excluded'}"
-            for label, included in choices
-        )
-        destination = "GitHub issue draft" if consent.channel == "github" else "Servonaut support"
-        self.query_one("#consent-summary", Static).update(f"{summary}\nDestination: {destination}")
+        self.query_one("#consent-summary", Static).update("\n".join(lines))
 
     # ------------------------------------------------------------------
     # Diagnostics collection
@@ -277,7 +280,7 @@ class BugReportScreen(WorkspaceScreen):
 
     def _start_collect(self) -> None:
         status = self.query_one("#diagnostics-status", Static)
-        status.update("Diagnostics: collecting...")
+        status.update(tr("Diagnostics: collecting..."))
         self.run_worker(
             self._do_collect(),
             group="bug_report",
@@ -288,7 +291,7 @@ class BugReportScreen(WorkspaceScreen):
         service = getattr(self.app, "bug_report_service", None)
         status = self.query_one("#diagnostics-status", Static)
         if service is None:
-            status.update("[$text-error]Bug report service not available.[/$text-error]")
+            status.update(f"[$text-error]{tr('Bug report service not available.')}[/$text-error]")
             return
         try:
             # The real records: the service replaces every identifier they
@@ -310,22 +313,24 @@ class BugReportScreen(WorkspaceScreen):
             # Warn about redacted categories
             redact_warning = self.query_one("#redact-warning", Static)
             if payload.redacted_categories_found:
-                cats = ", ".join(payload.redacted_categories_found)
-                redact_warning.update(
-                    f"WARNING: Detected and redacted: {cats} — "
-                    "review preview to confirm before submitting."
-                )
+                cats = trc("between items of a list", ", ").join(payload.redacted_categories_found)
+                redact_warning.update(tr(
+                    "WARNING: Detected and redacted: {categories} — "
+                    "review preview to confirm before submitting.",
+                    categories=cats,
+                ))
                 redact_warning.add_class("visible")
             else:
                 redact_warning.remove_class("visible")
 
-            status.update("Diagnostics: collected — review the preview below.")
+            status.update(tr("Diagnostics: collected — review the preview below."))
             self._refresh_preview()
             submit_btn = self.query_one("#submit", Button)
             submit_btn.disabled = False
         except Exception as exc:
             logger.error("Failed to collect diagnostics: %s", exc)
-            status.update(f"[$text-error]Collection failed: {_esc(str(exc))}[/$text-error]")
+            failed = tr("Collection failed: {error}", error=_esc(str(exc)))
+            status.update(f"[$text-error]{failed}[/$text-error]")
 
     # ------------------------------------------------------------------
     # Preview rendering
@@ -349,7 +354,7 @@ class BugReportScreen(WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to render preview: %s", exc)
             self.app.notify(
-                f"Preview render failed: {exc}",
+                tr("Preview render failed: {error}", error=exc),
                 severity="warning",
                 markup=False,
             )
@@ -361,18 +366,18 @@ class BugReportScreen(WorkspaceScreen):
     async def _do_submit(self) -> None:
         service = getattr(self.app, "bug_report_service", None)
         if service is None:
-            self.app.notify("Bug report service not available.", severity="error", markup=False)
+            self.app.notify(tr("Bug report service not available."), severity="error", markup=False)
             return
 
         title = self.query_one("#title", Input).value.strip()
         if not title:
-            self.app.notify("Title is required", severity="warning", markup=False)
+            self.app.notify(tr("Title is required"), severity="warning", markup=False)
             return
 
         description = self.query_one("#description", TextArea).text
 
         status = self.query_one("#diagnostics-status", Static)
-        status.update("Submitting...")
+        status.update(tr("Submitting..."))
         self._clear_submission_error()
 
         # Disable submit to prevent double-clicks
@@ -390,14 +395,14 @@ class BugReportScreen(WorkspaceScreen):
             self._show_receipt(receipt)
         except BugReportSubmissionError as exc:
             logger.error("Bug report submission error: %s", exc)
-            status.update("Diagnostics: collected — submission failed, try again.")
+            status.update(tr("Diagnostics: collected — submission failed, try again."))
             submit_btn.disabled = False
             self._show_submission_error(str(exc))
         except Exception as exc:
             logger.error("Unexpected submission error: %s", exc)
-            status.update("Diagnostics: collected — submission failed, try again.")
+            status.update(tr("Diagnostics: collected — submission failed, try again."))
             submit_btn.disabled = False
-            self._show_submission_error(f"Submission failed: {exc}")
+            self._show_submission_error(tr("Submission failed: {error}", error=exc))
 
     def _show_submission_error(self, message: str) -> None:
         """Pin the error message inline AND surface a toast.
@@ -424,7 +429,7 @@ class BugReportScreen(WorkspaceScreen):
     def _show_receipt(self, receipt: BugReportReceipt) -> None:
         """Swap buttons area to success state and open URL if applicable."""
         status = self.query_one("#diagnostics-status", Static)
-        status.update("[$text-success]Bug report submitted.[/$text-success]")
+        status.update(f"[$text-success]{tr('Bug report submitted.')}[/$text-success]")
 
         btn_row = self.query_one("#btn-row", Horizontal)
         btn_row.remove()
@@ -434,28 +439,22 @@ class BugReportScreen(WorkspaceScreen):
         receipt_row.add_class("visible")
 
         if receipt.channel == "github":
-            receipt_row.update(
-                f"Opened GitHub issue draft in your browser — "
-                f"review and click Submit.\n"
-                f"URL: {receipt.url}"
-            )
+            opened = tr("Opened GitHub issue draft in your browser — review and click Submit.")
+            receipt_row.update("\n".join((opened, tr("URL: {url}", url=receipt.url))))
             webbrowser.open(receipt.url)
-            self.app.notify(
-                "Opened GitHub issue draft in your browser — review and click Submit.",
-                markup=False,
-            )
+            self.app.notify(opened, markup=False)
         else:
-            receipt_row.update(
-                f"Submitted as report {receipt.report_id} — {receipt.url}"
+            submitted = tr(
+                "Submitted as report {report} — {url}",
+                report=receipt.report_id,
+                url=receipt.url,
             )
-            self.app.notify(
-                f"Submitted as report {receipt.report_id} — {receipt.url}",
-                markup=False,
-            )
+            receipt_row.update(submitted)
+            self.app.notify(submitted, markup=False)
 
         # Mount a Back button below the receipt row
         self.query_one("#bug-report-content", VerticalScroll).mount(
-            Button("Back", id="back", variant="default")
+            Button(tr("Back"), id="back", variant="default")
         )
 
     # ------------------------------------------------------------------
