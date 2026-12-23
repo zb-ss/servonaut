@@ -50,7 +50,9 @@ ENV_PREBUILT_WHEELS = "SERVONAUT_E2E_PREBUILT_WHEELS"
 GUARD_MODULE = "_servonaut_e2e_netguard"
 # What the suite and the QA sandbox need beyond the application's own
 # dependencies (the e2e and provider extras), and how to get it.
-REQUIRED_MODULES = ("moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh")
+REQUIRED_MODULES = (
+    "moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh", "google.auth",
+)
 INSTALL_HINT = "pip install -e '.[test,e2e,hetzner,ovh]'"
 
 # Port 9 (discard) on loopback: nothing listens, so any request that was not
@@ -180,11 +182,16 @@ def load_guard() -> ModuleType:
     return child_guard.guard_module()
 
 
+def _is_installed(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:  # a dotted name whose parent package is absent
+        return False
+
+
 def missing_modules(extra: tuple[str, ...] = ()) -> list[str]:
     """The modules of the ``e2e`` and provider extras that are not installed."""
-    return [
-        name for name in (*REQUIRED_MODULES, *extra) if importlib.util.find_spec(name) is None
-    ]
+    return [name for name in (*REQUIRED_MODULES, *extra) if not _is_installed(name)]
 
 
 def _real_home_dirs(original_env: Mapping[str, str]) -> tuple[str, ...]:
