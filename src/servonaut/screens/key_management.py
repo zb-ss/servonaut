@@ -13,7 +13,7 @@ from textual.content import Content
 from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.utils.markup import escape_markup, literal, message_content
+from servonaut.utils.markup import cell, escape_markup, literal, message_content
 from servonaut.widgets.action_button import ActionButton, action_label
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.safe_header import SafeHeader
@@ -282,7 +282,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if config.instance_keys:
             for instance_id, key_path in config.instance_keys.items():
                 row_key = table.add_row(
-                    escape_markup(_i(instance_id)), escape_markup(_k(key_path)),
+                    cell(_i(instance_id)), cell(_k(key_path)),
                 )
                 self._mapping_ids[row_key] = instance_id
         else:

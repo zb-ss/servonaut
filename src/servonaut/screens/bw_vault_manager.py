@@ -23,11 +23,12 @@ import logging
 from typing import Dict, List, Optional, TYPE_CHECKING
 
 from servonaut.i18n import tr, trc, trn
-from servonaut.utils.markup import escape_markup as escape
+from servonaut.utils.markup import escape_markup as escape, literal
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
+from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Label, Select, Static, TextArea
 
@@ -102,13 +103,13 @@ class _BwRefServerPickerModal(ModalScreen[Optional[dict]]):
             return self.app.redaction_service.scrub_stream(text)
         return text
 
-    def _options(self) -> list[tuple[str, int]]:
+    def _options(self) -> list[tuple[Content, int]]:
         redactor = (
             getattr(self.app, "redaction_service", None)
             if getattr(self.app, "demo_mode", False)
             else None
         )
-        options: list[tuple[str, int]] = []
+        options: list[tuple[Content, int]] = []
         for idx, server in enumerate(self._servers):
             name = str(display_name(server) or server.get("id") or f"server-{idx + 1}")
             provider = str(server.get("provider") or "").upper()
@@ -122,7 +123,7 @@ class _BwRefServerPickerModal(ModalScreen[Optional[dict]]):
                 parts.append(provider)
             if server_id and server_id != name:
                 parts.append(server_id)
-            options.append((" · ".join(parts), idx))
+            options.append((literal(" · ".join(parts)), idx))
         return options
 
     def _intro_text(self) -> str:
@@ -196,18 +197,18 @@ class _VaultTargetPickerModal(ModalScreen[Optional[dict]]):
         super().__init__(classes="dialog-screen")
         self._choices = list(choices)
 
-    def _options(self) -> list[tuple[str, int]]:
+    def _options(self) -> list[tuple[Content, int]]:
         redactor = (
             getattr(self.app, "redaction_service", None)
             if getattr(self.app, "demo_mode", False)
             else None
         )
-        options: list[tuple[str, int]] = []
+        options: list[tuple[Content, int]] = []
         for idx, choice in enumerate(self._choices):
             label = str(choice.get("label") or choice.get("vault_id") or tr("Vault {number}", number=idx + 1))
             if redactor is not None:
                 label = redactor.scrub_stream(label)
-            options.append((label, idx))
+            options.append((literal(label), idx))
         return options
 
     def compose(self) -> ComposeResult:
