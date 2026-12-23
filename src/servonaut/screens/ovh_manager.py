@@ -756,7 +756,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         label = self._row_label(inst)
         if not project_id or not inst_id:
             self.notify(
-                tr("Cannot parse OVH cloud id {id}.", id=repr(self._display_id(composite_id))),
+                tr("Cannot parse OVH cloud id {identifier}.", identifier=repr(self._display_id(composite_id))),
                 severity="error", markup=False,
             )
             return

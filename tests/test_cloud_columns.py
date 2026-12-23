@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from servonaut.screens import _aws_columns, _cloudtrail_columns, _hetzner_columns
+from servonaut.screens import _aws_columns, _cloud_columns, _cloudtrail_columns, _hetzner_columns, _ovh_columns
 from servonaut.screens._ovh_columns import CELL_PADDING
 
 AWS_ROW = (
@@ -46,6 +46,15 @@ def test_the_plan_fits_and_never_cuts_state_or_address(module, row, available: i
     assert widths["State"] == len("running")
     assert widths["Public IP"] == len("149.112.112.112")
     assert "Name" in widths
+
+
+@pytest.mark.parametrize("module,headers,row", [
+    (_aws_columns, _cloud_columns._HEADERS, AWS_ROW), (_ovh_columns, _ovh_columns.HEADERS, ("1", *AWS_ROW[1:2], "vps", "VPS", *AWS_ROW[4:])),
+])
+def test_a_long_translated_title_is_shown_whole(monkeypatch, module, headers, row) -> None:
+    title = "A translated title longer than an address"
+    monkeypatch.setitem(headers, "Public IP", title)
+    assert module.plan_columns([row], 0)["Public IP"] == len(title)
 
 
 EVENT_ROW = (

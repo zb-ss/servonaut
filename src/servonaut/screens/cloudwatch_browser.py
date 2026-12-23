@@ -889,9 +889,9 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         def add(text: object, style: str = "") -> None:
             parts.append(literal(str(text), style))
 
-        geolocation = trc("IP info heading", "Geolocation")
-        redacted = tr("redacted in demo mode")
-        lookup_failed = tr("lookup failed")
+        def add_line(message: str) -> None:
+            parts.extend(["\n", Content.from_markup(message), "\n"])
+
         yes = tr("Yes")
 
         # ip-api.com — free, no key needed
@@ -902,10 +902,13 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         # ISP/org strings are too varied for regex scrubbing.
         demo = self.app.demo_mode and self.app.redaction_service
         if demo:
-            add(f"\n{geolocation}: ", "bold $text-accent")
-            add(f"[{redacted}]\n", "dim")
+            add_line(tr(
+                "[bold $text-accent]Geolocation:[/bold $text-accent] "
+                r"[dim]\[redacted in demo mode][/dim]"
+            ))
         elif geo:
-            add(f"\n{geolocation}\n", "bold $text-accent")
+            heading = trc("IP info heading", "Geolocation")
+            add(f"\n{heading}\n", "bold $text-accent")
             country, city, isp, org, asn, kind, proxy = _aligned(
                 trc("IP info field", "Country:"),
                 trc("IP info field", "City:"),
@@ -928,8 +931,10 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                 add(proxy, "bold")
                 add(f"{yes}\n", "$text-error")
         else:
-            add(f"\n{geolocation}: ", "bold $text-accent")
-            add(f"{lookup_failed}\n", "$text-error")
+            add_line(tr(
+                "[bold $text-accent]Geolocation:[/bold $text-accent] "
+                "[$text-error]lookup failed[/$text-error]"
+            ))
 
         # AbuseIPDB — only if API key configured
         abuse = await self._fetch_abuse_info(ip)
@@ -939,8 +944,10 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         if abuse is False:
             pass  # No API key, skip silently
         elif demo and abuse is not None:
-            add("\nAbuseIPDB: ", "bold $text-accent")
-            add(f"[{redacted}]\n", "dim")
+            add_line(tr(
+                "[bold $text-accent]AbuseIPDB:[/bold $text-accent] "
+                r"[dim]\[redacted in demo mode][/dim]"
+            ))
         elif abuse is not None:
             score = abuse.get("abuseConfidenceScore", 0)
             total_reports = abuse.get("totalReports", 0)
@@ -968,8 +975,10 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                 add(tor, "bold")
                 add(f"{yes}\n", "$text-error")
         else:
-            add("\nAbuseIPDB: ", "bold $text-accent")
-            add(f"{lookup_failed}\n", "$text-error")
+            add_line(tr(
+                "[bold $text-accent]AbuseIPDB:[/bold $text-accent] "
+                "[$text-error]lookup failed[/$text-error]"
+            ))
 
         detail = Content.assemble(*parts)
         self.query_one("#cloudwatch_detail_text", Static).update(detail)

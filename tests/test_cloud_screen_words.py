@@ -77,3 +77,7 @@ def test_every_power_action_has_words(manager) -> None:
 
 def test_every_power_action_ovh_cannot_run_has_a_reason() -> None:
     assert set(ovh_manager._UNSUPPORTED_POWER) == set(ovh_manager._POWER_TEXT)
+
+
+def test_every_way_to_ban_has_its_own_words() -> None:
+    assert set(ip_ban._METHOD_WORDS) == set(IPBanService.STRATEGIES)

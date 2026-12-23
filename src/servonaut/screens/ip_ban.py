@@ -45,6 +45,12 @@ _AUDIT_ACTION_WORDS = {
     "ban": trc("audit action", "BAN"),
     "unban": trc("audit action", "UNBAN"),
 }
+# The words for the ways to ban an address, as the settings store them.
+_METHOD_WORDS = {
+    "waf": trc("ban method", "waf"),
+    "security_group": trc("ban method", "security_group"),
+    "nacl": trc("ban method", "nacl"),
+}
 
 
 class AmbiguousAddress(ValueError):
@@ -214,7 +220,7 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _config_label(self, config) -> str:  # noqa: ANN001
         """``name (method)``; ``name (method, account)`` with several AWS accounts."""
-        details = str(config.method)
+        details = _METHOD_WORDS.get(config.method, str(config.method))
         accounts = provider_accounts(self.app, "aws")
         if len(accounts) > 1:
             account = getattr(config, "account", "") or accounts[0].label
@@ -353,7 +359,8 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         table.clear()
         configs = self.app.ip_ban_service.get_configs()
         method = next(
-            (c.method for c in configs if c.name == config_name), trc("ban method", "unknown")
+            (_METHOD_WORDS.get(c.method, str(c.method)) for c in configs if c.name == config_name),
+            trc("ban method", "unknown"),
         )
         ban_counts = self._get_ban_counts()
         self._banned_real = []
@@ -372,7 +379,7 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
                     display_ip = self.redact_display_ip(ip)
                     table.add_row(
                         display_ip, str(count) if count else "-",
-                        cell(self._demo_config_name(config_name)), method,
+                        cell(self._demo_config_name(config_name)), cell(method),
                     )
                 if not banned:
                     self.app.notify(

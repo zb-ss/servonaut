@@ -371,6 +371,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             Horizontal(
                 Static(tr("Default SSH key:"), classes="label"),
                 Input(
+                    # TRANSLATORS: two example paths of a key file.
                     placeholder=tr(
                         "{first} or {second}",
                         first="~/.ssh/id_rsa",
@@ -447,7 +448,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
             # Step 7: Object Storage (S3-compatible)
             Static(
-                tr("[bold]Step {step}: Object storage (S3-compatible)[/bold]", step=7),
+                tr("[bold]Step 7: Object storage (S3-compatible)[/bold]"),
                 classes="section_header",
             ),
             Static(

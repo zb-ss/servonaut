@@ -804,9 +804,9 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 instance_id = redactor.redact_instance_id(instance_id) if redactor else tr("Hidden")
             self.notify(
                 tr(
-                    "Instance '{name}' created successfully (ID: {id}).",
+                    "Instance '{name}' created successfully (ID: {identifier}).",
                     name=name,
-                    id=instance_id,
+                    identifier=instance_id,
                 ),
                 severity="information",
                 markup=False,

@@ -47,13 +47,12 @@ def plan_columns(rows: Sequence[Sequence[str]], available: int) -> Dict[str, int
             text per row.
         available: Cells the table has; 0 or less means no limit.
     """
-    widths = {
-        label: max([cell_len(HEADERS.get(label, label))] + [cell_len(row[index]) for row in rows])
-        for index, label in enumerate(COLUMNS)
-    }
-    widths["Name"] = min(widths["Name"], _NAME_CAP)
-    widths["Type"] = min(widths["Type"], _TYPE_CAP)
-    widths["Public IP"] = min(widths["Public IP"], IP_WIDTH)
+    caps = {"Name": _NAME_CAP, "Type": _TYPE_CAP, "Public IP": IP_WIDTH}
+    widths = {}
+    for index, label in enumerate(COLUMNS):
+        widest = max((cell_len(row[index]) for row in rows), default=0)
+        # Only the values are cut: a translated title may be longer than an address.
+        widths[label] = max(cell_len(HEADERS.get(label, label)), min(widest, caps.get(label, widest)))
     shown = list(COLUMNS)
 
     def total() -> int:

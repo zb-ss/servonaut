@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
+from textual.content import Content
 from textual.screen import Screen
 from textual.widgets import DataTable, Select
 
@@ -12,7 +14,9 @@ from servonaut.app import ServonautApp
 from servonaut.screens.cloudwatch_browser import CloudWatchBrowserScreen
 from servonaut.screens.ip_ban import IPBanScreen
 from servonaut.screens.ovh_cloud_create import OVHCloudCreateScreen
+from servonaut.screens.ovh_dns import OVHDNSScreen
 from servonaut.screens.ovh_firewall import OVHFirewallScreen
+from servonaut.screens.ovh_ip_management import OVHIPManagementScreen
 from servonaut.screens.ovh_reinstall import OVHReinstallScreen
 from servonaut.screens.ovh_resize import OVHResizeScreen
 from servonaut.screens.ovh_ssh_keys import OVHSSHKeysScreen
@@ -23,6 +27,10 @@ from tests.i18n._cloud_samples import VPS_ROW, Host as SampleHost
 
 class Host(SampleHost):
     CSS_PATH = ServonautApp.CSS_PATH
+
+    def notify(self, message: str, *, markup: bool = True, **options: Any) -> None:
+        """Keep the text as the notice draws it."""
+        super().notify(Content.from_markup(message).plain if markup else message, **options)
 
     def action_ran(self) -> None:  # an action an outside name could name
         raise AssertionError("an action named by a provider name must not run")
@@ -125,3 +133,34 @@ async def test_a_menu_shows_the_whole_name(no_backstop, menu: str, kind: str) ->
         page.query_one(selector, Select).value = PAYLOADS[kind]
         await pilot.pause()
         assert_literal(app, PAYLOADS[kind])
+
+
+NOTICES: dict[str, tuple[type[Screen], Callable[[Any, str], Awaitable[None]]]] = {
+    "record created": (OVHDNSScreen, lambda page, name: page._create_record(name, "A", "www", "9.9.9.9", 600)),
+    "record changed": (OVHDNSScreen, lambda page, name: page._update_record(name, 1, "www", "9.9.9.9", 600)),
+    "record deleted": (OVHDNSScreen, lambda page, name: page._delete_record(name, 1)),
+    "zone refreshed": (OVHDNSScreen, lambda page, name: page._do_refresh_zone(name)),
+    "name set": (OVHDNSScreen, lambda page, name: page._save_rdns(name, name, "mail.example.net")),
+    "name removed": (OVHDNSScreen, lambda page, name: page._do_delete_rdns(name, name)),
+    "address moved": (OVHIPManagementScreen, lambda page, name: page._do_move_ip("9.9.9.9", name)),
+    "address name set": (
+        OVHIPManagementScreen, lambda page, name: page._do_set_rdns(page._ip_service(), name, name, "mail.example.net"),
+    ),
+    "address name removed": (
+        OVHIPManagementScreen, lambda page, name: page._do_delete_rdns(page._ip_service(), name, name),
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(PAYLOADS))
+@pytest.mark.parametrize("notice", list(NOTICES))
+async def test_a_notice_shows_the_whole_name(no_backstop, notice: str, kind: str) -> None:  # noqa: F811
+    make, act = NOTICES[notice]
+    app = Host()
+    async with app.run_test(size=(160, 50)) as pilot:
+        page = make()
+        await _open(app, pilot, page, lambda: page.query_one(DataTable).row_count > 0)
+        app.notices.clear()
+        await act(page, PAYLOADS[kind])
+        assert any(PAYLOADS[kind] in text for text in app.notices), app.notices
