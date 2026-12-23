@@ -509,6 +509,30 @@ def providers(
 
 
 @pytest.fixture
+def contract_provider(
+    providers: Any, sshd: Any, journey: Journey, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """The fake contract provider, registered here and in every child.
+
+    Two accounts each hold a ``web-1``; the second account's is the loopback
+    SSH server (see ``fake_providers/contract.py``). Yields the accounts.
+    """
+    from servonaut.providers import descriptors
+
+    from e2e.harness import fake_contract_provider
+    from e2e.harness.fake_providers import contract
+
+    contract.seed_fleet(providers.contract, sshd.target.port)
+    env = endpoints.contract_env(providers)
+    journey.env_overrides.update(env)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    fake_contract_provider.register(descriptors)
+    yield providers.contract
+    fake_contract_provider.unregister(descriptors)
+
+
+@pytest.fixture
 def seed(e2e_ctx: E2EContext, fake_cloud: Any) -> Any:
     """Seeder for the in-process home (TUI journeys)."""
     from e2e.harness.seed import HomeSeeder

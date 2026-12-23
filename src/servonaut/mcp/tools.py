@@ -16,7 +16,7 @@ from collections import deque
 from pathlib import PurePosixPath
 from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
 
-from servonaut.config.accounts import HETZNER_ROBOT, PROVIDER_TITLES, primary_label
+from servonaut.config.accounts import AWS, HETZNER, HETZNER_ROBOT, OVH, PROVIDER_TITLES, primary_label
 from servonaut.config.schema import DEFAULT_BW_REF_MEMO_TTL_SECONDS, MCPConfig, mutation_confirm_ttl_seconds
 from servonaut.mcp.audit import note_call_host
 from servonaut.mcp.guards import log_path_problem
@@ -26,6 +26,11 @@ from servonaut.mcp.hetzner_load_balancers import HetznerLoadBalancerTools
 from servonaut.mcp.hetzner_dns import HetznerDNSTools
 from servonaut.mcp.hetzner_storage_boxes import HetznerStorageBoxTools
 from servonaut.mcp.hetzner_robot import RobotTools
+from servonaut.providers import descriptor_for, row_family, title_for
+from servonaut.providers.contract import PowerAction, ProviderError
+from servonaut.providers.descriptors import registered
+from servonaut.providers.rows import ssh_hints
+from servonaut.providers.scrub import scrub
 from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.mcp.db_staging import (
     DEFAULT_MAX_TOKENS as DEFAULT_STAGING_MAX_TOKENS,
@@ -195,6 +200,100 @@ def _own_row_key(instance: Dict) -> tuple:
         str(instance.get('provider') or 'aws').lower(), str(instance.get('account') or ''),
         str(instance.get('id') or ''), str(instance.get('name') or ''),
     )
+
+
+# --- server_start / server_stop / server_reboot ----------------------------
+# The built-in providers with power tools of their own. The generic tools
+# refuse their servers, so a block on one of these cannot be sidestepped.
+_PROVIDER_POWER_TOOLS = {
+    AWS: {
+        PowerAction.START: 'aws_start_instance',
+        PowerAction.STOP: 'aws_stop_instance',
+        PowerAction.REBOOT: 'aws_reboot_instance',
+    },
+    OVH: {
+        PowerAction.START: 'ovh_start_instance',
+        PowerAction.STOP: 'ovh_stop_instance',
+        PowerAction.REBOOT: 'ovh_reboot_instance',
+    },
+    HETZNER: {
+        PowerAction.START: 'hetzner_power_on',
+        PowerAction.STOP: 'hetzner_shutdown',
+        PowerAction.REBOOT: 'hetzner_reboot',
+    },
+}
+_POWER_CAPABILITIES = frozenset(f"power.{action.value}" for action in PowerAction)
+
+
+def _use_provider_tool(server: str, provider: str, tool: str) -> str:
+    return "Error: {server} is a server of {provider}. Use the {tool} tool for it.".format(
+        server=server, provider=provider, tool=tool,
+    )
+
+
+def _no_power_for(server: str) -> str:
+    return "Error: {server} cannot be started, stopped or rebooted with this tool.".format(
+        server=server,
+    )
+
+
+def _unsupported_action(action: PowerAction, provider: str) -> str:
+    if action is PowerAction.START:
+        return "Error: {provider} does not support starting a server.".format(provider=provider)
+    if action is PowerAction.STOP:
+        return "Error: {provider} does not support stopping a server.".format(provider=provider)
+    return "Error: {provider} does not support rebooting a server.".format(provider=provider)
+
+
+def _in_other_account(server: str, account: str, wanted: str) -> str:
+    return "{server} is in the account {account!r}, not {wanted!r}.".format(
+        server=server, account=account, wanted=wanted,
+    )
+
+
+def _no_account_for(server: str) -> str:
+    return "Error: no account that can act on {server} is available.".format(server=server)
+
+
+def _power_failed(action: PowerAction, server: str, message: str) -> str:
+    if action is PowerAction.START:
+        template = "Error: {server} could not be started. {message}"
+    elif action is PowerAction.STOP:
+        template = "Error: {server} could not be stopped. {message}"
+    else:
+        template = "Error: {server} could not be rebooted. {message}"
+    return template.format(server=server, message=message)
+
+
+def _listed_address(row: Mapping[str, Any]) -> str:
+    """The address column of a listed server.
+
+    A registered provider's server without any IP address is reached by its
+    host name.
+    """
+    if row.get('public_ip'):
+        return str(row['public_ip'])
+    if row.get('private_ip'):
+        return '-'
+    return ssh_hints(row).hostname or '-'
+
+
+def _power_accepted(action: PowerAction, server: str, provider: str) -> str:
+    if action is PowerAction.START:
+        template = "{provider} accepted the request to start {server}."
+    elif action is PowerAction.STOP:
+        template = "{provider} accepted the request to stop {server}."
+    else:
+        template = "{provider} accepted the request to reboot {server}."
+    return template.format(server=server, provider=provider)
+
+
+def _state_now(state: str) -> str:
+    return "The server's state is now {state}.".format(state=state)
+
+
+def _state_unread(message: str) -> str:
+    return "Its state could not be read. {message}".format(message=message)
 
 # --- aws_call passthrough -------------------------------------------------
 # boto3 operation names are snake_case (describe_security_group_rules, get_ip_set,
@@ -547,6 +646,17 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         return default is not None
 
     @property
+    def has_server_power(self) -> bool:
+        """Whether a registered provider with a power action has a usable account."""
+        if self._accounts is None:
+            return False
+        return any(
+            descriptor.capabilities & _POWER_CAPABILITIES
+            and self._accounts.accounts(descriptor.id)
+            for descriptor in registered()
+        )
+
+    @property
     def has_ip_ban(self) -> bool:
         return self._ip_ban_service is not None
 
@@ -792,6 +902,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             providers = ('aws', 'ovh', 'hetzner')
             if self.has_hetzner_robot:
                 providers = (*providers, HETZNER_ROBOT)
+            providers = (*providers, *(descriptor.id for descriptor in registered()))
             return {provider: self._accounts.fleet(provider) for provider in providers}
         return {
             'aws': self._aws_service,
@@ -1215,7 +1326,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 )
         inventories = self._provider_inventories()
         for provider, service in inventories.items():
-            label = PROVIDER_TITLES[provider]
+            label = title_for(provider)
             if only_provider is not None and provider != only_provider:
                 continue
             fetch_error = getattr(service, "last_fetch_error", None)
@@ -1692,6 +1803,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             f"Private IP: {instance.get('private_ip') or '-'}",
             f"Key Name:   {instance.get('key_name') or '-'}",
         ]
+        hostname = ssh_hints(instance).hostname
+        if hostname:
+            lines.append(f"Hostname:   {hostname}")
         result = '\n'.join(lines)
         self._audit.log('check_status', {'instance_id': instance_id}, result, True)
         return MCPDisplayText(result)
@@ -7056,10 +7170,113 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 f"{name:<30} "
                 f"{i.get('id', ''):<20} "
                 f"{i.get('state', ''):<10} "
-                f"{(i.get('public_ip') or '-'):<16} "
+                f"{_listed_address(i):<16} "
                 f"{i.get('region', ''):<14}"
             )
         return '\n'.join(lines)
+
+    # ------------------------------------------------------------------
+    # Power of registered providers' servers — start / stop / reboot
+    # ------------------------------------------------------------------
+
+    async def _server_power(
+        self, tool_name: str, action: PowerAction, identifier: str, account: str,
+    ) -> str:
+        """Shared handler of the three generic power tools.
+
+        Every refusal is decided from the server the reference resolves to,
+        never from the reference's text. Returns once the provider accepted
+        the action; it does not wait for the server to settle.
+        """
+        payload = self._with_account({'identifier': identifier}, account)
+        allowed, reason = self._guard.check_tool(tool_name)
+        if not allowed:
+            self._audit.log(tool_name, payload, '', False, reason)
+            return f"Blocked: {reason}"
+        if not (identifier or '').strip():
+            self._audit.log(tool_name, payload, '', False, 'no_identifier')
+            return "Error: name the server to act on."
+
+        instance, error = await self._find_target(tool_name, payload, identifier)
+        if error is not None:
+            return error
+        family = row_family(instance)
+        server = terminal_safe(display_name(instance) or str(instance.get('id') or ''))
+        provider = title_for(instance)
+        if family in _PROVIDER_POWER_TOOLS:
+            self._audit.log(tool_name, payload, '', False, 'use_provider_tool')
+            return _use_provider_tool(server, provider, _PROVIDER_POWER_TOOLS[family][action])
+        descriptor = descriptor_for(instance)
+        if descriptor is None or descriptor.legacy:
+            self._audit.log(tool_name, payload, '', False, 'unsupported_provider')
+            return _no_power_for(server)
+        if f"power.{action.value}" not in descriptor.capabilities:
+            self._audit.log(tool_name, payload, '', False, 'unsupported_action')
+            return _unsupported_action(action, provider)
+
+        wanted = (account or '').strip()
+        if wanted and wanted.lower() != row_account_key(instance):
+            refused: UnknownAccountError = UnknownAccountError(
+                _in_other_account(server, str(instance.get('account') or ''), wanted)
+            )
+            if self._accounts is not None:
+                try:
+                    # A label of no usable account says so instead.
+                    self._accounts.account(family, wanted)
+                except UnknownAccountError as exc:
+                    refused = exc
+            return self._account_refused(tool_name, payload, refused)
+
+        service = None
+        if self._accounts is not None:
+            try:
+                service = self._accounts.service_for(instance)
+            except UnknownAccountError as exc:
+                logger.warning("%s: %s", tool_name, exc)
+        if service is None:
+            self._audit.log(tool_name, payload, '', False, 'account_unavailable')
+            return _no_account_for(server)
+        if self._accounts.is_multi(family):
+            payload['account'] = instance.get('account')
+
+        try:
+            await service.power(instance, action)
+        except asyncio.CancelledError:
+            # The provider may have accepted it already.
+            self._audit.log(tool_name, payload, '', False, 'cancelled')
+            raise
+        except ProviderError as exc:
+            # Already scrubbed of the account's secrets.
+            self._audit.log(tool_name, payload, '', False, f"provider_error:{exc.code.value}")
+            return _power_failed(action, server, exc.message)
+        except Exception as exc:  # noqa: BLE001 - every outcome writes its audit row
+            message = scrub(str(exc) or type(exc).__name__)
+            self._audit.log(tool_name, payload, '', False, f"api_error: {message}")
+            return _power_failed(action, server, message)
+
+        accepted = _power_accepted(action, server, provider)
+        # Before the state is read: a caller that stops waiting then must not
+        # leave an accepted action without its row.
+        self._audit.log(tool_name, payload, accepted, True)
+        if "state" not in descriptor.capabilities:
+            return accepted
+        try:
+            state = _state_now(await service.server_state(instance))
+        except Exception as exc:  # noqa: BLE001 - the action was accepted all the same
+            state = _state_unread(scrub(str(exc) or type(exc).__name__))
+        return f"{accepted} {state}"
+
+    async def server_start(self, identifier: str, account: str = "") -> str:
+        """Start a server of a registered provider."""
+        return await self._server_power('server_start', PowerAction.START, identifier, account)
+
+    async def server_stop(self, identifier: str, account: str = "") -> str:
+        """Stop a server of a registered provider."""
+        return await self._server_power('server_stop', PowerAction.STOP, identifier, account)
+
+    async def server_reboot(self, identifier: str, account: str = "") -> str:
+        """Reboot a server of a registered provider."""
+        return await self._server_power('server_reboot', PowerAction.REBOOT, identifier, account)
 
     # ------------------------------------------------------------------
     # AWS EC2 lifecycle — start / stop / reboot / terminate / run
@@ -9235,7 +9452,13 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         # Only a config in the site's own AWS account can protect it; with
         # several accounts and the site's unknown, no config is guessed.
         site_account = acl.get("account")
-        if (
+        # A ban config cannot protect a server of a provider not built in.
+        family = acl.get("family")
+        descriptor = descriptor_for(family) if family else None
+        unprotected = bool(family) and not (descriptor and descriptor.legacy)
+        if unprotected:
+            webacl_note += "; the site's provider is not recognised, so no ban config applies"
+        elif (
             site_account is None and self._accounts is not None
             and self._accounts.is_multi('aws')
         ):
@@ -9284,7 +9507,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 "if it trusts forwarded IPs."
             ),
         )
-        self._audit.log('block_ip', args, out, False, 'no_aws_layer')
+        reason = 'unknown_provider' if unprotected else 'no_aws_layer'
+        self._audit.log('block_ip', args, out, False, reason)
         return out
 
     def _format_block_ip(self, site, ip, action, layer, applied, detail,

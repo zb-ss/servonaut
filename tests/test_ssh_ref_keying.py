@@ -80,10 +80,17 @@ class TestRefTarget:
     def test_aws_without_provider(self):
         assert ref_target({"id": "i-0abc"}).primary == ("aws", "i-0abc")
 
+    def test_an_id_alone_means_aws_only_when_it_is_an_ec2_id(self):
+        assert ref_target({"id": "srv-1"}) is None
+
+    @pytest.mark.parametrize("label", ["gcp", "azure"])
+    def test_gcp_and_azure_cloud_rows(self, label):
+        assert ref_target({"id": "x-1", "provider": label}).primary == (label, "x-1")
+
     def test_ovh_label_lowercased(self):
         assert ref_target({"id": "srv-1", "provider": "OVH"}).primary == ("ovh", "srv-1")
 
-    @pytest.mark.parametrize("label", ["gcp", "azure", "mystery"])
+    @pytest.mark.parametrize("label", ["digitalocean", "examplecloud", "mystery"])
     def test_unsupported_cloud_provider(self, label):
         assert ref_target({"id": "x-1", "provider": label}) is None
 

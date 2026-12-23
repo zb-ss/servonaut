@@ -13,7 +13,7 @@ from textual.screen import ModalScreen
 from textual.timer import Timer
 from textual.widgets import Button, Footer, Input, Label, OptionList, Static, Tree
 from textual.widgets.option_list import Option
-from servonaut.screens._demo_resolve import connection_instance
+from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -21,6 +21,7 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+from servonaut.services.connection_service import hinted_login
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import action_label
@@ -620,12 +621,12 @@ class ManagePathsModal(ButtonKeysMixin, ModalScreen[str]):
         option_list = self.query_one("#manage_paths_list", OptionList)
         options: list = []
         for path in self._custom_paths:
-            if path.startswith("dir:"):
-                display = path[4:]
-                label = f"  {display} [$text-accent]\\[dir][/$text-accent]"
-            else:
-                label = f"  {path} [dim]\\[file][/dim]"
-            options.append(Option(label, id=f"path:{path}"))
+            is_directory = path.startswith("dir:")
+            shown = display_text(self.app, path[4:] if is_directory else path)
+            tag = ("[dir]", "$text-accent") if is_directory else ("[file]", "dim")
+            options.append(Option(
+                Content.assemble("  ", literal(shown), " ", tag), id=f"path:{path}",
+            ))
         if not options:
             options.append(Option("  [dim](no custom paths configured)[/dim]", disabled=True))
         option_list.set_options(options)
@@ -873,7 +874,7 @@ class BrowseRemoteScreen(WorkspaceScreen):
             )
         else:
             username = (
-                (profile.username if profile else None)
+                hinted_login(instance, profile)
                 or self.app.config_manager.get().default_username
             )
 

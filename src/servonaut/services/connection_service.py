@@ -4,8 +4,9 @@ from __future__ import annotations
 import logging
 import os
 import shlex
-from typing import Any, Optional, List
+from typing import Any, Mapping, Optional, List
 
+from servonaut.providers.rows import ssh_hints
 from servonaut.services.interfaces import ConnectionServiceInterface, SSHConnectionOptions
 from servonaut.services.ssh_host_keys import (
     OFF_OPTIONS_KEEP_KNOWN_HOSTS,
@@ -151,6 +152,18 @@ def rule_username(instance: dict, profile: Optional[ConnectionProfile]) -> Optio
     return profile.username or None
 
 
+def hinted_login(
+    instance: Mapping[str, Any], profile: Optional[ConnectionProfile],
+) -> Optional[str]:
+    """The login for a row that no provider-specific rule covers, or None.
+
+    The matching connection rule's username wins over the one the server's
+    provider suggests. None leaves the choice to the surface's default.
+    """
+    rule = profile.username if profile else None
+    return rule or ssh_hints(instance).username or None
+
+
 def server_connection(
     instance: dict, connection_service: "ConnectionService", ssh_service,
     default_username: str,
@@ -198,11 +211,12 @@ def server_connection(
         key_path = instance.get('ssh_key') or instance.get('key_name') or None
         port = instance.get('port') or None
     else:
-        username = (profile.username if profile else None) or default_username
+        username = hinted_login(instance, profile) or default_username
         key_path = ssh_service.get_key_path(instance.get('id', ''))
         if not key_path and instance.get('key_name'):
             key_path = ssh_service.discover_key(instance['key_name'])
-        port = None
+        # No provider rule covers this row, so only a hint can name a port.
+        port = ssh_hints(instance).port
 
     return {
         'host': route['host'], 'username': username, 'key_path': key_path,
@@ -552,6 +566,8 @@ class ConnectionService(ConnectionServiceInterface):
         """Get the target host for connection.
 
         If through bastion, use private IP. Direct connection uses public IP.
+        A server with no address at all is reached by the host name its
+        provider suggests.
 
         Args:
             instance: Instance dictionary.
@@ -578,23 +594,24 @@ class ConnectionService(ConnectionServiceInterface):
                 "Direct connection: target=%s (public=%s, private=%s)",
                 host, public_ip, private_ip
             )
-        return host
+        return host or ssh_hints(instance).hostname or ''
 
     def get_target_port(self, instance: dict) -> Optional[int]:
         """Get the SSH port for the target host.
 
-        Custom and team shared servers carry their own ``port``; every other
-        provider listens on the SSH default. A bastion's port is not returned here: it lives on
+        Custom and team shared servers carry their own ``port``, and a
+        contract provider may suggest one; every other provider listens on the
+        SSH default. A bastion's port is not returned here: it lives on
         the connection profile and :meth:`get_proxy_args` emits it.
 
         Args:
             instance: Instance dictionary.
 
         Returns:
-            The custom server's port, or None for the SSH default. Callers pass
+            The server's own port, or None for the SSH default. Callers pass
             it straight to ``build_ssh_command`` / ``build_*_command``, which
             omit the flag for None and 22.
         """
         if not (instance.get('is_custom') or instance.get('is_shared') is True):
-            return None
+            return ssh_hints(instance).port
         return instance.get('port') or None
