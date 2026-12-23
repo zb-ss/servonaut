@@ -151,6 +151,8 @@ def _scenario_check(scenario: Any, size: str, name: str) -> None:
 
     async def run(pilot: Any) -> None:
         await scenario(pilot)
+        # The pointer goes to where a button was seen: nothing may move any more.
+        await _geometry.settle(pilot, pilot.app)
         result.extend(await hover_problems(pilot))
         result.extend(await disabled_problems(pilot))
 
