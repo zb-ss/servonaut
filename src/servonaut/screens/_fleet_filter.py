@@ -9,9 +9,9 @@ screen.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Callable, Collection, Dict, Iterable, List, Optional
+from typing import Callable, Collection, Dict, Iterable, List, Optional, Tuple
 
-from servonaut.providers.descriptors import title_for
+from servonaut.providers.descriptors import descriptor_for, registered, title_for
 from servonaut.screens._demo_resolve import row_source
 
 ALL = "all"
@@ -27,9 +27,21 @@ STATE_LABELS: Dict[str, str] = {
     STATE_OTHER: "Other",
 }
 
-# Provider filter values, in the order the chips and the ``p`` key go through.
+# Built-in provider filter values, in the order the chips and the ``p`` key go
+# through; registered providers follow them (see :func:`provider_choices`).
 PROVIDERS = ("aws", "ovh", "hetzner", "hetzner-robot", "custom", "shared")
 PROVIDER_LABELS: Dict[str, str] = {provider: title_for(provider) for provider in PROVIDERS}
+
+
+def provider_choices(
+    has_accounts: Optional[Callable[[str], bool]] = None,
+) -> Tuple[str, ...]:
+    """:data:`PROVIDERS` followed by the registered providers.
+
+    *has_accounts* leaves out a registered provider that cannot have rows.
+    """
+    added = (descriptor.id for descriptor in registered())
+    return (*PROVIDERS, *(f for f in added if has_accounts is None or has_accounts(f)))
 
 
 def row_state(row: dict) -> str:
@@ -44,7 +56,7 @@ def row_provider(row: dict) -> str:
 
 
 def provider_label(row: dict) -> str:
-    """What the Provider column shows: AWS, OVH or Hetzner by name, otherwise the row's own label.
+    """What the Provider column shows: a provider by name, otherwise the row's own label.
 
     A custom or team server keeps the label its owner gave it ("Custom" or
     "Team" when it has none), as does a server of an unrecognised provider
@@ -53,6 +65,9 @@ def provider_label(row: dict) -> str:
     group = row_provider(row)
     if group in ("aws", "ovh", "hetzner", "hetzner-robot"):
         return PROVIDER_LABELS[group]
+    descriptor = descriptor_for(group)
+    if descriptor is not None and not descriptor.legacy:
+        return descriptor.title
     return str(row.get("provider") or "").strip() or title_for(group)
 
 
@@ -85,7 +100,7 @@ class FleetFilter:
         return replace(self, state=state if state in STATES else ALL)
 
     def with_provider(self, provider: str) -> "FleetFilter":
-        return replace(self, provider=provider if provider in PROVIDERS else ALL)
+        return replace(self, provider=provider if provider in provider_choices() else ALL)
 
     def describe(self) -> List[str]:
         """The active filters as words, state first ("Running", "AWS")."""
@@ -93,7 +108,7 @@ class FleetFilter:
         if self.state != ALL:
             parts.append(STATE_LABELS.get(self.state, self.state))
         if self.provider != ALL:
-            parts.append(PROVIDER_LABELS.get(self.provider, self.provider))
+            parts.append(title_for(self.provider))
         return parts
 
 
@@ -114,7 +129,7 @@ def facets(rows: Iterable[dict], active: FleetFilter, *, shared_ids: Collection[
     """Count *rows* (already narrowed by the search) per state and per provider."""
     rows = list(rows)
     states = {state: 0 for state in STATES}
-    providers = {provider: 0 for provider in PROVIDERS}
+    providers = {provider: 0 for provider in provider_choices()}
     for row in rows:
         if active.passes_provider(row, shared_ids=shared_ids):
             states[row_state(row)] += 1

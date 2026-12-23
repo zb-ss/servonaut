@@ -14,7 +14,8 @@ from textual.events import Click, MouseDown, MouseUp
 from textual.widget import Widget
 from textual.widgets import Static
 
-from servonaut.utils.instance_resolver import display_name
+from servonaut.providers.descriptors import title_for
+from servonaut.utils.instance_resolver import display_name, is_contract_row
 from servonaut.utils.markup import literal
 from servonaut.utils.platform_utils import CopyOutcome, copy_text
 from servonaut.widgets._layout_refit import LayoutRefitMixin
@@ -64,6 +65,8 @@ def instance_values(instance: Optional[dict]) -> dict[str, str]:
                 if instance.get("is_shared") is True
                 else None
             )
+        elif key == "provider" and is_contract_row(instance):
+            value = title_for(instance)
         else:
             value = instance.get(key)
         if value not in (None, ""):
