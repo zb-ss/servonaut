@@ -3402,7 +3402,7 @@ class ServonautApp(App):
                 if lines > 1
                 else trn("Copied {count} char", "Copied {count} chars", count=len(clean))
             )
-            self.notify(message, severity="information")
+            self.notify(message, severity="information", markup=False)
         else:
             self.copy_to_clipboard(clean)
             self.notify(tr("Copied (via terminal)"), severity="information")

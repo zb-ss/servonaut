@@ -1394,7 +1394,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                                 "Refreshed: {count} instances (up to date)",
                                 count=len(new_instances),
                             )
-                        self.app.notify(message, severity="information")
+                        self.app.notify(message, severity="information", markup=False)
 
     def _report_duplicate_accounts(self, provider: str) -> None:
         """Say once per session when two accounts list the same servers.

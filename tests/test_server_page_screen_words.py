@@ -136,6 +136,8 @@ def test_a_team_server_is_labelled_and_found_in_the_language_of_the_app(monkeypa
     values = fleet_values.instance_values(row)
     assert (values["provider"], values["state"]) == ("<Team Ops>", "<shared>")
     assert "<team ops>" in instance_table._search_fields(row)
+    # A label of its own says something the team name does not, so it stays.
+    assert _fleet_filter.provider_label({**row, "provider": "Shared"}) == "Shared"
 
 
 def test_the_state_a_provider_reports_is_shown_as_it_is() -> None:

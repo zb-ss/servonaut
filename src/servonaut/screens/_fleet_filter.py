@@ -76,6 +76,15 @@ def row_provider(row: dict) -> str:
     return row_source(row)
 
 
+def _team_label(row: dict) -> str:
+    """The label of a team server: its own one, unless that only says which team it is from."""
+    team = str(row.get("team_name") or "").strip()
+    label = str(row.get("provider") or "").strip()
+    if label not in ("", "Team", f"Team {team}"):
+        return label
+    return tr("Team {team}", team=team) if team else tr("Team")
+
+
 def provider_label(row: dict) -> str:
     """What the Provider column shows: a provider by name, otherwise the row's own label.
 
@@ -84,8 +93,7 @@ def provider_label(row: dict) -> str:
     ("Unknown" when it has none).
     """
     if is_shared_row(row):
-        team = str(row.get("team_name") or "").strip()
-        return tr("Team {team}", team=team) if team else tr("Team")
+        return _team_label(row)
     group = row_provider(row)
     if group in ("aws", "ovh", "hetzner", "hetzner-robot"):
         return PROVIDER_LABELS[group]
