@@ -93,6 +93,8 @@ _RUNTIME_METADATA_DISTRIBUTIONS = (
     "mcp",
     "ovh",
     "hcloud",
+    "google-auth",
+    "azure-identity",
     "boto3",
     "botocore",
     "cryptography",
@@ -402,11 +404,17 @@ def _validate_environment() -> tuple[
         _fail("profile product_version does not match wheel metadata")
 
     hidden_imports = [
+        "azure.identity",
         "boto3",
         "botocore.credentials",
         "botocore.session",
         "certifi",
         "cryptography.hazmat.bindings._rust",
+        "google.auth",
+        "google.auth.exceptions",
+        "google.auth.transport.requests",
+        "google.oauth2.credentials",
+        "google.oauth2.service_account",
         "hcloud",
         "keyring.backends",
         "mcp.server.stdio",

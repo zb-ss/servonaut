@@ -177,7 +177,7 @@ jobs:
         # import hcloud / ovh / mcp run their real code paths instead of
         # failing with ModuleNotFoundError. Without this, the same 8
         # hetzner tests that block ci would block the release-time publish.
-        run: pip install -e ".[test,hetzner,ovh,mcp]"
+        run: pip install -e ".[test,hetzner,ovh,mcp,gcp,azure]"
 
       # The release gate runs the suite in parallel, like ci.yml, so it
       # finishes within the job time limit.

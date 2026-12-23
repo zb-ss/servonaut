@@ -39,7 +39,7 @@ _EXCLUDED_DISTRIBUTIONS = {
     "sounddevice",
     "textual-serve",
 }
-_BUNDLED_EXTRAS = ("mcp", "ovh", "hetzner")
+_BUNDLED_EXTRAS = ("mcp", "ovh", "hetzner", "gcp", "azure")
 _BUILD_TOOL_REQUIREMENTS = {
     "pyinstaller==6.22.3",
     "pyinstaller-hooks-contrib==2026.7",
@@ -232,9 +232,11 @@ def test_profiles_are_complete_exact_hash_locks_with_required_tooling() -> None:
         assert versions["cyclonedx-bom"] == "7.3.1"
         assert versions["mcp"].startswith("1.")
         assert {
+            "azure-identity",
             "bcrypt",
             "boto3",
             "cryptography",
+            "google-auth",
             "hcloud",
             "httpx",
             "httpx-sse",

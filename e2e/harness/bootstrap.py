@@ -53,7 +53,7 @@ GUARD_MODULE = "_servonaut_e2e_netguard"
 REQUIRED_MODULES = (
     "moto", "aiohttp", "mcp", "textual_serve", "playwright", "hcloud", "ovh", "google.auth",
 )
-INSTALL_HINT = "pip install -e '.[test,e2e,hetzner,ovh]'"
+INSTALL_HINT = "pip install -e '.[test,e2e,hetzner,ovh,gcp,azure]'"
 
 # Port 9 (discard) on loopback: nothing listens, so any request that was not
 # pointed at a fake is refused at once instead of reaching a real service.

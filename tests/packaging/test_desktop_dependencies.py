@@ -58,6 +58,8 @@ _DIRECT_REQUIREMENTS = {
     "mcp>=1.30.0,<2",
     "ovh",
     "hcloud>=2.0",
+    "google-auth[requests]>=2.40",
+    "azure-identity>=1.20",
     "textual-serve==1.1.3",
     "pywebview==6.2.1",
     "aiohttp==3.14.5",
@@ -173,9 +175,11 @@ def test_desktop_target_locks_are_exact_hashes_and_pinned() -> None:
         assert versions["cyclonedx-bom"] == "7.3.1"
 
         assert {
+            "azure-identity",
             "bcrypt",
             "boto3",
             "cryptography",
+            "google-auth",
             "hcloud",
             "httpx",
             "httpx-sse",

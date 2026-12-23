@@ -307,6 +307,8 @@ def test_spec_executes_against_an_installed_wheel_shim(
         "mcp",
         "ovh",
         "hcloud",
+        "google-auth",
+        "azure-identity",
         "boto3",
         "botocore",
         "cryptography",
@@ -315,6 +317,15 @@ def test_spec_executes_against_an_installed_wheel_shim(
         "keyring",
         "certifi",
     }
+    # The sign-in libraries are bundled before any code imports them.
+    assert {
+        "azure.identity",
+        "google.auth",
+        "google.auth.exceptions",
+        "google.auth.transport.requests",
+        "google.oauth2.credentials",
+        "google.oauth2.service_account",
+    } <= set(analysis.kwargs["hiddenimports"])
     assert len(analysis.kwargs["datas"]) >= len(
         namespace["_RUNTIME_METADATA_DISTRIBUTIONS"]
     )
@@ -859,6 +870,7 @@ def test_spec_and_hooks_are_narrow_and_console_onedir_only() -> None:
     assert "*.css" in hooks["hook-servonaut.py"]
     assert "*.tcss" in hooks["hook-servonaut.py"]
     assert "data/*.txt" in hooks["hook-servonaut.py"]
+    assert "locale/**/*.mo" in hooks["hook-servonaut.py"]
     assert (_REPOSITORY_ROOT / "src" / "servonaut" / "memory_screen.tcss").is_file()
     assert (
         _REPOSITORY_ROOT / "src" / "servonaut" / "data" / "chat_system_prompt.txt"
@@ -888,7 +900,13 @@ def test_servonaut_hook_collects_only_dynamic_settings_panels() -> None:
     assert calls == [
         (
             "data",
-            ("servonaut", ["*.css", "*.tcss", "styles/**/*.tcss", "styles/cache.json", "data/*.txt"]),
+            (
+                "servonaut",
+                [
+                    "*.css", "*.tcss", "styles/**/*.tcss", "styles/cache.json",
+                    "data/*.txt", "locale/**/*.mo",
+                ],
+            ),
         ),
         ("submodules", "servonaut.screens.settings.panels"),
     ]
