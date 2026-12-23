@@ -51,6 +51,7 @@ from servonaut.screens.log_picker import (
 )
 from servonaut.screens.server_tools import open_files
 from servonaut.services.bw_key_notice import BW_KEY_UNAVAILABLE, bw_key_notice, uses_bw_key
+from servonaut.services.connection_service import hinted_login
 from servonaut.services.console_session import (
     WorkingFolder,
     cd_probe_command,
@@ -1057,7 +1058,7 @@ class ConsoleScreen(WorkspaceScreen):
             self._username = conn.get("username") or "root"
             self._key_path = conn.get("ssh_key") or conn.get("key_name") or None
         else:
-            self._username = (profile.username if profile else None) or config.default_username
+            self._username = hinted_login(conn, profile) or config.default_username
             self._key_path = app.ssh_service.get_key_path(conn["id"])
             if not self._key_path and conn.get("key_name"):
                 self._key_path = app.ssh_service.discover_key(conn["key_name"])

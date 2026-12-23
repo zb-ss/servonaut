@@ -330,8 +330,19 @@ class TestPersonalProbeKeying:
             "ovh", "i-abc123", STATUS_VERIFIED,
         )
 
-    def test_unsupported_provider_makes_no_api_call(self, monkeypatch, capsys):
+    def test_gcp_row_is_read_and_reported_under_gcp(self, monkeypatch):
         instance = {**_PERSONAL_INSTANCE, "provider": "gcp"}
+        rc, bw_cfg = _verify_with(
+            monkeypatch, instance, {("gcp", "i-abc123"): _PERSONAL_REF}
+        )
+
+        assert rc == _EXIT_SUCCESS
+        assert bw_cfg.report_personal_instance_verify.call_args.args[:3] == (
+            "gcp", "i-abc123", STATUS_VERIFIED,
+        )
+
+    def test_unsupported_provider_makes_no_api_call(self, monkeypatch, capsys):
+        instance = {**_PERSONAL_INSTANCE, "provider": "examplecloud"}
         rc, bw_cfg = _verify_with(monkeypatch, instance, {})
 
         assert rc == _EXIT_FATAL

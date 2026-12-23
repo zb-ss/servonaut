@@ -187,3 +187,23 @@ async def test_manage_paths_keys_press_their_buttons() -> None:
         await _open(app, pilot, manager, results)
         await pilot.press('n')
         await wait_until(lambda: results == [log_module.ADD_PATH_SENTINEL])
+
+
+@pytest.mark.asyncio
+async def test_manage_paths_paints_every_part_of_a_path() -> None:
+    app = BasicDialogHost()
+    paths = [PATHS['custom'], '/srv/[app]/site.log', 'dir:/srv/logs/[2026]']
+    manager = log_module.ManagePathsModal(paths, dict(INSTANCE))
+    async with app.run_test(size=(100, 30)) as pilot:
+        await _open(app, pilot, manager, [])
+        options = manager.query_one('#manage_paths_list', OptionList)
+        await wait_until(lambda: options.option_count == len(paths))
+        await pilot.pause()
+        region = options.content_region
+        strips = options.screen._compositor.render_strips()
+        painted = [strips[y].crop(region.x, region.right).text.strip()
+                   for y in range(region.y, region.bottom)]
+        assert painted[:3] == [
+            PATHS['custom'] + ' [file]', '/srv/[app]/site.log [file]', '/srv/logs/[2026] [dir]',
+        ]
+        assert [option.id for option in options.options] == [f'path:{path}' for path in paths]

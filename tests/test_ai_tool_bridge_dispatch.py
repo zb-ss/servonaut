@@ -92,11 +92,11 @@ class TestLocalToolHandlerMapCompleteness:
             f"from ServonautTools: {missing}"
         )
 
-    def test_additional_local_handler_count_is_87(self):
+    def test_additional_local_handler_count_is_90(self):
         """Pin the active local-handler inventory beyond the two originals."""
         new_entries = {k for k in _LOCAL_TOOL_HANDLERS if k not in _ORIGINAL_TOOLS}
-        assert len(new_entries) == 87, (
-            f"Expected 87 additional entries, got {len(new_entries)}: {sorted(new_entries)}"
+        assert len(new_entries) == 90, (
+            f"Expected 90 additional entries, got {len(new_entries)}: {sorted(new_entries)}"
         )
 
 
@@ -156,6 +156,10 @@ _DISPATCH_CASES = [
     ("hetzner_shutdown",           "hetzner_shutdown",           "shutdown"),
     ("hetzner_reboot",             "hetzner_reboot",             "rebooted"),
     ("hetzner_create_ssh_key",     "hetzner_create_ssh_key",     "created"),
+    # --- Power of connected providers' servers ---
+    ("server_start",               "server_start",               "started"),
+    ("server_stop",                "server_stop",                "stopped"),
+    ("server_reboot",              "server_reboot",              "rebooted"),
     # --- Hetzner lifecycle (dangerous) ---
     ("hetzner_create_server",      "hetzner_create_server",      "created"),
     ("hetzner_delete_server",      "hetzner_delete_server",      "deleted"),

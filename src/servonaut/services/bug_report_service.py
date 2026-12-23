@@ -21,6 +21,7 @@ from importlib.metadata import version as pkg_version
 
 logger = logging.getLogger(__name__)
 
+from servonaut.providers import is_aws_row
 from servonaut.services.memory.redaction import default_redactor, scan_for_secrets
 from servonaut.services.api_client import APIError
 from servonaut.services.report_scrubber import InventoryScrubber
@@ -246,6 +247,7 @@ class BugReportService:
         instances: List[Dict],
         log_tail_lines: int = 200,
         known_hosts: Iterable[str] = (),
+        accounts: Iterable[str] = (),
     ) -> BugReportPayload:
         """Collect all diagnostics and return an immutable :class:`BugReportPayload`.
 
@@ -254,7 +256,8 @@ class BugReportService:
         never carries the user's inventory either: *instances* must be the
         real records (not demo-mode stand-ins), and every value they and the
         config hold is replaced before it reaches the payload. *known_hosts*
-        adds other names seen this session (DNS zones) to that list.
+        adds other names seen this session (DNS zones) to that list, and
+        *accounts* the account labels the config does not hold.
         """
         # --- Environment info ---
         servonaut_version = self._update_service.current_version
@@ -272,7 +275,10 @@ class BugReportService:
         if consent.include_anonymous_telemetry:
             provider_counts: Dict[str, int] = {}
             for inst in instances:
-                provider = str(inst.get("provider", "aws")).lower()
+                # EC2 rows carry no label; any other unlabelled row is not AWS.
+                provider = str(
+                    inst.get("provider") or ("aws" if is_aws_row(inst) else "custom")
+                ).lower()
                 if provider not in _KNOWN_PROVIDERS:
                     provider = "custom"
                 provider_counts[provider] = provider_counts.get(provider, 0) + 1
@@ -292,7 +298,7 @@ class BugReportService:
             config_error = exc
         # The inventory is needed even without the snapshot: logs name servers.
         self._inventory = InventoryScrubber.from_inventory(
-            instances, config_dict, known_hosts
+            instances, config_dict, known_hosts, accounts,
         )
 
         raw_config: Optional[Dict] = None

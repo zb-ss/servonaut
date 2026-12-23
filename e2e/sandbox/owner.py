@@ -601,6 +601,7 @@ class Owner:
                 **endpoints.moto_env(self.moto),
                 **endpoints.cloudtrail_env(self.cloudtrail),
                 **endpoints.providers_env(self.providers),
+                **endpoints.contract_env(self.providers),
             },
         )
         if self.agent_tmp is not None:

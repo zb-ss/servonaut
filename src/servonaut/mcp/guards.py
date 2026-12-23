@@ -813,6 +813,8 @@ class CommandGuard:
             'ovh_start_instance', 'ovh_stop_instance', 'ovh_reboot_instance',
             # AWS power management on existing instances.
             'aws_start_instance', 'aws_stop_instance', 'aws_reboot_instance',
+            # The same for servers of registered providers.
+            'server_start', 'server_stop', 'server_reboot',
             # S3 read-to-local — analogous to get_logs / transfer_file (download).
             's3_download_object',
             # DB introspection — read-only queries, but they execute a DB

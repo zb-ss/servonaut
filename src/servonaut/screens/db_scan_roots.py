@@ -27,6 +27,7 @@ from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.utils.instance_resolver import display_name
+from servonaut.services.connection_service import hinted_login
 from servonaut.services.shared_servers import shared_login
 
 logger = logging.getLogger(__name__)
@@ -127,7 +128,7 @@ class DbScanRootsScreen(WorkspaceScreen):
             if real.get("is_shared") is True:
                 username = shared_login(real, profile, default_username)
             else:
-                username = (profile.username if profile else None) or default_username
+                username = hinted_login(real, profile) or default_username
         return RemoteTree(
             instance=self._instance,
             ssh_service=app.ssh_service,

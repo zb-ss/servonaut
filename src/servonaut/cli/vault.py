@@ -652,6 +652,15 @@ def _auto_bind_servers() -> list[dict[str, Any]]:
     return CachedFleet.from_config(manager.get(), CustomServerService(manager), manager).instances()
 
 
+def _auto_bind_provider(instance: Mapping[str, Any]) -> str:
+    from servonaut.providers import is_aws_row
+
+    if instance.get("is_custom"):
+        return "custom"
+    # EC2 rows carry no label; any other unlabelled row is not AWS.
+    return str(instance.get("provider") or ("aws" if is_aws_row(instance) else "unknown")).lower()
+
+
 def _auto_bind_record(row: Any) -> dict[str, Any]:
     from servonaut.services.vault import crypto
 
@@ -659,7 +668,7 @@ def _auto_bind_record(row: Any) -> dict[str, Any]:
     rec = {
         "server": instance.get("name") or instance.get("id"),
         "instance_id": instance.get("id"),
-        "provider": "custom" if instance.get("is_custom") else str(instance.get("provider") or "aws").lower(),
+        "provider": _auto_bind_provider(instance),
         "vault_item_id": row.match.item_id if row.match is not None else None,
         "key_name": row.match.name if row.match is not None else None,
         "matched_by": row.match.matched_by if row.match is not None else None,

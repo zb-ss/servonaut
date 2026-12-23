@@ -143,18 +143,18 @@ async def test_rename_conflict_is_propagated_with_reload_guidance(service) -> No
 async def test_usage_filters_shared_rows_and_keeps_failed_reads_separate(service) -> None:
     service.items.get_item.return_value["bound_server_ids"] = [{"server_id": "shared", "name": "\u202eteam-web\n"}]
     async def binding(row, **_kwargs):
-        if row["id"] == "down":
+        if row["id"] == "i-down":
             raise APIError(code="unavailable", message="opaque", status=503)
-        return {"vault_id": "other" if row["id"] == "other-vault" else "vault", "vault_item_id": "key"}
+        return {"vault_id": "other" if row["id"] == "i-other-vault" else "vault", "vault_item_id": "key"}
     service.personal_binding.side_effect = binding
-    servers = [{"id": "own", "name": "\u202eweb-1"}, {"id": "down", "name": "db-1\n"},
-               {"id": "other-vault", "name": "other"}, {"id": "shared", "is_shared": True}]
+    servers = [{"id": "i-own", "name": "\u202eweb-1"}, {"id": "i-down", "name": "db-1\n"},
+               {"id": "i-other-vault", "name": "other"}, {"id": "shared", "is_shared": True}]
 
     usage = await service.ssh_key_usage(vault_id="vault", item_id="key", servers=servers)
 
-    assert usage == {"team_servers": ["team-web"], "team_server_ids": ["shared"], "own_targets": [["aws", "", "own"]],
+    assert usage == {"team_servers": ["team-web"], "team_server_ids": ["shared"], "own_targets": [["aws", "", "i-own"]],
                      "own_servers": ["web-1"], "unchecked": ["db-1"],
-                     "unchecked_targets": [["aws", "", "down"]], "checked": 2, "can_unbind": False, "other_members": {"members": 0, "servers": 0},
+                     "unchecked_targets": [["aws", "", "i-down"]], "checked": 2, "can_unbind": False, "other_members": {"members": 0, "servers": 0},
                      "type": "ssh_key", "name": "web-1", "fingerprint": "SHA256:key"}
     assert service.personal_binding.await_count == 3
 
@@ -174,7 +174,7 @@ async def test_usage_limits_parallel_binding_reads(service) -> None:
         active -= 1
     service.personal_binding.side_effect = binding
     running = asyncio.create_task(service.ssh_key_usage(
-        vault_id="vault", item_id="key", servers=[{"id": str(i)} for i in range(18)],
+        vault_id="vault", item_id="key", servers=[{"id": f"i-{i}"} for i in range(18)],
     ))
     try:
         await asyncio.wait_for(first_batch.wait(), timeout=1)

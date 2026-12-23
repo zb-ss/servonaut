@@ -9,11 +9,12 @@ from servonaut.utils.validation import (
     ValidationError,
     validate_instance_id,
     validate_provider,
+    validate_server_id,
 )
 
 
 class TestValidateProvider:
-    @pytest.mark.parametrize("provider", ["aws", "ovh", "hetzner"])
+    @pytest.mark.parametrize("provider", ["aws", "ovh", "hetzner", "gcp", "azure"])
     def test_accepts_allowed(self, provider: str) -> None:
         assert validate_provider(provider) == provider
 
@@ -24,7 +25,7 @@ class TestValidateProvider:
     def test_normalizes_case_and_whitespace(self, raw: str, expected: str) -> None:
         assert validate_provider(raw) == expected
 
-    @pytest.mark.parametrize("provider", ["gcp", "digitalocean", "azure", "", " "])
+    @pytest.mark.parametrize("provider", ["digitalocean", "examplecloud", "", " "])
     def test_rejects_unknown(self, provider: str) -> None:
         with pytest.raises(ValidationError, match="Unknown provider"):
             validate_provider(provider)
@@ -35,7 +36,7 @@ class TestValidateProvider:
 
     def test_allowed_set_is_locked(self) -> None:
         # Locked contract with servonaut.dev — any change requires coordination.
-        assert ALLOWED_PROVIDERS == frozenset({"aws", "ovh", "hetzner"})
+        assert ALLOWED_PROVIDERS == frozenset({"aws", "ovh", "hetzner", "gcp", "azure"})
 
 
 class TestValidateInstanceId:
@@ -75,3 +76,23 @@ class TestValidateInstanceId:
     def test_rejects_non_string(self) -> None:
         with pytest.raises(ValidationError, match="must be a string"):
             validate_instance_id(12345)  # type: ignore[arg-type]
+
+
+class TestValidateServerId:
+    @pytest.mark.parametrize(
+        "server_id", ["i-0abc1234def567890", "vultr-a.b_c", "X", "a" * 128],
+    )
+    def test_accepts_valid(self, server_id: str) -> None:
+        assert validate_server_id(server_id) == server_id
+
+    @pytest.mark.parametrize(
+        "server_id",
+        ["", "a" * 129, "..", "a..b", ".hidden", "-a", "_a", "with space", "a/b", "a:b", "web-1\n", "naïve"],
+    )
+    def test_rejects_invalid(self, server_id: str) -> None:
+        with pytest.raises(ValidationError, match="must start"):
+            validate_server_id(server_id)
+
+    def test_rejects_non_string(self) -> None:
+        with pytest.raises(ValidationError, match="must be a string"):
+            validate_server_id(12345)  # type: ignore[arg-type]

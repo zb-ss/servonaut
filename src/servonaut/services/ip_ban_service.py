@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 import boto3
 
+from servonaut.providers import is_legacy_row
 from servonaut.services.accounts.aws_account import aws_client
 from servonaut.services.accounts.registry import UnknownAccountError, row_provider
 from servonaut.services.interfaces import IPBanStrategyInterface, IPBanServiceInterface
@@ -404,10 +405,17 @@ class IPBanService(IPBanServiceInterface):
         reported as applied while the server stays exposed.
 
         Raises:
-            UnknownAccountError: There are several AWS accounts and the
-                server's cannot be told (not a listed AWS server, or its
-                account was removed from the settings).
+            UnknownAccountError: The server is not of a built-in provider,
+                or there are several AWS accounts and the server's cannot
+                be told (not a listed AWS server, or its account was removed
+                from the settings).
         """
+        # A ban there could be reported as applied and protect nothing.
+        if server and not is_legacy_row(server):
+            name = server.get("name") or server.get("id") or "the target"
+            raise UnknownAccountError(
+                f"{name} is not of a provider these ban configurations can protect"
+            )
         if self._accounts is None or not self._accounts.is_multi("aws"):
             return list(self.get_configs()), ""
         if not server or row_provider(server) != "aws":
