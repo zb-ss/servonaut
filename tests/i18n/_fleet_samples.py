@@ -56,7 +56,7 @@ VALUES = [
     "vps-1.example.net", "custom-edge-1", AWS_ROW["id"], STOPPED_ROW["id"], "profile-1", "bastion-1", "note-1",
     "rule-1", "keyword-1", "line-1", "line-2", "/srv/app/app.log", "/srv/app/old.log", "/var/log/app.log",
     "/srv/app/.config", "account-1", "account-2", "vault-1", "item-1", "SHA256:aaaa", "example.net",
-    "https://example.net/verify", "CODE-1234", "owner@example.invalid", "report-1",
+    "https://example.net/verify", "CODE-1234", "owner@example.com", "report-1",
     "https://example.invalid/report/1", "finding-1", "detector-1", "rule-2", "uptime",
     # Products and protocols.
     "AWS", "OVH", "Hetzner", "EC2", "SSH", "MCP", "DNS", "Bitwarden", "Servonaut", "Servonaut Vault", "GitHub",

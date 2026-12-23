@@ -552,7 +552,7 @@ async def findings(app: Host, pilot: Any) -> None:
 def _auth(*, signed_in: bool) -> Any:
     auth = Mock()
     auth.is_authenticated, auth.plan = signed_in, "solo"
-    auth._token = SimpleNamespace(email="owner@example.invalid")
+    auth._token = SimpleNamespace(email="owner@example.com")
     auth._get_cached_entitlements.return_value = None
     auth.has_feature.return_value = True
     auth.get_plan_features.return_value = {"config_sync": True, "premium_ai": False}
