@@ -21,7 +21,7 @@ from typing import Callable, Dict, List, Optional
 
 from textual.content import Content
 
-from servonaut.screens._fleet_filter import PROVIDER_LABELS
+from servonaut.providers.descriptors import title_for
 from servonaut.services.load_progress import LoadProgress
 from servonaut.utils.markup import literal
 
@@ -153,7 +153,7 @@ def format_ago(seconds: float) -> str:
 
 
 def _name(load: ProviderLoad) -> str:
-    return PROVIDER_LABELS.get(load.key, load.key.title())
+    return title_for(load.key)
 
 
 def _clip(reason: str, redact: Callable[[str], str]) -> str:

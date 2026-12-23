@@ -132,11 +132,12 @@ class SshRefResolver:
 
         Args:
             instance: Servonaut instance dict with at minimum ``'id'``.  The
-                ``'provider'`` key is used for the personal tier; when absent
-                it defaults to ``'aws'`` and is lowercased.  Custom servers
-                are looked up under provider ``custom`` and the Vault-binding
-                route id; one labelled aws/ovh/hetzner is also read under its
-                earlier key.  Rows of other providers skip the personal tier.
+                ``'provider'`` key, lowercased, is used for the personal
+                tier; when absent, only an EC2 instance is looked up, under
+                ``'aws'``.  Custom servers are looked up under provider
+                ``custom`` and the Vault-binding route id; one labelled
+                aws/ovh/hetzner is also read under its earlier key.  Rows of
+                other providers skip the personal tier.
 
         Returns:
             :class:`ResolvedSshRef` from the first tier that matches, or
@@ -245,7 +246,8 @@ class SshRefResolver:
         """Attempt resolution via the personal BW ref endpoint.
 
         Keying comes from :func:`servonaut.services.ssh_ref_keying.ref_target`.
-        Cloud rows use their lower-cased provider (``aws`` when absent) and id.
+        Cloud rows use their lower-cased provider (``aws`` for an EC2 instance
+        that names none) and id.
         A custom server is looked up under provider ``custom`` and the route id
         Vault bindings use; one labelled aws, ovh or hetzner is also read under
         its earlier key when the new key holds nothing.

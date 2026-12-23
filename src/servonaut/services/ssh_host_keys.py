@@ -11,7 +11,8 @@ options come from:
   ``~/.ssh/known_hosts``, so hosts they already trust keep working.
 * Cloud instances are pinned by a stable ``HostKeyAlias``
   (``provider:region:instance-id``) rather than by IP address: private
-  addresses repeat across networks and public ones are recycled.
+  addresses repeat across networks and public ones are recycled. A
+  registered provider's server is pinned as ``provider:instance-id``.
 
 It also recognises OpenSSH's refusal output, so a changed key is reported
 as a changed key instead of as a generic connection failure. That output
@@ -26,6 +27,7 @@ sandboxed home.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -39,6 +41,8 @@ from servonaut.config.schema import (
     DEFAULT_HOST_KEY_CHECKING,
     normalize_host_key_checking,
 )
+from servonaut.providers.descriptors import is_aws_row, row_family
+from servonaut.utils.instance_resolver import is_contract_row
 from servonaut.runtime import data_root_for_home
 
 logger = logging.getLogger(__name__)
@@ -159,6 +163,7 @@ _AWS_INSTANCE_ID_RE = re.compile(r"i-[0-9a-f]{8,17}")
 # Characters kept in an alias. Everything else, including the ',' '*' '?'
 # '!' and '[' that carry meaning in a known_hosts host field, becomes '_'.
 _ALIAS_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._/@-]")
+_ALIAS_DIGEST_LENGTH = 16
 
 
 def servonaut_known_hosts_path() -> Path:
@@ -535,27 +540,49 @@ def _instance_provider(instance: dict) -> Optional[str]:
         return "hetzner"
     if instance.get("is_ovh"):
         return "ovh"
-    if _AWS_INSTANCE_ID_RE.fullmatch(str(instance.get("id") or "")):
+    # A team's share of an EC2 instance keeps the alias its key is stored under.
+    if (
+        instance.get("is_shared") is True or is_aws_row(instance)
+    ) and _AWS_INSTANCE_ID_RE.fullmatch(str(instance.get("id") or "")):
         return "aws"
     return None
+
+
+def _caseless_id(instance_id: str) -> Tuple[str, ...]:
+    """*instance_id* in lower case, with a digest of it when that changed it.
+
+    OpenSSH writes and compares known_hosts names in lower case, while two
+    servers of one provider may have ids that differ in nothing else.
+    """
+    lowered = instance_id.lower()
+    if lowered == instance_id:
+        return (instance_id,)
+    digest = hashlib.sha256(instance_id.encode("utf-8", "surrogatepass")).hexdigest()
+    return (lowered, digest[:_ALIAS_DIGEST_LENGTH])
 
 
 def host_key_alias(instance: Any) -> Optional[str]:
     """Return the stable known_hosts name for a cloud instance.
 
-    AWS, OVH and Hetzner instances are named ``provider:region:instance-id``.
-    Custom servers, and anything unrecognised, keep their host name.
+    AWS, OVH and Hetzner instances are named ``provider:region:instance-id``,
+    a registered provider's ``provider:instance-id``: the provider can change
+    the region text, like the address, and neither may move the server off
+    the key already trusted. Custom servers, and anything unrecognised, keep
+    their host name.
     """
     if not isinstance(instance, dict):
         return None
-    provider = _instance_provider(instance)
     instance_id = str(instance.get("id") or "")
-    if provider is None or not instance_id:
+    if not instance_id:
         return None
-    region = str(instance.get("region") or "")
-    return ":".join(
-        _ALIAS_UNSAFE_RE.sub("_", part) for part in (provider, region, instance_id)
-    )
+    if is_contract_row(instance):
+        parts: Tuple[str, ...] = (row_family(instance), *_caseless_id(instance_id))
+    else:
+        provider = _instance_provider(instance)
+        if provider is None:
+            return None
+        parts = (provider, str(instance.get("region") or ""), instance_id)
+    return ":".join(_ALIAS_UNSAFE_RE.sub("_", part) for part in parts)
 
 
 def host_key_alias_options(instance: Any, policy: HostKeyPolicy) -> List[str]:
@@ -606,8 +633,11 @@ class HostKeyTarget:
 
     @property
     def names(self) -> FrozenSet[str]:
-        """Every name a genuine refusal for this connection can report."""
-        return frozenset(n for n in (self.name, self.address_name, self.bastion) if n)
+        """Every name a genuine refusal for this connection can report.
+
+        In lower case, as OpenSSH reports a name whatever case it was given in.
+        """
+        return frozenset(n.lower() for n in (self.name, self.address_name, self.bastion) if n)
 
 
 @dataclass(frozen=True)
@@ -746,7 +776,8 @@ def detect_host_key_problem(
         )
         passed_files = {os.path.normpath(str(p)) for p in setup.files}
         if (
-            host in names
+            host is not None
+            and host.lower() in names
             and stale_file is not None
             and os.path.normpath(stale_file) in passed_files
         ):
@@ -754,7 +785,7 @@ def detect_host_key_problem(
         return HostKeyProblem(HOST_KEY_UNVERIFIED, target.name, own_file, setup.problem)
 
     unknown = _UNKNOWN_RE.search(diagnostics)
-    if unknown and unknown.group(1) in names:
+    if unknown and unknown.group(1).lower() in names:
         return HostKeyProblem(HOST_KEY_UNKNOWN, unknown.group(1), own_file, setup.problem)
     return HostKeyProblem(HOST_KEY_UNVERIFIED, target.name, own_file, setup.problem)
 

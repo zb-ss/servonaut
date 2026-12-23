@@ -13,8 +13,8 @@ from servonaut.utils.instance_resolver import row_identity
 from servonaut.widgets.instance_table import InstanceTable
 
 ROWS = [
-    {"id": "1", "name": "app-1", "state": "running"},
-    {"id": "2", "name": "db-1", "state": "stopped"},
+    {"id": "i-0123456789abcdef0", "name": "app-1", "state": "running"},
+    {"id": "i-0fedcba987654321f", "name": "db-1", "state": "stopped"},
     {"id": "3", "name": "web-1", "is_custom": True, "provider": "colo"},
     {"id": "4", "name": "mail-1", "is_ovh": True, "state": "running"},
     {"id": "5", "name": "cache-1", "is_hetzner": True, "state": "pending"},

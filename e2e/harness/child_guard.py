@@ -21,6 +21,10 @@ refuse it anyway).
 ``SERVONAUT_E2E_PROVIDER_REDIRECTS`` points the Hetzner and OVH client
 libraries at the local fakes (see ``provider_redirects.py``).
 
+``SERVONAUT_E2E_CONTRACT_PROVIDER``, when set, registers the fake contract
+provider as soon as the provider table is imported (see
+``fake_contract_provider.py``); a registration that fails stops the process.
+
 ``SERVONAUT_E2E_HOSTNAME``, when set, is the machine name the process sees
 (``socket.gethostname``, ``os.uname`` and ``platform.node``), so names derived
 from it, such as relay client IDs and vault device names, never carry the
@@ -33,6 +37,7 @@ that was killed before teardown, including detached children such as a
 background relay listener.
 """
 
+import functools
 import os
 import sys
 import threading
@@ -44,6 +49,9 @@ ENV_PROVIDER_REDIRECTS = "SERVONAUT_E2E_PROVIDER_REDIRECTS"
 ENV_OWNER_PID = "SERVONAUT_E2E_OWNER_PID"
 ENV_OWNER_ROOT = "SERVONAUT_E2E_OWNER_ROOT"
 ENV_HOSTNAME = "SERVONAUT_E2E_HOSTNAME"
+ENV_CONTRACT_PROVIDER = "SERVONAUT_E2E_CONTRACT_PROVIDER"
+_CONTRACT_MODULE = "_servonaut_e2e_contract_provider"
+_PROVIDER_TABLE = "servonaut.providers.descriptors"
 EXIT_UNGUARDED = 70
 EXIT_ORPHANED = 75
 _WATCH_SECONDS = 0.25
@@ -161,41 +169,65 @@ def _set_attributes(module, attributes):
 
 
 class _RedirectingLoader:
-    """Runs the real loader, then replaces the redirected attributes."""
+    """Runs the real loader, then hands the module to *after_import*."""
 
-    def __init__(self, loader, attributes):
+    def __init__(self, loader, after_import):
         self._loader = loader
-        self._attributes = attributes
+        self._after_import = after_import
 
     def create_module(self, spec):
         return self._loader.create_module(spec)
 
     def exec_module(self, module):
         self._loader.exec_module(module)
-        _set_attributes(module, self._attributes)
+        self._after_import(module)
 
     def __getattr__(self, name):
         return getattr(self._loader, name)
 
 
 class _RedirectFinder:
-    """Meta path finder that wraps the loader of each redirected module."""
+    """Meta path finder that wraps the loader of each redirected module.
 
-    def __init__(self, redirects):
-        self._redirects = redirects
+    *hooks* maps a module name to what to call with it once it is imported.
+    """
+
+    def __init__(self, hooks):
+        self._hooks = hooks
 
     def find_spec(self, fullname, path, target=None):
-        attributes = self._redirects.get(fullname)
-        if attributes is None:
+        after_import = self._hooks.get(fullname)
+        if after_import is None:
             return None
         for finder in sys.meta_path:
             if finder is self or not hasattr(finder, "find_spec"):
                 continue
             spec = finder.find_spec(fullname, path, target)
             if spec is not None and spec.loader is not None:
-                spec.loader = _RedirectingLoader(spec.loader, attributes)
+                spec.loader = _RedirectingLoader(spec.loader, after_import)
                 return spec
         return None
+
+
+class _ContractFinder(_RedirectFinder):
+    """The same hook for the provider table, replaced apart from the redirects."""
+
+
+def _install_finder(kind, hooks):
+    """Replace the finder of *kind* with one for *hooks* (none when empty).
+
+    A module imported before arming is handed over at once.
+    """
+    # Arming again (a long-lived host) replaces the previous hooks.
+    sys.meta_path[:] = [
+        finder for finder in sys.meta_path if type(finder).__name__ != kind.__name__
+    ]
+    if not hooks:
+        return
+    sys.meta_path.insert(0, kind(hooks))
+    for name, after_import in hooks.items():
+        if name in sys.modules:
+            after_import(sys.modules[name])
 
 
 def _install_redirects():
@@ -209,14 +241,41 @@ def _install_redirects():
         isinstance(attributes, dict) for attributes in redirects.values()
     ):
         raise ValueError(f"{ENV_REDIRECTS} must map module names to attribute objects")
-    # Arming again (a long-lived host) replaces the previous redirects.
-    sys.meta_path[:] = [
-        finder for finder in sys.meta_path if type(finder).__name__ != _RedirectFinder.__name__
-    ]
-    sys.meta_path.insert(0, _RedirectFinder(redirects))
-    for name, attributes in redirects.items():
-        if name in sys.modules:
-            _set_attributes(sys.modules[name], attributes)
+    _install_finder(_RedirectFinder, {
+        name: functools.partial(_set_attributes, attributes=attributes)
+        for name, attributes in redirects.items()
+    })
+
+
+def _contract_provider():
+    module = sys.modules.get(_CONTRACT_MODULE)
+    if module is None:
+        path = os.path.join(_HARNESS_DIR, "fake_contract_provider.py")
+        module = load_module(_CONTRACT_MODULE, path)
+    return module
+
+
+def _register_contract_provider(descriptors):
+    # An import hook's exception could be caught by the importer, leaving a
+    # process that silently lacks the provider.
+    try:
+        _contract_provider().register(descriptors)
+    except BaseException as exc:  # noqa: BLE001 - any failure stops the process
+        sys.stderr.write(
+            f"e2e contract provider could not be registered; stopping this process: {exc!r}\n"
+        )
+        sys.stderr.flush()
+        os._exit(EXIT_UNGUARDED)
+
+
+def _install_contract_provider():
+    wanted = bool(os.environ.get(ENV_CONTRACT_PROVIDER))
+    # A long-lived host armed for a sandbox without the provider drops it.
+    if not wanted and _CONTRACT_MODULE in sys.modules and _PROVIDER_TABLE in sys.modules:
+        _contract_provider().unregister(sys.modules[_PROVIDER_TABLE])
+    _install_finder(
+        _ContractFinder, {_PROVIDER_TABLE: _register_contract_provider} if wanted else {},
+    )
 
 
 def _pin_hostname():
@@ -242,4 +301,5 @@ def arm(*, watch_owner=True):
         _start_owner_watchdog()
     _install_redirects()
     _redirect_providers()
+    _install_contract_provider()
     _pin_hostname()
