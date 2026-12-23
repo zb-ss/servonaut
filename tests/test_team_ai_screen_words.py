@@ -18,6 +18,7 @@ from servonaut.services import ai_conversations, chat_tools
 from servonaut.services.ai_balance import AIHostedBalance
 from servonaut.services.ai_tool_bridge import ToolResult
 from servonaut.services.team_config_subset import diff_against_local
+from servonaut.utils import formatting
 from servonaut.widgets import chat_panel, chat_tool_result
 
 
@@ -54,6 +55,33 @@ def test_every_state_of_the_balance_has_words(state: str | None) -> None:
 def test_the_limit_of_a_member_reads_as_on_the_command_line(display: dict[str, str]) -> None:
     balance = AIHostedBalance({"display": display})
     assert chat_panel._member_limit(balance) == balance.member_limit_summary()
+
+
+@pytest.mark.parametrize(("away", "command_line", "chat"), [
+    (timedelta(hours=-1), "reset overdue", "reset overdue"),
+    (timedelta(minutes=5), "today", "resets today"),
+    (timedelta(hours=14), "in 14h", "resets in 14h"),
+    (timedelta(days=1), "tomorrow", "resets tomorrow"),
+    (timedelta(days=4), "in 4 days", "resets in 4 days"),
+])
+def test_the_reset_of_a_quota_reads_the_same_everywhere(
+    monkeypatch: pytest.MonkeyPatch, away: timedelta, command_line: str, chat: str,
+) -> None:
+    now = datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: timezone | None = None) -> datetime:
+            return now
+
+    monkeypatch.setattr(formatting, "datetime", Clock)
+    resets_at = (now + away).isoformat()
+    assert (formatting.format_resets_at(resets_at), chat_panel._reset_text(resets_at)) == (command_line, chat)
+
+
+@pytest.mark.parametrize("value", ["", None, "not a date"])
+def test_an_unknown_reset_shows_nothing(value: str | None) -> None:
+    assert (formatting.format_resets_at(value), chat_panel._reset_text(value)) == ("", "")
 
 
 def test_every_section_of_a_team_config_has_words() -> None:

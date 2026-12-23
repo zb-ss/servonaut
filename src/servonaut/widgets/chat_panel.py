@@ -184,6 +184,20 @@ _CONVO_STATE_GLYPHS = {
 _CONVO_TOGGLE_KEY = "ctrl+n"
 
 
+def _reset_text(resets_at: str) -> str:
+    """When the quota resets, as a whole sentence; ``""`` when it is not known."""
+    from servonaut.utils.formatting import quota_reset
+
+    kind, number = quota_reset(resets_at)
+    if kind == "days":
+        return trn("resets in {count} day", "resets in {count} days", count=number)
+    if kind == "hours":
+        return tr("resets in {hours}h", hours=number)
+    return {
+        "overdue": tr("reset overdue"), "today": tr("resets today"), "tomorrow": tr("resets tomorrow"),
+    }.get(kind, "")
+
+
 def _member_limit(balance: Any) -> str:
     """What a team member may spend, as "$5.00 ($1.00 used)", or ``""`` without a limit."""
     limit, spent = balance.human_display("member_limit"), balance.human_display("member_spent")
@@ -1611,21 +1625,18 @@ class ChatPanel(ButtonKeysMixin, Widget):
             return
 
         try:
-            from servonaut.utils.formatting import (
-                format_resets_at,
-                format_tokens_remaining,
-            )
+            from servonaut.utils.formatting import format_tokens_remaining
             tokens_label = format_tokens_remaining(
                 quota.tokens_used, quota.tokens_limit, quota.tokens_topup_remaining,
             )
-            resets_label = format_resets_at(quota.resets_at)
+            resets = _reset_text(quota.resets_at)
         except Exception:
             footer.add_class("hidden")
             return
 
         parts = [tr("[dim]Quota:[/dim] [bold]{quota}[/bold]", quota=escape_markup(tokens_label))]
-        if resets_label:
-            parts.append(tr("[dim]resets {when}[/dim]", when=escape_markup(resets_label)))
+        if resets:
+            parts.append(f"[dim]{escape_markup(resets)}[/dim]")
         footer.update("  │  ".join(parts))
         footer.remove_class("hidden")
 

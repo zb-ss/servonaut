@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from servonaut.i18n import tr, trc, trn
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as _markup_escape
 
 
@@ -168,60 +168,56 @@ def format_tokens_remaining(used: int, limit: int, topup: int) -> str:
     return base
 
 
-def format_resets_at(iso_str: str) -> str:
-    """Convert an ISO-8601 timestamp into a human-relative string.
+def quota_reset(iso_str: str) -> tuple[str, int]:
+    """When a quota resets: which kind of moment it is, and its number.
 
     Args:
         iso_str: ISO 8601 datetime, ideally with timezone (server emits
             ``"2026-05-01T00:00:00+00:00"``). Bare-Z form is also accepted.
 
     Returns:
-        - ``""`` for empty/invalid/None input — defensive: never raises.
-        - ``"reset overdue"`` when the date is in the past.
-        - ``"today"`` when it falls in the current calendar day (UTC).
-        - ``"tomorrow"`` when exactly one day off.
-        - ``"in 4 days"`` for ≥2 days but <30.
-        - ``"in 2h"`` for sub-day windows.
+        - ``("", 0)`` for empty/invalid/None input — defensive: never raises.
+        - ``("overdue", 0)`` when the date is in the past.
+        - ``("today", 0)`` when it falls in the current calendar day (UTC).
+        - ``("tomorrow", 0)`` when exactly one day off.
+        - ``("days", 4)`` for two days or more.
+        - ``("hours", 2)`` for sub-day windows that cross midnight.
     """
-    if not iso_str or not isinstance(iso_str, str):
-        return ""
-
-    parsed = _parse_iso(iso_str)
+    parsed = _parse_iso(iso_str) if iso_str and isinstance(iso_str, str) else None
     if parsed is None:
-        return ""
+        return "", 0
 
     # Normalise both sides to UTC so naive vs aware mixing doesn't blow up.
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     now = datetime.now(timezone.utc)
-
-    delta = parsed - now
-    total_seconds = delta.total_seconds()
-
+    total_seconds = (parsed - now).total_seconds()
     if total_seconds < 0:
-        return trc("when a quota resets", "reset overdue")
-
-    # Sub-day windows render as "in Nh" (or "today" if same calendar day UTC).
-    if total_seconds < 24 * 3600:
-        # If it's still the same calendar day in UTC, prefer "today".
-        if parsed.date() == now.date():
-            return trc("when a quota resets", "today")
-        # Crosses midnight but is <24h away — render as hours.
-        hours = max(1, int(total_seconds // 3600))
-        return tr("in {hours}h", hours=hours)
+        return "overdue", 0
 
     # Day-resolution comparison uses calendar dates so "tomorrow" matches the
     # user's mental model regardless of clock skew within the day.
     days = (parsed.date() - now.date()).days
-    if days <= 0:
-        # Defensive — shouldn't happen given the >24h branch above, but if
-        # tz arithmetic places parsed.date() on or before now.date() while
-        # total_seconds >= 24h (rare DST edge case) fall back to hours.
-        hours = max(1, int(total_seconds // 3600))
-        return tr("in {hours}h", hours=hours)
-    if days == 1:
-        return trc("when a quota resets", "tomorrow")
-    return trn("in {count} day", "in {count} days", count=days)
+    if total_seconds < 24 * 3600 and days == 0:
+        return "today", 0
+    # Crosses midnight but is <24h away. The second half is defensive: a rare
+    # DST edge case can put the date on or before today's.
+    if total_seconds < 24 * 3600 or days <= 0:
+        return "hours", max(1, int(total_seconds // 3600))
+    return ("tomorrow", 0) if days == 1 else ("days", days)
+
+
+def format_resets_at(iso_str: str) -> str:
+    """The moment a quota resets, in English for the command line.
+
+    ``"reset overdue"``, ``"today"``, ``"tomorrow"``, ``"in 2h"``,
+    ``"in 4 days"``, or ``""`` when the date is missing or unreadable. The chat
+    has whole sentences of its own (``chat_panel._reset_text``).
+    """
+    kind, number = quota_reset(iso_str)
+    return {
+        "overdue": "reset overdue", "hours": f"in {number}h", "days": f"in {number} days",
+    }.get(kind, kind)
 
 
 def format_soft_cap_badge(
