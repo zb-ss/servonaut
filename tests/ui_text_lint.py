@@ -271,6 +271,8 @@ def _message_problems(node: ast.Call) -> Iterator[str]:
     # Translation tools drop them. A separator such as ", " has nothing else.
     if any(m.value != m.value.strip() and any(map(str.isalpha, m.value)) for m in texts):
         yield f"{func}() has spaces or line breaks at an end; add them in the code"
+    for name in _filled_in_twice(node, texts):
+        yield f'{func}() has "${{{name}}}" in the message and in the value; the message has {{{name}}}'
     wanted = set().union(*(placeholder_names(m.value) for m in texts))
     if func != "trn" and "count" in wanted:
         yield f"{func}() has {{count}}; use trn()"
@@ -281,6 +283,15 @@ def _message_problems(node: ast.Call) -> Iterator[str]:
         wanted.add("count")
     if passed != wanted:
         yield _mismatch(func, sorted(wanted - passed), sorted(passed - wanted))
+
+
+def _filled_in_twice(node: ast.Call, texts: list[ast.Constant]) -> list[str]:
+    """The values that ``message_content`` fills in later, but would find as ``$${name}``."""
+    later = {
+        kw.arg for kw in node.keywords
+        if isinstance(kw.value, ast.Constant) and kw.value.value == f"${{{kw.arg}}}"
+    }
+    return sorted(name for name in later if any(f"${{{name}}}" in text.value for text in texts))
 
 
 def _mismatch(func: str, missing: list[str], unused: list[str]) -> str:

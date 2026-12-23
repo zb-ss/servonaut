@@ -94,6 +94,7 @@ def test_converted_file_has_no_untranslated_text(relative: str) -> None:
     ('MESSAGE = tr("Start sent to {server}.")', "lambda server:"),
     ('tr("  (no matches)")', "spaces or line breaks at an end"),
     ('trc("heading", "Command:\\n")', "spaces or line breaks at an end"),
+    ('tr("Stop ${server}?", server="${server}")', "in the message and in the value"),
 ])
 def test_planted_mistake_is_reported(source: str, reason: str) -> None:
     problems = check_source(source)
@@ -115,6 +116,8 @@ def test_planted_mistake_is_reported(source: str, reason: str) -> None:
     'Button(tr("Run scan"), id="run", variant="primary")',
     'Binding("ctrl+a", "select all", tr("Select all"))',
     'Static(f"[bold]{title}[/bold]")',
+    'message_content(tr("Stop {server}?", server="${server}"), server=name)',
+    'tr("${name} is not set", name=name)',
     'Static("—")\nLabel("y")\nStatic("[$text-muted]{n}[/]")',
     'tr("Hello {name}", name=x)',
     'tr("{a} of {b}", **values)',
