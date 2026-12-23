@@ -38,7 +38,7 @@ def test_vault_screen_rotates_exposures_with_per_host_results() -> None:
     source = Path("src/servonaut/screens/vault.py").read_text()
 
     assert '"rotate_ssh_key"' in source
-    assert 'table.add_columns("Server", "Status", "Detail")' in source
+    assert 'table.add_columns(tr("Server"), tr("Status"), tr("Detail"))' in source
     assert '"ROTATE"' in source
 
 

@@ -443,7 +443,7 @@ class TestKeyManagementRedaction:
                 screen._load_instance_mappings()
         cells = " ".join(str(c) for c in rows[0])
         assert "i-0abc123def456789a" not in cells and "acme_prod" not in cells
-        assert rows[0][0] == mock_app.redaction_service.redact_instance_id("i-0abc123def456789a")
+        assert str(rows[0][0]) == mock_app.redaction_service.redact_instance_id("i-0abc123def456789a")
 
     def test_available_keys_are_redacted(self) -> None:
         from servonaut.screens.key_management import KeyManagementScreen
