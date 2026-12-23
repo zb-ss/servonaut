@@ -113,6 +113,22 @@ async def test_reboot_asks_calls_the_native_id_and_waits_until_running() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "action", "key"), [
+    ("stopped", "start", "g"), ("running", "stop", "x"), ("running", "reboot", "X"),
+])
+async def test_each_power_key_is_shown_and_presses_its_button(state, action, key) -> None:
+    with fake_provider(servers=_servers(state)) as fake:
+        async with _server_actions(state) as (app, screen, pilot):
+            await wait_until(lambda: bool(screen.query(f"#btn_power_{action}")))
+            button = screen.query_one(f"#btn_power_{action}", ActionButton)
+            assert button.label.plain.split() == [action.capitalize(), f"▐{key}▌"]
+
+            await pilot.press(key)
+            assert (await _question(app)).startswith(f"{action.capitalize()} web-1 (ExampleCloud)?")
+            assert fake.backends["prod"].power_calls == []
+
+
+@pytest.mark.asyncio
 async def test_start_asks_first_and_declining_calls_nothing() -> None:
     with fake_provider(servers=_servers("stopped")) as fake:
         backend = fake.backends["prod"]

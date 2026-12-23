@@ -1,10 +1,11 @@
 """Journey: an MCP client and a provider added through the provider contract.
 
 ``examplecloud`` is a fake provider with two accounts that each hold a server
-named ``web-1``. The agent lists both, runs a command over SSH on one, and
-``server_reboot`` restarts that account's server only; the bare shared name is
-refused, and so is a Hetzner server, naming the Hetzner tool. When the listing
-fails right after the reboot, the cached servers stay listed with a warning.
+named ``web-1``. The agent is offered the ``server_*`` power tools, lists both
+servers and runs a command over SSH on one. ``server_reboot`` restarts that
+account's server only; the bare shared name is refused, and so is a Hetzner
+server, naming the Hetzner tool. When the listing fails right after the reboot,
+the cached servers stay listed with a warning.
 Every call leaves its audit row.
 """
 
@@ -55,6 +56,7 @@ async def test_list_run_and_reboot_a_server(
     sandbox = _home(journey, fake_cloud, sshd)
 
     async with mcp(sandbox) as session:
+        names = await session.tool_names()
         listed = await session.call("list_instances")
         ran = await session.call("run_command", {"instance_id": LAB, "command": "hostname"})
         shared = await session.call("server_reboot", {"identifier": "web-1"})
@@ -64,6 +66,7 @@ async def test_list_run_and_reboot_a_server(
         contract_provider.get(contract.SECOND_ACCOUNT).fail = True
         cached = await session.call("list_instances")
 
+    assert {"server_start", "server_stop", "server_reboot"} <= set(names)
     assert {MAIN, LAB} <= _shown(listed) and "Warning" not in listed, listed
     assert "web-1" in ran.splitlines(), ran
     assert sshd.target.commands(user="deploy") == ["hostname"]
