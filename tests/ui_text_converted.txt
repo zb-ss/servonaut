@@ -9,6 +9,9 @@ screens/_ca_revoke_modal.py
 screens/_ca_text.py
 screens/_cloud_columns.py
 screens/_cloudtrail_columns.py
+screens/_demo_resolve.py
+screens/_fleet_filter.py
+screens/_fleet_load.py
 screens/_hetzner_columns.py
 screens/_hetzner_dns_dialogs.py
 screens/_hetzner_firewall_dialogs.py
@@ -55,6 +58,7 @@ screens/custom_servers.py
 screens/db_coverage_view.py
 screens/db_credential_scan.py
 screens/db_fleet_scan.py
+screens/db_scan_roots.py
 screens/files.py
 screens/files_dialogs.py
 screens/files_ends.py
@@ -80,6 +84,7 @@ screens/hetzner_ssh_keys.py
 screens/hetzner_storage_boxes.py
 screens/hetzner_volume_dialogs.py
 screens/hetzner_volumes.py
+screens/instance_list.py
 screens/ip_ban.py
 screens/key_management.py
 screens/log_picker.py
@@ -179,6 +184,8 @@ widgets/dialogs/frame.py
 widgets/file_pane.py
 widgets/filterable_selection.py
 widgets/fleet_skeleton.py
+widgets/fleet_values.py
+widgets/instance_table.py
 widgets/memory_panes.py
 widgets/memory_prompt.py
 widgets/progress_indicator.py

@@ -9,6 +9,7 @@ from rich.cells import cell_len
 from rich.text import Text
 from textual.color import Color, ColorParseError
 
+from servonaut.i18n import tr, trc
 from servonaut.providers.rows import ssh_hints
 from servonaut.utils.instance_resolver import display_name, row_identity
 from servonaut.services.shared_servers import fold_shared
@@ -45,12 +46,12 @@ class _Column:
 # in the fleet inspector, not here.
 COLUMNS: Sequence[_Column] = (
     _Column("index", "#"),
-    _Column("name", "Name", max_width=32),
-    _Column("state", "State"),
-    _Column("provider", "Provider", max_width=24),
-    _Column("public_ip", "Public IP", max_width=24),
-    _Column("type", "Type", max_width=20),
-    _Column("region", "Region", max_width=16),
+    _Column("name", tr("Name"), max_width=32),
+    _Column("state", tr("State")),
+    _Column("provider", tr("Provider"), max_width=24),
+    _Column("public_ip", tr("Public IP"), max_width=24),
+    _Column("type", tr("Type"), max_width=20),
+    _Column("region", tr("Region"), max_width=16),
     # SSH verify status — at-a-glance BW probe result badge. Shown once any
     # server has a result, so a fleet that never verifies keeps the room.
     _Column("ssh", "SSH", optional=True),
@@ -65,7 +66,7 @@ _GIVE_WAY_ORDER = ("ssh", "region", "type")
 _NAME_MINIMUM = 16
 
 # Shown in the table's bottom border while some columns are out of view.
-SCROLL_HINT = "← → more columns"
+SCROLL_HINT = tr("← → more columns")
 
 
 def _fit(value: str, max_width: Optional[int]) -> Text:
@@ -77,11 +78,11 @@ def _fit(value: str, max_width: Optional[int]) -> Text:
 
 
 # Appended to the State cell of a row a refresh added or changed.
-MARK_NEW = "new"
-MARK_WAS = "was {state}"
+MARK_NEW = trc("fleet row mark", "new")
+MARK_WAS = lambda state: tr("was {state}", state=state)  # noqa: E731
 
 # Marks one of the user's own servers that a team shares too.
-SHARED_MARK = " · shared"
+SHARED_MARK = f" · {trc('fleet row mark', 'shared')}"
 
 
 def _name_cell(
@@ -496,7 +497,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
             tint = Color.parse(colours[token]).blend(Color.parse(colours["background"]), 0.8)
         except (KeyError, ColorParseError):
             return text
-        text.stylize(f"on {tint.hex}")
+        text.stylize(f"on {tint.hex}")  # not-ui: style
         return text
 
     def _optional_cell(self, key: str, instance: dict) -> Optional[str]:

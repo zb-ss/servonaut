@@ -21,6 +21,7 @@ from typing import Callable, Dict, List, Optional
 
 from textual.content import Content
 
+from servonaut.i18n import tr, trn
 from servonaut.providers.descriptors import title_for
 from servonaut.services.load_progress import LoadProgress
 from servonaut.utils.markup import literal
@@ -144,12 +145,12 @@ def format_ago(seconds: float) -> str:
     """How long ago, in the coarsest unit that reads naturally: ``12 s ago``, ``6 min ago``."""
     seconds = max(0, int(seconds))
     if seconds < 10:
-        return "just now"
+        return tr("just now")
     if seconds < 60:
-        return f"{seconds} s ago"
+        return tr("{seconds} s ago", seconds=seconds)
     if seconds < 3600:
-        return f"{seconds // 60} min ago"
-    return f"{seconds // 3600} h ago"
+        return tr("{minutes} min ago", minutes=seconds // 60)
+    return tr("{hours} h ago", hours=seconds // 3600)
 
 
 def _name(load: ProviderLoad) -> str:
@@ -163,11 +164,7 @@ def _clip(reason: str, redact: Callable[[str], str]) -> str:
 
 # Said while a provider is answering; the screen turns the key off while the
 # user types, where Esc keeps its usual meaning.
-STOP_HINT = "esc stop"
-
-
-def _servers(count: int) -> str:
-    return f"{count} server" + ("" if count == 1 else "s")
+STOP_HINT = tr("{key} stop", key="esc")
 
 
 def _where(load: ProviderLoad) -> str:
@@ -175,9 +172,12 @@ def _where(load: ProviderLoad) -> str:
     progress = load.progress
     parts: List[str] = []
     if progress is not None and progress.accounts > 1:
-        parts.append(f"account {progress.account} of {progress.accounts}")
+        parts.append(tr(
+            "account {account} of {total}",
+            account=progress.account, total=progress.accounts,
+        ))
     elif load.accounts > 1:
-        parts.append(f"{load.accounts} accounts")
+        parts.append(trn("{count} account", "{count} accounts", count=load.accounts))
     if progress is not None and progress.region:
         parts.append(progress.region)
     return "".join(f" · {part}" for part in parts)
@@ -187,43 +187,59 @@ def _line(load: ProviderLoad, redact: Callable[[str], str], spinner: str = "◐"
     """One provider's line of the first-run block."""
     name = _name(load)
     if load.phase is Phase.DONE:
-        return Content.assemble(literal("✓", "$text-success"), f" {name} · {_servers(load.count)}")
+        done = trn(
+            "{name} · {count} server", "{name} · {count} servers", count=load.count, name=name,
+        )
+        return Content.assemble(literal("✓", "$text-success"), " ", literal(done))
     if load.phase is Phase.LOADING:
         return Content.assemble(literal(spinner, "$text-accent"), f" {name}{_where(load)}")
     if load.phase is Phase.CANCELLED:
         return _cancelled_line(load, name)
-    glyph, word = ("⚠", "stale") if load.phase is Phase.STALE else ("✗", "failed")
-    return Content.assemble(
-        literal(glyph, "$text-error"),
-        f" {name} · {word}: ",
-        literal(_clip(load.reason, redact)),
-    )
+    reason = _clip(load.reason, redact)
+    if load.phase is Phase.STALE:
+        glyph, problem = "⚠", tr("{name} · stale: {reason}", name=name, reason=reason)
+    else:
+        glyph, problem = "✗", tr("{name} · failed: {reason}", name=name, reason=reason)
+    return Content.assemble(literal(glyph, "$text-error"), " ", literal(problem))
 
 
 def _cancelled_line(load: ProviderLoad, name: str) -> Content:
     if load.count:
-        return Content.assemble(
-            literal("⚠", "$text-warning"),
-            f" {name} · stale: cancelled, showing {_servers(load.count)} from the cache",
+        stale = trn(
+            "{name} · stale: cancelled, showing {count} server from the cache",
+            "{name} · stale: cancelled, showing {count} servers from the cache",
+            count=load.count, name=name,
         )
-    return Content.assemble(literal("○", "$text-muted"), f" {name} · cancelled")
+        return Content.assemble(literal("⚠", "$text-warning"), " ", literal(stale))
+    cancelled = tr("{name} · cancelled", name=name)
+    return Content.assemble(literal("○", "$text-muted"), " ", literal(cancelled))
 
 
-def _mark(load: ProviderLoad) -> str:
-    return {
-        Phase.DONE: "✓", Phase.LOADING: "…", Phase.STALE: "stale",
-        Phase.FAILED: "failed", Phase.CANCELLED: "stale",
-    }[load.phase]
+def _marked(load: ProviderLoad) -> str:
+    """A provider's name followed by where it stands, for the one-line summary."""
+    name = _name(load)
+    if load.phase is Phase.DONE:
+        return f"{name} ✓"
+    if load.phase is Phase.LOADING:
+        return f"{name} …"
+    if load.phase is Phase.FAILED:
+        return tr("{name} failed", name=name)
+    return tr("{name} stale", name=name)
 
 
 def _pill(tracker: FleetLoad, redact: Callable[[str], str]) -> Content:
     """The one-line refresh summary: ``◐ Refreshing · AWS ✓ · OVH …``."""
-    parts = " · ".join(f"{_name(p)} {_mark(p)}" for p in tracker.providers.values())
-    head = f"{tracker.spinner} Refreshing" if tracker.active else "Refreshed"
-    pill = literal(f"{head} · {parts}", "$text-accent" if tracker.active else "")
+    parts = " · ".join(_marked(p) for p in tracker.providers.values())
+    if tracker.active:
+        summary = tr("{spinner} Refreshing · {providers}", spinner=tracker.spinner, providers=parts)
+    else:
+        summary = tr("Refreshed · {providers}", providers=parts)
+    pill = literal(summary, "$text-accent" if tracker.active else "")
     pieces: List[Content | str] = [pill]
     if tracker.active and tracker.cached_age:
-        pieces += ["  ", literal(f"cached {tracker.cached_age}", "dim")]
+        # TRANSLATORS: {age} is a complete phrase such as "just now" or "5 min ago".
+        cached = tr("cached {age}", age=tracker.cached_age)
+        pieces += ["  ", literal(cached, "dim")]
     if tracker.active:
         pieces += ["  ", literal(STOP_HINT, "dim")]
     for note in tracker.notes:
@@ -233,9 +249,12 @@ def _pill(tracker: FleetLoad, redact: Callable[[str], str]) -> Content:
 
 def _block(tracker: FleetLoad, redact: Callable[[str], str]) -> Content:
     count = len(tracker.providers)
-    plural = "provider" if count == 1 else "providers"
+    heading = trn(
+        "Loading servers from {count} provider…", "Loading servers from {count} providers…",
+        count=count,
+    )
     pieces: List[Content | str] = [
-        literal(f"Loading servers from {count} {plural}…", "bold"), "  ",
+        literal(heading, "bold"), "  ",
         literal(STOP_HINT, "dim"),
     ]
     for load in tracker.providers.values():

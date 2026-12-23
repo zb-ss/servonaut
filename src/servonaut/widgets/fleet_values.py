@@ -14,6 +14,7 @@ from textual.events import Click, MouseDown, MouseUp
 from textual.widget import Widget
 from textual.widgets import Static
 
+from servonaut.i18n import tr, trc
 from servonaut.providers.descriptors import title_for
 from servonaut.providers.rows import ssh_hints
 from servonaut.utils.instance_resolver import display_name, is_contract_row
@@ -29,25 +30,27 @@ COPIED_SECONDS = 1.5
 # the list shows and the shorter one the one-line form shows. A server without
 # a value for a field simply has no row for it.
 VALUE_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("name", "Name", "Name"),
-    ("public_ip", "Public IP", "IP"),
-    ("private_ip", "Private IP", "Priv"),
-    ("hostname", "Hostname", "Host"),
-    ("region", "Region", "Region"),
-    ("type", "Type", "Type"),
-    ("id", "ID", "ID"),
-    ("key_name", "Key", "Key"),
-    ("state", "State", "State"),
-    ("provider", "Provider", "Prov"),
-    ("team_name", "Team", "Team"),
-    ("login_user", "Team login", "Login"),
-    ("username", "Username", "User"),
-    ("port", "Port", "Port"),
-    ("group", "Group", "Group"),
-    ("account", "Account", "Acct"),
-    ("account_id", "Account ID", "Acct ID"),
+    ("name", tr("Name"), tr("Name")),
+    ("public_ip", tr("Public IP"), trc("short field label", "IP")),
+    ("private_ip", tr("Private IP"), trc("short field label", "Priv")),
+    ("hostname", tr("Hostname"), trc("short field label", "Host")),
+    ("region", tr("Region"), tr("Region")),
+    ("type", tr("Type"), tr("Type")),
+    ("id", tr("ID"), tr("ID")),
+    ("key_name", trc("table column: SSH key", "Key"), trc("table column: SSH key", "Key")),
+    ("state", tr("State"), tr("State")),
+    ("provider", tr("Provider"), trc("short field label", "Prov")),
+    ("team_name", tr("Team"), tr("Team")),
+    ("login_user", tr("Team login"), trc("short field label", "Login")),
+    ("username", tr("Username"), trc("short field label", "User")),
+    ("port", tr("Port"), tr("Port")),
+    ("group", tr("Group"), tr("Group")),
+    ("account", tr("Account"), trc("short field label", "Acct")),
+    ("account_id", tr("Account ID"), trc("short field label", "Acct ID")),
 )
 _ACCOUNT_FIELDS = frozenset({"account", "account_id"})
+# The list's label column as the stylesheet sets it; longer labels widen it.
+_LABEL_WIDTH = 11
 
 
 def instance_values(instance: Optional[dict]) -> dict[str, str]:
@@ -80,15 +83,15 @@ def instance_values(instance: Optional[dict]) -> dict[str, str]:
 
 
 _CONFIRMATIONS = {
-    CopyOutcome.COPIED: "✓ copied",
-    CopyOutcome.SENT_TO_TERMINAL: "sent to terminal",
+    CopyOutcome.COPIED: tr("✓ copied"),
+    CopyOutcome.SENT_TO_TERMINAL: tr("sent to terminal"),
 }
 
 
 class ValueRow(Horizontal):
     """One labelled value; a click, or enter while it has the focus, copies it."""
 
-    BINDINGS = [Binding("enter", "copy", "Copy value", show=False)]
+    BINDINGS = [Binding("enter", "copy", tr("Copy value"), show=False)]
 
     def __init__(self, field: str, label: str, compact: bool) -> None:
         super().__init__(
@@ -103,7 +106,7 @@ class ValueRow(Horizontal):
         self._value_widget = Static("", markup=False, classes="value-text")
         self._copied_timer = None
         self._returns_to: Optional[Widget] = None
-        self.tooltip = "Click to copy this value, or press Y and pick it with the keys"
+        self.tooltip = tr("Click to copy this value, or press {key} and pick it with the keys", key="Y")
 
     def compose(self) -> ComposeResult:
         yield self._label_widget
@@ -181,7 +184,7 @@ class ValueRow(Horizontal):
             return
         outcome = copy_text(self.app, self.value)
         if outcome is CopyOutcome.UNAVAILABLE:
-            self.app.notify("Clipboard not available", severity="warning")
+            self.app.notify(tr("Clipboard not available"), severity="warning")
             return
         self._show_copied(_CONFIRMATIONS[outcome])
 
@@ -213,8 +216,11 @@ class _ValueWalker:
     can_focus = False
 
     def compose(self) -> ComposeResult:
+        longest = max(cell_len(label) for _key, label, _short in VALUE_FIELDS)
         for key, label, short in VALUE_FIELDS:
             row = ValueRow(key, short if self.compact else label, compact=self.compact)
+            if not self.compact and longest >= _LABEL_WIDTH:
+                row._label_widget.styles.width = longest + 1
             row.display = False
             yield row
 
@@ -272,9 +278,9 @@ class FleetValues(_ValueWalker, VerticalScroll):
     """The values as a labelled list, in the fleet inspector (up and down)."""
 
     BINDINGS = [
-        Binding("up", "step(-1)", "Previous value", show=False),
-        Binding("down", "step(1)", "Next value", show=False),
-        Binding("escape", "leave", "Back to the table", show=False),
+        Binding("up", "step(-1)", tr("Previous value"), show=False),
+        Binding("down", "step(1)", tr("Next value"), show=False),
+        Binding("escape", "leave", tr("Back to the table"), show=False),
     ]
 
 
@@ -321,7 +327,7 @@ class FleetValueLine(_ValueWalker, LayoutRefitMixin, Grid):
             self.set_class(name == chosen, name)
 
     BINDINGS = [
-        Binding("left", "step(-1)", "Previous value", show=False),
-        Binding("right", "step(1)", "Next value", show=False),
-        Binding("escape", "leave", "Back to the table", show=False),
+        Binding("left", "step(-1)", tr("Previous value"), show=False),
+        Binding("right", "step(1)", tr("Next value"), show=False),
+        Binding("escape", "leave", tr("Back to the table"), show=False),
     ]

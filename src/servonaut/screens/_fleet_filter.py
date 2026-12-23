@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Callable, Collection, Dict, Iterable, List, Optional, Tuple
 
+from servonaut.i18n import tr, trc
 from servonaut.providers.descriptors import descriptor_for, registered, title_for
 from servonaut.screens._demo_resolve import row_source
 
@@ -22,9 +23,9 @@ STATE_STOPPED = "stopped"
 STATE_OTHER = "other"
 STATES = (STATE_RUNNING, STATE_STOPPED, STATE_OTHER)
 STATE_LABELS: Dict[str, str] = {
-    STATE_RUNNING: "Running",
-    STATE_STOPPED: "Stopped",
-    STATE_OTHER: "Other",
+    STATE_RUNNING: tr("Running"),
+    STATE_STOPPED: tr("Stopped"),
+    STATE_OTHER: tr("Other"),
 }
 
 # Built-in provider filter values, in the order the chips and the ``p`` key go
@@ -42,6 +43,17 @@ def provider_choices(
     """
     added = (descriptor.id for descriptor in registered())
     return (*PROVIDERS, *(f for f in added if has_accounts is None or has_accounts(f)))
+
+
+def group_title(provider: str) -> str:
+    """The name of a provider group; the app's own groups are translated."""
+    if provider == "custom":
+        return trc("custom server", "Custom")
+    if provider == "shared":
+        return tr("Team")
+    if descriptor_for(provider) is None:
+        return tr("Unknown")
+    return title_for(provider)
 
 
 def row_state(row: dict) -> str:
@@ -68,7 +80,7 @@ def provider_label(row: dict) -> str:
     descriptor = descriptor_for(group)
     if descriptor is not None and not descriptor.legacy:
         return descriptor.title
-    return str(row.get("provider") or "").strip() or title_for(group)
+    return str(row.get("provider") or "").strip() or group_title(group)
 
 
 @dataclass(frozen=True)
@@ -108,7 +120,7 @@ class FleetFilter:
         if self.state != ALL:
             parts.append(STATE_LABELS.get(self.state, self.state))
         if self.provider != ALL:
-            parts.append(title_for(self.provider))
+            parts.append(group_title(self.provider))
         return parts
 
 
@@ -171,11 +183,16 @@ def summary(
     """
     filters = active.describe()
     if query:
-        filters = [*filters, "search"]
-    parts = [
-        f"Showing {shown} of {total}",
-        "filters: " + (", ".join(filters) if filters else "none"),
-    ]
+        filters = [*filters, trc("active filter", "search")]
+    if filters:
+        named = trc("between items of a list", ", ").join(filters)
+        listed = tr("filters: {filters}", filters=named)
+    else:
+        listed = tr("filters: none")
+    parts = [tr("Showing {shown} of {total}", shown=shown, total=total), listed]
     if hint:
-        parts += ["f cycle state filter", "p cycle provider"]
+        parts += [
+            tr("{key} cycle state filter", key="f"),
+            tr("{key} cycle provider", key="p"),
+        ]
     return " · ".join(parts)
