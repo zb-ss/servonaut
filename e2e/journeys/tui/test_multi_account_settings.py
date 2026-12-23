@@ -221,7 +221,7 @@ async def test_a_hetzner_project_joins_the_fleet_and_leaves_it(tui, seed, provid
         await _type_into(t, "#hetzner_input_token", token)
         await _activate(t, "#btn_hetzner_save")
         await t.wait_for_toast(f"Hetzner project '{label}' saved")
-        await t.wait_for_toast(f"Hetzner project '{label}': 2 server\\(s\\) loaded")
+        await t.wait_for_toast(f"Hetzner project '{label}': 2 servers loaded")
         await t.wait_for_screen("SettingsScreen")
         await t.wait_until(
             lambda: _accounts(t, "hetzner").get(label) == [label, "active", "set"],
