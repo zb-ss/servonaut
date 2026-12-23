@@ -1010,13 +1010,14 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                     tr(
                         "Create [bold]{name}[/bold] in [bold]{location}[/bold] as [bold]{type}[/bold] / "
                         "[bold]{image}[/bold] with SSH key [bold]{key}[/bold] in project [bold]{project}[/bold] "
-                        "and spread group [bold]{group}[/bold] (ID [bold]{id}[/bold]).",
+                        "and spread group [bold]{group}[/bold] (ID [bold]{identifier}[/bold]).",
                         name="${name}", location="${location}", type="${type}", image="${image}",
-                        key="${key}", project="${project}", group="${group}", id="${id}",
+                        key="${key}", project="${project}", group="${group}",
+                        identifier="${identifier}",
                     ),
                     **values, project=shown_label(self.app, account) or tr("Default"),
                     group=placement_display(self.app, group["name"], "group"),
-                    id=placement_display(self.app, group["id"], "id"),
+                    identifier=placement_display(self.app, group["id"], "id"),
                 )
             if show_project:
                 return message_content(
