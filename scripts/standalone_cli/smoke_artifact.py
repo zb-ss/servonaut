@@ -491,7 +491,7 @@ def _prepare_selftest_caller(
 
 
 def _verify_selftest_caller(
-    proof: _CallerIsolationProof, result: _ProcessResult | None
+    proof: _CallerIsolationProof, result: _ProcessResult
 ) -> None:
     actual = _snapshot_caller_tree(
         proof.root,
@@ -502,7 +502,7 @@ def _verify_selftest_caller(
         _fail("artifact selftest modified its caller state")
     if os.name != "nt":
         _require_unreadable_credential(proof.credential_path)
-    if result is not None and _contains_caller_canary(result.stdout + result.stderr):
+    if _contains_caller_canary(result.stdout + result.stderr):
         _fail("artifact selftest exposed caller state")
 
 
@@ -805,7 +805,6 @@ def run_smoke(request: SmokeRequest, policy: SmokePolicy) -> SmokeResult:
             if prove_caller_isolation
             else None
         )
-        result: _ProcessResult | None = None
         try:
             result = run_bounded_process(
                 [str(request.executable), *arguments],
@@ -816,13 +815,13 @@ def run_smoke(request: SmokeRequest, policy: SmokePolicy) -> SmokeResult:
                 argv_max_count=policy.process_argv_max_count,
                 stdin=stdin,
             )
+            # Only a finished self-test is checked. A stopped one leaves its
+            # private home behind, which would hide why it was stopped.
+            if proof is not None:
+                _verify_selftest_caller(proof, result)
         finally:
             if proof is not None:
-                try:
-                    _verify_selftest_caller(proof, result)
-                finally:
-                    _close_selftest_caller(proof)
-        assert result is not None
+                _close_selftest_caller(proof)
         checks[name] = result.public()
         return result
 

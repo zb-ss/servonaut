@@ -503,6 +503,31 @@ def test_run_smoke_rejects_noncanonical_public_output_lines(
         )
 
 
+def test_run_smoke_reports_why_the_selftest_was_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, executable = _payload(tmp_path)
+
+    def stop_the_selftest(argv: list[str], **kwargs: object) -> _ProcessResult:
+        if "--_artifact-selftest" not in argv:
+            return run_bounded_process(argv, **kwargs)
+        # A stopped self-test cannot remove its private home any more.
+        home = kwargs["working_directory"]
+        assert isinstance(home, Path)
+        (home / "tmp" / "servonaut-artifact-selftest-left").mkdir(parents=True)
+        raise ArtifactSmokeError("smoke process timed out or failed during input")
+
+    monkeypatch.setattr(
+        "scripts.standalone_cli.smoke_artifact.run_bounded_process", stop_the_selftest
+    )
+
+    with pytest.raises(ArtifactSmokeError, match="timed out"):
+        run_smoke(
+            SmokeRequest(root, executable, "9.8.7", tmp_path / "evidence"),
+            load_smoke_policy(POLICY),
+        )
+
+
 def test_run_smoke_rejects_marker_helper_alias(tmp_path: Path) -> None:
     root, executable = _payload(tmp_path)
     marker_path = root / "servonaut-runtime.json"
