@@ -15,6 +15,7 @@ from servonaut.screens.cloudwatch_browser import CloudWatchBrowserScreen
 from servonaut.screens.findings import FindingDetailScreen, FindingsScreen
 from servonaut.screens.ip_ban import IPBanScreen
 from servonaut.screens.remediation_confirm import RemediationConfirmModal
+from servonaut.screens.snapshot_manager import ConfirmModal
 from servonaut.services.redaction_service import RedactionService
 from servonaut.widgets.chat_panel import ChatPanel
 from servonaut.widgets.sidebar import Sidebar
@@ -371,7 +372,7 @@ async def test_cloudwatch_native_ban_handoff_keeps_real_address_under_demo(demo:
         child.query_one("#ban_config_selector", Select).value = "example-waf"
         await wait_until(lambda: child.query_one("#banned_table", DataTable).row_count == 2)
         await _click(pilot, "#btn_ban")
-        await wait_until(lambda: app.screen is not child)
+        await wait_for_screen_ready(app, ConfirmModal, required=("#btn_confirm_yes",))
         await _click(pilot, "#btn_confirm_yes")
         await wait_until(lambda: app.ip_ban_service.ban_ip.await_count == 1)
         app.ip_ban_service.ban_ip.assert_awaited_once_with("1.1.1.1", "example-waf")
