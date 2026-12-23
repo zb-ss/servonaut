@@ -254,7 +254,7 @@ class LoginScreen(ButtonKeysMixin, WorkspaceScreen):
                             f"[$text-warning]{tr('Authentication is unavailable.')}[/$text-warning]",
                             tr(
                                 "Install httpx to enable: [dim]{command}[/dim]",
-                                command="pip install 'servonaut[pro]'",  # not-ui: a command
+                                command=escape("pip install 'servonaut[pro]'"),  # not-ui: a command
                             ),
                         )),
                         id="no_httpx_notice",

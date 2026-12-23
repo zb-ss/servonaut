@@ -38,8 +38,8 @@ POWER_HELP: Dict[str, str] = {
 
 _ACTION_LABELS: Dict[str, str] = {"start": tr("Start"), "stop": tr("Stop"), "reboot": tr("Reboot")}
 
-# The names the confirmation dialog knows the disruptive actions by.
-_CONFIRM_IDS: Dict[str, str] = {"stop": "Stop", "reboot": "Reboot"}  # not-ui: ids of the dialog's wording
+# The names the confirmation dialog knows the actions by.
+_CONFIRM_IDS: Dict[str, str] = {"start": "Start", "stop": "Stop", "reboot": "Reboot"}  # not-ui: ids of the dialog's wording
 
 # States considered transitional vs terminal during provider power operations.
 _TRANSITIONAL_STATES = frozenset({
@@ -160,8 +160,8 @@ class PowerAdapter:
         return _ACTION_LABELS[action]
 
     def confirm_action(self, action: str) -> str:
-        """*action* as the confirmation dialog takes it: its id, or the word it shows."""
-        return _CONFIRM_IDS.get(action) or self.action_label(action)
+        """*action* as the confirmation dialog knows it."""
+        return _CONFIRM_IDS[action]
 
     def consequence(self, action: str, server: str) -> Optional[str]:
         """The app's sentence on what *action* does, or None to run unasked."""

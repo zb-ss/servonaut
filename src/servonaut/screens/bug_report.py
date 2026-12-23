@@ -440,7 +440,7 @@ class BugReportScreen(WorkspaceScreen):
 
         if receipt.channel == "github":
             opened = tr("Opened GitHub issue draft in your browser — review and click Submit.")
-            receipt_row.update("\n".join((opened, tr("URL: {url}", url=receipt.url))))
+            receipt_row.update("\n".join((opened, tr("URL: {url}", url=_esc(receipt.url)))))
             webbrowser.open(receipt.url)
             self.app.notify(opened, markup=False)
         else:
@@ -449,7 +449,7 @@ class BugReportScreen(WorkspaceScreen):
                 report=receipt.report_id,
                 url=receipt.url,
             )
-            receipt_row.update(submitted)
+            receipt_row.update(_esc(submitted))
             self.app.notify(submitted, markup=False)
 
         # Mount a Back button below the receipt row

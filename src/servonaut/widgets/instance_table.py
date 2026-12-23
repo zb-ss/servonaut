@@ -79,10 +79,16 @@ def _fit(value: str, max_width: Optional[int]) -> Text:
 
 # Appended to the State cell of a row a refresh added or changed.
 MARK_NEW = trc("fleet row mark", "new")
-MARK_WAS = lambda state: tr("was {state}", state=state)  # noqa: E731
+
+
+def mark_was(state: str) -> str:
+    """The mark of a row whose state was *state* before the refresh."""
+    return tr("was {state}", state=state)
+
 
 # Marks one of the user's own servers that a team shares too.
-SHARED_MARK = f" · {trc('fleet row mark', 'shared')}"
+_SHARED = trc("fleet row mark", "shared")
+SHARED_MARK = f" · {_SHARED}"
 
 
 def _name_cell(
@@ -134,7 +140,7 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
         ssh_hints(instance).hostname,
     ]
     if shared_with:
-        fields.extend(["shared", *shared_with])
+        fields.extend(["shared", _SHARED, *shared_with])
     return [str(value).lower() for value in fields if value]
 
 
@@ -342,7 +348,7 @@ class InstanceTable(LayoutRefitMixin, RedrawnTable):
         self._row_filter = row_filter
 
     def set_marks(self, marks: Dict[str, str], *, redraw: bool = True) -> None:
-        """Mark servers a refresh added (``MARK_NEW``) or changed (``MARK_WAS``).
+        """Mark servers a refresh added (``MARK_NEW``) or changed (``mark_was``).
 
         Keyed by ``row_identity``. Pass ``{}`` to clear them. Unless *redraw* is
         False the rows redraw now, with the cursor kept.

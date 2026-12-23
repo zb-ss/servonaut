@@ -2481,7 +2481,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             if state != 'running':
                 self.app.notify(
                     tr("Instance is {state}. Only running instances can be connected to.", state=state),
-                    severity="warning"
+                    severity="warning", markup=False,
                 )
                 logger.warning("Attempted connection to non-running instance: %s", state)
                 return False

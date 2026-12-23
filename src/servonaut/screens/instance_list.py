@@ -52,7 +52,7 @@ from servonaut.widgets.action_button import ActionButton, ActionRole, action_lab
 from servonaut.widgets.fleet_skeleton import FleetSkeleton
 from servonaut.widgets.fleet_values import FleetValueLine, FleetValues, ValueRow, instance_values
 from servonaut.widgets.link_button import LinkButton
-from servonaut.widgets.instance_table import MARK_NEW, MARK_WAS, InstanceTable
+from servonaut.widgets.instance_table import MARK_NEW, InstanceTable, mark_was
 from servonaut.widgets.status_bar import StatusBar
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -1782,7 +1782,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                 if row_source(row) in had_rows:
                     marks[identity] = MARK_NEW
             elif known[1] and known[1] != str(row.get("state") or ""):
-                marks[identity] = MARK_WAS(known[1])
+                marks[identity] = mark_was(known[1])
         if not marks:
             return
         self._marks.update(marks)

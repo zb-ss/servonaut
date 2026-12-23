@@ -531,7 +531,7 @@ class FindingsScreen(ButtonKeysMixin, WorkspaceScreen):
                         tr(
                             "Findings need the API client (httpx). Install "
                             "with: {command} and sign in.",
-                            command="pip install 'servonaut[pro]'",  # not-ui: command
+                            command=escape("pip install 'servonaut[pro]'"),  # not-ui: command
                         ),
                     ),
                     warning=True,

@@ -4410,6 +4410,7 @@ class ServonautApp(App):
                         command="pip install 'servonaut[pro]'",  # not-ui: a command
                     ),
                     severity="warning",
+                    markup=False,
                 )
                 return
             from servonaut.screens.bug_report import BugReportScreen

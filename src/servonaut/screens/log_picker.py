@@ -308,10 +308,13 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
             idx += 1
 
         # --- Action options ---
-        if not query or "add" in query or "custom" in query or "path" in query:
+        add_label = tr("Add custom path...")
+        if (
+            not query or "add" in query or "custom" in query or "path" in query
+            or query in add_label.lower()
+        ):
             option_id = "action:add_path"
             self._option_map[option_id] = ADD_PATH_SENTINEL
-            add_label = tr("Add custom path...")
             all_options.append(
                 Option(f"  [bold]+[/bold] {add_label}", id=option_id)
             )
@@ -319,12 +322,13 @@ class LogPickerModal(ButtonKeysMixin, ModalScreen[str]):
                 self._first_selectable = idx
             idx += 1
 
+        manage_label = tr("Manage custom paths... [dim](browse, add, remove)[/dim]")
         if (self._instance and self._log_viewer_service) and (
             not query or "manage" in query or "custom" in query or "browse" in query
+            or query in Content.from_markup(manage_label).plain.lower()
         ):
             option_id = "action:manage_paths"
             self._option_map[option_id] = "__manage_paths__"
-            manage_label = tr("Manage custom paths... [dim](browse, add, remove)[/dim]")
             all_options.append(
                 Option(f"  [bold]⚙[/bold] {manage_label}", id=option_id)
             )
