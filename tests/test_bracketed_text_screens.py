@@ -30,6 +30,7 @@ from tests.test_workspace_team import (
     _TeamApp,
     _inert_boundaries as _inert_boundaries,
     _open_teams,
+    _ready as _team_loaded,
 )
 from tests.test_workspace_remaining_reflow import (
     _RemainingHost,
@@ -149,6 +150,7 @@ async def test_demo_mode_toast_replaces_a_bracketed_server_name() -> None:
         await wait_for_screen_ready(app, screen)
         screen.action_delete()
         await wait_until(lambda: app.screen is not screen)
+        await wait_until(lambda: "Permanently delete" in _painted(app))
         await pilot.press("y")
         await wait_until(lambda: app.screen is screen)
         await _wait_for_toast(app, "Deleted: ")
@@ -170,7 +172,8 @@ async def test_demo_mode_aws_status_line_replaces_a_bracketed_server_name(ec2) -
     app = _DemoAWSHost(_registry(), AWSManagerScreen)
     _use_demo_mode(app)
     async with app.run_test(size=SIZE):
-        status = app.screen.query_one("#aws_mgr_status", Static)
+        screen = await wait_for_screen_ready(app, AWSManagerScreen, required=("#aws_mgr_status",))
+        status = screen.query_one("#aws_mgr_status", Static)
         await wait_until(lambda: "Refresh incomplete" in str(status.render()))
 
         assert SERVER not in str(status.render())
@@ -193,10 +196,9 @@ async def test_security_group_option(manager: ConfigManager, monkeypatch) -> Non
         await panel._discover_security_groups("us-east-1")
         select = panel.query_one("#ipban_select_sg", Select)
         select.value = "sg-1"
-        await pilot.pause()
 
         current = select.query_one("SelectCurrent #label", Static)
-        assert str(current.render()) == f"{NAME} (sg-1)"
+        await wait_until(lambda: str(current.render()) == f"{NAME} (sg-1)")
 
 
 async def test_team_member_removed_toast() -> None:
@@ -205,6 +207,9 @@ async def test_team_member_removed_toast() -> None:
     app.team_service.remove_member = AsyncMock()
     async with app.run_test(size=SIZE, notifications=True) as pilot:
         screen = await _open_teams(app, pilot)
+        # A message sent while the screen is still being built can expire
+        # before it is drawn.
+        await _team_loaded(screen)
         await screen._do_remove_member("eng", "member-one", NAME)
         await _wait_for_toast(app, f"Removed {NAME}.")
 
@@ -229,5 +234,5 @@ async def test_border_title() -> None:
     async with app.run_test(size=SIZE) as pilot:
         await app.push_screen(TextEditorModal("notes", title=NAME, hint="Hint " + NAME))
         await pilot.pause()
-        await wait_until(lambda: "Hint " + NAME in _painted(app))
-        assert _painted(app).count(NAME) == 2
+        # The border title and the hint.
+        await wait_until(lambda: "Hint " + NAME in _painted(app) and _painted(app).count(NAME) == 2)
