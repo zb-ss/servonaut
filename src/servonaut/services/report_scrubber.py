@@ -157,9 +157,11 @@ class InventoryScrubber:
         instances: Iterable[Dict[str, Any]],
         config: Optional[Dict[str, Any]],
         known_hosts: Iterable[str] = (),
+        accounts: Iterable[str] = (),
     ) -> "InventoryScrubber":
-        """Build a scrubber from the real fleet, the config (as a dict) and
-        other host names seen this session (DNS zones)."""
+        """Build a scrubber from the real fleet, the config (as a dict),
+        other host names seen this session (DNS zones) and account labels
+        the config does not list."""
         redaction = RedactionService()
         collector = _IdentifierCollector(redaction)
         for instance in instances or []:
@@ -169,6 +171,8 @@ class InventoryScrubber:
             collector.add_config(config)
         for host in known_hosts or ():
             collector.add_host(host)
+        for label in accounts or ():
+            collector.add_account(label)
         return cls(redaction, collector.found)
 
     # ------------------------------------------------------------------
@@ -416,6 +420,11 @@ class _IdentifierCollector:
     def add_instance(self, instance: Dict[str, Any], labels: bool = True) -> None:
         """A server's identifying values; with *labels*, its group and tags."""
         self.add_id(instance.get("id"))
+        # A contract provider's own id, and the host name it suggests.
+        self.add_id(instance.get("native_id"))
+        hostname = instance.get("hostname")
+        if isinstance(hostname, str):
+            self.add(hostname.rstrip("."), self._redaction.redact_server_hostname)
         self.add_name(instance.get("name"))
         self.add_account(instance.get("account"))
         # A team's shared server: its team's name and slug, as demo mode

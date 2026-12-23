@@ -14,7 +14,7 @@ import os
 import re
 from typing import Any, Optional
 
-from servonaut.providers import descriptor_for, families
+from servonaut.providers import descriptor_for, families, registered
 from servonaut.services.memory.redaction import default_redactor
 
 logger = logging.getLogger(__name__)
@@ -481,6 +481,10 @@ class RedactionService:
             return f"custom-{digest[:12]}"
         if instance_id.startswith("i-"):
             return f"i-{digest[:17]}"
+        for descriptor in registered():
+            # The family is public and says whose server the id names.
+            if instance_id.startswith(f"{descriptor.id}-"):
+                return f"{descriptor.id}-{digest[:12]}"
         if "/" in instance_id:
             # OVH Public Cloud composite "<project_id>/<instance_id>".
             # Both halves are replaced: a half of an unknown shape gets a
@@ -564,6 +568,15 @@ class RedactionService:
             return self.redact_hostname(stripped)
         return self.scrub_stream(value)
 
+    def redact_server_hostname(self, hostname: str) -> str:
+        """Map a server's host name, which may be one label or an IPv4 address.
+
+        ``redact_host`` leaves a single label as it is.
+        """
+        if _IPV4_WITH_PREFIX_RE.match(hostname):
+            return self.redact_ip(hostname)
+        return self.redact_hostname(hostname)
+
     def redact_key_name(self, key: str) -> str:
         """Map a real SSH key name/path to a fake one."""
         if not key or key == "-" or key in self._authored:
@@ -583,7 +596,9 @@ class RedactionService:
         """
         if not provider or provider == "-":
             return provider
-        if provider.strip().lower() in _PUBLIC_PROVIDERS:
+        label = provider.strip().lower()
+        # Providers registered at run time are public names too.
+        if label in _PUBLIC_PROVIDERS or any(label == d.id for d in registered()):
             return provider
         return _CUSTOM_PROVIDER
 
@@ -658,6 +673,9 @@ class RedactionService:
         if instance.get("ssh_key"):
             instance["ssh_key"] = self.redact_key_name(instance["ssh_key"])
         shared = instance.get("is_shared") is True
+        descriptor = descriptor_for(instance)
+        if descriptor is not None and not descriptor.legacy:
+            self._redact_contract_fields(instance, descriptor.id)
         if instance.get("provider") and not shared:
             instance["provider"] = self.redact_provider(instance["provider"])
         if instance.get("group"):
@@ -690,6 +708,14 @@ class RedactionService:
         if shared:
             self._redact_shared_fields(instance)
         return instance
+
+    def _redact_contract_fields(self, instance: dict[str, Any], family: str) -> None:
+        """What only a contract provider's row carries (``id`` is already done)."""
+        if instance.get("native_id"):
+            # The stand-in id without its family, so the two keep agreeing.
+            instance["native_id"] = str(instance.get("id") or "").removeprefix(f"{family}-")
+        if instance.get("hostname"):
+            instance["hostname"] = self.redact_server_hostname(instance["hostname"])
 
     def _redact_shared_fields(self, instance: dict[str, Any]) -> None:
         """The team's own fields of a team shared server row.

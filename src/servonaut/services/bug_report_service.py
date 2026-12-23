@@ -247,6 +247,7 @@ class BugReportService:
         instances: List[Dict],
         log_tail_lines: int = 200,
         known_hosts: Iterable[str] = (),
+        accounts: Iterable[str] = (),
     ) -> BugReportPayload:
         """Collect all diagnostics and return an immutable :class:`BugReportPayload`.
 
@@ -255,7 +256,8 @@ class BugReportService:
         never carries the user's inventory either: *instances* must be the
         real records (not demo-mode stand-ins), and every value they and the
         config hold is replaced before it reaches the payload. *known_hosts*
-        adds other names seen this session (DNS zones) to that list.
+        adds other names seen this session (DNS zones) to that list, and
+        *accounts* the account labels the config does not hold.
         """
         # --- Environment info ---
         servonaut_version = self._update_service.current_version
@@ -296,7 +298,7 @@ class BugReportService:
             config_error = exc
         # The inventory is needed even without the snapshot: logs name servers.
         self._inventory = InventoryScrubber.from_inventory(
-            instances, config_dict, known_hosts
+            instances, config_dict, known_hosts, accounts,
         )
 
         raw_config: Optional[Dict] = None

@@ -21,6 +21,7 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+from servonaut.services.connection_service import hinted_login
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import action_label
@@ -873,7 +874,7 @@ class BrowseRemoteScreen(WorkspaceScreen):
             )
         else:
             username = (
-                (profile.username if profile else None)
+                hinted_login(instance, profile)
                 or self.app.config_manager.get().default_username
             )
 

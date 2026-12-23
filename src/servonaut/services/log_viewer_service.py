@@ -8,6 +8,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, TYPE_CHECKING
 
+from servonaut.providers.rows import ssh_hints
+from servonaut.services.connection_service import hinted_login
 from servonaut.services.interfaces import LogViewerServiceInterface
 from servonaut.services.memory.provider import instance_provider
 from servonaut.utils.remote_shell import shell_path as _remote_path
@@ -164,7 +166,7 @@ class LogViewerService(LogViewerServiceInterface):
             key_path = ssh_service.discover_key(instance["key_name"])
 
         username = (
-            (profile.username if profile else None)
+            hinted_login(instance, profile)
             or config.default_username
         )
 
@@ -173,7 +175,7 @@ class LogViewerService(LogViewerServiceInterface):
             "username": username,
             "key_path": key_path,
             "proxy_args": proxy_args,
-            "port": None,
+            "port": ssh_hints(instance).port,
             "extra_options": extra_options,
         }
 

@@ -298,10 +298,12 @@ class BugReportScreen(WorkspaceScreen):
                 for instance in getattr(self.app, "instances", None) or []
             ]
             dns = getattr(self.app, "ovh_dns_service", None)
+            registry = getattr(self.app, "accounts", None)
             payload = service.collect_diagnostics(
                 consent=self._consent,
                 instances=instances,
                 known_hosts=sorted(getattr(dns, "known_zones", None) or ()),
+                accounts=registry.registered_account_labels() if registry is not None else (),
             )
             self._payload = payload
 

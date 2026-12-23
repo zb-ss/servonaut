@@ -15,6 +15,7 @@ from typing import Callable, List, Optional, Sequence, TYPE_CHECKING
 
 from servonaut.config.schema import SSHConfig
 from servonaut.services.bw_key_notice import BW_KEY_UNAVAILABLE, uses_bw_key
+from servonaut.services.connection_service import hinted_login
 from servonaut.services.remote_listing import _listing_error
 from servonaut.services.shared_servers import shared_login
 from servonaut.utils.ssh_utils import run_ssh
@@ -247,7 +248,7 @@ def resolve_login_username(app, instance: dict) -> str:
             instance, app.connection_service.resolve_profile(instance), config.default_username,
         )
     profile = app.connection_service.resolve_profile(instance)
-    return (profile.username if profile else None) or config.default_username
+    return hinted_login(instance, profile) or config.default_username
 
 
 def build_remote_session(
