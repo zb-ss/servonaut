@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Select, Static, Switch
@@ -520,7 +520,7 @@ class MemorySyncPanel(SettingsPanel):
                 key = "?"
                 message = str(err)
             self.app.notify(
-                f"Validation error [{escape(key)}]: {escape(message)}",
+                f"Validation error [{key}]: {message}",
                 severity="error",
                 markup=False,
             )

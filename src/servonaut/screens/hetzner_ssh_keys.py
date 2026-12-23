@@ -23,6 +23,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
+from textual.content import Content
 from textual.css.query import NoMatches
 from textual.widgets import (
     Button, DataTable, Footer, Input, Label, Select, Static,
@@ -35,6 +36,7 @@ from servonaut.screens._ssh_key_sources import (
     populate_local_public_key_select,
 )
 from servonaut.utils.markup import inert_text, literal, with_bold_values
+from servonaut.screens._demo_resolve import display_text
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
@@ -287,7 +289,10 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("Failed to load Hetzner SSH keys: %s", exc)
             if load == self._loads:
                 self._set_status(
-                    f"[$text-error]Failed to load keys: {self._short_err(exc)}[/$text-error]"
+                    literal(
+                        display_text(self.app, f"Failed to load keys: {self._short_err(exc)}"),
+                        "$text-error",
+                    )
                 )
             return
         if load != self._loads:
@@ -528,13 +533,13 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     # ------------------------------------------------------------------
 
     async def _do_add(self, svc, name: str, public_key: str) -> None:
-        self._set_status(f"[dim]Adding key {name}…[/dim]")
+        self._set_status(literal(f"Adding key {display_text(self.app, name)}…", "dim"))
         try:
             await svc.create_ssh_key(name, public_key)
         except Exception as exc:
             logger.error("Hetzner SSH key add failed for %s: %s", name, exc)
             self._set_status(
-                f"[$text-error]Add failed: {self._short_err(exc)}[/$text-error]"
+                literal(display_text(self.app, f"Add failed: {self._short_err(exc)}"), "$text-error")
             )
             self.notify(
                 f"Add failed: {exc}", severity="error", markup=False,
@@ -600,7 +605,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     # Helpers
     # ------------------------------------------------------------------
 
-    def _set_status(self, text: str) -> None:
+    def _set_status(self, text: str | Content) -> None:
         try:
             self.query_one(
                 "#hetzner_ssh_keys_status", Static,

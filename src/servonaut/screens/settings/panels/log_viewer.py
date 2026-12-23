@@ -27,7 +27,6 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Static, Switch
@@ -267,10 +266,10 @@ class LogViewerPanel(SettingsPanel):
             value = int(raw)
         except ValueError as exc:
             raise ValidationError(
-                field_id, f"{escape(label)} must be a whole number"
+                field_id, f"{label} must be a whole number"
             ) from exc
         if value < 1:
             raise ValidationError(
-                field_id, f"{escape(label)} must be 1 or greater"
+                field_id, f"{label} must be 1 or greater"
             )
         return value

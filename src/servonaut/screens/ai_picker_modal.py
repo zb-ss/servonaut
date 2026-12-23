@@ -18,7 +18,7 @@ from pathlib import Path
 
 from typing import Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -49,7 +49,7 @@ def _format_existing_provider_label(
       - Anything else → capitalised provider name (``"OpenAI"``, ``"Anthropic"``,
         ``"Gemini"``).
 
-    All user-influenced strings are passed through :func:`rich.markup.escape`
+    All user-influenced strings are passed through :func:`escape_markup`
     before interpolation.
     """
     name = (provider_name or "").lower()

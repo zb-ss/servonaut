@@ -3,7 +3,6 @@
 from __future__ import annotations
 from typing import List
 
-from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -11,7 +10,7 @@ from textual.containers import Container, Horizontal, Vertical
 from textual.widgets import Footer, Static, Button, DataTable, TextArea
 from textual.worker import Worker
 
-from servonaut.utils.markup import inert_text
+from servonaut.utils.markup import escape_markup as escape, inert_text
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._demo_resolve import connection_instance, real_instance_id

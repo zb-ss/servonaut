@@ -24,7 +24,6 @@ import logging
 from dataclasses import replace as dataclass_replace
 from typing import Any, Dict
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Select, Static
@@ -443,7 +442,7 @@ class AiProviderPanel(SettingsPanel):
         except Exception as exc:
             logger.error("Provider preference reset failed: %s", exc)
             self.app.notify(
-                f"Reset failed: {escape(str(exc))}",
+                f"Reset failed: {exc}",
                 severity="error",
                 markup=False,
             )

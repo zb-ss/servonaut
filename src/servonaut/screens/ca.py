@@ -8,7 +8,7 @@ from collections.abc import Callable, Coroutine, Mapping, Sequence
 from functools import partial
 from typing import Any
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding

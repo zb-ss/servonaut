@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from rich.markup import escape as _markup_escape
+from servonaut.utils.markup import escape_markup as _markup_escape
 
 
 def escape_cell(value: str) -> str:

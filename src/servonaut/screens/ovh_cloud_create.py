@@ -749,6 +749,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify(
                 f"Instance '{name}' created successfully (ID: {instance_id}).",
                 severity="information",
+                markup=False,
             )
         except Exception as exc:
             logger.error("Cloud instance creation failed: %s", exc)

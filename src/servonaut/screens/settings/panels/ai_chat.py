@@ -11,14 +11,13 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from rich.markup import escape
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Button, Input, Select, Static, Switch, TextArea
 
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup as escape, literal
 
 logger = logging.getLogger(__name__)
 

@@ -26,7 +26,7 @@ import dataclasses
 import logging
 from typing import Any, Dict
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Static, Switch

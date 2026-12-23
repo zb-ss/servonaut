@@ -35,11 +35,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Dict, List, Optional
 
-from rich.markup import escape as markup_escape
 from rich.text import Text
 from textual.app import ComposeResult
 from servonaut.screens._compact_actions import sync_compact_buttons
-from servonaut.utils.markup import with_bold_values
+from servonaut.utils.markup import escape_markup as markup_escape, with_bold_values
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.utils.formatting import escape_cell
 from textual.binding import Binding

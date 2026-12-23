@@ -18,7 +18,7 @@ Pinned invariants:
   or analyses anything — all of that is server-side and must stay out
   of this public repository.
 - Findings are server-controlled data: every string is passed through
-  ``rich.markup.escape`` before interpolation into Rich markup, and
+  ``escape_markup`` before interpolation into Rich markup, and
   ``notify(..., markup=False)`` is used whenever a server string or
   exception is embedded.
 - The free tier gets the upgrade card (mirrors the secrets screen),
@@ -31,7 +31,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.binding import Binding
 from textual.app import ComposeResult
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll

@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
@@ -226,7 +226,7 @@ class DbFleetScanScreen(ButtonKeysMixin, WorkspaceScreen):
         if ok:
             self._repaint_table()
             self._set_status(f"Stored credential for {row.instance_name}.")
-            self.notify(f"Stored {row.instance_name}.", severity="information")
+            self.notify(f"Stored {row.instance_name}.", severity="information", markup=False)
         else:
             self._set_status(f"{row.instance_name}: {why}", error=True)
 

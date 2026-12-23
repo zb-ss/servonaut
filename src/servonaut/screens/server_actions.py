@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any, Dict, Optional, Union
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
@@ -2716,8 +2716,6 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
     async def _resolve_and_launch_ssh(self, job: BusyJob) -> None:
         """The connect flow of :meth:`_ssh_connect_flow`; *job* is its busy line."""
-        from rich.markup import escape as rich_escape
-
         from servonaut.services.bw_resolver import (
             BwResolver,
             BwCliMissingError,
@@ -2807,7 +2805,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         via_team = ""
         if own_row and instance.get("is_shared") is True:
             team = instance.get("team_name") or instance.get("team_slug") or ""
-            via_team = f" with team {rich_escape(str(team))}'s key"
+            via_team = f" with team {team}'s key"
 
         if source in ("ca", "vault"):
             ssh_cmd = self._native_ssh_command(instance, resolved, hop=hop)
@@ -2817,8 +2815,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                 # The terminal is detached. The runtime owns this lease and
                 # keeps its private agent alive until process shutdown/TTL.
                 self.app.notify(
-                    f"Connected{via_team} (resolution tier: {source}): {rich_escape(name)}",
-                    markup=True,
+                    f"Connected{via_team} (resolution tier: {source}): {name}",
+                    markup=False,
                 )
             else:
                 terminal_error = getattr(self.app.terminal_service, "last_error", None)
@@ -2883,8 +2881,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             tier_label = "personal" if source == "personal" else "team"
             if self.app.terminal_service.launch_ssh_in_terminal(ssh_cmd):
                 self.app.notify(
-                    f"Connected via BW (resolution tier: {tier_label}): {rich_escape(name)}",
-                    markup=True,
+                    f"Connected via BW (resolution tier: {tier_label}): {name}",
+                    markup=False,
                 )
                 logger.info(
                     "SSH connect (BW %s): host=%s, user=%s, item=%s",
@@ -3009,20 +3007,20 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
                 if self.app.terminal_service.launch_ssh_in_terminal(ssh_cmd):
                     self.app.notify(
-                        f"Local SSH fallback selected (resolution tier: local): {rich_escape(name)}",
+                        f"Local SSH fallback selected (resolution tier: local): {name}",
                         severity="warning",
-                        markup=True,
+                        markup=False,
                     )
                     if not is_aws_row(instance):
                         self.app.notify(
-                            f"Connected via local ~/.ssh: {rich_escape(name)}",
-                            markup=True,
+                            f"Connected via local ~/.ssh: {name}",
+                            markup=False,
                         )
                     else:
                         via_str = via if not instance.get("is_ovh") and not instance.get("is_custom") and not instance.get("is_hetzner") else ""  # noqa: E501
                         self.app.notify(
-                            f"Connected via local ~/.ssh: {rich_escape(name)}{via_str}",
-                            markup=True,
+                            f"Connected via local ~/.ssh: {name}{via_str}",
+                            markup=False,
                         )
                 else:
                     terminal_error = getattr(self.app.terminal_service, "last_error", None)
@@ -3041,8 +3039,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             except Exception as exc:
                 logger.error("Error launching SSH terminal: %s", exc, exc_info=True)
                 self.app.notify(
-                    f"Error launching SSH: {rich_escape(str(exc))}",
-                    markup=True,
+                    f"Error launching SSH: {exc}",
+                    markup=False,
                     severity="error",
                 )
 
