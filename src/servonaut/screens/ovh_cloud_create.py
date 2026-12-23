@@ -19,9 +19,10 @@ from textual.widgets import (
     Button, DataTable, Footer, Input, Select, Static,
 )
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import cell, with_bold_values
+from servonaut.utils.markup import cell, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import replace_instances
@@ -77,9 +78,9 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 88
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("ctrl+s", "press_button('btn_create')", "Create", show=True),
-        Binding("ctrl+r", "press_button('btn_ovh_register_key')", "Register key", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("ctrl+s", "press_button('btn_create')", tr("Create"), show=True),
+        Binding("ctrl+r", "press_button('btn_ovh_register_key')", tr("Register key"), show=True),
     ]
 
     # Label of the chosen account; "" is the default account.
@@ -113,70 +114,77 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Create OVH server")
+        yield WorkspaceControls(tr("Create OVH server"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 BusyIndicator(id="read_loading", classes="read-loading"),
                 Vertical(
                     Static(
-                        "Create cloud instance",
+                        tr("Create cloud instance"),
                         id="cloud_create_title",
                         classes="screen-title",
                     ),
                     Static(
-                        "OVHcloud Public Cloud: select a region to load its flavors "
-                        "and images.",
+                        tr(
+                            "OVHcloud Public Cloud: select a region to load its flavors "
+                            "and images."
+                        ),
                         classes="compute-form-context",
                     ),
                     classes="compute-workflow-heading",
                 ),
                 Horizontal(
                     Vertical(
-                        Static("Account and location", classes="compute-section-title"),
+                        Static(tr("Account and location"), classes="compute-section-title"),
                         AccountPicker.for_provider(
                             registry_for(self.app, "ovh"), "ovh",
                             value=self._account or None, id="cloud_create_account",
                         ),
-                        Static("[bold]Instance name[/bold]", classes="section_header"),
+                        Static(tr("[bold]Instance name[/bold]"), classes="section_header"),
                         Static(
-                            "[dim]Display name for the new instance — appears in the "
-                            "OVH console and Servonaut's instance list.[/dim]",
+                            tr(
+                                "[dim]Display name for the new instance — appears in the "
+                                "OVH console and Servonaut's instance list.[/dim]"
+                            ),
                             classes="note",
                         ),
-                        Input(placeholder="e.g. web-prod-1", id="input_name"),
-                        Static("[bold]Region[/bold]", classes="section_header"),
+                        Input(placeholder=tr("e.g. web-prod-1"), id="input_name"),
+                        Static(tr("[bold]Region[/bold]"), classes="section_header"),
                         Static(
-                            "[dim]OVH datacenter code that hosts the instance. "
-                            "Pick a region first — flavors and images load "
-                            "filtered to it. Full datacenter list at "
-                            "ovhcloud.com/en/about-us/data-centers/.[/dim]",
+                            tr(
+                                "[dim]OVH datacenter code that hosts the instance. "
+                                "Pick a region first — flavors and images load "
+                                "filtered to it. Full datacenter list at "
+                                "{url}.[/dim]",
+                                url="ovhcloud.com/en/about-us/data-centers/",
+                            ),
                             classes="note",
                         ),
                         Select(
                             options=[],
                             id="input_region",
-                            prompt="Loading regions…",
+                            prompt=tr("Loading regions…"),
                             allow_blank=True,
                         ),
                         classes="compute-form-section compute-identity-section",
                     ),
                     Vertical(
                         Vertical(
-                            Static("Compute and image", classes="compute-section-title"),
-                            Static("[bold]Select flavor[/bold]", classes="section_header"),
+                            Static(tr("Compute and image"), classes="compute-section-title"),
+                            Static(tr("[bold]Select flavor[/bold]"), classes="section_header"),
                             RedrawnTable(id="flavors_table"),
-                            Static("[bold]Select image[/bold]", classes="section_header"),
+                            Static(tr("[bold]Select image[/bold]"), classes="section_header"),
                             RedrawnTable(id="images_table"),
                             classes="compute-form-section",
                         ),
                         Vertical(
-                            Static("Server access", classes="compute-section-title"),
-                            Static("[bold]SSH key (optional)[/bold]", classes="section_header"),
+                            Static(tr("Server access"), classes="compute-section-title"),
+                            Static(tr("[bold]SSH key (optional)[/bold]"), classes="section_header"),
                             Static("", id="keys_hint", classes="note hidden"),
                             RedrawnTable(id="keys_table"),
                             Button(
-                                action_label("Register SSH key", "ctrl+r"),
+                                action_label(tr("Register SSH key"), "ctrl+r"),
                                 id="btn_ovh_register_key",
                             ),
                             classes="compute-form-section",
@@ -187,13 +195,15 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 ),
                 Vertical(
                     Static(
-                        "Review the selected configuration and available pricing "
-                        "before confirming.",
+                        tr(
+                            "Review the selected configuration and available pricing "
+                            "before confirming."
+                        ),
                         classes="compute-review-note",
                     ),
                     Horizontal(
-                        Button(action_label("Create instance", "ctrl+s"), variant="primary", id="btn_create"),
-                        Button("Back", variant="default", id="btn_back"),
+                        Button(action_label(tr("Create instance"), "ctrl+s"), variant="primary", id="btn_create"),
+                        Button(tr("Back"), variant="default", id="btn_back"),
                         id="cloud_create_actions",
                     ),
                     classes="compute-submit-region",
@@ -230,8 +240,10 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
             self.query_one("#cloud_create_container", ScrollableContainer).mount(
                 Static(
-                    "[$text-error]No OVH cloud project IDs configured. "
-                    "Add them in Settings under OVH.[/$text-error]",
+                    tr(
+                        "[$text-error]No OVH cloud project IDs configured. "
+                        "Add them in Settings under OVH.[/$text-error]"
+                    ),
                     id="no_project_error",
                 )
             )
@@ -283,17 +295,17 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     def _setup_tables(self) -> None:
         flavors_tbl = self.query_one("#flavors_table", DataTable)
         flavors_tbl.add_columns(
-            "Name", "vCPUs", "RAM (GiB)", "Disk (GB)",
-            "Region", "Hourly", "Monthly",
+            tr("Name"), tr("vCPUs"), tr("RAM (GiB)"), tr("Disk (GB)"),
+            tr("Region"), tr("Hourly"), tr("Monthly"),
         )
         flavors_tbl.cursor_type = "row"
 
         images_tbl = self.query_one("#images_table", DataTable)
-        images_tbl.add_columns("Name", "OS type", "Min disk", "Region")
+        images_tbl.add_columns(tr("Name"), tr("OS type"), tr("Min disk"), tr("Region"))
         images_tbl.cursor_type = "row"
 
         keys_tbl = self.query_one("#keys_table", DataTable)
-        keys_tbl.add_columns("Name", "ID")
+        keys_tbl.add_columns(tr("Name"), tr("ID"))
         keys_tbl.cursor_type = "row"
 
     # ------------------------------------------------------------------
@@ -304,14 +316,14 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         svc = self._cloud_service()
         sel = self.query_one("#input_region", Select)
         if svc is None:
-            self.notify("OVH Cloud service not available.", severity="error")
+            self.notify(tr("OVH Cloud service not available."), severity="error")
             return
         # Fetch the region list AND the project-wide flavor list in
         # parallel — the latter lets us hide regions with zero
         # deployable flavors so the user doesn't pick a dead zone and
         # see an empty table.
         try:
-            with self._read_loading.running('Loading regions…'):
+            with self._read_loading.running(tr('Loading regions…')):
                 regions, all_flavors = await asyncio.gather(
                     svc.list_regions(self._project_id),
                     svc.list_flavors(self._project_id),
@@ -320,7 +332,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to load regions: %s", exc)
             self.notify(
-                f"Error loading regions: {describe_provider_error(exc)}",
+                tr("Error loading regions: {error}", error=describe_provider_error(exc)),
                 severity="error", markup=False,
             )
             return
@@ -329,9 +341,11 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             sel.set_options([])
             sel.value = Select.NULL
             self.notify(
-                "No regions returned for this project — check OVH "
-                "credentials and that the project has Public Cloud "
-                "enabled.",
+                tr(
+                    "No regions returned for this project — check OVH "
+                    "credentials and that the project has Public Cloud "
+                    "enabled."
+                ),
                 severity="warning", markup=False,
             )
             return
@@ -377,7 +391,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         if svc is None or not region:
             return
         try:
-            with self._read_loading.running('Loading flavors…'):
+            with self._read_loading.running(tr('Loading flavors…')):
                 raw_flavors = await svc.list_flavors(
                     self._project_id, region=region,
                 )
@@ -416,7 +430,10 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 tbl.move_cursor(row=0)
         except Exception as exc:
             logger.error("Failed to load flavors: %s", exc)
-            self.notify(f"Error loading flavors: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(
+                tr("Error loading flavors: {error}", error=describe_provider_error(exc)),
+                severity="error", markup=False,
+            )
 
     async def _load_images(self, region: str) -> None:
         svc = self._cloud_service()
@@ -428,7 +445,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             # Pull region-bound images AND any region-less ("shared")
             # ones — those are usable regardless of the picked region.
-            with self._read_loading.running('Loading images…'):
+            with self._read_loading.running(tr('Loading images…')):
                 region_images = await svc.list_images(
                     self._project_id, region=region,
                 )
@@ -443,13 +460,16 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                     cell(image.get("name", "")),
                     cell(image.get("os_type", "")),
                     cell(image.get("min_disk", "")),
-                    cell(image.get("region", "") or "any"),
+                    cell(image.get("region", "") or trc("image region", "any")),
                 )
             if self._images:
                 tbl.move_cursor(row=0)
         except Exception as exc:
             logger.error("Failed to load images: %s", exc)
-            self.notify(f"Error loading images: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(
+                tr("Error loading images: {error}", error=describe_provider_error(exc)),
+                severity="error", markup=False,
+            )
 
     async def _load_keys(self, *, preferred_key: str = "") -> None:
         svc = self._cloud_service()
@@ -463,13 +483,13 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         if svc is None:
             return
         try:
-            with self._read_loading.running('Loading SSH keys…'):
+            with self._read_loading.running(tr('Loading SSH keys…')):
                 self._keys = await svc.list_ssh_keys(self._project_id)
 
             def _s(x: str) -> str:
                 if self.app.demo_mode:
                     redactor = self.app.redaction_service
-                    return redactor.redact_key_name(x) if redactor else "Hidden"
+                    return redactor.redact_key_name(x) if redactor else tr("Hidden")
                 return x
 
             for index, key in enumerate(self._keys, start=1):
@@ -483,11 +503,13 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 # Surface a hint pointing at the OVH SSH Keys screen
                 # so the user knows where to add one.
                 hint.update(
-                    "[$text-warning]No SSH keys configured on this OVH "
-                    "project. Use [b]Register SSH key[/b] below (or "
-                    "[b]OVH → SSH Keys[/b] in the sidebar) — without a key "
-                    "the new instance boots without your public key in "
-                    "authorized_keys.[/$text-warning]"
+                    tr(
+                        "[$text-warning]No SSH keys configured on this OVH "
+                        "project. Use [b]Register SSH key[/b] below (or "
+                        "[b]OVH → SSH Keys[/b] in the sidebar) — without a key "
+                        "the new instance boots without your public key in "
+                        "authorized_keys.[/$text-warning]"
+                    )
                 )
                 hint.set_class(False, "hidden")
                 hint.display = True
@@ -502,7 +524,10 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                             break
         except Exception as exc:
             logger.error("Failed to load SSH keys: %s", exc)
-            self.notify(f"Error loading SSH keys: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(
+                tr("Error loading SSH keys: {error}", error=describe_provider_error(exc)),
+                severity="error", markup=False,
+            )
 
     # ------------------------------------------------------------------
     # Region change → reload flavors + images filtered for that region.
@@ -586,7 +611,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         """Validate selections, confirm, and call the Cloud service."""
         name = self.query_one("#input_name", Input).value.strip()
         if not name:
-            self.notify("Please enter an instance name.", severity="warning")
+            self.notify(tr("Please enter an instance name."), severity="warning")
             return
 
         flavors_tbl = self.query_one("#flavors_table", DataTable)
@@ -598,7 +623,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 flavor_row, len(self._flavors), flavors_tbl.row_count,
             )
             self.notify(
-                "Please select a flavor.",
+                tr("Please select a flavor."),
                 severity="warning", markup=False,
             )
             return
@@ -612,7 +637,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 image_row, len(self._images), images_tbl.row_count,
             )
             self.notify(
-                "Please select an OS image.",
+                tr("Please select an OS image."),
                 severity="warning", markup=False,
             )
             return
@@ -622,7 +647,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         region = "" if region_val is Select.NULL else str(region_val)
         if not region:
             self.notify(
-                "Please pick a region from the dropdown.",
+                tr("Please pick a region from the dropdown."),
                 severity="warning", markup=False,
             )
             return
@@ -640,17 +665,25 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         image_region = (image.get("region") or "").strip()
         if flavor_region and flavor_region != region:
             self.notify(
-                f"Flavor '{flavor.get('name')}' belongs to region "
-                f"'{flavor_region}', not '{region}'. Re-pick the "
-                "flavor — the table refreshes on region change.",
+                tr(
+                    "Flavor '{flavor}' belongs to region '{actual}', not '{selected}'. "
+                    "Re-pick the flavor — the table refreshes on region change.",
+                    flavor=flavor.get('name'),
+                    actual=flavor_region,
+                    selected=region,
+                ),
                 severity="error", markup=False,
             )
             return
         if image_region and image_region != region:
             self.notify(
-                f"Image '{image.get('name')}' belongs to region "
-                f"'{image_region}', not '{region}'. Re-pick the "
-                "image — the table refreshes on region change.",
+                tr(
+                    "Image '{image}' belongs to region '{actual}', not '{selected}'. "
+                    "Re-pick the image — the table refreshes on region change.",
+                    image=image.get('name'),
+                    actual=image_region,
+                    selected=region,
+                ),
                 severity="error", markup=False,
             )
             return
@@ -669,12 +702,12 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         monthly = (flavor.get("monthly_price") or "").strip()
         currency = (flavor.get("currency") or "").strip()
         if monthly:
-            cost_line = (
-                f"Billing starts immediately (~{monthly}"
-                f"{(' ' + currency) if currency else ''}/month)"
+            cost_line = tr(
+                "Billing starts immediately (~{price}/month)",
+                price=f"{monthly} {currency}" if currency else monthly,
             )
         else:
-            cost_line = (
+            cost_line = tr(
                 "Billing starts immediately (price not returned by API "
                 "— check the OVH console)"
             )
@@ -688,24 +721,47 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         )
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Create cloud instance",
+                title=tr("Create cloud instance"),
                 description=(
-                    with_bold_values(
-                        "Create instance {} in {} using {} / {} in account {}.",
-                        name, region, flavor_name, image_name, account,
+                    message_content(
+                        tr(
+                            "Create instance [bold]{server}[/bold] in [bold]{region}[/bold] "
+                            "using [bold]{flavor}[/bold] / [bold]{image}[/bold] "
+                            "in account [bold]{account}[/bold].",
+                            server="${server}",
+                            region="${region}",
+                            flavor="${flavor}",
+                            image="${image}",
+                            account="${account}",
+                        ),
+                        server=name,
+                        region=region,
+                        flavor=flavor_name,
+                        image=image_name,
+                        account=account,
                     )
                     if account
-                    else with_bold_values(
-                        "Create instance {} in {} using {} / {}.",
-                        name, region, flavor_name, image_name,
+                    else message_content(
+                        tr(
+                            "Create instance [bold]{server}[/bold] in [bold]{region}[/bold] "
+                            "using [bold]{flavor}[/bold] / [bold]{image}[/bold].",
+                            server="${server}",
+                            region="${region}",
+                            flavor="${flavor}",
+                            image="${image}",
+                        ),
+                        server=name,
+                        region=region,
+                        flavor=flavor_name,
+                        image=image_name,
                     )
                 ),
                 consequences=[
                     cost_line,
-                    "Ongoing charges apply until the instance is deleted",
+                    tr("Ongoing charges apply until the instance is deleted"),
                 ],
                 confirm_text="create",
-                action_label="Create instance",
+                action_label=tr("Create instance"),
                 severity="warning",
             )
         )
@@ -730,7 +786,7 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
         svc = self._cloud_service()
         if svc is None:
-            self.notify("OVH Cloud service not available.", severity="error")
+            self.notify(tr("OVH Cloud service not available."), severity="error")
             return
 
         try:
@@ -745,16 +801,23 @@ class OVHCloudCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             instance_id = result.get("id", "")
             if self.app.demo_mode:
                 redactor = self.app.redaction_service
-                instance_id = redactor.redact_instance_id(instance_id) if redactor else "Hidden"
+                instance_id = redactor.redact_instance_id(instance_id) if redactor else tr("Hidden")
             self.notify(
-                f"Instance '{name}' created successfully (ID: {instance_id}).",
+                tr(
+                    "Instance '{name}' created successfully (ID: {id}).",
+                    name=name,
+                    id=instance_id,
+                ),
                 severity="information",
                 markup=False,
             )
         except Exception as exc:
             logger.error("Cloud instance creation failed: %s", exc)
-            error = "Provider request failed. See logs for details." if self.app.demo_mode else str(exc)
-            self.notify(f"Creation failed: {describe_provider_error(error)}", severity="error", markup=False)
+            error = tr("Provider request failed. See logs for details.") if self.app.demo_mode else str(exc)
+            self.notify(
+                tr("Creation failed: {error}", error=describe_provider_error(error)),
+                severity="error", markup=False,
+            )
             return
 
         # List the new instance without the user having to refresh.

@@ -44,7 +44,8 @@ from contextlib import nullcontext
 
 from rich.cells import cell_len
 from servonaut.utils.text_fit import cut
-from servonaut.utils.markup import inert_text, literal, with_bold_values
+from servonaut.i18n import tr, trn
+from servonaut.utils.markup import inert_text, literal, message_content
 from servonaut.screens._demo_resolve import display_text
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -103,12 +104,12 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     VERTICAL_BREAKPOINTS = [(0, "-short"), (40, "-tall")]
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("n", "add_key", "Add", show=True),
-        Binding("d", "delete_key", "Delete", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("ctrl+s", "press_button('btn_save_key')", "Save", show=True),
-        Binding("ctrl+o", "press_button('btn_ovh_ssh_pick_vault')", "From vault", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("n", "add_key", tr("Add"), show=True),
+        Binding("d", "delete_key", tr("Delete"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("ctrl+s", "press_button('btn_save_key')", tr("Save"), show=True),
+        Binding("ctrl+o", "press_button('btn_ovh_ssh_pick_vault')", tr("From vault"), show=True),
     ]
 
     # Label of the chosen account; "" is the default account.
@@ -142,13 +143,13 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("SSH keys")
+        yield WorkspaceControls(tr("SSH keys"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 VerticalScroll(
                     Static(
-                        "[bold]OVH Public Cloud SSH keys[/bold]",
+                        tr("[bold]OVH Public Cloud SSH keys[/bold]"),
                         id="ovh_ssh_keys_header",
                         classes="screen-title",
                     ),
@@ -163,51 +164,59 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
                 VerticalScroll(
                     Horizontal(
                         Container(
-                            Static("[bold]Registered project keys[/bold]", classes="provider_catalog_heading"),
+                            Static(tr("[bold]Registered project keys[/bold]"), classes="provider_catalog_heading"),
                             Static("", id="ovh_ssh_keys_status"),
                             _ProjectKeysTable(id="ssh_keys_table"),
                             classes="provider_key_catalog",
                         ),
                         Vertical(
                             Static(
-                                "[dim]Project-level keys registered with OVHcloud "
-                                "(/cloud/project/{id}/sshkey). The Public Cloud "
-                                "create wizard injects keys from this list at "
-                                "provision time. Account-level /me/sshKey keys "
-                                "(used by VPS / dedicated bare-metal) are a "
-                                "separate registry — manage those via the OVH "
-                                "web console.[/dim]",
+                                tr(
+                                    "[dim]Project-level keys registered with OVHcloud "
+                                    "({project_path}). The Public Cloud "
+                                    "create wizard injects keys from this list at "
+                                    "provision time. Account-level {account_path} keys "
+                                    "(used by VPS / dedicated bare-metal) are a "
+                                    "separate registry — manage those via the OVH "
+                                    "web console.[/dim]",
+                                    project_path="/cloud/project/{id}/sshkey",  # not-ui: API path
+                                    account_path="/me/sshKey",  # not-ui: API path
+                                ),
                                 classes="note",
                             ),
-                            Static("Selected key", classes="provider-key-selection-heading"),
-                            Static("Select a registered key to inspect its identity.", id="provider_key_selection", classes="provider-key-selection", markup=False),
+                            Static(tr("Selected key"), classes="provider-key-selection-heading"),
+                            Static(tr("Select a registered key to inspect its identity."), id="provider_key_selection", classes="provider-key-selection", markup=False),
                             classes="provider-key-context",
                         ),
                         classes="provider-key-inventory",
                     ),
                     Container(
                         Static(
-                            "[bold]Add SSH key[/bold]",
+                            tr("[bold]Add SSH key[/bold]"),
                             classes="section_header",
                         ),
-                        Label("Fill from existing key (optional):"),
+                        Label(tr("Fill from existing key (optional):")),
                         Select(
                             [],
-                            prompt="Pick from ~/.ssh/*.pub…",
+                            prompt=tr("Pick from {path}…", path="~/.ssh/*.pub"),
                             allow_blank=True,
                             id="ovh_ssh_select_local_pub",
                         ),
                         Button(
-                            action_label("Pick public key from vault", "ctrl+o"),
+                            action_label(tr("Pick public key from vault"), "ctrl+o"),
                             id="btn_ovh_ssh_pick_vault",
                         ),
-                        Label("Key name:"),
-                        Input(placeholder="my-laptop", id="input_key_name"),
+                        Label(tr("Key name:")),
+                        Input(placeholder="my-laptop", id="input_key_name"),  # not-ui: example key name
                         Label(
-                            "Public key (full ssh-ed25519 / ssh-rsa line):",
+                            tr(
+                                "Public key (full {ed25519} / {rsa} line):",
+                                ed25519="ssh-ed25519",
+                                rsa="ssh-rsa",
+                            ),
                         ),
                         Input(
-                            placeholder="ssh-ed25519 AAAA... user@host",
+                            placeholder="ssh-ed25519 AAAA... user@host",  # not-ui: key format example
                             id="input_public_key",
                         ),
                         id="add_key_form",
@@ -216,17 +225,17 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
                     id="ovh_ssh_keys_document",
                 ),
                 ActionRow(
-                    ActionButton("Refresh", "r", id="btn_refresh"),
-                    ActionButton("Add key", "n", role="primary", id="btn_add_key"),
-                    ActionButton("Delete", "d", role="error", id="btn_delete_key", disabled=True),
-                    ActionButton("Back", "esc", id="btn_back"),
+                    ActionButton(tr("Refresh"), "r", id="btn_refresh"),
+                    ActionButton(tr("Add key"), "n", role="primary", id="btn_add_key"),
+                    ActionButton(tr("Delete"), "d", role="error", id="btn_delete_key", disabled=True),
+                    ActionButton(tr("Back"), "esc", id="btn_back"),
                     id="ovh_ssh_keys_actions",
                 ),
                 Horizontal(
                     Button(
-                        action_label("Save", "ctrl+s"), id="btn_save_key", variant="primary",
+                        action_label(tr("Save"), "ctrl+s"), id="btn_save_key", variant="primary",
                     ),
-                    Button(action_label("Cancel", "esc"), id="btn_cancel_form"),
+                    Button(action_label(tr("Cancel"), "esc"), id="btn_cancel_form"),
                     id="add_key_form_actions",
                     classes="hidden",
                 ),
@@ -244,7 +253,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
         self._sync_vault_picker_visibility()
         table = self.query_one("#ssh_keys_table", DataTable)
         table.cursor_type = "row"
-        table.add_columns("Name", "Fingerprint", "Public key")
+        table.add_columns(tr("Name"), tr("Fingerprint"), tr("Public key"))
         table.set_plan_handler(self._replan_keys)
         picker = self.query_one("#ovh_ssh_keys_account", AccountPicker)
         self._account = picker.account
@@ -298,21 +307,21 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     def _refresh(self) -> None:
         cloud_svc = self._cloud_service()
         if cloud_svc is None:
-            self._set_status(
+            self._set_status(tr(
                 "[$text-error]OVH Cloud service is not initialised. "
                 "Configure OVHcloud in Settings first.[/$text-error]"
-            )
+            ))
             return
         project_id = self._resolve_project_id()
         if not project_id:
-            self._set_status(
+            self._set_status(tr(
                 "[$text-error]No OVH cloud project ID configured. Add one in "
                 "Settings → OVHcloud → Cloud project IDs.[/$text-error]"
-            )
+            ))
             return
         self._project_id = project_id
         self._render_project_label()
-        self._set_status("[dim]Loading keys…[/dim]")
+        self._set_status(tr("[dim]Loading keys…[/dim]"))
         # A group of its own: a reload cancels an older load, never a key
         # being added or deleted.
         self.run_worker(
@@ -335,7 +344,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             if load == self._loads:
                 self._set_status(
                     literal(
-                        display_text(self.app, f"Failed to load keys: {self._short_err(exc)}"),
+                        display_text(self.app, tr("Failed to load keys: {error}", error=self._short_err(exc))),
                         "$text-error",
                     )
                 )
@@ -358,7 +367,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     def _render_project_label(self) -> None:
         """Show the project id (a demo-mode fake when demo mode is on)."""
         self.query_one("#ovh_ssh_keys_project_label", Static).update(
-            f"[dim]Project:[/dim] [b]{self._display_project_id()}[/b]"
+            tr("[dim]Project:[/dim] [b]{project}[/b]", project=self._display_project_id())
         )
 
     def _replan_keys(self) -> None:
@@ -369,11 +378,11 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     def _fingerprint_cells(self, names: List[str], room: int) -> List[str]:
         """Fingerprints whole when the table has room, else cut with an ellipsis."""
         if self.app.demo_mode:
-            return ["Hidden"] * len(self._keys)
+            return [tr("Hidden")] * len(self._keys)
         full = [str(key.get("fingerprint", "") or "") for key in self._keys]
         if room <= 0:
             return full
-        name_width = max([cell_len("Name")] + [cell_len(n) for n in names])
+        name_width = max([cell_len(tr("Name"))] + [cell_len(n) for n in names])
         # Leave the key column its 12-cell minimum plus column padding.
         cap = max(20, room - name_width - 12 - 8)
         return [cut(text, cap) for text in full]
@@ -385,14 +394,14 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             # shown as a pool key name in demo mode, like the instance list.
             if self.app.demo_mode:
                 redactor = self.app.redaction_service
-                return redactor.redact_key_name(x) if redactor else "Hidden"
+                return redactor.redact_key_name(x) if redactor else tr("Hidden")
             return x
 
         table = self.query_one("#ssh_keys_table", DataTable)
         with keep_selected_row(table) if isinstance(table, DataTable) else nullcontext():
             # Columns keep the widest value they ever held: start them again.
             table.clear(columns=True)
-            table.add_columns("Name", "Fingerprint", "Public key")
+            table.add_columns(tr("Name"), tr("Fingerprint"), tr("Public key"))
             names = [_s(str(key.get("name", ""))) for key in self._keys]
             width = plannable_width(table)
             room = width if isinstance(width, int) else 0
@@ -400,8 +409,8 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             # The key column takes what the name and fingerprint leave of the
             # table's own room: up to 40 characters, at least 12.
             fixed = (
-                max([cell_len("Name")] + [cell_len(n) for n in names])
-                + max([cell_len("Fingerprint")] + [cell_len(p) for p in prints]) + 6
+                max([cell_len(tr("Name"))] + [cell_len(n) for n in names])
+                + max([cell_len(tr("Fingerprint"))] + [cell_len(p) for p in prints]) + 6
             )
             budget = 41 if room <= 0 else max(5, min(41, room - fixed - 2))
             for key, name, fingerprint in zip(self._keys, names, prints):
@@ -409,19 +418,20 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
                 table.add_row(
                     Text(inert_text(name)),
                     Text(inert_text(fingerprint)),
-                    Text(inert_text("Hidden" if self.app.demo_mode else cut(public_key, budget))),
+                    Text(inert_text(tr("Hidden") if self.app.demo_mode else cut(public_key, budget))),
                     key=str(key.get("id", "")) or str(key.get("name", "")),
                 )
         n = len(self._keys)
         if n == 0:
-            self._set_status(
-                "[dim]No keys registered yet. Press [b]n[/b] to add "
+            self._set_status(tr(
+                "[dim]No keys registered yet. Press [b]{key}[/b] to add "
                 "one — the create-instance wizard injects from this "
-                "list.[/dim]"
-            )
+                "list.[/dim]",
+                key="n",
+            ))
         else:
             self._set_status(
-                f"[dim]{n} key{'s' if n != 1 else ''}.[/dim]"
+                trn("[dim]{count} key.[/dim]", "[dim]{count} keys.[/dim]", count=n)
             )
         self._sync_action_buttons()
         self._update_selected_context()
@@ -442,15 +452,16 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         key = self._selected_key()
         if key is None:
-            context.update("Select a registered key to inspect its identity.")
+            context.update(tr("Select a registered key to inspect its identity."))
             return
         name = str(key.get("name") or "—")
         identifier = str(key.get("id") or "—")
         if self.app.demo_mode:
             redactor = self.app.redaction_service
-            name = redactor.redact_key_name(name) if redactor else "Hidden"
-            identifier = "Hidden"
-        context.update(literal(f"{name}\nID: {identifier}"))
+            name = redactor.redact_key_name(name) if redactor else tr("Hidden")
+            identifier = tr("Hidden")
+        identity = tr("ID: {identifier}", identifier=identifier)
+        context.update(literal(f"{name}\n{identity}"))
 
     def _selected_key(self) -> Optional[dict]:
         table = self.query_one("#ssh_keys_table", DataTable)
@@ -557,7 +568,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     def action_add_key(self) -> None:
         if not self._project_id:
             self.notify(
-                "Configure an OVH cloud project ID in Settings first.",
+                tr("Configure an OVH cloud project ID in Settings first."),
                 severity="warning", markup=False,
             )
             return
@@ -566,7 +577,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     def action_delete_key(self) -> None:
         key = self._selected_key()
         if key is None:
-            self.notify("No key selected.", severity="warning",
+            self.notify(tr("No key selected."), severity="warning",
                         markup=False)
             return
         # ``push_screen_wait`` requires a worker context in Textual
@@ -582,14 +593,18 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             "#input_public_key", Input,
         ).value.strip()
         if not key_name:
-            self.notify("Key name is required.", severity="warning",
+            self.notify(tr("Key name is required."), severity="warning",
                         markup=False)
             self.query_one("#input_key_name", Input).focus()
             return
         if not public_key:
             self.notify(
-                "Public key is required (paste the full ssh-ed25519 "
-                "/ ssh-rsa line).",
+                tr(
+                    "Public key is required (paste the full {ed25519} / "
+                    "{rsa} line).",
+                    ed25519="ssh-ed25519",
+                    rsa="ssh-rsa",
+                ),
                 severity="warning", markup=False,
             )
             self.query_one("#input_public_key", Input).focus()
@@ -606,7 +621,7 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
     # ------------------------------------------------------------------
 
     async def _do_add(self, name: str, public_key: str) -> None:
-        self._set_status(literal(f"Adding key {display_text(self.app, name)}…", "dim"))
+        self._set_status(literal(tr("Adding key {name}…", name=display_text(self.app, name)), "dim"))
         cloud_svc = self._cloud_service()
         if cloud_svc is None:
             return
@@ -619,16 +634,19 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("OVH project SSH key add failed for %s: %s",
                          name, exc)
             self._set_status(
-                literal(display_text(self.app, f"Add failed: {self._short_err(exc)}"), "$text-error")
+                literal(display_text(self.app, tr("Add failed: {error}", error=self._short_err(exc))), "$text-error")
             )
-            self.notify(f"Add failed: {self._short_err(exc)}", severity="error",
+            self.notify(tr("Add failed: {error}", error=self._short_err(exc)), severity="error",
                         markup=False)
             return
         self._last_added_key_name = name
         self._keys_mutated = True
         self.notify(
-            f"SSH key {name!r} registered with project "
-            f"{self._display_project_id(project_id)}.",
+            tr(
+                "SSH key {name} registered with project {project}.",
+                name=repr(name),
+                project=self._display_project_id(project_id),
+            ),
             severity="information", markup=False,
         )
         await self._load_keys()
@@ -640,27 +658,36 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if self.app.demo_mode:
             redactor = self.app.redaction_service
-            key_name = redactor.redact_key_name(key_name) if redactor else "Hidden"
+            key_name = redactor.redact_key_name(key_name) if redactor else tr("Hidden")
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Delete SSH key",
-                description=with_bold_values(
-                    "Remove {} from project {}.", key_name, self._display_project_id(),
+                title=tr("Delete SSH key"),
+                description=message_content(
+                    tr(
+                        "Remove [bold]{name}[/bold] from project [bold]{project}[/bold].",
+                        name="${name}",
+                        project="${project}",
+                    ),
+                    name=key_name,
+                    project=self._display_project_id(),
                 ),
                 consequences=[
-                    "The key is removed from this OVH project's registry",
-                    "Existing instances that already had this key in "
-                    "authorized_keys are unaffected",
-                    "New instances can no longer reference this key",
+                    tr("The key is removed from this OVH project's registry"),
+                    tr(
+                        "Existing instances that already had this key in "
+                        "{file} are unaffected",
+                        file="authorized_keys",
+                    ),
+                    tr("New instances can no longer reference this key"),
                 ],
                 confirm_text=key_name,
-                action_label="Delete key",
+                action_label=tr("Delete key"),
                 severity="warning",
             )
         )
         if not confirmed:
             return
-        self._set_status(literal(f"Deleting key {key_name}…", "dim"))
+        self._set_status(literal(tr("Deleting key {name}…", name=key_name), "dim"))
         cloud_svc = self._cloud_service()
         if cloud_svc is None:
             return
@@ -673,15 +700,18 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
                 key_id, exc,
             )
             self._set_status(
-                literal(f"Delete failed: {self._short_err(exc)}", "$text-error")
+                literal(tr("Delete failed: {error}", error=self._short_err(exc)), "$text-error")
             )
-            self.notify(f"Delete failed: {self._short_err(exc)}", severity="error",
+            self.notify(tr("Delete failed: {error}", error=self._short_err(exc)), severity="error",
                         markup=False)
             return
         self._keys_mutated = True
         self.notify(
-            f"SSH key {key_name!r} deleted from project "
-            f"{self._display_project_id(project_id)}.",
+            tr(
+                "SSH key {name} deleted from project {project}.",
+                name=repr(key_name),
+                project=self._display_project_id(project_id),
+            ),
             severity="information", markup=False,
         )
         await self._load_keys()
@@ -704,10 +734,10 @@ class OVHSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
         if not self.app.demo_mode:
             return project_id
         redactor = self.app.redaction_service
-        return redactor.redact_name(project_id) if redactor else "Hidden"
+        return redactor.redact_name(project_id) if redactor else tr("Hidden")
 
     def _short_err(self, exc: Exception) -> str:
         if self.app.demo_mode:
-            return "OVH request failed"
+            return tr("OVH request failed")
         msg = describe_provider_error(exc)
         return msg if len(msg) <= 200 else msg[:197] + "…"

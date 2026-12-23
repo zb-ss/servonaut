@@ -11,8 +11,9 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.content import Content
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.provider_errors import describe_provider_error
-from servonaut.utils.markup import escape_markup as escape, literal, with_bold_values
+from servonaut.utils.markup import escape_markup as escape, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._demo_resolve import connection_instance
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
@@ -28,6 +29,42 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _add_rule_description(
+    sequence: int, action: str, protocol: str, port: str, source: str, address: str,
+) -> Content:
+    """The rule about to be added: one whole sentence for each set of fields."""
+    if port and source:
+        message = tr(
+            "Add rule [bold]{number}[/bold]: {action} {protocol} port {port} from {source} "
+            "on [bold]{address}[/bold].",
+            number="${number}", action="${action}", protocol="${protocol}",
+            port="${port}", source="${source}", address="${address}",
+        )
+    elif port:
+        message = tr(
+            "Add rule [bold]{number}[/bold]: {action} {protocol} port {port} "
+            "on [bold]{address}[/bold].",
+            number="${number}", action="${action}", protocol="${protocol}",
+            port="${port}", address="${address}",
+        )
+    elif source:
+        message = tr(
+            "Add rule [bold]{number}[/bold]: {action} {protocol} from {source} "
+            "on [bold]{address}[/bold].",
+            number="${number}", action="${action}", protocol="${protocol}",
+            source="${source}", address="${address}",
+        )
+    else:
+        message = tr(
+            "Add rule [bold]{number}[/bold]: {action} {protocol} on [bold]{address}[/bold].",
+            number="${number}", action="${action}", protocol="${protocol}", address="${address}",
+        )
+    return message_content(
+        message, number=f"#{sequence}", action=action.upper(), protocol=protocol.upper(),
+        port=port, source=source, address=address,
+    )
+
+
 class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, WorkspaceScreen):
     """Firewall management for an OVH VPS or dedicated server IP."""
 
@@ -36,11 +73,11 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("t", "press_button('btn_toggle')", "Toggle firewall", show=True),
-        Binding("n", "press_button('btn_add_rule')", "Add rule", show=True),
-        Binding("d", "press_button('btn_delete_rule')", "Delete rule", show=True),
-        Binding("ctrl+s", "press_button('btn_save_rule')", "Save rule", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("t", "press_button('btn_toggle')", tr("Toggle firewall"), show=True),
+        Binding("n", "press_button('btn_add_rule')", tr("Add rule"), show=True),
+        Binding("d", "press_button('btn_delete_rule')", tr("Delete rule"), show=True),
+        Binding("ctrl+s", "press_button('btn_save_rule')", tr("Save rule"), show=True),
     ]
 
     @property
@@ -78,94 +115,94 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
 
     def compose(self) -> ComposeResult:
         instance_name = (
-            self._instance.get("name") or self._instance.get("id") or "Unknown"
+            self._instance.get("name") or self._instance.get("id") or tr("Unknown")
         )
 
         yield SafeHeader()
-        yield WorkspaceControls("Firewall")
+        yield WorkspaceControls(tr("Firewall"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 Vertical(
                     Static(
-                        f"Firewall: {escape(str(instance_name))}",
+                        tr("Firewall: {server}", server=escape(str(instance_name))),
                         id="firewall_title",
                         classes="screen-title",
                     ),
                     Static(
-                        "OVH edge firewall: review its state and the rules for this server's IP.",
+                        tr("OVH edge firewall: review its state and the rules for this server's IP."),
                         classes="resource-context",
                     ),
                     classes="provider-account-heading",
                 ),
                 Horizontal(
                     Vertical(
-                        Static("Firewall state", classes="resource-section-title"),
+                        Static(tr("Firewall state"), classes="resource-section-title"),
                         Static(
-                            "[dim]Loading firewall state...[/dim]",
+                            f"[dim]{tr('Loading firewall state...')}[/dim]",
                             id="firewall_status",
                         ),
                         classes="provider-firewall-status",
                     ),
                     Button(
-                        action_label("Toggle firewall", "t"), variant="default", id="btn_toggle"
+                        action_label(tr("Toggle firewall"), "t"), variant="default", id="btn_toggle"
                     ),
                     classes="resource-panel provider-firewall-state",
                 ),
                 Horizontal(
                     Vertical(
-                        Static("Rules", classes="resource-section-title"),
+                        Static(tr("Rules"), classes="resource-section-title"),
                         RedrawnTable(id="rules_table"),
                         classes="resource-panel provider-account-inventory",
                     ),
                     Vertical(
-                        Static("Rule operations", classes="resource-section-title"),
+                        Static(tr("Rule operations"), classes="resource-section-title"),
                         Static(
-                            "Select a rule to delete it, or add a rule below.",
+                            tr("Select a rule to delete it, or add a rule below."),
                             classes="resource-context",
                         ),
                         Horizontal(
                             Button(
-                                action_label("Add rule", "n"), variant="primary", id="btn_add_rule"
+                                action_label(tr("Add rule"), "n"), variant="primary", id="btn_add_rule"
                             ),
                             Button(
-                                action_label("Delete rule", "d"), variant="error", id="btn_delete_rule"
+                                action_label(tr("Delete rule"), "d"), variant="error", id="btn_delete_rule"
                             ),
-                            Button("Back", variant="default", id="btn_back"),
+                            Button(tr("Back"), variant="default", id="btn_back"),
                             id="firewall_actions",
                         ),
                         Static(
-                            "[bold]Add firewall rule[/bold]",
+                            f"[bold]{tr('Add firewall rule')}[/bold]",
                             id="add_rule_title",
                             classes="form_section hidden",
                         ),
                         Input(
-                            placeholder="action (permit / deny)",
+                            placeholder=tr("action ({permit} / {deny})", permit="permit", deny="deny"),
                             id="input_action",
                             classes="hidden",
                         ),
                         Input(
-                            placeholder="protocol (tcp / udp / icmp)",
+                            placeholder=tr("protocol ({protocols})", protocols="tcp / udp / icmp"),  # not-ui: protocol values
                             id="input_protocol",
                             classes="hidden",
                         ),
                         Input(
-                            placeholder="port (e.g. 80, or leave blank for ICMP)",
+                            placeholder=tr("port (e.g. 80, or leave blank for ICMP)"),
                             id="input_port",
                             classes="hidden",
                         ),
                         Input(
-                            placeholder="source IP (e.g. 192.0.2.10/32 or empty for any)",
+                            placeholder=tr("source IP (e.g. {address} or empty for any)", address="192.0.2.10/32"),
                             id="input_source",
                             classes="hidden",
                         ),
                         Input(
-                            placeholder="sequence (0–19)",
+                            placeholder=tr("sequence (0–19)"),
                             id="input_sequence",
                             classes="hidden",
                         ),
                         Button(
-                            action_label("Save rule", "ctrl+s"),
+                            action_label(tr("Save rule"), "ctrl+s"),
                             variant="primary",
                             id="btn_save_rule",
                             classes="hidden",
@@ -195,12 +232,15 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
     def on_mount(self) -> None:
         self._ip = self._address_of(connection_instance(self.app, self._instance))
         table = self.query_one("#rules_table", DataTable)
-        table.add_columns("Seq", "Action", "Protocol", "Port", "Source")
+        table.add_columns(
+            trc("column heading", "Seq"), tr("Action"), tr("Protocol"), tr("Port"),
+            trc("traffic origin", "Source"),
+        )
         table.cursor_type = "row"
 
         if not self._ip:
             self.notify(
-                "No IP address found for this instance.", severity="error"
+                tr("No IP address found for this instance."), severity="error"
             )
             return
 
@@ -280,7 +320,7 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
     async def _load_firewall(self) -> None:
         svc = self._ovh_service("ip")
         if svc is None:
-            self.notify("OVH IP service is not available.", severity="error")
+            self.notify(tr("OVH IP service is not available."), severity="error")
             return
 
         try:
@@ -289,13 +329,13 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
             self._update_status_widget()
         except Exception as exc:
             logger.error("Error loading firewall state for %s: %s", self._ip, exc)
-            self.notify(f"Failed to load firewall state: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Failed to load firewall state: {error}", error=describe_provider_error(exc)), severity="error", markup=False)
 
         try:
             self._rules = await svc.list_firewall_rules(self._ip)
         except Exception as exc:
             logger.error("Error loading firewall rules for %s: %s", self._ip, exc)
-            self.notify(f"Failed to load firewall rules: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Failed to load firewall rules: {error}", error=describe_provider_error(exc)), severity="error", markup=False)
             self._rules = []
 
         self._populate_rules_table()
@@ -308,24 +348,24 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
 
     def _render_title(self) -> None:
         # The displayed row is redacted and restored in place by the app.
-        name = self._instance.get("name") or self._instance.get("id") or "Unknown"
+        name = self._instance.get("name") or self._instance.get("id") or tr("Unknown")
         self.query_one("#firewall_title", Static).update(
-            f"Firewall: {escape(str(name))}"
+            tr("Firewall: {server}", server=escape(str(name)))
         )
 
     def _update_status_widget(self) -> None:
         status_widget = self.query_one("#firewall_status", Static)
         if self._firewall_enabled:
-            status_widget.update("[$text-success]Firewall: Enabled[/$text-success]")
+            status_widget.update(f"[$text-success]{tr('Firewall: Enabled')}[/$text-success]")
         else:
-            status_widget.update("[$text-error]Firewall: Disabled[/$text-error]")
+            status_widget.update(f"[$text-error]{tr('Firewall: Disabled')}[/$text-error]")
 
     def _populate_rules_table(self) -> None:
         table = self.query_one("#rules_table", DataTable)
         table.clear()
 
         if not self._rules:
-            self.notify("No firewall rules configured.", severity="information")
+            self.notify(tr("No firewall rules configured."), severity="information")
             return
 
         def _s(x: str) -> str:
@@ -338,7 +378,7 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
             action = str(rule.get("action", "—"))
             protocol = str(rule.get("protocol", "—"))
             port = str(rule.get("destinationPort") or rule.get("port") or "—")
-            source = str(rule.get("source") or rule.get("sourcePort") or "any")
+            source = str(rule.get("source") or rule.get("sourcePort") or trc("traffic origin", "any"))
             table.add_row(seq, action, protocol, port, _s(source))
 
     # ------------------------------------------------------------------
@@ -347,22 +387,30 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
 
     async def _on_toggle_firewall(self) -> None:
         new_state = not self._firewall_enabled
-        action_word = "Enable" if new_state else "Disable"
+        if new_state:
+            title = tr("Enable Firewall")
+            message = tr("Enable the OVH firewall for [bold]{address}[/bold].", address="${address}")
+            consequences = [
+                tr("The firewall will be enabled"),
+                tr("Traffic filtering rules will take effect"),
+            ]
+        else:
+            title = tr("Disable Firewall")
+            message = tr("Disable the OVH firewall for [bold]{address}[/bold].", address="${address}")
+            consequences = [
+                tr("The firewall will be disabled"),
+                tr("Traffic filtering rules will be suspended"),
+            ]
 
         from servonaut.screens.confirm_action import ConfirmActionScreen
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title=f"{action_word} Firewall",
-                description=with_bold_values(
-                    f"{action_word} the OVH firewall for {{}}.", self._display_ip,
-                ),
-                consequences=[
-                    f"The firewall will be {'enabled' if new_state else 'disabled'}",
-                    f"Traffic filtering rules will {'take effect' if new_state else 'be suspended'}",
-                ],
+                title=title,
+                description=message_content(message, address=self._display_ip),
+                consequences=consequences,
                 confirm_text="confirm",
-                action_label=f"{action_word} Firewall",
+                action_label=title,
                 severity="warning",
             )
         )
@@ -387,18 +435,21 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
     async def _do_toggle_firewall(self, enabled: bool) -> None:
         svc = self._ovh_service("ip")
         if svc is None:
-            self.notify("OVH IP service is not available.", severity="error")
+            self.notify(tr("OVH IP service is not available."), severity="error")
             return
 
         try:
             await svc.toggle_firewall(self._ip, enabled)
             self._firewall_enabled = enabled
             self._update_status_widget()
-            state_str = "enabled" if enabled else "disabled"
-            self.notify(f"Firewall {state_str} for {self._display_ip}.", severity="information", markup=False)
+            done = (
+                tr("Firewall enabled for {address}.", address=self._display_ip) if enabled
+                else tr("Firewall disabled for {address}.", address=self._display_ip)
+            )
+            self.notify(done, severity="information", markup=False)
         except Exception as exc:
             logger.error("Error toggling firewall for %s: %s", self._ip, exc)
-            self.notify(f"Toggle failed: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Toggle failed: {error}", error=describe_provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Add rule
@@ -413,13 +464,16 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
 
         # Validation
         if action not in ("permit", "deny"):
-            self.notify("Action must be 'permit' or 'deny'.", severity="warning")
+            self.notify(tr("Action must be '{permit}' or '{deny}'.", permit="permit", deny="deny"), severity="warning")
             return
         if protocol not in ("tcp", "udp", "icmp"):
-            self.notify("Protocol must be 'tcp', 'udp', or 'icmp'.", severity="warning")
+            self.notify(
+                tr("Protocol must be '{tcp}', '{udp}', or '{icmp}'.", tcp="tcp", udp="udp", icmp="icmp"),
+                severity="warning",
+            )
             return
         if not seq_raw.isdigit() or not (0 <= int(seq_raw) <= 19):
-            self.notify("Sequence must be a number between 0 and 19.", severity="warning")
+            self.notify(tr("Sequence must be a number between 0 and 19."), severity="warning")
             return
 
         sequence = int(seq_raw)
@@ -438,21 +492,15 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Add firewall rule",
-                description=Content.assemble(
-                    "Add rule ", literal(f"#{sequence}", "bold"), ": ",
-                    literal(
-                        f"{action.upper()} {protocol.upper()}"
-                        + (f" port {port_raw}" if port_raw else "")
-                        + (f" from {source}" if source else "")
-                    ),
-                    " on ", literal(self._display_ip, "bold"), ".",
+                title=tr("Add firewall rule"),
+                description=_add_rule_description(
+                    sequence, action, protocol, port_raw, source, self._display_ip,
                 ),
                 consequences=[
-                    "The new rule will be applied to incoming traffic immediately",
+                    tr("The new rule will be applied to incoming traffic immediately"),
                 ],
                 confirm_text="confirm",
-                action_label="Add rule",
+                action_label=tr("Add rule"),
                 severity="warning",
             )
         )
@@ -477,18 +525,18 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
     async def _do_add_rule(self, rule: dict) -> None:
         svc = self._ovh_service("ip")
         if svc is None:
-            self.notify("OVH IP service is not available.", severity="error")
+            self.notify(tr("OVH IP service is not available."), severity="error")
             return
 
         try:
             await svc.add_firewall_rule(self._ip, rule)
-            self.notify("Firewall rule added.", severity="information")
+            self.notify(tr("Firewall rule added."), severity="information")
             self._hide_add_form()
             self._clear_add_form()
             await self._load_firewall()
         except Exception as exc:
             logger.error("Error adding firewall rule for %s: %s", self._ip, exc)
-            self.notify(f"Add rule failed: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Add rule failed: {error}", error=describe_provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Delete rule
@@ -499,30 +547,34 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
         row_index = table.cursor_row
 
         if row_index < 0 or row_index >= len(self._rules):
-            self.notify("Please select a rule to delete.", severity="warning")
+            self.notify(tr("Please select a rule to delete."), severity="warning")
             return
 
         sorted_rules = sorted(self._rules, key=lambda r: r.get("sequence", 0))
         rule = sorted_rules[row_index]
         sequence = rule.get("sequence")
         if sequence is None:
-            self.notify("Selected rule has no sequence number.", severity="warning")
+            self.notify(tr("Selected rule has no sequence number."), severity="warning")
             return
 
         from servonaut.screens.confirm_action import ConfirmActionScreen
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Delete firewall rule",
-                description=with_bold_values(
-                    "Delete firewall rule {} from {}.", f"#{sequence}", self._display_ip,
+                title=tr("Delete firewall rule"),
+                description=message_content(
+                    tr(
+                        "Delete firewall rule [bold]{number}[/bold] from [bold]{address}[/bold].",
+                        number="${number}", address="${address}",
+                    ),
+                    number=f"#{sequence}", address=self._display_ip,
                 ),
                 consequences=[
-                    "The rule will be permanently removed",
-                    "Traffic previously matched by this rule will no longer be filtered",
+                    tr("The rule will be permanently removed"),
+                    tr("Traffic previously matched by this rule will no longer be filtered"),
                 ],
                 confirm_text="confirm",
-                action_label="Delete rule",
+                action_label=tr("Delete rule"),
                 severity="warning",
             )
         )
@@ -547,15 +599,15 @@ class OVHFirewallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, W
     async def _do_delete_rule(self, sequence: int) -> None:
         svc = self._ovh_service("ip")
         if svc is None:
-            self.notify("OVH IP service is not available.", severity="error")
+            self.notify(tr("OVH IP service is not available."), severity="error")
             return
 
         try:
             await svc.delete_firewall_rule(self._ip, sequence)
-            self.notify(f"Firewall rule #{sequence} deleted.", severity="information", markup=False)
+            self.notify(tr("Firewall rule #{sequence} deleted.", sequence=sequence), severity="information", markup=False)
             await self._load_firewall()
         except Exception as exc:
             logger.error(
                 "Error deleting firewall rule #%s for %s: %s", sequence, self._ip, exc
             )
-            self.notify(f"Delete rule failed: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Delete rule failed: {error}", error=describe_provider_error(exc)), severity="error", markup=False)

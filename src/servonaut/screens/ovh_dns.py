@@ -17,8 +17,9 @@ from textual.widgets import Button, DataTable, Footer, Input, Static
 from rich.text import Text
 from textual.content import Content
 
+from servonaut.i18n import tr
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import cell, literal, with_bold_values
+from servonaut.utils.markup import cell, literal, message_content
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -64,14 +65,14 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 92
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("n", "press_button('btn_add')", "Add record", show=True),
-        Binding("e", "press_button('btn_edit')", "Edit", show=True),
-        Binding("d", "press_button('btn_delete')", "Delete", show=True),
-        Binding("r", "press_button('btn_refresh_zone')", "Refresh", show=True),
-        Binding("p", "press_button('btn_rdns_edit')", "Edit rDNS", show=True),
-        Binding("x", "press_button('btn_rdns_delete')", "Delete rDNS", show=True),
-        Binding("l", "press_button('btn_rdns_reload')", "Reload rDNS", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("n", "press_button('btn_add')", tr("Add record"), show=True),
+        Binding("e", "press_button('btn_edit')", tr("Edit"), show=True),
+        Binding("d", "press_button('btn_delete')", tr("Delete"), show=True),
+        Binding("r", "press_button('btn_refresh_zone')", tr("Refresh"), show=True),
+        Binding("p", "press_button('btn_rdns_edit')", tr("Edit rDNS"), show=True),
+        Binding("x", "press_button('btn_rdns_delete')", tr("Delete rDNS"), show=True),
+        Binding("l", "press_button('btn_rdns_reload')", tr("Reload rDNS"), show=True),
     ]
 
     @property
@@ -116,17 +117,19 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("OVH DNS")
+        yield WorkspaceControls(tr("OVH DNS"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 BusyIndicator(id="read_loading", classes="read-loading"),
                 Horizontal(
                     Vertical(
-                        Static("OVH DNS management", id="dns_title", classes="screen-title"),
+                        Static(tr("OVH DNS management"), id="dns_title", classes="screen-title"),
                         Static(
-                            "Select a domain to manage its zone records; reverse DNS "
-                            "is listed separately.",
+                            tr(
+                                "Select a domain to manage its zone records; reverse DNS "
+                                "is listed separately."
+                            ),
                             classes="resource-context",
                         ),
                         classes="provider-aux-heading",
@@ -139,33 +142,33 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                 Horizontal(
                     Vertical(
                         Static(
-                            "[bold]Domains[/bold]", classes="section_header",
+                            f"[bold]{tr('Domains')}[/bold]", classes="section_header",
                             id="domains_section_header",
                         ),
                         RedrawnTable(id="domains_table"),
                         classes="resource-panel provider-dns-domains",
                     ),
                     Vertical(
-                        Static("[bold]DNS records[/bold]", classes="section_header", id="records_section_header"),
+                        Static(f"[bold]{tr('DNS records')}[/bold]", classes="section_header", id="records_section_header"),
                         Static("", id="selected_zone"),
                         RedrawnTable(id="records_table"),
                         Horizontal(
-                            Button(action_label("Add record", "n"), variant="primary", id="btn_add"),
-                            Button(action_label("Edit record", "e"), variant="default", id="btn_edit"),
-                            Button(action_label("Delete record", "d"), variant="error", id="btn_delete"),
-                            Button(action_label("Refresh zone", "r"), variant="default", id="btn_refresh_zone"),
-                            Button("Back", variant="default", id="btn_back"),
+                            Button(action_label(tr("Add record"), "n"), variant="primary", id="btn_add"),
+                            Button(action_label(tr("Edit record"), "e"), variant="default", id="btn_edit"),
+                            Button(action_label(tr("Delete record"), "d"), variant="error", id="btn_delete"),
+                            Button(action_label(tr("Refresh zone"), "r"), variant="default", id="btn_refresh_zone"),
+                            Button(tr("Back"), variant="default", id="btn_back"),
                             id="dns_actions",
                         ),
                         Container(
-                            Static("[bold]Record details[/bold]", classes="section_header"),
-                            Input(placeholder="A, AAAA, CNAME, MX, TXT, SRV", id="input_type"),
-                            Input(placeholder="www, mail, @", id="input_subdomain"),
-                            Input(placeholder="192.0.2.1 or hostname", id="input_target"),
+                            Static(f"[bold]{tr('Record details')}[/bold]", classes="section_header"),
+                            Input(placeholder="A, AAAA, CNAME, MX, TXT, SRV", id="input_type"),  # not-ui: record type names
+                            Input(placeholder="www, mail, @", id="input_subdomain"),  # not-ui: example record names
+                            Input(placeholder=tr("{address} or hostname", address="192.0.2.1"), id="input_target"),
                             Input(placeholder="3600", id="input_ttl"),
                             Horizontal(
-                                Button("Save record", variant="primary", id="btn_save"),
-                                Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_form"),
+                                Button(tr("Save record"), variant="primary", id="btn_save"),
+                                Button(action_label(tr("Cancel"), "esc"), variant="default", id="btn_cancel_form"),
                                 classes="add_row",
                             ),
                             id="record_form",
@@ -175,22 +178,22 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                     classes="provider-dns-zones",
                 ),
                 Vertical(
-                    Static("[bold $text-accent]Reverse DNS[/bold $text-accent]", classes="section_header", id="rdns_section_header"),
-                    Static("[dim]PTR records for all IPs on this account[/dim]"),
+                    Static(f"[bold $text-accent]{tr('Reverse DNS')}[/bold $text-accent]", classes="section_header", id="rdns_section_header"),
+                    Static(f"[dim]{tr('PTR records for all IPs on this account')}[/dim]"),
                     RedrawnTable(id="rdns_table"),
                     Horizontal(
-                        Button(action_label("Edit rDNS", "p"), variant="default", id="btn_rdns_edit"),
-                        Button(action_label("Delete rDNS", "x"), variant="error", id="btn_rdns_delete"),
-                        Button(action_label("Reload rDNS", "l"), variant="default", id="btn_rdns_reload"),
+                        Button(action_label(tr("Edit rDNS"), "p"), variant="default", id="btn_rdns_edit"),
+                        Button(action_label(tr("Delete rDNS"), "x"), variant="error", id="btn_rdns_delete"),
+                        Button(action_label(tr("Reload rDNS"), "l"), variant="default", id="btn_rdns_reload"),
                         id="rdns_actions",
                     ),
                     Container(
-                        Static("[bold]Reverse DNS details[/bold]", classes="section_header"),
+                        Static(f"[bold]{tr('Reverse DNS details')}[/bold]", classes="section_header"),
                         Static("", id="rdns_form_ip_label"),
-                        Input(placeholder="server.example.com", id="input_rdns_hostname"),
+                        Input(placeholder="server.example.com", id="input_rdns_hostname"),  # not-ui: example hostname
                         Horizontal(
-                            Button("Save rDNS", variant="primary", id="btn_rdns_save"),
-                            Button(action_label("Cancel", "esc"), variant="default", id="btn_rdns_cancel"),
+                            Button(tr("Save rDNS"), variant="primary", id="btn_rdns_save"),
+                            Button(action_label(tr("Cancel"), "esc"), variant="default", id="btn_rdns_cancel"),
                             classes="add_row",
                         ),
                         id="rdns_form",
@@ -253,15 +256,15 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     def _setup_tables(self) -> None:
         domains_tbl = self.query_one("#domains_table", DataTable)
         domains_tbl.cursor_type = "row"
-        domains_tbl.add_columns("Domain")
+        domains_tbl.add_columns(tr("Domain"))
 
         records_tbl = self.query_one("#records_table", DataTable)
         records_tbl.cursor_type = "row"
-        records_tbl.add_columns("Type", "Subdomain", "Target", "TTL")
+        records_tbl.add_columns(tr("Type"), tr("Subdomain"), tr("Target"), tr("TTL"))
 
         rdns_tbl = self.query_one("#rdns_table", DataTable)
         rdns_tbl.cursor_type = "row"
-        rdns_tbl.add_columns("IP address", "Hostname", "IP block")
+        rdns_tbl.add_columns(tr("IP address"), tr("Hostname"), tr("IP block"))
 
     # ------------------------------------------------------------------
     # Form visibility helpers
@@ -287,9 +290,10 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         self._edit_rdns_hostname = current_hostname
         self._edit_rdns_display_hostname = self.redact_rdns_host(current_hostname)
         self.query_one("#rdns_form_ip_label", Static).update(
-            Content.assemble(
-                ("IP: ", "dim"), literal(self.redact_rdns_host(ip)),
-                "  ", ("Block: ", "dim"), literal(self.redact_rdns_host(ip_block)),
+            message_content(
+                tr("[dim]IP: [/dim]{address}  [dim]Block: [/dim]{block}", address="${address}", block="${block}"),
+                address=self.redact_rdns_host(ip),
+                block=self.redact_rdns_host(ip_block),
             )
         )
         self.query_one("#input_rdns_hostname", Input).value = self._edit_rdns_display_hostname
@@ -334,7 +338,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     def _provider_error(self, error: Exception) -> str:
         """Provider diagnostics may contain identifiers outside the current row."""
         if self.app.demo_mode:
-            return "Provider request failed. See logs for details."
+            return tr("Provider request failed. See logs for details.")
         return describe_provider_error(error)
 
     def _show_add_form(self) -> None:
@@ -370,10 +374,10 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         if not self.app.demo_mode:
             return target
         if not self.app.redaction_service:
-            return "Hidden"
+            return tr("Hidden")
         if record.get("fieldType") in {"A", "AAAA", "CNAME", "NS", "PTR"}:
             return self.redact_rdns_host(target)
-        return "Hidden"
+        return tr("Hidden")
 
     # ------------------------------------------------------------------
     # Data helpers
@@ -427,10 +431,10 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         tbl.clear()
 
         if svc is None:
-            self.notify("OVH DNS service not available", severity="error")
+            self.notify(tr("OVH DNS service not available"), severity="error")
             return
 
-        with self._read_loading.running('Loading domains…'):
+        with self._read_loading.running(tr('Loading domains…')):
             try:
                 domains = await svc.list_domains()
                 if not self._still_showing(account):
@@ -452,7 +456,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             except Exception as exc:
                 logger.error("_load_domains failed: %s", exc)
                 self.notify(
-                    f"Error loading domains: {self._provider_error(exc)}",
+                    tr("Error loading domains: {error}", error=self._provider_error(exc)),
                     severity="error", markup=False,
                 )
 
@@ -476,11 +480,11 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception:  # pragma: no cover - defensive
             return
         if not error:
-            header.update("[bold]Domains[/bold]")
+            header.update(f"[bold]{tr('Domains')}[/bold]")
             return
         if self.app.demo_mode and self.app.redaction_service:
             error = self.app.redaction_service.scrub_stream(error)
-        header.update(Content.assemble(("Domains\n", "bold"), literal(f"⚠ {error}", "$text-error")))
+        header.update(Content.assemble((f"{tr('Domains')}\n", "bold"), literal(f"⚠ {error}", "$text-error")))
 
     async def _load_records(self, zone_name: str) -> None:
         account = self._account
@@ -492,7 +496,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         self._render_records(zone_name)
-        with self._read_loading.running('Loading DNS records…'):
+        with self._read_loading.running(tr('Loading DNS records…')):
             try:
                 records = await svc.list_records(zone_name)
                 if not self._still_showing(account):
@@ -501,11 +505,14 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._render_records(zone_name)
             except Exception as exc:
                 logger.error("_load_records(%r) failed: %s", zone_name, exc)
-                self.notify(f"Error loading records: {self._provider_error(exc)}", severity="error", markup=False)
+                self.notify(tr("Error loading records: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     def _render_records(self, zone_name: str) -> None:
         self.query_one("#selected_zone", Static).update(
-            with_bold_values("Records for: {}", self.redact_rdns_host(zone_name))
+            message_content(
+                tr("Records for: [bold]{zone}[/bold]", zone="${zone}"),
+                zone=self.redact_rdns_host(zone_name),
+            )
         )
         tbl = self.query_one("#records_table", DataTable)
         tbl.clear()
@@ -544,7 +551,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         if ip_svc is None:
             return
 
-        with self._read_loading.running('Loading reverse DNS…'):
+        with self._read_loading.running(tr('Loading reverse DNS…')):
             try:
                 ip_blocks = await ip_svc.list_ips()
             except Exception as exc:
@@ -582,11 +589,11 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             hostname = record.get("hostname", "")
             tbl.add_row(
                 cell(self.redact_rdns_host(record.get("ip", ""))),
-                cell(self.redact_rdns_host(hostname)) if hostname else Text.from_markup("[dim]not set[/dim]"),
+                cell(self.redact_rdns_host(hostname)) if hostname else Text.from_markup(f"[dim]{tr('not set')}[/dim]"),
                 cell(self.redact_rdns_host(record.get("ip_block", ""))),
             )
         if not self._rdns_entries:
-            tbl.add_row("[dim]No reverse DNS entries found[/dim]", "", "")
+            tbl.add_row(f"[dim]{tr('No reverse DNS entries found')}[/dim]", "", "")
 
     # ------------------------------------------------------------------
     # Event handlers
@@ -656,7 +663,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _action_add(self) -> None:
         if not self._selected_zone:
-            self.notify("Select a domain first", severity="warning")
+            self.notify(tr("Select a domain first"), severity="warning")
             return
         self._show_add_form()
 
@@ -666,11 +673,11 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _action_edit(self) -> None:
         if not self._selected_zone:
-            self.notify("Select a domain first", severity="warning")
+            self.notify(tr("Select a domain first"), severity="warning")
             return
         record = self._get_selected_record()
         if record is None:
-            self.notify("No record selected", severity="warning")
+            self.notify(tr("No record selected"), severity="warning")
             return
         self._show_edit_form(record)
 
@@ -680,7 +687,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _action_save(self) -> None:
         if not self._selected_zone:
-            self.notify("No zone selected", severity="warning")
+            self.notify(tr("No zone selected"), severity="warning")
             return
 
         field_type = self.query_one("#input_type", Input).value.strip().upper()
@@ -689,18 +696,18 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         ttl_str = self.query_one("#input_ttl", Input).value.strip()
 
         if not field_type:
-            self.notify("Record type is required", severity="error")
+            self.notify(tr("Record type is required"), severity="error")
             self.query_one("#input_type", Input).focus()
             return
         if not target:
-            self.notify("Target is required", severity="error")
+            self.notify(tr("Target is required"), severity="error")
             self.query_one("#input_target", Input).focus()
             return
 
         ttl = 3600
         if ttl_str:
             if not ttl_str.isdigit() or int(ttl_str) <= 0:
-                self.notify("TTL must be a positive integer", severity="error")
+                self.notify(tr("TTL must be a positive integer"), severity="error")
                 self.query_one("#input_ttl", Input).focus()
                 return
             ttl = int(ttl_str)
@@ -738,7 +745,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         svc = self._get_dns_service()
         if svc is None:
-            self.notify("OVH DNS service not available", severity="error")
+            self.notify(tr("OVH DNS service not available"), severity="error")
             return
         try:
             created = await svc.create_record(zone_name, field_type, sub_domain, target, ttl)
@@ -754,7 +761,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                     confirmed=True,
                 )
             await svc.refresh_zone(zone_name)
-            self.notify(f"Record created in {self.redact_rdns_host(zone_name)}", severity="information")
+            self.notify(tr("Record created in {zone}", zone=self.redact_rdns_host(zone_name)), severity="information")
             await self._load_records(zone_name)
             self._select_record(
                 zone_name,
@@ -763,7 +770,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         except Exception as exc:
             logger.error("_create_record failed: %s", exc)
-            self.notify(f"Error creating record: {self._provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Error creating record: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     async def _update_record(
         self,
@@ -775,7 +782,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         svc = self._get_dns_service()
         if svc is None:
-            self.notify("OVH DNS service not available", severity="error")
+            self.notify(tr("OVH DNS service not available"), severity="error")
             return
         try:
             await svc.update_record(zone_name, record_id, sub_domain=sub_domain, target=target, ttl=ttl)
@@ -791,13 +798,17 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                     confirmed=True,
                 )
             await svc.refresh_zone(zone_name)
-            label = "Record" if self.app.demo_mode else f"Record {record_id}"
-            self.notify(f"{label} updated in {self.redact_rdns_host(zone_name)}", severity="information")
+            zone = self.redact_rdns_host(zone_name)
+            message = (
+                tr("Record updated in {zone}", zone=zone) if self.app.demo_mode
+                else tr("Record {record} updated in {zone}", record=record_id, zone=zone)
+            )
+            self.notify(message, severity="information")
             await self._load_records(zone_name)
             self._select_record(zone_name, record_id, {})
         except Exception as exc:
             logger.error("_update_record failed: %s", exc)
-            self.notify(f"Error updating record: {self._provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Error updating record: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Delete record
@@ -805,11 +816,11 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _action_delete(self) -> None:
         if not self._selected_zone:
-            self.notify("Select a domain first", severity="warning")
+            self.notify(tr("Select a domain first"), severity="warning")
             return
         record = self._get_selected_record()
         if record is None:
-            self.notify("No record selected", severity="warning")
+            self.notify(tr("No record selected"), severity="warning")
             return
 
         zone_name = self._selected_zone
@@ -821,17 +832,21 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         async def _confirm_and_delete() -> None:
             confirmed = await self.app.push_screen_wait(
                 ConfirmActionScreen(
-                    title="Delete DNS record",
-                    description=with_bold_values(
-                        "Permanently delete {} record {} pointing to {}.",
-                        record.get('fieldType', ''), display_subdomain, confirm_text,
+                    title=tr("Delete DNS record"),
+                    description=message_content(
+                        tr(
+                            "Permanently delete [bold]{type}[/bold] record [bold]{name}[/bold] "
+                            "pointing to [bold]{target}[/bold].",
+                            type="${type}", name="${name}", target="${target}",
+                        ),
+                        type=record.get('fieldType', ''), name=display_subdomain, target=confirm_text,
                     ),
                     consequences=[
-                        "This record will be removed from the zone immediately after refresh",
-                        "DNS propagation may take time depending on upstream TTL caching",
+                        tr("This record will be removed from the zone immediately after refresh"),
+                        tr("DNS propagation may take time depending on upstream TTL caching"),
                     ],
                     confirm_text=confirm_text,
-                    action_label="Delete record",
+                    action_label=tr("Delete record"),
                     severity="warning",
                 )
             )
@@ -853,16 +868,16 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _delete_record(self, zone_name: str, record_id: int) -> None:
         svc = self._get_dns_service()
         if svc is None:
-            self.notify("OVH DNS service not available", severity="error")
+            self.notify(tr("OVH DNS service not available"), severity="error")
             return
         try:
             await svc.delete_record(zone_name, record_id)
             await svc.refresh_zone(zone_name)
-            self.notify(f"Record deleted from {self.redact_rdns_host(zone_name)}", severity="information")
+            self.notify(tr("Record deleted from {zone}", zone=self.redact_rdns_host(zone_name)), severity="information")
             await self._load_records(zone_name)
         except Exception as exc:
             logger.error("_delete_record failed: %s", exc)
-            self.notify(f"Error deleting record: {self._provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Error deleting record: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Refresh zone
@@ -870,22 +885,22 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _action_refresh_zone(self) -> None:
         if not self._selected_zone:
-            self.notify("Select a domain first", severity="warning")
+            self.notify(tr("Select a domain first"), severity="warning")
             return
         self.run_worker(self._do_refresh_zone(self._selected_zone), exclusive=False)
 
     async def _do_refresh_zone(self, zone_name: str) -> None:
         svc = self._get_dns_service()
         if svc is None:
-            self.notify("OVH DNS service not available", severity="error")
+            self.notify(tr("OVH DNS service not available"), severity="error")
             return
         try:
             await svc.refresh_zone(zone_name)
-            self.notify(f"Zone {self.redact_rdns_host(zone_name)} refreshed", severity="information")
+            self.notify(tr("Zone {zone} refreshed", zone=self.redact_rdns_host(zone_name)), severity="information")
             await self._load_records(zone_name)
         except Exception as exc:
             logger.error("_do_refresh_zone(%r) failed: %s", zone_name, exc)
-            self.notify(f"Error refreshing zone: {self._provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Error refreshing zone: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Reverse DNS — edit
@@ -894,7 +909,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_rdns_edit(self) -> None:
         entry = self._get_selected_rdns()
         if entry is None:
-            self.notify("No rDNS entry selected", severity="warning")
+            self.notify(tr("No rDNS entry selected"), severity="warning")
             return
         self._hide_form()
         self._show_rdns_form(
@@ -905,12 +920,12 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _action_rdns_save(self) -> None:
         if not self._edit_rdns_ip or not self._edit_rdns_ip_block:
-            self.notify("No rDNS entry selected for editing", severity="warning")
+            self.notify(tr("No rDNS entry selected for editing"), severity="warning")
             return
 
         hostname = self.query_one("#input_rdns_hostname", Input).value.strip()
         if not hostname:
-            self.notify("Hostname is required", severity="error")
+            self.notify(tr("Hostname is required"), severity="error")
             self.query_one("#input_rdns_hostname", Input).focus()
             return
 
@@ -927,7 +942,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _save_rdns(self, ip_block: str, ip: str, hostname: str) -> None:
         ip_svc = self._get_ip_service()
         if ip_svc is None:
-            self.notify("OVH IP service not available", severity="error")
+            self.notify(tr("OVH IP service not available"), severity="error")
             return
         try:
             await ip_svc.set_reverse_dns(ip_block, ip, hostname)
@@ -939,11 +954,11 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
                     with_account(self.app, "ovh", self._account, {"ip": ip, "reverse": hostname}),
                     confirmed=True,
                 )
-            self.notify(f"Reverse DNS set for {self.redact_rdns_host(ip)}", severity="information")
+            self.notify(tr("Reverse DNS set for {address}", address=self.redact_rdns_host(ip)), severity="information")
             await self._load_rdns()
         except Exception as exc:
             logger.error("_save_rdns failed: %s", exc)
-            self.notify(f"Error setting rDNS: {self._provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Error setting rDNS: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Reverse DNS — delete
@@ -952,7 +967,7 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_rdns_delete(self) -> None:
         entry = self._get_selected_rdns()
         if entry is None:
-            self.notify("No rDNS entry selected", severity="warning")
+            self.notify(tr("No rDNS entry selected"), severity="warning")
             return
 
         ip = entry.get("ip", "")
@@ -961,20 +976,34 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
         display_ip = self.redact_rdns_host(ip)
         display_hostname = self.redact_rdns_host(hostname)
 
+        if display_hostname:
+            description = message_content(
+                tr(
+                    "Remove reverse DNS for [bold]{address}[/bold] (currently [bold]{hostname}[/bold]).",
+                    address="${address}", hostname="${hostname}",
+                ),
+                address=display_ip, hostname=display_hostname,
+            )
+        else:
+            description = message_content(
+                tr(
+                    "Remove reverse DNS for [bold]{address}[/bold] (currently [bold]not set[/bold]).",
+                    address="${address}",
+                ),
+                address=display_ip,
+            )
+
         async def _confirm_and_delete_rdns() -> None:
             confirmed = await self.app.push_screen_wait(
                 ConfirmActionScreen(
-                    title="Delete reverse DNS",
-                    description=with_bold_values(
-                        "Remove reverse DNS for {} (currently {}).",
-                        display_ip, display_hostname or 'not set',
-                    ),
+                    title=tr("Delete reverse DNS"),
+                    description=description,
                     consequences=[
-                        "The PTR record will be removed",
-                        "Mail servers may reject email from this IP without valid rDNS",
+                        tr("The PTR record will be removed"),
+                        tr("Mail servers may reject email from this IP without valid rDNS"),
                     ],
                     confirm_text=display_ip,
-                    action_label="Delete rDNS",
+                    action_label=tr("Delete rDNS"),
                     severity="warning",
                 )
             )
@@ -996,12 +1025,12 @@ class OVHDNSScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _do_delete_rdns(self, ip_block: str, ip: str) -> None:
         ip_svc = self._get_ip_service()
         if ip_svc is None:
-            self.notify("OVH IP service not available", severity="error")
+            self.notify(tr("OVH IP service not available"), severity="error")
             return
         try:
             await ip_svc.delete_reverse_dns(ip_block, ip)
-            self.notify(f"Reverse DNS deleted for {self.redact_rdns_host(ip)}", severity="information")
+            self.notify(tr("Reverse DNS deleted for {address}", address=self.redact_rdns_host(ip)), severity="information")
             await self._load_rdns()
         except Exception as exc:
             logger.error("_do_delete_rdns failed: %s", exc)
-            self.notify(f"Error deleting rDNS: {self._provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Error deleting rDNS: {error}", error=self._provider_error(exc)), severity="error", markup=False)

@@ -21,6 +21,7 @@ from textual.containers import Container, Grid, Horizontal, ScrollableContainer,
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Input, Select, Static
 
+from servonaut.i18n import tr, trn
 from servonaut.screens.settings.accounts import (
     label_error,
     ovh_auth_kind,
@@ -62,12 +63,12 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
         # Ctrl keys only: the form is all text fields (ctrl+r shows/hides a secret).
-        Binding("ctrl+t", "press_button('btn_ovh_test')", "Test", show=True),
-        Binding("ctrl+s", "press_button('btn_ovh_save')", "Save", show=True),
-        Binding("ctrl+n", "press_button('btn_ovh_add_account')", "Add account", show=True),
-        Binding("ctrl+y", "press_button('btn_ovh_request_ck')", "Consumer key", show=True),
+        Binding("ctrl+t", "press_button('btn_ovh_test')", tr("Test"), show=True),
+        Binding("ctrl+s", "press_button('btn_ovh_save')", tr("Save"), show=True),
+        Binding("ctrl+n", "press_button('btn_ovh_add_account')", tr("Add account"), show=True),
+        Binding("ctrl+y", "press_button('btn_ovh_request_ck')", tr("Consumer key"), show=True),
     ]
 
     DEFAULT_CSS = """
@@ -147,7 +148,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             self._account_mode or self._show_label or bool(ovh.accounts) or bool(ovh.label)
         )
         yield SafeHeader()
-        yield WorkspaceControls("OVH setup")
+        yield WorkspaceControls(tr("OVH setup"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
@@ -182,30 +183,39 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _intro_rows(self) -> List[Widget]:
         if self._account_mode:
-            title = "Add an OVHcloud Account" if self._add_extra else "OVHcloud Account"
+            title = (
+                tr("Add an OVHcloud Account") if self._add_extra else tr("OVHcloud Account")
+            )
             rows: List[Widget] = [
                 Static(f"[bold $text-accent]{title}[/bold $text-accent]", id="ovh_setup_header"),
                 Static(
-                    "[dim]Each OVHcloud account has its own API credentials. Its "
-                    "servers join the instance list next to your other accounts.[/dim]",
+                    tr(
+                        "[dim]Each OVHcloud account has its own API credentials. Its "
+                        "servers join the instance list next to your other accounts.[/dim]"
+                    ),
                     classes="note",
                 ),
             ]
-            placeholder = "e.g. client-a (servers are shown as client-a/<name>)"
+            placeholder = tr("e.g. client-a (servers are shown as client-a/<name>)")
         else:
             rows = [
-                Static("[bold $text-accent]OVHcloud setup[/bold $text-accent]", id="ovh_setup_header"),
                 Static(
-                    "[dim]Configure OVHcloud API credentials to manage dedicated servers, "
-                    "VPS, and Public Cloud instances.[/dim]",
+                    tr("[bold $text-accent]OVHcloud setup[/bold $text-accent]"),
+                    id="ovh_setup_header",
+                ),
+                Static(
+                    tr(
+                        "[dim]Configure OVHcloud API credentials to manage dedicated servers, "
+                        "VPS, and Public Cloud instances.[/dim]"
+                    ),
                     classes="note",
                 ),
             ]
-            placeholder = "ovh (the name shown for this account)"
+            placeholder = tr("{default} (the name shown for this account)", default="ovh")
         if self._label_shown:
             rows.append(
                 Horizontal(
-                    Static("Account label:", classes="label"),
+                    Static(tr("Account label:"), classes="label"),
                     Input(placeholder=placeholder, id="ovh_input_label"),
                     classes="setting_row",
                     id="ovh_label_row",
@@ -216,15 +226,18 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     def _credential_rows(self) -> List[Widget]:
         rows: List[Widget] = [
             # Step 1: Endpoint
-            Static("[bold]Step 1: API endpoint[/bold]", classes="section_header"),
+            Static(tr("[bold]Step 1: API endpoint[/bold]"), classes="section_header"),
             Static(
-                "[dim]Choose your OVH region. Most users should use ovh-eu.[/dim]",
+                tr(
+                    "[dim]Choose your OVH region. Most users should use {endpoint}.[/dim]",
+                    endpoint="ovh-eu",
+                ),
                 classes="note",
             ),
             Horizontal(
-                Static("Endpoint:", classes="label"),
+                Static(tr("Endpoint:"), classes="label"),
                 Input(
-                    placeholder="ovh-eu",
+                    placeholder="ovh-eu",  # not-ui: endpoint name
                     id="ovh_input_endpoint",
                     value="ovh-eu",
                 ),
@@ -232,22 +245,29 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             ),
 
             # Step 2: Credentials
-            Static("[bold]Step 2: API credentials[/bold]", classes="section_header"),
+            Static(tr("[bold]Step 2: API credentials[/bold]"), classes="section_header"),
             Static(
-                "[dim]Visit https://www.ovh.com/auth/api/createApp to create an application "
-                "and obtain your Application key and Secret.\n"
-                "For other regions: ovh-ca → ca.api.ovh.com/createApp/ | "
-                "ovh-us → api.us.ovhcloud.com/createApp/[/dim]",
+                tr(
+                    "[dim]Visit {url} to create an application "
+                    "and obtain your Application key and Secret.\n"
+                    "For other regions: {first_region} → {first_url} | "
+                    "{second_region} → {second_url}[/dim]",
+                    url="https://www.ovh.com/auth/api/createApp",
+                    first_region="ovh-ca",
+                    first_url="ca.api.ovh.com/createApp/",
+                    second_region="ovh-us",
+                    second_url="api.us.ovhcloud.com/createApp/",
+                ),
                 classes="note",
             ),
         ]
         rows.extend([
             Horizontal(
-                Static("Authentication:", classes="label"),
+                Static(tr("Authentication:"), classes="label"),
                 Select(
                     [
-                        ("Application key (3 keys)", self._AUTH_CLASSIC),
-                        ("OAuth2 service account", self._AUTH_OAUTH),
+                        (tr("Application key (3 keys)"), self._AUTH_CLASSIC),
+                        (tr("OAuth2 service account"), self._AUTH_OAUTH),
                     ],
                     value=self._AUTH_CLASSIC,
                     allow_blank=False,
@@ -257,17 +277,21 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 id="ovh_auth_row",
             ),
             Horizontal(
-                Static("Client ID:", classes="label"),
+                Static(tr("Client ID:"), classes="label"),
                 Input(
-                    placeholder="OAuth2 service account client ID",
+                    placeholder=tr("OAuth2 service account client ID"),
                     id="ovh_input_client_id",
                 ),
                 classes="setting_row ovh-oauth-auth",
             ),
             Horizontal(
-                Static("Client secret:", classes="label"),
+                Static(tr("Client secret:"), classes="label"),
                 SecretInput(
-                    placeholder="Client secret, $ENV_VAR or file:/path",
+                    placeholder=tr(
+                        "Client secret, {variable} or {path}",
+                        variable="$ENV_VAR",
+                        path="file:/path",
+                    ),
                     id="ovh_input_client_secret",
                 ),
                 classes="setting_row ovh-oauth-auth",
@@ -275,17 +299,19 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         ])
         rows.extend([
             Horizontal(
-                Static("Application key:", classes="label"),
+                Static(tr("Application key:"), classes="label"),
                 Input(
-                    placeholder="Your OVH application key",
+                    placeholder=tr("Your OVH application key"),
                     id="ovh_input_app_key",
                 ),
                 classes="setting_row ovh-classic-auth",
             ),
             Horizontal(
-                Static("Application secret:", classes="label"),
+                Static(tr("Application secret:"), classes="label"),
                 SecretInput(
-                    placeholder="Your OVH application secret or $ENV_VAR",
+                    placeholder=tr(
+                        "Your OVH application secret or {variable}", variable="$ENV_VAR",
+                    ),
                     id="ovh_input_app_secret",
                 ),
                 classes="setting_row ovh-classic-auth",
@@ -293,31 +319,37 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
             # Step 3: Consumer key
             Static(
-                "[bold]Step 3: Consumer key[/bold]",
+                tr("[bold]Step 3: Consumer key[/bold]"),
                 classes="section_header ovh-classic-auth",
             ),
             Static(
-                "[dim]If you already have a Consumer key, enter it below. "
-                "Otherwise, click 'Request Consumer key' to generate one.[/dim]",
+                tr(
+                    "[dim]If you already have a Consumer key, enter it below. "
+                    "Otherwise, click 'Request Consumer key' to generate one.[/dim]"
+                ),
                 classes="note ovh-classic-auth",
             ),
             Horizontal(
-                Static("Consumer key:", classes="label"),
+                Static(tr("Consumer key:"), classes="label"),
                 SecretInput(
-                    placeholder="Your OVH consumer key or $ENV_VAR",
+                    placeholder=tr(
+                        "Your OVH consumer key or {variable}", variable="$ENV_VAR",
+                    ),
                     id="ovh_input_consumer_key",
                 ),
                 classes="setting_row ovh-classic-auth",
             ),
             Button(
-                action_label("Request consumer key", "ctrl+y"),
+                action_label(tr("Request consumer key"), "ctrl+y"),
                 id="btn_ovh_request_ck",
                 variant="default",
                 classes="ovh-classic-auth",
             ),
             Static(
-                "[dim]After adding new features, click 'Request Consumer key' again "
-                "to grant permissions for all OVH operations.[/dim]",
+                tr(
+                    "[dim]After adding new features, click 'Request Consumer key' again "
+                    "to grant permissions for all OVH operations.[/dim]"
+                ),
                 classes="note ovh-classic-auth",
             ),
             Static("", id="ovh_validation_url", classes="ovh-classic-auth"),
@@ -327,74 +359,86 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     def _option_rows(self) -> List[Widget]:
         return [
             # Step 4: SSH Defaults
-            Static("[bold]Step 4: SSH defaults[/bold]", classes="section_header"),
+            Static(tr("[bold]Step 4: SSH defaults[/bold]"), classes="section_header"),
             Static(
-                "[dim]OVH doesn't provide SSH keys via the API. Set the local private "
-                "key to use for connecting to OVH instances. You can also map "
-                "per-instance keys in Settings > SSH Keys.[/dim]",
+                tr(
+                    "[dim]OVH doesn't provide SSH keys via the API. Set the local private "
+                    "key to use for connecting to OVH instances. You can also map "
+                    "per-instance keys in Settings > SSH Keys.[/dim]"
+                ),
                 classes="note",
             ),
             Horizontal(
-                Static("Default SSH key:", classes="label"),
+                Static(tr("Default SSH key:"), classes="label"),
                 Input(
-                    placeholder="~/.ssh/id_rsa or ~/.ssh/ovh_key",
+                    placeholder=tr(
+                        "{first} or {second}",
+                        first="~/.ssh/id_rsa",
+                        second="~/.ssh/ovh_key",
+                    ),
                     id="ovh_input_default_ssh_key",
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Default username:", classes="label"),
+                Static(tr("Default username:"), classes="label"),
                 Input(
-                    placeholder="auto (ubuntu for VPS, debian for dedicated)",
+                    placeholder=tr(
+                        "auto ({vps_user} for VPS, {dedicated_user} for dedicated)",
+                        vps_user="ubuntu",
+                        dedicated_user="debian",
+                    ),
                     id="ovh_input_default_username",
                 ),
                 classes="setting_row",
             ),
 
             # Step 5: Cloud Project IDs
-            Static("[bold]Step 5: Public Cloud projects (optional)[/bold]", classes="section_header"),
+            Static(tr("[bold]Step 5: Public Cloud projects (optional)[/bold]"), classes="section_header"),
             Static(
-                "[dim]Enter comma-separated OVH Public Cloud project IDs to include. "
-                "Leave blank to skip cloud instances.[/dim]",
+                tr(
+                    "[dim]Enter comma-separated OVH Public Cloud project IDs to include. "
+                    "Leave blank to skip cloud instances.[/dim]"
+                ),
                 classes="note",
             ),
             Horizontal(
-                Static("Project IDs:", classes="label"),
+                Static(tr("Project IDs:"), classes="label"),
                 Input(
-                    placeholder="abc123, def456",
+                    placeholder="abc123, def456",  # not-ui: example ids
                     id="ovh_input_project_ids",
                 ),
                 classes="setting_row",
             ),
 
             # Step 6: Filters
-            Static("[bold]Step 6: Instance filters[/bold]", classes="section_header"),
+            Static(tr("[bold]Step 6: Instance filters[/bold]"), classes="section_header"),
             Static(
-                "[dim]Choose which OVH resource types to include.[/dim]",
+                tr("[dim]Choose which OVH resource types to include.[/dim]"),
                 classes="note",
             ),
             Horizontal(
-                Static("Include dedicated servers:", classes="label"),
+                Static(tr("Include dedicated servers:"), classes="label"),
                 Input(
-                    placeholder="true",
+                    placeholder="true",  # not-ui: the value the field takes
                     id="ovh_input_include_dedicated",
                     value="true",
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Include VPS:", classes="label"),
+                Static(tr("Include VPS:"), classes="label"),
                 Input(
-                    placeholder="true",
+                    placeholder="true",  # not-ui: the value the field takes
                     id="ovh_input_include_vps",
                     value="true",
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Include cloud:", classes="label"),
+                Static(tr("Include cloud:"), classes="label"),
                 Input(
-                    placeholder="true",
+                    placeholder="true",  # not-ui: the value the field takes
                     id="ovh_input_include_cloud",
                     value="true",
                 ),
@@ -403,36 +447,48 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
             # Step 7: Object Storage (S3-compatible)
             Static(
-                "[bold]Step 7: Object storage (S3-compatible)[/bold]",
+                tr("[bold]Step {step}: Object storage (S3-compatible)[/bold]", step=7),
                 classes="section_header",
             ),
             Static(
-                "[dim]OVH Object Storage uses S3-compatible credentials "
-                "(separate from the OVH API keys above). Generate them at "
-                "OVH Manager → Public Cloud → Object Storage → Users. "
-                "Leave blank to skip — the S3 file manager will show a "
-                "configuration prompt instead. Both fields support "
-                "[b]$ENV_VAR[/b] and [b]file:[/b] prefixes.[/dim]",
+                tr(
+                    "[dim]OVH Object Storage uses S3-compatible credentials "
+                    "(separate from the OVH API keys above). Generate them at "
+                    "OVH Manager → Public Cloud → Object Storage → Users. "
+                    "Leave blank to skip — the S3 file manager will show a "
+                    "configuration prompt instead. Both fields support "
+                    "[b]{variable}[/b] and [b]{prefix}[/b] prefixes.[/dim]",
+                    variable="$ENV_VAR",
+                    prefix="file:",
+                ),
                 classes="note",
             ),
             Horizontal(
-                Static("Access key:", classes="label"),
+                Static(tr("Access key:"), classes="label"),
                 SecretInput(
-                    placeholder="your-key or $OVH_S3_ACCESS_KEY or file:/path",
+                    placeholder=tr(
+                        "your-key or {variable} or {path}",
+                        variable="$OVH_S3_ACCESS_KEY",
+                        path="file:/path",
+                    ),
                     id="ovh_input_s3_access_key",
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Secret key:", classes="label"),
+                Static(tr("Secret key:"), classes="label"),
                 SecretInput(
-                    placeholder="your-secret or $OVH_S3_SECRET_KEY or file:/path",
+                    placeholder=tr(
+                        "your-secret or {variable} or {path}",
+                        variable="$OVH_S3_SECRET_KEY",
+                        path="file:/path",
+                    ),
                     id="ovh_input_s3_secret_key",
                 ),
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Region:", classes="label"),
+                Static(tr("Region:"), classes="label"),
                 Select(
                     options=[
                         (label, code) for label, code in OVH_S3_REGIONS
@@ -444,9 +500,12 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 classes="setting_row",
             ),
             Horizontal(
-                Static("Endpoint URL:", classes="label"),
+                Static(tr("Endpoint URL:"), classes="label"),
                 Input(
-                    placeholder="https://s3.<region>.io.cloud.ovh.net (auto-derived from region — leave blank unless you have a custom endpoint)",
+                    placeholder=tr(
+                        "{url} (auto-derived from region — leave blank unless you have a custom endpoint)",
+                        url="https://s3.<region>.io.cloud.ovh.net",
+                    ),
                     id="ovh_input_s3_endpoint_url",
                 ),
                 classes="setting_row",
@@ -454,18 +513,18 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         ]
 
     def _action_buttons(self) -> List[Widget]:
-        test = Button(action_label("Test connection", "ctrl+t"), id="btn_ovh_test", variant="default")
-        back = Button("Back", id="btn_ovh_back")
+        test = Button(action_label(tr("Test connection"), "ctrl+t"), id="btn_ovh_test", variant="default")
+        back = Button(tr("Back"), id="btn_ovh_back")
         if self._account_mode:
-            return [test, Button(action_label("Test & save", "ctrl+s"), id="btn_ovh_save", variant="primary"), back]
-        save = Button(action_label("Save & enable", "ctrl+s"), id="btn_ovh_save", variant="primary")
-        keep_off = Button("Save", id="btn_ovh_disable")
+            return [test, Button(action_label(tr("Test & save"), "ctrl+s"), id="btn_ovh_save", variant="primary"), back]
+        save = Button(action_label(tr("Save & enable"), "ctrl+s"), id="btn_ovh_save", variant="primary")
+        keep_off = Button(tr("Save"), id="btn_ovh_disable")
         self._label_save_buttons(save, keep_off, self.app.config_manager.get().ovh.enabled)
         return [
             test,
             save,
             keep_off,
-            Button(action_label("Add another account", "ctrl+n"), id="btn_ovh_add_account"),
+            Button(action_label(tr("Add another account"), "ctrl+n"), id="btn_ovh_add_account"),
             back,
         ]
 
@@ -477,9 +536,9 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         "Disable OVH" while it is on, a plain "Save" while it is off (an
         Object-Storage-only setup saves its keys without listing servers).
         """
-        save.label = action_label("Save" if enabled else "Save & enable", "ctrl+s")
+        save.label = action_label(tr("Save") if enabled else tr("Save & enable"), "ctrl+s")
         # No key: Disable saves at once, with no confirm.
-        keep_off.label = "Disable OVH" if enabled else "Save"
+        keep_off.label = tr("Disable OVH") if enabled else tr("Save")
         keep_off.variant = "error" if enabled else "default"
 
     def on_mount(self) -> None:
@@ -543,7 +602,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         if index is None:
             return OVHAccount()
         if index >= len(ovh.accounts):
-            self.app.notify("That OVHcloud account no longer exists.", severity="error")
+            self.app.notify(tr("That OVHcloud account no longer exists."), severity="error")
             self.call_after_refresh(self.action_back)
             return None
         return ovh.accounts[index]
@@ -569,11 +628,11 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         # Empty SSH defaults fall back to the primary account's.
         if ovh.default_ssh_key:
             self.query_one("#ovh_input_default_ssh_key", Input).placeholder = (
-                f"{ovh.default_ssh_key} (as the primary account)"
+                tr("{value} (as the primary account)", value=ovh.default_ssh_key)
             )
         if ovh.default_username:
             self.query_one("#ovh_input_default_username", Input).placeholder = (
-                f"{ovh.default_username} (as the primary account)"
+                tr("{value} (as the primary account)", value=ovh.default_username)
             )
 
     def _show_auth(self, auth: str) -> None:
@@ -685,12 +744,12 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         values = self._collect_form_values()
         if not values['application_key'] or not values['application_secret']:
             self.app.notify(
-                "Application key and Secret are required to request a Consumer key.",
+                tr("Application key and Secret are required to request a Consumer key."),
                 severity="error",
             )
             return
 
-        self.app.notify("Requesting Consumer key from OVH...", severity="information")
+        self.app.notify(tr("Requesting Consumer key from OVH..."), severity="information")
         self.run_worker(
             self._do_request_consumer_key(values),
             name="ovh_request_ck",
@@ -709,8 +768,10 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         capability = runtime.package_management
         if runtime.is_frozen:
             self.app.notify(
-                "This packaged build is missing python-ovh. "
-                "Repair or reinstall the complete bundle.",
+                tr(
+                    "This packaged build is missing python-ovh. "
+                    "Repair or reinstall the complete bundle."
+                ),
                 severity="error",
                 timeout=10,
                 markup=False,
@@ -721,7 +782,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             argv = capability.dependency_install_argv(["ovh"])
         except RuntimeCapabilityError:
             self.app.notify(
-                "The current Servonaut runtime cannot install python-ovh.",
+                tr("The current Servonaut runtime cannot install python-ovh."),
                 severity="error",
                 timeout=10,
                 markup=False,
@@ -729,7 +790,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             return False
 
         self.app.notify(
-            "Installing python-ovh package...", severity="information", markup=False
+            tr("Installing python-ovh package..."), severity="information", markup=False
         )
 
         try:
@@ -741,7 +802,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         except (subprocess.CalledProcessError, OSError) as exc:
             logger.error("Failed to install python-ovh: %s", exc)
             self.app.notify(
-                "Failed to install python-ovh. Retry from a terminal.",
+                tr("Failed to install python-ovh. Retry from a terminal."),
                 severity="error",
                 timeout=10,
                 markup=False,
@@ -771,26 +832,28 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             if ck:
                 self.query_one("#ovh_input_consumer_key", Input).value = ck
                 self.query_one("#ovh_validation_url", Static).update(
-                    f"[bold $text-success]Consumer key received![/bold $text-success]\n"
-                    f"[dim]Validation URL (open in browser to activate):[/dim]\n"
-                    f"[$text-accent]{escape(url)}[/$text-accent]\n"
-                    f"[dim]After granting access, click 'Test connection'.[/dim]"
+                    "\n".join((
+                        tr("[bold $text-success]Consumer key received![/bold $text-success]"),
+                        tr("[dim]Validation URL (open in browser to activate):[/dim]"),
+                        f"[$text-accent]{escape(url)}[/$text-accent]",
+                        tr("[dim]After granting access, click 'Test connection'.[/dim]"),
+                    ))
                 )
                 self.app.notify(
-                    "Consumer key received! Open the validation URL to activate it.",
+                    tr("Consumer key received! Open the validation URL to activate it."),
                     severity="information",
                     timeout=10,
                 )
             else:
                 self.query_one("#ovh_validation_url", Static).update(
-                    "[$text-error]Failed to obtain Consumer key[/$text-error]"
+                    tr("[$text-error]Failed to obtain Consumer key[/$text-error]")
                 )
         except Exception as e:
             logger.error("Consumer key request failed: %s", e)
             self.query_one("#ovh_validation_url", Static).update(
-                "[$text-error]Failed to request Consumer key. Check credentials and try again.[/$text-error]"
+                tr("[$text-error]Failed to request Consumer key. Check credentials and try again.[/$text-error]")
             )
-            self.app.notify("Consumer key request failed. Check credentials.", severity="error")
+            self.app.notify(tr("Consumer key request failed. Check credentials."), severity="error")
 
     def _test_connection(self, save: bool = False) -> None:
         """Test OVH connection with current form values.
@@ -808,7 +871,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         if values.get('auth') == self._AUTH_OAUTH:
             if not (values['client_id'] and values['client_secret']):
                 self.app.notify(
-                    "Enter the Client ID and Client secret to test.",
+                    tr("Enter the Client ID and Client secret to test."),
                     severity="warning",
                 )
                 return
@@ -818,19 +881,21 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             # An extra account never borrows the primary's keys, so all
             # three must be its own.
             self.app.notify(
-                "Enter the Application key, Application secret and Consumer key "
-                "(or request one) to save this account.",
+                tr(
+                    "Enter the Application key, Application secret and Consumer key "
+                    "(or request one) to save this account."
+                ),
                 severity="warning",
             )
             return
         elif not values['application_key']:
             self.app.notify(
-                "Enter at least Application key and Consumer key to test.",
+                tr("Enter at least Application key and Consumer key to test."),
                 severity="warning",
             )
             return
 
-        self.query_one("#ovh_test_result", Static).update("[dim]Testing connection...[/dim]")
+        self.query_one("#ovh_test_result", Static).update(tr("[dim]Testing connection...[/dim]"))
         self.run_worker(
             self._do_test_connection(values, save=save),
             name="ovh_test",
@@ -860,35 +925,41 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             result = await svc.test_connection()
             if result['success']:
                 self.query_one("#ovh_test_result", Static).update(
-                    f"[$text-success]Connection successful! Account: {escape(result['account'])}[/$text-success]"
+                    tr(
+                        "[$text-success]Connection successful! Account: {account}[/$text-success]",
+                        account=escape(result['account']),
+                    )
                 )
                 self.app.notify(
-                    f"OVH connected as: {result['account']}",
+                    tr("OVH connected as: {account}", account=result['account']),
                     severity="information",
                     markup=False,
                 )
             else:
                 self.query_one("#ovh_test_result", Static).update(
-                    f"[$text-error]Connection failed: {escape(result['message'])}[/$text-error]"
+                    tr(
+                        "[$text-error]Connection failed: {error}[/$text-error]",
+                        error=escape(result['message']),
+                    )
                 )
                 self.app.notify(
-                    f"OVH connection failed: {result['message']}",
+                    tr("OVH connection failed: {error}", error=result['message']),
                     severity="error",
                     markup=False,
                 )
         except Exception as e:
             logger.error("OVH connection test failed: %s", e)
             self.query_one("#ovh_test_result", Static).update(
-                "[$text-error]Connection test failed. Check credentials and try again.[/$text-error]"
+                tr("[$text-error]Connection test failed. Check credentials and try again.[/$text-error]")
             )
-            self.app.notify("OVH connection test failed. Check credentials.", severity="error")
+            self.app.notify(tr("OVH connection test failed. Check credentials."), severity="error")
             result = {'success': False}
         if save:
             if result['success']:
                 await self._store_extra_account(values)
             else:
                 self.app.notify(
-                    "The account was not saved: its credentials do not work.",
+                    tr("The account was not saved: its credentials do not work."),
                     severity="error",
                     markup=False,
                 )
@@ -946,7 +1017,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.config_manager.save(config)
         except Exception as e:
             logger.error("Failed to save OVH config: %s", e)
-            self.app.notify("Failed to save OVH configuration. Check logs for details.", severity="error")
+            self.app.notify(tr("Failed to save OVH configuration. Check logs for details."), severity="error")
             return
         # Every surface moves to the saved accounts together, Object Storage
         # included (so the sidebar's S3 entry appears at once); disabling
@@ -959,7 +1030,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.query_one("#btn_ovh_disable", Button),
                 True,
             )
-            self.app.notify("OVH configuration saved.", severity="information")
+            self.app.notify(tr("OVH configuration saved."), severity="information")
             logger.info("OVH configuration saved: enabled=True, endpoint=%s", values['endpoint'])
             self.run_worker(
                 self._ensure_ovh_ready(),
@@ -968,8 +1039,8 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         else:
             self.app.notify(
-                "OVH disabled and settings saved." if was_enabled
-                else "OVH settings saved; OVHcloud stays disabled.",
+                tr("OVH disabled and settings saved.") if was_enabled
+                else tr("OVH settings saved; OVHcloud stays disabled."),
                 severity="information",
             )
             logger.info("OVH configuration saved: enabled=False")
@@ -992,9 +1063,11 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             config = self.app.config_manager.get()
             key = primary_label("ovh", config).lower()
             unavailable = getattr(getattr(self.app, "accounts", None), "unavailable", None) or {}
-            reason = unavailable.get(f"ovh:{key}") or "no usable OVH account"
+            reason = unavailable.get(f"ovh:{key}")
             self.app.notify(
-                f"OVH service init failed: {reason}",
+                tr("OVH service init failed: {reason}", reason=reason)
+                if reason
+                else tr("OVH service init failed: no usable OVH account"),
                 severity="error",
                 markup=False,
             )
@@ -1002,13 +1075,13 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         # Fetch instances immediately
-        self.app.notify("Fetching OVH instances...", severity="information")
+        self.app.notify(tr("Fetching OVH instances..."), severity="information")
         try:
             instances, error = await reload_provider_fleet(self.app, "ovh")
         except Exception as e:
             logger.error("OVH instance fetch failed: %s", e)
             self.app.notify(
-                f"OVH enabled but fetch failed: {e}",
+                tr("OVH enabled but fetch failed: {error}", error=e),
                 severity="warning",
                 timeout=8,
                 markup=False,
@@ -1017,17 +1090,22 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if error:
             self.app.notify(
-                f"OVH refresh incomplete. {error}", severity="warning", markup=False
+                tr("OVH refresh incomplete. {error}", error=error),
+                severity="warning", markup=False,
             )
         if instances:
             self.app.notify(
-                f"OVH enabled — {len(instances)} instances loaded.",
+                trn(
+                    "OVH enabled — {count} instance loaded.",
+                    "OVH enabled — {count} instances loaded.",
+                    count=len(instances),
+                ),
                 severity="information",
                 timeout=8,
             )
         else:
             self.app.notify(
-                "OVH enabled — no instances found. Check your filters and project IDs.",
+                tr("OVH enabled — no instances found. Check your filters and project IDs."),
                 severity="warning",
                 timeout=8,
             )
@@ -1076,12 +1154,12 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to save the OVH account: %s", exc)
             self.app.notify(
-                "Failed to save the OVH account. Check logs for details.", severity="error"
+                tr("Failed to save the OVH account. Check logs for details."), severity="error"
             )
             return
         rebuild_accounts(self.app)
         label = values['label']
-        self.app.notify(f"OVH account '{label}' saved.", markup=False)
+        self.app.notify(tr("OVH account '{label}' saved.", label=label), markup=False)
 
         if self._ovh_inventory() is not None:
             try:
@@ -1089,21 +1167,27 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             except Exception as exc:
                 logger.error("OVH fetch after adding an account failed: %s", exc)
                 self.app.notify(
-                    f"Listing the OVH instances failed: {exc}",
+                    tr("Listing the OVH instances failed: {error}", error=exc),
                     severity="warning",
                     markup=False,
                 )
             else:
                 if error:
                     self.app.notify(
-                        f"OVH refresh incomplete. {error}", severity="warning", markup=False
+                        tr("OVH refresh incomplete. {error}", error=error),
+                        severity="warning", markup=False,
                     )
                 count = sum(
                     1 for row in instances
                     if str(row.get("account") or "").lower() == label.lower()
                 )
                 self.app.notify(
-                    f"OVH account '{label}': {count} instance(s) loaded.",
+                    trn(
+                        "OVH account '{label}': {count} instance loaded.",
+                        "OVH account '{label}': {count} instances loaded.",
+                        label=label,
+                        count=count,
+                    ),
                     severity="information",
                     markup=False,
                 )

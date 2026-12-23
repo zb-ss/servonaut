@@ -15,10 +15,11 @@ from textual.containers import Container, Horizontal, ScrollableContainer, Verti
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._demo_resolve import fleet_server_name
-from servonaut.utils.markup import cell, literal, with_bold_values
+from servonaut.utils.markup import cell, literal, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
@@ -56,11 +57,11 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 104
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("m", "press_button('btn_move')", "Move IP", show=True),
-        Binding("r", "press_button('btn_rdns')", "Reverse DNS", show=True),
-        Binding("d", "press_button('btn_rdns_delete')", "Delete rDNS", show=True),
-        Binding("ctrl+s", "press_button('btn_move_confirm')", "Confirm move", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("m", "press_button('btn_move')", tr("Move IP"), show=True),
+        Binding("r", "press_button('btn_rdns')", tr("Reverse DNS"), show=True),
+        Binding("d", "press_button('btn_rdns_delete')", tr("Delete rDNS"), show=True),
+        Binding("ctrl+s", "press_button('btn_move_confirm')", tr("Confirm move"), show=True),
     ]
 
     # Label of the chosen account; "" is the default account.
@@ -93,7 +94,7 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("IP management")
+        yield WorkspaceControls(tr("IP management"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
@@ -101,12 +102,12 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 Horizontal(
                     Vertical(
                         Static(
-                            "OVH IP management",
+                            tr("OVH IP management"),
                             id="ip_mgmt_title",
                             classes="screen-title",
                         ),
                         Static(
-                            "Select an IP to move its routing or manage its reverse DNS.",
+                            tr("Select an IP to move its routing or manage its reverse DNS."),
                             classes="resource-context",
                         ),
                         classes="provider-account-heading",
@@ -118,39 +119,39 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 ),
                 Horizontal(
                     Vertical(
-                        Static("IP inventory", classes="resource-section-title"),
+                        Static(tr("IP inventory"), classes="resource-section-title"),
                         RedrawnTable(id="ip_table"),
                         classes="resource-panel provider-account-inventory",
                     ),
                     Vertical(
-                        Static("IP operations", classes="resource-section-title"),
+                        Static(tr("IP operations"), classes="resource-section-title"),
                         Static(
-                            "Choose a row with Enter or a row click before applying a change.",
+                            tr("Choose a row with {key} or a row click before applying a change.", key="Enter"),
                             classes="resource-context",
                         ),
                         Static(
-                            "No IP selected.", id="ip_selected_context",
+                            tr("No IP selected."), id="ip_selected_context",
                             classes="provider-account-selection", markup=False,
                         ),
                         Horizontal(
-                            Button(action_label("Move IP", "m"), variant="default", id="btn_move"),
+                            Button(action_label(tr("Move IP"), "m"), variant="default", id="btn_move"),
                             Button(
-                                action_label("Set reverse DNS", "r"), variant="default", id="btn_rdns"
+                                action_label(tr("Set reverse DNS"), "r"), variant="default", id="btn_rdns"
                             ),
-                            Button("Back", variant="default", id="btn_back"),
+                            Button(tr("Back"), variant="default", id="btn_back"),
                             id="ip_actions",
                         ),
                         Container(
                             Static(
-                                "[bold]Move failover IP[/bold]",
+                                f"[bold]{tr('Move failover IP')}[/bold]",
                                 id="move_form_title",
                             ),
                             Input(
-                                placeholder="Target service (e.g. vps-abc123.ovh.net)",
+                                placeholder=tr("Target service (e.g. {name})", name="vps-abc123.ovh.net"),
                                 id="input_move_target",
                             ),
                             Button(
-                                action_label("Confirm move", "ctrl+s"),
+                                action_label(tr("Confirm move"), "ctrl+s"),
                                 variant="warning",
                                 id="btn_move_confirm",
                             ),
@@ -158,19 +159,19 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                         ),
                         Container(
                             Static(
-                                "[bold]Reverse DNS[/bold]",
+                                f"[bold]{tr('Reverse DNS')}[/bold]",
                                 id="rdns_form_title",
                             ),
                             Input(
-                                placeholder="server.example.com",
+                                placeholder="server.example.com",  # not-ui: example hostname
                                 id="input_rdns",
                             ),
                             Horizontal(
                                 Button(
-                                    "Set", variant="default", id="btn_rdns_set"
+                                    trc("verb", "Set"), variant="default", id="btn_rdns_set"
                                 ),
                                 Button(
-                                    action_label("Delete", "d"), variant="error", id="btn_rdns_delete"
+                                    action_label(tr("Delete"), "d"), variant="error", id="btn_rdns_delete"
                                 ),
                                 id="rdns_btn_row",
                             ),
@@ -191,7 +192,7 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def on_mount(self) -> None:
         table = self.query_one("#ip_table", DataTable)
-        table.add_columns("IP", "Type", "Routed to", "Reverse DNS")
+        table.add_columns(tr("IP"), tr("Type"), tr("Routed to"), tr("Reverse DNS"))
         table.cursor_type = "row"
         picker = self.query_one("#ip_mgmt_account", AccountPicker)
         self._account = picker.account
@@ -270,13 +271,13 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         except NoMatches:
             return
         if self._selected_ip is None:
-            context.update("No IP selected.")
+            context.update(tr("No IP selected."))
             return
         address = str(self._selected_ip.get("ip") or "—")
         if self.app.demo_mode:
             redactor = self.app.redaction_service
-            address = redactor.redact_host(address) if redactor else "Hidden"
-        context.update(literal(f"Selected IP\n{address}"))
+            address = redactor.redact_host(address) if redactor else tr("Hidden")
+        context.update(literal(f"{tr('Selected IP')}\n{address}"))
 
     def action_back(self) -> None:
         if self._close_open_form():
@@ -324,20 +325,20 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _load_ips(self) -> None:
         svc = self._ip_service()
         if svc is None:
-            self.notify("OVH IP service is not available.", severity="error")
+            self.notify(tr("OVH IP service is not available."), severity="error")
             return
 
         # Only the latest load draws: a change reloads the list itself, and an
         # older load still running must not draw over it.
         self._loads += 1
         load = self._loads
-        with self._read_loading.running('Loading IPs…'):
+        with self._read_loading.running(tr('Loading IPs…')):
             try:
                 ips = await svc.list_ips()
             except Exception as exc:
                 logger.error("Error loading OVH IPs: %s", exc)
                 if load == self._loads:
-                    self.notify(f"Failed to load IPs: {describe_provider_error(exc)}", severity="error", markup=False)
+                    self.notify(tr("Failed to load IPs: {error}", error=describe_provider_error(exc)), severity="error", markup=False)
                 return
             if load != self._loads:
                 return
@@ -356,7 +357,7 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         self._update_selected_context()
 
         if not self._ips:
-            self.notify("No IPs found on this account.", severity="information")
+            self.notify(tr("No IPs found on this account."), severity="information")
             return
 
         def _h(x: str, *, is_service: bool = False) -> str:
@@ -364,7 +365,7 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode:
                 redactor = self.app.redaction_service
                 if redactor is None:
-                    return "Hidden"
+                    return tr("Hidden")
                 value = redactor.redact_instance_id(x) if is_service else x
                 return redactor.redact_host(value)
             return x
@@ -375,7 +376,7 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 return _h(routed_to, is_service=True)
             if self.app.demo_mode:
                 redactor = self.app.redaction_service
-                return redactor.redact_name(name) if redactor else "Hidden"
+                return redactor.redact_name(name) if redactor else tr("Hidden")
             return name
 
         for ip in self._ips:
@@ -398,31 +399,34 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _on_confirm_move(self) -> None:
         """Validate selection and target, then confirm move via modal."""
         if self._selected_ip is None:
-            self.notify("Please select an IP from the table first.", severity="warning")
+            self.notify(tr("Please select an IP from the table first."), severity="warning")
             return
 
         ip_addr = str(self._selected_ip.get("ip") or "")
         if not ip_addr:
-            self.notify("Selected IP has no address.", severity="warning")
+            self.notify(tr("Selected IP has no address."), severity="warning")
             return
 
         target = self.query_one("#input_move_target", Input).value.strip()
         if not target:
-            self.notify("Please enter a target service name.", severity="warning")
+            self.notify(tr("Please enter a target service name."), severity="warning")
             return
 
         from servonaut.screens.confirm_action import ConfirmActionScreen
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Move failover IP",
-                description=with_bold_values("Move {} to {}.", ip_addr, target),
+                title=tr("Move failover IP"),
+                description=message_content(
+                    tr("Move [bold]{address}[/bold] to [bold]{target}[/bold].", address="${address}", target="${target}"),
+                    address=ip_addr, target=target,
+                ),
                 consequences=[
-                    "The IP will be detached from its current service",
-                    "Connectivity to the current service via this IP will be lost",
+                    tr("The IP will be detached from its current service"),
+                    tr("Connectivity to the current service via this IP will be lost"),
                 ],
                 confirm_text=ip_addr,
-                action_label="Move IP",
+                action_label=tr("Move IP"),
                 severity="warning",
             )
         )
@@ -447,18 +451,18 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _do_move_ip(self, ip: str, target: str) -> None:
         svc = self._ip_service()
         if svc is None:
-            self.notify("OVH IP service is not available.", severity="error")
+            self.notify(tr("OVH IP service is not available."), severity="error")
             return
 
         try:
             await svc.move_failover_ip(ip, target)
-            self.notify(f"IP {ip} is being moved to {target}.", severity="information")
+            self.notify(tr("IP {address} is being moved to {target}.", address=ip, target=target), severity="information")
             self._hide_move_form()
             self.query_one("#input_move_target", Input).value = ""
             await self._load_ips()
         except Exception as exc:
             logger.error("Error moving IP %s: %s", ip, exc)
-            self.notify(f"Move failed: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Move failed: {error}", error=describe_provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Reverse DNS
@@ -481,17 +485,17 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         """Set reverse DNS for the selected IP."""
         ip_block, ip = self._get_selected_ips_for_rdns()
         if not ip_block:
-            self.notify("Please select an IP from the table first.", severity="warning")
+            self.notify(tr("Please select an IP from the table first."), severity="warning")
             return
 
         reverse = self.query_one("#input_rdns", Input).value.strip()
         if not reverse:
-            self.notify("Please enter a reverse DNS hostname.", severity="warning")
+            self.notify(tr("Please enter a reverse DNS hostname."), severity="warning")
             return
 
         svc = self._ip_service()
         if svc is None:
-            self.notify("OVH IP service is not available.", severity="error")
+            self.notify(tr("OVH IP service is not available."), severity="error")
             return
 
         ovh_audit = getattr(self.app, "ovh_audit", None)
@@ -513,33 +517,39 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _do_set_rdns(self, svc, ip_block: str, ip: str, reverse: str) -> None:
         try:
             await svc.set_reverse_dns(ip_block, ip, reverse)
-            self.notify(f"Reverse DNS set to {reverse!r} for {ip}.", severity="information")
+            self.notify(
+                tr("Reverse DNS set to {hostname} for {address}.", hostname=repr(reverse), address=ip),
+                severity="information",
+            )
             self._hide_rdns_form()
             self.query_one("#input_rdns", Input).value = ""
             await self._load_ips()
         except Exception as exc:
             logger.error("Error setting reverse DNS for %s: %s", ip, exc)
-            self.notify(f"Set reverse DNS failed: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Set reverse DNS failed: {error}", error=describe_provider_error(exc)), severity="error", markup=False)
 
     async def _on_delete_rdns(self) -> None:
         """Delete reverse DNS for the selected IP after confirmation."""
         ip_block, ip = self._get_selected_ips_for_rdns()
         if not ip_block:
-            self.notify("Please select an IP from the table first.", severity="warning")
+            self.notify(tr("Please select an IP from the table first."), severity="warning")
             return
 
         from servonaut.screens.confirm_action import ConfirmActionScreen
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Delete reverse DNS",
-                description=with_bold_values("Remove the reverse DNS record for {}.", ip),
+                title=tr("Delete reverse DNS"),
+                description=message_content(
+                    tr("Remove the reverse DNS record for [bold]{address}[/bold].", address="${address}"),
+                    address=ip,
+                ),
                 consequences=[
-                    "The existing PTR record will be deleted",
-                    "Reverse DNS lookups for this IP will return no result",
+                    tr("The existing PTR record will be deleted"),
+                    tr("Reverse DNS lookups for this IP will return no result"),
                 ],
                 confirm_text=ip,
-                action_label="Delete rDNS",
+                action_label=tr("Delete rDNS"),
                 severity="warning",
             )
         )
@@ -558,7 +568,7 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         svc = self._ip_service()
         if svc is None:
-            self.notify("OVH IP service is not available.", severity="error")
+            self.notify(tr("OVH IP service is not available."), severity="error")
             return
 
         self.run_worker(
@@ -569,9 +579,9 @@ class OVHIPManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _do_delete_rdns(self, svc, ip_block: str, ip: str) -> None:
         try:
             await svc.delete_reverse_dns(ip_block, ip)
-            self.notify(f"Reverse DNS deleted for {ip}.", severity="information")
+            self.notify(tr("Reverse DNS deleted for {address}.", address=ip), severity="information")
             self._hide_rdns_form()
             await self._load_ips()
         except Exception as exc:
             logger.error("Error deleting reverse DNS for %s: %s", ip, exc)
-            self.notify(f"Delete reverse DNS failed: {describe_provider_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Delete reverse DNS failed: {error}", error=describe_provider_error(exc)), severity="error", markup=False)

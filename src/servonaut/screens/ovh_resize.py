@@ -10,9 +10,10 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import escape_markup as escape, with_bold_values
+from servonaut.utils.markup import escape_markup as escape, message_content
 from servonaut.screens._demo_resolve import real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -41,8 +42,8 @@ class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, Wor
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("u", "press_button('btn_upgrade')", "Upgrade", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("u", "press_button('btn_upgrade')", tr("Upgrade"), show=True),
     ]
 
     AUTO_FOCUS = "#resize_container"
@@ -65,49 +66,63 @@ class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, Wor
         """Compose the resize UI."""
         name = self._instance.get('name') or self._instance.get('id', 'VPS')
         yield SafeHeader()
-        yield WorkspaceControls("Resize")
+        yield WorkspaceControls(tr("Resize"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 BusyIndicator(id="read_loading", classes="read-loading"),
                 Vertical(
                     Static(
-                        f"[bold $text-accent]Resize VPS: {escape(str(name))}[/bold $text-accent]",
+                        tr(
+                            "[bold $text-accent]Resize VPS: {server}[/bold $text-accent]",
+                            server=escape(str(name)),
+                        ),
                         id="resize_title",
                     ),
                     Static(
-                        "Choose an upgrade plan for this VPS. "
-                        "Downgrades are not supported by OVHcloud.",
+                        tr(
+                            "Choose an upgrade plan for this VPS. "
+                            "Downgrades are not supported by OVHcloud."
+                        ),
                         id="resize_description",
                     ),
                     classes="provider-lifecycle-heading",
                 ),
                 Horizontal(
                     Container(
-                        Static("[bold]Available upgrade plans[/bold]", classes="provider_catalog_heading"),
+                        Static(tr("[bold]Available upgrade plans[/bold]"), classes="provider_catalog_heading"),
                         RedrawnTable(id="models_table"),
                         classes="provider_maintenance_catalog",
                     ),
                     Vertical(
                         Static(
-                            "[bold]Current instance[/bold]\n" + "\n".join(
-                                f"[dim]{label}:[/dim] {escape(str(self._instance[key]))}"
-                                for key, label in (("id", "ID"), ("type", "Plan"), ("ram_gb", "RAM (GB)"), ("region", "Region"), ("account", "Account"))
-                                if self._instance.get(key)
-                            ),
+                            "\n".join((
+                                tr("[bold]Current instance[/bold]"),
+                                *(
+                                    f"[dim]{label}[/dim] {escape(str(self._instance[key]))}"
+                                    for key, label in (
+                                        ("id", tr("ID:")),
+                                        ("type", tr("Plan:")),
+                                        ("ram_gb", tr("RAM (GB):")),
+                                        ("region", tr("Region:")),
+                                        ("account", tr("Account:")),
+                                    )
+                                    if self._instance.get(key)
+                                ),
+                            )),
                             id="resize_context", classes="provider_instance_context",
                         ),
                         Static(
-                            "[dim]Select a plan and click Upgrade[/dim]",
+                            tr("[dim]Select a plan and click Upgrade[/dim]"),
                             id="resize_hint",
                         ),
                         Horizontal(
                             Button(
-                                action_label("Upgrade selected", "u"),
+                                action_label(tr("Upgrade selected"), "u"),
                                 variant="warning",
                                 id="btn_upgrade",
                             ),
-                            Button("Back", variant="default", id="btn_back"),
+                            Button(tr("Back"), variant="default", id="btn_back"),
                             id="resize_actions",
                         ),
                         classes="provider-lifecycle-operations",
@@ -122,7 +137,9 @@ class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, Wor
     def on_mount(self) -> None:
         """Set up the DataTable and start loading upgrade models."""
         table = self.query_one("#models_table", DataTable)
-        table.add_columns("Model", "vCPUs", "RAM", "Disk", "Price")
+        table.add_columns(
+            trc("server plan", "Model"), tr("vCPUs"), tr("RAM"), tr("Disk"), tr("Price"),
+        )
         table.cursor_type = "row"
         self.run_worker(self._load_models(), exclusive=True)
 
@@ -130,26 +147,29 @@ class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, Wor
         """Fetch available upgrade models and populate the DataTable."""
         vps_name = real_instance_id(self.app, self._instance.get('id', ''))
         if not vps_name:
-            self.notify("No VPS ID found in instance data.", severity="error")
+            self.notify(tr("No VPS ID found in instance data."), severity="error")
             return
 
         ovh_vps_service = self._ovh_service("vps")
         if ovh_vps_service is None:
-            self.notify("OVH VPS service is not available.", severity="error")
+            self.notify(tr("OVH VPS service is not available."), severity="error")
             return
 
         try:
-            with self._read_loading.running('Loading upgrade plans…'):
+            with self._read_loading.running(tr('Loading upgrade plans…')):
                 self._models = await ovh_vps_service.list_upgrade_models(vps_name)
         except Exception as e:
             logger.error("Error loading VPS upgrade models: %s", e)
-            self.notify(f"Failed to load upgrade models: {describe_provider_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Failed to load upgrade models: {error}", error=describe_provider_error(e)),
+                severity="error", markup=False,
+            )
             return
 
         table = self.query_one("#models_table", DataTable)
         table.clear()
         if not self._models:
-            self.notify("No upgrade plans available for this VPS.", severity="warning")
+            self.notify(tr("No upgrade plans available for this VPS."), severity="warning")
             return
 
         for model in self._models:
@@ -183,11 +203,11 @@ class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, Wor
         row_key = table.cursor_row
 
         if row_key < 0 or row_key >= len(self._models):
-            self.notify("Please select a plan from the list.", severity="warning")
+            self.notify(tr("Please select a plan from the list."), severity="warning")
             return
 
         model = self._models[row_key]
-        model_name = model.get('name', 'Unknown')
+        model_name = model.get('name', 'Unknown')  # not-ui: fallback value sent to the API
         shown_id = self._instance.get('id', '')
         # The row may carry demo-mode fakes: show them, act on the real VPS.
         vps_name = real_instance_id(self.app, shown_id)
@@ -197,17 +217,23 @@ class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, Wor
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Resize VPS",
-                description=with_bold_values(
-                    "Upgrade {} to plan {}.", instance_name, model_name,
+                title=tr("Resize VPS"),
+                description=message_content(
+                    tr(
+                        "Upgrade [bold]{server}[/bold] to plan [bold]{plan}[/bold].",
+                        server="${server}",
+                        plan="${plan}",
+                    ),
+                    server=instance_name,
+                    plan=model_name,
                 ),
                 consequences=[
-                    "The VPS will be temporarily unavailable during the resize",
-                    "Billing will change to the new plan immediately",
-                    "Downgrades are not possible after this operation",
+                    tr("The VPS will be temporarily unavailable during the resize"),
+                    tr("Billing will change to the new plan immediately"),
+                    tr("Downgrades are not possible after this operation"),
                 ],
                 confirm_text=instance_name,
-                action_label="Upgrade now",
+                action_label=tr("Upgrade now"),
                 severity="warning",
             )
         )
@@ -227,19 +253,26 @@ class OVHResizeScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, Wor
 
         ovh_vps_service = self._ovh_service("vps")
         if ovh_vps_service is None:
-            self.notify("OVH VPS service is not available.", severity="error")
+            self.notify(tr("OVH VPS service is not available."), severity="error")
             return
 
         try:
             await ovh_vps_service.upgrade(vps_name, model_name)
             self.notify(
-                f"Upgrade of {instance_name} to {model_name} has been queued.",
+                tr(
+                    "Upgrade of {server} to {plan} has been queued.",
+                    server=instance_name,
+                    plan=model_name,
+                ),
                 severity="information",
                 markup=False,
             )
         except Exception as e:
             logger.error("VPS upgrade failed: %s", e)
-            self.notify(f"Upgrade failed: {describe_provider_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Upgrade failed: {error}", error=describe_provider_error(e)),
+                severity="error", markup=False,
+            )
 
     def action_back(self) -> None:
         """Navigate back."""
