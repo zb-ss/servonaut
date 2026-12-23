@@ -64,13 +64,19 @@ REVIEWED_COVERED_TOOLS = frozenset({
 })
 
 
+#: Power tools listed ahead of the hosted tool catalog, so not offered to the
+#: chat yet; each must already need a yes/no of its own.
+POWER_TOOLS_NOT_YET_IN_CHAT = frozenset({"server_reboot", "server_start", "server_stop"})
+
+
 def test_every_yes_no_chat_tool_was_reviewed_for_allow_all():
     from servonaut.mcp.tool_schemas import chat_tool_names
 
     standard = {name for name in chat_tool_names() if confirmation_tier(name) == "standard"}
     unreviewed = standard - REVIEWED_COVERED_TOOLS - POWER_TOOLS
     assert not unreviewed, f"review for 'Allow all for this chat': {sorted(unreviewed)}"
-    assert POWER_TOOLS <= standard
+    assert POWER_TOOLS <= standard | POWER_TOOLS_NOT_YET_IN_CHAT
+    assert all(confirmation_tier(name) == "standard" for name in POWER_TOOLS_NOT_YET_IN_CHAT)
     assert not REVIEWED_COVERED_TOOLS & POWER_TOOLS
 
 

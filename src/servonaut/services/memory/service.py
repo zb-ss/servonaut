@@ -25,6 +25,8 @@ from .finding_rank import rank_findings
 from .interfaces import MemoryServiceInterface, MemoryModuleMissingError, ModuleProberInterface, ModuleResult
 from .provider import instance_provider
 from .redaction import default_redactor, noop_redactor, scan_for_secrets
+from servonaut.providers.rows import ssh_hints
+from servonaut.services.connection_service import hinted_login
 from servonaut.services.ssh_mux import DIRECT_OPTIONS, ControlMaster, multiplexing_supported
 from .status import BUSY_BUILD_REASON, STOPPED_REASON, is_stopped_instance
 from .store import MemoryStore, RecordLockTimeout, _validate_finding_id
@@ -1751,7 +1753,7 @@ class MemoryService(MemoryServiceInterface):
                 pass
 
             username = (
-                (profile.username if profile else None)
+                hinted_login(instance, profile)
                 or (config_obj.default_username if config_obj else None)
                 or "ec2-user"
             )
@@ -1761,7 +1763,7 @@ class MemoryService(MemoryServiceInterface):
                 "username": username,
                 "key_path": key_path,
                 "proxy_args": proxy_args,
-                "port": None,
+                "port": ssh_hints(instance).port,
                 "extra_options": extra_options,
             }
 

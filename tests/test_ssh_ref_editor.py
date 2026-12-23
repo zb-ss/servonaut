@@ -346,7 +346,7 @@ class TestCustomServerRefs:
 
     @pytest.mark.parametrize("name", ["_do_save", "_do_delete"])
     def test_unsupported_row_makes_no_call(self, name):
-        row = {"id": "g-1", "name": "web-1", "provider": "gcp"}
+        row = {"id": "g-1", "name": "web-1", "provider": "examplecloud"}
         screen, bw, app = self._run(row, name)
         app.notify.assert_called_once_with(
             _UNSUPPORTED_SERVER, severity="error", markup=False

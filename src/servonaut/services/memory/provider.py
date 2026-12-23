@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Mapping
 
+from servonaut.providers.descriptors import registered
 from servonaut.utils.instance_resolver import is_robot_instance_id
 
 # EC2 instance id shape. Custom servers are always "custom-<name>", so an id
@@ -66,9 +67,15 @@ def instance_provider(instance: Mapping[str, Any]) -> str:
 
 
 def provider_for_sync_record(instance_id: str, provider: str) -> str:
-    """Recover the local Robot namespace through the companion's generic provider."""
+    """Recover a local namespace the companion files under a generic provider."""
     if provider != SHARED_MEMORY_PROVIDER and is_robot_instance_id(instance_id):
         return "hetzner-robot"
+    if provider == "custom":
+        # A registered provider's server is sent as custom. No family may
+        # begin another or "custom", so the id names at most one.
+        for descriptor in registered():
+            if instance_id.startswith(f"{descriptor.id}-"):
+                return descriptor.id
     return provider
 
 

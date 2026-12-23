@@ -166,6 +166,32 @@ _SERVER_ACCOUNT = (
     "Account label the server is in; omit to use the account whose "
     "inventory lists it (else the default account)."
 )
+
+
+def _server_power_tool(what: str, consequence: str) -> Dict[str, Any]:
+    """Entry of a power tool for servers of connected providers."""
+    return {
+        "description": (
+            f"{what} AWS, OVH and Hetzner servers have their own power tools and "
+            f"are refused here. Returns once the provider accepts the request. "
+            f"{consequence}"
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "identifier": {
+                    "type": "string",
+                    "description": _INSTANCE_REF,
+                },
+                "account": _account(
+                    "Account label the server is in; omit to take it from the server."
+                ),
+            },
+            "required": ["identifier"],
+        },
+        "chat_exposed": False,
+        "required_service": "server_power",
+    }
 _SITE_ACCOUNT = (
     "AWS account label a WebACL/ALB ARN site (or a named ban config) is in; "
     "omit for the default account. An instance site always uses its own "
@@ -1221,6 +1247,24 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "chat_exposed": True,
         "required_service": "hetzner",
     },
+
+    # --- Power of connected providers' servers -------------------------
+    # Not offered to chat yet: the hosted tool catalog does not list them.
+    # ``chat_exposed`` is the switch; the bridge already routes them.
+    "server_start": _server_power_tool(
+        "Start a stopped server of a connected provider.",
+        "Billing for a running server may resume. Confirm with the user before calling.",
+    ),
+    "server_stop": _server_power_tool(
+        "Stop a running server of a connected provider.",
+        "Its services go offline until it is started again. Confirm with the user "
+        "before calling.",
+    ),
+    "server_reboot": _server_power_tool(
+        "Reboot a server of a connected provider.",
+        "Its services are interrupted while it restarts. Confirm with the user "
+        "before calling.",
+    ),
 
     # --- OVH instance lifecycle ----------------------------------------
     "ovh_create_instance": {
@@ -3725,6 +3769,7 @@ def mcp_tool_list(
     have_memory: bool = True,
     have_aws: bool = True,
     have_hetzner_robot: bool = True,
+    have_server_power: bool = True,
 ) -> list:
     """Build the list of ``mcp.types.Tool`` objects for the MCP server.
 
@@ -3734,6 +3779,8 @@ def mcp_tool_list(
     being wired up; ``ip_ban`` is gated on at least one ban configuration
     existing (the service itself is always present); ``memory`` is gated on
     the memory subsystem being wired and enabled (``config.memory.enabled``).
+    The ``server_*`` power tools are gated on a connected provider with a power
+    action having a usable account.
 
     The AWS tools (EC2, CloudWatch, CloudTrail, WAF, RDS) are gated on AWS
     being switched on in Settings (``aws.enabled``, on by default). Session and
@@ -3749,6 +3796,7 @@ def mcp_tool_list(
         'ip_ban': have_ip_ban,
         'memory': have_memory,
         'aws': have_aws,
+        'server_power': have_server_power,
     }
     out = []
     for name, spec in TOOL_SCHEMAS.items():

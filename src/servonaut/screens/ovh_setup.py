@@ -584,7 +584,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
             widget.display = auth == self._AUTH_OAUTH
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "ovh_select_auth" and event.value is not Select.BLANK:
+        if event.select.id == "ovh_select_auth" and event.value is not Select.NULL:
             self._show_auth(str(event.value))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -632,7 +632,7 @@ class OVHSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         s3_secret_key = self.query_one("#ovh_input_s3_secret_key", Input).value.strip()
         s3_region_sel = self.query_one("#ovh_input_s3_region", Select)
         s3_region = (
-            "" if s3_region_sel.value is Select.BLANK else str(s3_region_sel.value)
+            "" if s3_region_sel.value is Select.NULL else str(s3_region_sel.value)
         )
         s3_endpoint_url = self.query_one("#ovh_input_s3_endpoint_url", Input).value.strip()
         values = {

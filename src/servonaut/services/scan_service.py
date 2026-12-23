@@ -17,6 +17,7 @@ from servonaut.services.interfaces import (
 )
 from servonaut.config.manager import ConfigManager
 from servonaut.services.bw_key_notice import BW_ITEM_ID, BW_KEY_UNAVAILABLE, bw_key_notice, uses_bw_key
+from servonaut.services.connection_service import hinted_login
 from servonaut.services.ssh_host_keys import (
     HostKeyPolicy,
     HostKeyTarget,
@@ -348,7 +349,7 @@ class ScanService(ScanServiceInterface):
             key_path = instance.get('ssh_key') or instance.get('key_name') or None
         else:
             username = (
-                (profile.username if profile else None)
+                hinted_login(instance, profile)
                 or self._config_manager.get().default_username
             )
             key_path = ssh_service.get_key_path(instance.get('id', ''))
