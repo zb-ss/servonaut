@@ -18,7 +18,7 @@ from textual.widgets import Button, DataTable, Input, Select, Static
 from servonaut.config import manager as manager_module
 from servonaut.config import secrets as config_secrets
 from servonaut.config.manager import ConfigManager
-from servonaut.config.schema import AppConfig
+from servonaut.config.schema import AppConfig, IPBanConfig
 from servonaut.screens.settings.panels import ip_ban as panel_module
 from servonaut.services.accounts import aws_account
 from tests._account_fixtures import build_registry
@@ -169,6 +169,20 @@ async def _open_form(app: _IPBanHost, pilot: Pilot, panel, method: str) -> None:
     panel.query_one("#ipban_select_region", Select).value = "eu-west-1"
     panel.query_one("#ipban_select_account", Select).value = "secondary"
     await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_a_name_with_square_brackets_is_shown_in_full(monkeypatch, manager) -> None:
+    config = manager.get()
+    config.ip_ban_configs = [
+        IPBanConfig(name="[office] list\\", method="waf", region="eu-west-1", ip_set_name="[a] set"),
+    ]
+    app = _host(monkeypatch, manager, True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _ready(app, pilot)
+        await wait_until(lambda: "eu-west-1" in _paint(app))
+        assert "[office] list\\ " in _paint(app)
+        assert "IP Set: [a] set" in _paint(app)
 
 
 @pytest.mark.asyncio

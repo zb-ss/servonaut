@@ -37,7 +37,7 @@ from servonaut.screens._provider_accounts import (
 from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.settings.forms import setting_row
 from servonaut.services.accounts.aws_account import aws_client
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import cell, literal
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
@@ -380,7 +380,7 @@ class IpBanPanel(SettingsPanel):
             cells = [name, cfg.method, cfg.region or tr("N/A"), details]
             if multi:
                 cells.insert(1, self._account_cell(cfg.account))
-            table.add_row(*cells)
+            table.add_row(*(cell(value) for value in cells))
 
     def _account_cell(self, account: str) -> str:
         """An entry's account as the table shows it; flags a removed one.

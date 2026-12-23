@@ -47,7 +47,7 @@ _NOT_A_NUMBER = {
     "memory_snapshot_stale": tr("Snapshot stale threshold must be a whole number (seconds)."),
     "memory_first_connect_reprompt": tr("First-connect reprompt must be a whole number (seconds)."),
     "memory_auto_scan_interval": tr("Auto-scan interval must be a whole number (seconds)."),
-    "memory_findings_index_char_cap": tr("Findings index char cap must be a whole number (seconds)."),
+    "memory_findings_index_char_cap": tr("Findings index char cap must be a whole number."),
 }
 _NEGATIVE = {
     "memory_snapshot_stale": tr("Snapshot stale threshold must be zero or greater."),

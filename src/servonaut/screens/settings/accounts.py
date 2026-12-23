@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from servonaut.i18n import tr, trc, trn
-from servonaut.utils.markup import escape_markup as escape
+from servonaut.utils.markup import cell, escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -81,8 +81,8 @@ _NOUN_TEXT: Dict[str, _NounText] = {
     ),
     "project": _NounText(
         add=tr("Add project"),
-        select_to_edit=tr("Select an project to edit"),
-        select_to_remove=tr("Select an project to remove"),
+        select_to_edit=tr("Select a project to edit"),
+        select_to_remove=tr("Select a project to remove"),
         gone=tr("That project no longer exists"),
         confirm_removal=lambda provider, name: tr(
             "Remove the {provider} project [b]{name}[/b]?", provider=provider, name=name
@@ -97,8 +97,8 @@ _NOUN_TEXT: Dict[str, _NounText] = {
     ),
     "Robot account": _NounText(
         add=tr("Add Robot account"),
-        select_to_edit=tr("Select an Robot account to edit"),
-        select_to_remove=tr("Select an Robot account to remove"),
+        select_to_edit=tr("Select a Robot account to edit"),
+        select_to_remove=tr("Select a Robot account to remove"),
         gone=tr("That Robot account no longer exists"),
         confirm_removal=lambda provider, name: tr(
             "Remove the {provider} Robot account [b]{name}[/b]?", provider=provider, name=name
@@ -634,7 +634,7 @@ class AccountsSection(ButtonKeysMixin, Vertical):
         for row in self._rows:
             status = account_status(self.app, config, self.PROVIDER, row)
             shown, *rest = self.redacted_cells(config, row)
-            table.add_row(shown, status, *rest)
+            table.add_row(*(cell(value) for value in (shown, status, *rest)))
         if 0 < cursor < table.row_count:
             table.move_cursor(row=cursor)
 
