@@ -11,6 +11,7 @@ from textual.containers import Container, Horizontal, ScrollableContainer, Verti
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Markdown, Select, Static
 
+from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.action_button import action_label
 from servonaut.styles import CSS_FILES as _APP_CSS_FILES
@@ -21,10 +22,10 @@ from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, Di
 
 _PROVIDER_LABELS = {
     "openai": "OpenAI",
-    "anthropic": "Anthropic",
-    "gemini": "Google Gemini",
-    "ollama": "Ollama",
-    "servonaut": "Servonaut AI",
+    "anthropic": "Anthropic",  # not-ui: product name
+    "gemini": "Google Gemini",  # not-ui: product name
+    "ollama": "Ollama",  # not-ui: product name
+    "servonaut": "Servonaut AI",  # not-ui: product name
 }
 
 
@@ -146,7 +147,7 @@ class MemorySummaryScreen(WorkspaceScreen):
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
     ]
 
     def __init__(
@@ -164,7 +165,7 @@ class MemorySummaryScreen(WorkspaceScreen):
     def compose(self) -> ComposeResult:
         """Compose a focused, scrollable Markdown reading surface."""
         yield SafeHeader()
-        yield WorkspaceControls("Memory summary")
+        yield WorkspaceControls(tr("Memory summary"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield Container(
@@ -177,19 +178,19 @@ class MemorySummaryScreen(WorkspaceScreen):
                 ),
                 Horizontal(
                     Container(
-                        Static("Source and provenance", classes="memory-summary-heading"),
+                        Static(tr("Source and provenance"), classes="memory-summary-heading"),
                         ScrollableContainer(
                             Static(escape(self._source_label), id="memory-summary-source"),
                             id="memory-summary-provenance-scroll",
                         ),
                         Horizontal(
-                            Button("Back", variant="primary", id="memory-summary-back"),
+                            Button(tr("Back"), variant="primary", id="memory-summary-back"),
                             id="memory-summary-actions",
                         ),
                         id="memory-summary-provenance",
                     ),
                     Container(
-                        Static("Summary", id="memory-summary-reader-heading", classes="memory-summary-heading"),
+                        Static(tr("Summary"), id="memory-summary-reader-heading", classes="memory-summary-heading"),
                         ScrollableContainer(
                             Markdown(self._summary, id="memory-summary-markdown"),
                             id="memory-summary-scroll",
@@ -262,8 +263,8 @@ class AIEnhanceConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("y", "press_button('ai-enhance-confirm')", "Consent", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("y", "press_button('ai-enhance-confirm')", tr("Consent"), show=False),
     ]
 
     def __init__(self, provider_names: Sequence[str]) -> None:
@@ -274,7 +275,7 @@ class AIEnhanceConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
             )
         )
         if not clean_names:
-            raise ValueError("At least one configured AI provider is required")
+            raise ValueError("At least one configured AI provider is required")  # not-ui: programming error
         self._provider_names = clean_names
 
     def compose(self) -> ComposeResult:
@@ -287,10 +288,12 @@ class AIEnhanceConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Vertical(
-                Static("Enhance local summary with AI", id="ai-enhance-consent-title"),
+                Static(tr("Enhance local summary with AI"), id="ai-enhance-consent-title"),
                 Static(
-                    "Choose the exact provider for this one request. Your configured "
-                    "default is not changed.",
+                    tr(
+                        "Choose the exact provider for this one request. Your configured "
+                        "default is not changed."
+                    ),
                 ),
                 Select(
                     options,
@@ -305,16 +308,18 @@ class AIEnhanceConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
                     id="ai-enhance-disclosure",
                 ),
                 Static(
-                    "[bold]Guardrails:[/bold] AI tools are disabled and no fallback "
-                    "provider will be used. Only the local Markdown summary is sent; "
-                    "review View Summary first if it contains sensitive annotations.",
+                    tr(
+                        "[bold]Guardrails:[/bold] AI tools are disabled and no fallback "
+                        "provider will be used. Only the local Markdown summary is sent; "
+                        "review View Summary first if it contains sensitive annotations."
+                    ),
                     id="ai-enhance-guardrails",
                 ),
             ),
             actions=DialogActions(
-                Button("Cancel", id="ai-enhance-cancel"),
+                Button(tr("Cancel"), id="ai-enhance-cancel"),
                 Button(
-                    action_label("Consent and enhance", "y"),
+                    action_label(tr("Consent and enhance"), "y"),
                     variant="warning",
                     id="ai-enhance-confirm",
                 ),
@@ -354,8 +359,9 @@ class AIEnhanceConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     @staticmethod
     def _disclosure_text(provider_name: str) -> str:
         label = escape(provider_label(provider_name))
-        return (
-            f"[bold]Destination:[/bold] {label}\n"
+        return tr(
+            "[bold]Destination:[/bold] {provider}\n"
             "Continuing grants one-time consent to send this server's "
-            "deterministic local summary to that provider for enhancement."
+            "deterministic local summary to that provider for enhancement.",
+            provider=label,
         )

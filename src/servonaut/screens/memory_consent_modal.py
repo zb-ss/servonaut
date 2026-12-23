@@ -25,6 +25,7 @@ from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
+from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.widgets.action_button import action_label
@@ -44,9 +45,25 @@ class _ConsentBody(DialogBody):
 
 
 #: The destination name of the hosted chat.
-SERVONAUT_AI = "Servonaut AI"
+SERVONAUT_AI = "Servonaut AI"  # not-ui: product name, also compared
 #: The destination name of a chat with the user's Ollama server.
-OLLAMA = "Ollama"
+OLLAMA = "Ollama"  # not-ui: product name, also compared
+
+#: What "What's sent?" shows of the data itself: the same in every language.
+_EXAMPLE_PAYLOAD = (
+    "<CONTEXT name=\"server_memory:srv-a\" "  # not-ui: sample of the data sent
+    "snapshot_at=\"2026-05-07T...\">\n"
+    "{\n"
+    "  \"os\":       {\"observed\": {\"distro\": \"Ubuntu\", "
+    "\"version\": \"24.04\"}},\n"
+    "  \"services\": {\"observed\": {\"running\": [\"nginx\", "
+    "\"sshd\", ...]}},\n"
+    "  \"runtimes\": {\"observed\": {\"python3\": \"3.12\"}},\n"
+    "  \"web_stack\":{\"observed\": {\"server\": \"nginx 1.26\"}},\n"
+    "  \"network\": {\"observed\": {\"listen\": [\"0.0.0.0:443\"]}}\n"
+    "}\n"
+    "</CONTEXT>"
+)
 
 
 class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
@@ -65,10 +82,10 @@ class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """
 
     BINDINGS = [
-        Binding("escape", "dismiss_none", "Decide later", show=True),
+        Binding("escape", "dismiss_none", tr("Decide later"), show=True),
         # Allow and Deny have no key: this opens when a chat turn is sent, so a
         # user still typing would save a lasting answer with a stray letter.
-        Binding("w", "press_button('btn_details')", "What's sent", show=False),
+        Binding("w", "press_button('btn_details')", tr("What's sent"), show=False),
     ]
     DEFAULT_CLASSES = "dialog-screen"
 
@@ -106,10 +123,12 @@ class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     def compose(self) -> ComposeResult:
         intro = [
             Static(
-                "Chats now can also include your notes and what your teammates "
-                "share of a server. You agreed earlier to probed facts and "
-                "findings only; until you allow the wording below, chats keep "
-                "sending just those.",
+                tr(
+                    "Chats now can also include your notes and what your teammates "
+                    "share of a server. You agreed earlier to probed facts and "
+                    "findings only; until you allow the wording below, chats keep "
+                    "sending just those."
+                ),
                 id="consent_update",
                 classes="consent_para",
             ),
@@ -118,45 +137,45 @@ class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         yield DialogFrame(
             heading=Static(
                 literal(
-                    "Include notes and teammates' memory in chats?" if self._update
-                    else f"Send local server memory to {self._destination}?"
+                    tr("Include notes and teammates' memory in chats?") if self._update
+                    else tr(
+                        "Send local server memory to {destination}?",
+                        destination=self._destination,
+                    )
                 ),
                 id="consent_title",
             ),
             body=_ConsentBody(
                 *intro,
                 Static(
-                    "Servonaut can pre-fill every chat turn with a "
-                    "snapshot of what your CLI has probed locally about "
-                    "the server in scope (OS, runtimes, services, web "
-                    "stack, log paths, etc.), together with your notes "
-                    "and the agent findings saved for it. The model uses "
-                    "this as context so it can answer "
-                    '"what services are running on srv-X?" instantly '
-                    "instead of running SSH commands on every turn. If a "
-                    "team shares this server with you, what your "
-                    "teammates share of it (their notes and findings "
-                    "included) is added too, labelled with the team.",
+                    tr(
+                        "Servonaut can pre-fill every chat turn with a "
+                        "snapshot of what your CLI has probed locally about "
+                        "the server in scope (OS, runtimes, services, web "
+                        "stack, log paths, etc.), together with your notes "
+                        "and the agent findings saved for it. The model uses "
+                        "this as context so it can answer "
+                        '"what services are running on srv-X?" instantly '
+                        "instead of running SSH commands on every turn. If a "
+                        "team shares this server with you, what your "
+                        "teammates share of it (their notes and findings "
+                        "included) is added too, labelled with the team."
+                    ),
                     classes="consent_para",
                 ),
                 Static(
-                    "[bold]What this means in practice:[/bold]\n"
-                    + self._route_lines() +
-                    "  • Memory your teammates share is sent the same "
-                    "way. It is read only, never saved on this computer, "
-                    "and skipped while Memory Sync is locked.\n"
-                    "  • Memory Sync (E2E encrypted) is a separate, "
-                    "stricter pipe — declining this does NOT affect "
-                    "Memory Sync.\n"
-                    "  • You can change this later in Settings → AI "
-                    "chat, or run [bold]servonaut memory purge "
-                    "--all[/bold] to wipe everything that was probed.",
+                    "\n".join([
+                        tr("[bold]What this means in practice:[/bold]"),
+                        *(f"  • {point}" for point in self._practice_points()),
+                    ]),
                     classes="consent_para",
                 ),
                 Static(
-                    "[dim]Press Esc to decide later: this turn goes out "
-                    "with what you agreed to before (nothing, if you never "
-                    "did), and you are asked again next time.[/dim]",
+                    tr(
+                        "[dim]Press Esc to decide later: this turn goes out "
+                        "with what you agreed to before (nothing, if you never "
+                        "did), and you are asked again next time.[/dim]"
+                    ),
                     classes="consent_para",
                 ),
                 Static(
@@ -167,40 +186,67 @@ class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
                 id="consent_body",
             ),
             actions=DialogActions(
-                Button("Allow", id="btn_allow", variant="primary"),
+                Button(tr("Allow"), id="btn_allow", variant="primary"),
                 Button(
-                    "Keep the earlier scope" if self._update else "Deny",
+                    tr("Keep the earlier scope") if self._update else tr("Deny"),
                     id="btn_deny", variant="default",
                 ),
-                Button(action_label("What's sent?", "w"), id="btn_details", variant="default"),
+                Button(action_label(tr("What's sent?"), "w"), id="btn_details", variant="default"),
                 id="consent_buttons",
             ),
             id="consent_container",
             size="large",
         )
 
-    def _route_lines(self) -> str:
+    def _practice_points(self) -> list[str]:
+        """The points under "What this means in practice" (markup)."""
+        return [
+            *self._route_points(),
+            tr(
+                "Memory your teammates share is sent the same "
+                "way. It is read only, never saved on this computer, "
+                "and skipped while Memory Sync is locked."
+            ),
+            tr(
+                "Memory Sync (E2E encrypted) is a separate, "
+                "stricter pipe — declining this does NOT affect "
+                "Memory Sync."
+            ),
+            tr(
+                "You can change this later in Settings → AI "
+                "chat, or run [bold]{command}[/bold] to wipe everything "
+                "that was probed.",
+                command="servonaut memory purge --all",  # not-ui: command
+            ),
+        ]
+
+    def _route_points(self) -> list[str]:
         """Where memory goes, for this chat's destination (markup-safe)."""
         if self._destination == SERVONAUT_AI:
-            return (
-                "  • Memory is sent over TLS to api.servonaut.dev "
-                "as part of the chat request.\n"
-                "  • The server forwards plaintext to the active "
-                "LLM provider (Anthropic / OpenAI / Gemini / Ollama "
-                "Cloud) for inference.\n"
-            )
-        name = escape(self._destination)
+            return [
+                tr(
+                    "Memory is sent over TLS to {host} "
+                    "as part of the chat request.",
+                    host="api.servonaut.dev",
+                ),
+                tr(
+                    "The server forwards plaintext to the active "
+                    "LLM provider (Anthropic / OpenAI / Gemini / Ollama "
+                    "Cloud) for inference."
+                ),
+            ]
         if self._destination == OLLAMA:
-            return (
-                "  • Memory is sent with each chat request straight to the "
+            return [tr(
+                "Memory is sent with each chat request straight to the "
                 "Ollama server set in Settings → AI provider (on your network, "
                 "or Ollama Cloud with your key). Servonaut's service does not "
-                "see it.\n"
-            )
-        return (
-            f"  • Memory is sent with each chat request straight to {name}, "
-            "with your own API key. Servonaut's service does not see it.\n"
-        )
+                "see it."
+            )]
+        return [tr(
+            "Memory is sent with each chat request straight to {name}, "
+            "with your own API key. Servonaut's service does not see it.",
+            name=escape(self._destination),
+        )]
 
     answer: Optional[str] = None
     """The answer the dialog closed with (``None`` until then, or for none).
@@ -241,22 +287,12 @@ class MemoryInjectionConsentModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
 
     def _toggle_details(self) -> None:
         details = self.query_one("#consent_details", Static)
-        details.update(
-            "Example payload (one block per in-scope server):\n"
-            "<CONTEXT name=\"server_memory:srv-a\" "
-            "snapshot_at=\"2026-05-07T...\">\n"
-            "{\n"
-            "  \"os\":       {\"observed\": {\"distro\": \"Ubuntu\", "
-            "\"version\": \"24.04\"}},\n"
-            "  \"services\": {\"observed\": {\"running\": [\"nginx\", "
-            "\"sshd\", ...]}},\n"
-            "  \"runtimes\": {\"observed\": {\"python3\": \"3.12\"}},\n"
-            "  \"web_stack\":{\"observed\": {\"server\": \"nginx 1.26\"}},\n"
-            "  \"network\": {\"observed\": {\"listen\": [\"0.0.0.0:443\"]}}\n"
-            "}\n"
-            "</CONTEXT>\n\n"
+        heading = tr("Example payload (one block per in-scope server):")
+        redaction_note = tr(
             "Secrets are scrubbed by the local redactor before send "
             "(SSH keys, AWS access keys, JWTs, DB connection strings, "
-            "bearer tokens — see services/memory/redaction.py)."
+            "bearer tokens — see {path}).",
+            path="services/memory/redaction.py",
         )
+        details.update(f"{heading}\n{_EXAMPLE_PAYLOAD}\n\n{redaction_note}")
         details.add_class("shown")

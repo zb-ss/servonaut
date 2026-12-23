@@ -24,6 +24,7 @@ from servonaut.services.memory.team_service import display_name
 from servonaut.services.memory.team_wraps import KeyChange
 from textual.content import Content
 
+from servonaut.i18n import tr, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.markup import literal, scrub
 from servonaut.widgets.action_button import action_label
@@ -63,8 +64,8 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
     # ctrl+s: the screen is the review (Cancel is focused, Confirm waits for the ticks),
     # and the key does nothing while Confirm is disabled.
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("ctrl+s", "press_button('keychange-btn-confirm')", "Trust", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("ctrl+s", "press_button('keychange-btn-confirm')", tr("Trust"), show=True),
     ]
 
     def __init__(self, changes: List[KeyChange], *, mode: Mode = "share", again: bool = False) -> None:
@@ -83,58 +84,71 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _confirm_label(self) -> str:
         if self._mode == "catch_up":
-            return "Trust checked keys"
-        return "Trust and share again" if self._again else "Trust and share"
+            return tr("Trust checked keys")
+        return tr("Trust and share again") if self._again else tr("Trust and share")
 
     def _describe(self, change: KeyChange) -> Content:
+        new_key = tr("New key: {fingerprint}", fingerprint=short_fingerprint(change.fingerprint))
         parts = [
             literal(self._shown_name(change), "bold"),
-            Content(f"\nNew key: {short_fingerprint(change.fingerprint)}"),
+            Content(f"\n{new_key}"),
         ]
         if change.previous_fingerprint:
-            parts.append(Content(f"\nPrevious key: {short_fingerprint(change.previous_fingerprint)}"))
+            previous = tr(
+                "Previous key: {fingerprint}",
+                fingerprint=short_fingerprint(change.previous_fingerprint),
+            )
+            parts.append(Content(f"\n{previous}"))
         when = _changed_on(change.rotated_at)
         if when:
-            parts.append(Content(f"\nChanged on: {when}"))
+            changed = tr("Changed on: {time}", time=when)
+            parts.append(Content(f"\n{changed}"))
         return Content.assemble(*parts)
 
     def _check_label(self, change: KeyChange) -> Content:
-        return Content.assemble(self._shown_name(change), "'s key matches")
+        return Content(tr("{name}'s key matches", name=self._shown_name(change)))
 
     def compose(self) -> ComposeResult:
-        many = len(self._changes) > 1
-        need = (
-            "Tick every key that matches. A share cannot leave a member out."
+        guide = (
+            tr(
+                "A memory key changes when a member sets up Memory Sync "
+                "again or uses a new computer. Someone who took over their "
+                "account could also replace it to read what the team "
+                "shares. Ask the member to open Memory Sync and read out "
+                "their Key fingerprint, then compare it with the new key "
+                "below. Tick every key that matches. A share cannot leave a member out."
+            )
             if self._mode == "share"
-            else "Tick the keys that match. The others keep waiting."
+            else tr(
+                "A memory key changes when a member sets up Memory Sync "
+                "again or uses a new computer. Someone who took over their "
+                "account could also replace it to read what the team "
+                "shares. Ask the member to open Memory Sync and read out "
+                "their Key fingerprint, then compare it with the new key "
+                "below. Tick the keys that match. The others keep waiting."
+            )
         )
         yield SafeHeader()
-        yield WorkspaceControls("Confirm memory keys")
+        yield WorkspaceControls(tr("Confirm memory keys"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="keychange-outer", classes="workspace-content"):
                 with Container(id="keychange-container"):
                     with Container(id="keychange-context"):
                         yield Static(
-                            "[bold]Confirm changed memory keys[/bold]"
-                            if many
-                            else "[bold]Confirm changed memory key[/bold]",
+                            trn(
+                                "[bold]Confirm changed memory key[/bold]",
+                                "[bold]Confirm changed memory keys[/bold]",
+                                count=len(self._changes),
+                            ),
                             id="keychange-title",
                             classes="screen-title",
                         )
                     with VerticalScroll(id="keychange-scroll"):
                         with Horizontal(id="keychange-review"):
                             with Container(id="keychange-guide"):
-                                yield Static("Verify with the member", classes="keychange-section-heading")
-                                yield Static(
-                                    "A memory key changes when a member sets up Memory Sync "
-                                    "again or uses a new computer. Someone who took over their "
-                                    "account could also replace it to read what the team "
-                                    "shares. Ask the member to open Memory Sync and read out "
-                                    "their Key fingerprint, then compare it with the new key "
-                                    f"below. {need}",
-                                    id="keychange-body",
-                                )
+                                yield Static(tr("Verify with the member"), classes="keychange-section-heading")
+                                yield Static(guide, id="keychange-body")
                             with Vertical(id="keychange-list"):
                                 for index, change in enumerate(self._changes):
                                     with Vertical(classes="keychange-item"):
@@ -144,7 +158,7 @@ class MemberKeyChangeScreen(ButtonKeysMixin, WorkspaceScreen):
                                             id=f"keychange-check-{index}",
                                         )
                     with Horizontal(id="keychange-btn-row"):
-                        yield Button("Cancel", id="keychange-btn-cancel")
+                        yield Button(tr("Cancel"), id="keychange-btn-cancel")
                         yield Button(
                             action_label(self._confirm_label(), "ctrl+s"), variant="primary",
                             id="keychange-btn-confirm", disabled=True,

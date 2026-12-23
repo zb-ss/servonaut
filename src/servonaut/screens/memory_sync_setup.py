@@ -20,11 +20,12 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Footer, LoadingIndicator, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.services.plan_labels import PRICING_URL, billing_url
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.utils.formatting import format_utc_timestamp
-from servonaut.utils.markup import escape_markup as escape, literal
+from servonaut.utils.markup import escape_markup as escape, literal, message_content
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -34,23 +35,23 @@ logger = logging.getLogger(__name__)
 
 # Plan slugs that unlock the basic Memory Sync entitlement.
 _BENEFITS_SOLO = [
-    ("✓", "$success", "Encrypted backup of every server's memory"),
-    ("✓", "$success", "Drift detection across re-probes"),
-    ("✓", "$success", "Up to 100 instances, 30-day history"),
-    ("·", "$text-muted", "Team sharing, AI summaries, and signed exports — Teams plan"),
+    ("✓", "$success", tr("Encrypted backup of every server's memory")),
+    ("✓", "$success", tr("Drift detection across re-probes")),
+    ("✓", "$success", tr("Up to 100 instances, 30-day history")),
+    ("·", "$text-muted", tr("Team sharing, AI summaries, and signed exports — Teams plan")),
 ]
 _BENEFITS_TEAM = [
-    ("✓", "$success", "Encrypted backup of every server's memory"),
-    ("✓", "$success", "Drift detection across re-probes"),
-    ("✓", "$success", "Up to 500 instances per seat, 180-day history"),
-    ("✓", "$success", "Share encrypted memory with team-mates"),
-    ("✓", "$success", "AI-generated summaries with consent gating"),
-    ("✓", "$success", "Signed compliance export tarball"),
+    ("✓", "$success", tr("Encrypted backup of every server's memory")),
+    ("✓", "$success", tr("Drift detection across re-probes")),
+    ("✓", "$success", tr("Up to 500 instances per seat, 180-day history")),
+    ("✓", "$success", tr("Share encrypted memory with team-mates")),
+    ("✓", "$success", tr("AI-generated summaries with consent gating")),
+    ("✓", "$success", tr("Signed compliance export tarball")),
 ]
 _BENEFITS_FREE = [
-    ("·", "$text-muted", "Encrypted backup of every server's memory"),
-    ("·", "$text-muted", "Drift detection across re-probes"),
-    ("·", "$text-muted", "AI-queryable fact cache shared across devices"),
+    ("·", "$text-muted", tr("Encrypted backup of every server's memory")),
+    ("·", "$text-muted", tr("Drift detection across re-probes")),
+    ("·", "$text-muted", tr("AI-queryable fact cache shared across devices")),
 ]
 
 # Where the key lives decides which card the screen shows.
@@ -66,30 +67,36 @@ STATE_SETUP_PASSPHRASE = "setup_passphrase"
 STATE_DISABLED = "disabled"  # "Disable sync" holds until the user enables it again
 STATE_VAULT_RETRY = "vault_retry"  # key kept in an unlocked vault, unlock did not finish
 
-_MOVE_CONFIRM_TITLE = "Move key to vault"
-_MOVE_CONFIRM_MESSAGE = (
-    "This moves your Memory Sync key into your vault and cannot be undone.\n\n"
-    "- Your Memory Sync passphrase stops working.\n"
-    "- Your vault recovery key becomes the only way to recover your synced "
-    "memory.\n"
-    "- The config sync key moves separately, from Config snapshots.\n\n"
-    "Next you enter your recovery key (and your passphrase if Memory Sync "
-    "is locked)."
+_MOVE_CONFIRM_TITLE = tr("Move key to vault")
+_MOVE_CONFIRM_POINTS = (
+    tr("Your Memory Sync passphrase stops working."),
+    tr("Your vault recovery key becomes the only way to recover your synced memory."),
+    tr("The config sync key moves separately, from Config snapshots."),
 )
-_ROTATE_CONFIRM_MESSAGE = (
+_MOVE_CONFIRM_MESSAGE = "\n".join([
+    tr("This moves your Memory Sync key into your vault and cannot be undone."),
+    "",
+    *(f"- {point}" for point in _MOVE_CONFIRM_POINTS),
+    "",
+    tr(
+        "Next you enter your recovery key (and your passphrase if Memory Sync "
+        "is locked)."
+    ),
+])
+_ROTATE_CONFIRM_MESSAGE = tr(
     "Servonaut creates a new Memory Sync key in your vault and uploads your "
     "local memory again under it. No passphrase is needed. Memory that "
     "teammates shared with you is wrapped to the new key by their devices "
     "the next time they open Memory Sync."
 )
 _MOVE_STEP_LABELS = {
-    "preflight": "Checking your vault and account",
-    "already_vault": "Your key is already in the vault",
-    "recovery_check": "Checking your recovery key",
-    "unlock_key": "Opening your Memory Sync key",
-    "vault_item": "Saving the key in your vault",
-    "switch_custody": "Switching the service to your vault key",
-    "cleanup": "Cleaning up this device",
+    "preflight": tr("Checking your vault and account…"),
+    "already_vault": tr("Your key is already in the vault…"),
+    "recovery_check": tr("Checking your recovery key…"),
+    "unlock_key": tr("Opening your Memory Sync key…"),
+    "vault_item": tr("Saving the key in your vault…"),
+    "switch_custody": tr("Switching the service to your vault key…"),
+    "cleanup": tr("Cleaning up this device…"),
 }
 
 
@@ -99,13 +106,17 @@ def compose_sync_container(*, extra_classes: str = "") -> ComposeResult:
     yield Container(
         Container(
             Horizontal(
-                Static("[bold $text-accent]Memory Sync[/bold $text-accent]", id="msync_title"),
+                Static(
+                    f"[bold $text-accent]{tr('Memory Sync')}[/bold $text-accent]", id="msync_title"
+                ),
                 Static("", id="msync_status"),
                 id="msync_heading_row",
             ),
             Static(
-                "[dim]Encrypted, AI-queryable backup of every server's "
-                "memory across your devices.[/dim]",
+                tr(
+                    "[dim]Encrypted, AI-queryable backup of every server's "
+                    "memory across your devices.[/dim]"
+                ),
                 id="msync_subtitle",
             ),
             id="msync_context",
@@ -140,7 +151,7 @@ def report_manual_sync_error(app: Any, exc: BaseException) -> None:
         return
     from servonaut.services.memory.sync_errors import describe_sync_error
 
-    label = describe_sync_error(exc, failure_prefix="Sync failed")
+    label = describe_sync_error(exc, failure_prefix=tr("Sync failed"))
     app.notify(label, severity="error", markup=False)
 
 
@@ -176,13 +187,13 @@ class _MemorySyncContentMixin:
 
             # 1. Not authenticated
             if auth is None or not auth.is_authenticated:
-                self._set_status("⚪ Sign in required", "$text-muted")
+                self._set_status(tr("⚪ Sign in required"), "$text-muted")
                 body.mount(self._build_logged_out_card())
                 return
 
             # 2. Free tier (no memory_sync entitlement)
             if not auth.has_feature("memory_sync"):
-                self._set_status("⚪ Available with Solo plan", "$text-muted")
+                self._set_status(tr("⚪ Available with Solo plan"), "$text-muted")
                 body.mount(self._build_upsell_card(auth))
                 return
 
@@ -190,7 +201,7 @@ class _MemorySyncContentMixin:
             state = self._custody_state(auth, sync)
             if state is None:
                 # Only the "no key, vault not on this device" case needs the service.
-                self._set_status("⏳ Checking your key…", "$accent")
+                self._set_status(tr("⏳ Checking your key…"), "$accent")
                 self.run_worker(
                     self._resolve_enrolment(
                         self._render_generation, body.mount(self._build_loading_card()),
@@ -215,34 +226,35 @@ class _MemorySyncContentMixin:
                 message = getattr(
                     self.app,
                     "_memory_manual_sync_message",
-                    "Sync in progress…",
+                    tr("Sync in progress…"),
                 )
                 self._set_status(f"⏳ {message}", "$accent")
             else:
-                self._set_status("● Active", "$success")
+                self._set_status(f"● {trc('memory sync state', 'Active')}", "$success")
             body.mount(self._build_status_card(auth, sync, state))
             return
+        locked = f"⚪ {trc('memory sync state', 'Locked')}"
         if state == STATE_SETUP_VAULT:
-            self._set_status("⚪ Not set up yet", "$warning")
+            self._set_status(tr("⚪ Not set up yet"), "$warning")
             body.mount(self._build_vault_setup_card(auth))
         elif state == STATE_SETUP_NEEDS_DEVICE:
-            self._set_status("⚪ Not set up yet", "$warning")
+            self._set_status(tr("⚪ Not set up yet"), "$warning")
             body.mount(self._build_needs_device_card())
         elif state == STATE_LOCKED_VAULT:
-            self._set_status("⚪ Locked", "$warning")
+            self._set_status(locked, "$warning")
             body.mount(self._build_locked_vault_card())
         elif state == STATE_VAULT_RETRY:
-            self._set_status("⚪ Locked", "$warning")
+            self._set_status(locked, "$warning")
             body.mount(self._build_vault_retry_card())
         elif state == STATE_DISABLED:
-            self._set_status("⚪ Disabled", "$text-muted")
+            self._set_status(f"⚪ {trc('memory sync state', 'Disabled')}", "$text-muted")
             body.mount(self._build_disabled_card())
         elif state == STATE_LOCKED_PASSPHRASE:
-            self._set_status("⚪ Locked", "$warning")
+            self._set_status(locked, "$warning")
             ready = self._vault_ready()
             body.mount(self._build_setup_card(auth, vault_hint=not ready, movable=ready))
         else:
-            self._set_status("⚪ Not set up yet", "$warning")
+            self._set_status(tr("⚪ Not set up yet"), "$warning")
             body.mount(self._build_setup_card(auth))
 
     # ------------------------------------------------------------------
@@ -354,7 +366,7 @@ class _MemorySyncContentMixin:
             body = self.query_one("#msync_body", VerticalScroll)
             body.remove_children()
             if state is None:
-                self._set_status("⚪ Could not check", "$warning")
+                self._set_status(tr("⚪ Could not check"), "$warning")
                 body.mount(self._build_check_failed_card())
                 return
             self._mount_state(body, auth, sync, state)
@@ -368,16 +380,18 @@ class _MemorySyncContentMixin:
     def _build_logged_out_card(self) -> Container:
         return Container(
             Static(
-                "[bold]Sign in to enable Memory Sync[/bold]", classes="msync_card_title"
+                tr("[bold]Sign in to enable Memory Sync[/bold]"), classes="msync_card_title"
             ),
             Static(
-                "Memory Sync needs your servonaut.dev account to encrypt and "
-                "store your memory snapshots. Free, Solo, and Teams plans all "
-                "support keypair enrolment — only the cloud features are tier-gated.",
+                tr(
+                    "Memory Sync needs your servonaut.dev account to encrypt and "
+                    "store your memory snapshots. Free, Solo, and Teams plans all "
+                    "support keypair enrolment — only the cloud features are tier-gated."
+                ),
                 classes="msync_card_body",
             ),
             Horizontal(
-                Button(action_label("Open login →", "l"), variant="primary", id="msync_btn_login"),
+                Button(action_label(tr("Open login →"), "l"), variant="primary", id="msync_btn_login"),
                 classes="msync_card_actions",
             ),
             classes="msync_card msync_card_primary",
@@ -389,17 +403,19 @@ class _MemorySyncContentMixin:
         return Container(
             Container(
                 Static(
-                    "[bold]What is Memory Sync?[/bold]",
+                    tr("[bold]What is Memory Sync?[/bold]"),
                     classes="msync_card_title",
                 ),
                 Static(
-                    "An encrypted snapshot of every server's runtime profile — "
-                    "OS, services, web stack, recent log paths, annotations — "
-                    "kept in sync across the devices where you run Servonaut. "
-                    "Designed so chat panels and AI agents can answer "
-                    '"what\'s running on X?" instantly without an SSH '
-                    "round-trip, with end-to-end encryption so even we "
-                    "can't read your data.",
+                    tr(
+                        "An encrypted snapshot of every server's runtime profile — "
+                        "OS, services, web stack, recent log paths, annotations — "
+                        "kept in sync across the devices where you run Servonaut. "
+                        "Designed so chat panels and AI agents can answer "
+                        '"what\'s running on X?" instantly without an SSH '
+                        "round-trip, with end-to-end encryption so even we "
+                        "can't read your data."
+                    ),
                     classes="msync_card_body",
                 ),
                 self._build_benefits_list(_BENEFITS_FREE),
@@ -407,18 +423,27 @@ class _MemorySyncContentMixin:
             ),
             Container(
                 Static(
-                    "[bold]Available on Solo plan[/bold]", classes="msync_card_title"
+                    tr("[bold]Available on Solo plan[/bold]"), classes="msync_card_title"
                 ),
                 Static(
-                    f"You're on the [bold]{escape(plan)}[/bold] plan. Upgrade to "
-                    "Solo ($9/mo) to enable Memory Sync, drift detection, and "
-                    "100-instance encrypted backup. Teams ($29/seat) adds team "
-                    "sharing, AI summaries, and compliance export.",
+                    message_content(
+                        tr(
+                            "You're on the [bold]{plan}[/bold] plan. Upgrade to "
+                            "Solo ($9/mo) to enable Memory Sync, drift detection, and "
+                            "100-instance encrypted backup. Teams ($29/seat) adds team "
+                            "sharing, AI summaries, and compliance export.",
+                            plan="${plan}",
+                        ),
+                        plan=plan,
+                    ),
                     classes="msync_card_body",
                 ),
                 Horizontal(
-                    Button(action_label("Open billing →", "b"), variant="primary", id="msync_btn_billing"),
-                    Button(action_label("Compare plans", "c"), id="msync_btn_compare"),
+                    Button(
+                        action_label(tr("Open billing →"), "b"),
+                        variant="primary", id="msync_btn_billing",
+                    ),
+                    Button(action_label(tr("Compare plans"), "c"), id="msync_btn_compare"),
                     classes="msync_card_actions",
                 ),
                 classes="msync_card msync_card_primary",
@@ -436,30 +461,41 @@ class _MemorySyncContentMixin:
         )
         return Container(
             Container(
-                Static("[bold]Locked[/bold]", classes="msync_card_title"),
                 Static(
-                    f"Your [bold]{escape(plan)}[/bold] plan includes Memory Sync. "
-                    "Enter your passphrase to unlock the encrypted store on "
-                    "this device. First time? You'll be asked to create a "
-                    "passphrase — Servonaut wraps your private key with it "
-                    "locally, so even we can't read your data. To avoid entering "
-                    "it after every restart, choose “Keep unlocked for 30 days” "
-                    "in the secure OS-keychain prompt. Otherwise the key stays "
-                    "unlocked only for this Servonaut session.",
+                    f"[bold]{trc('memory sync state', 'Locked')}[/bold]",
+                    classes="msync_card_title",
+                ),
+                Static(
+                    message_content(
+                        tr(
+                            "Your [bold]{plan}[/bold] plan includes Memory Sync. "
+                            "Enter your passphrase to unlock the encrypted store on "
+                            "this device. First time? You'll be asked to create a "
+                            "passphrase — Servonaut wraps your private key with it "
+                            "locally, so even we can't read your data. To avoid entering "
+                            "it after every restart, choose “Keep unlocked for 30 days” "
+                            "in the secure OS-keychain prompt. Otherwise the key stays "
+                            "unlocked only for this Servonaut session.",
+                            plan="${plan}",
+                        ),
+                        plan=plan,
+                    ),
                     classes="msync_card_body",
                 ),
                 self._build_benefits_list(benefits),
                 *self._vault_hint_widgets(vault_hint),
                 Horizontal(
                     Button(
-                        action_label("Unlock Memory Sync", "u"),
+                        action_label(tr("Unlock Memory Sync"), "u"),
                         variant="primary",
                         id="msync_btn_setup",
                     ),
-                    Button(action_label("Learn more", "h"), id="msync_btn_learn"),
+                    Button(action_label(tr("Learn more"), "h"), id="msync_btn_learn"),
                     *self._open_vault_buttons(vault_hint),
                     *(
-                        [Button(action_label("Move key to vault", "m"), id="msync_btn_move_to_vault")]
+                        [Button(
+                            action_label(tr("Move key to vault"), "m"), id="msync_btn_move_to_vault"
+                        )]
                         if movable else []
                     ),
                     classes="msync_card_actions",
@@ -467,11 +503,13 @@ class _MemorySyncContentMixin:
                 classes="msync_card msync_card_primary",
             ),
             Container(
-                Static("[bold]Heads-up[/bold]", classes="msync_card_title"),
+                Static(tr("[bold]Heads-up[/bold]"), classes="msync_card_title"),
                 Static(
-                    "Your passphrase wraps the key locally — we never see it. "
-                    "If you lose it, your synced data cannot be recovered "
-                    "(you'd need to enrol a fresh keypair and re-probe).",
+                    tr(
+                        "Your passphrase wraps the key locally — we never see it. "
+                        "If you lose it, your synced data cannot be recovered "
+                        "(you'd need to enrol a fresh keypair and re-probe)."
+                    ),
                     classes="msync_card_body msync_card_warning",
                 ),
                 classes="msync_card",
@@ -479,7 +517,7 @@ class _MemorySyncContentMixin:
             classes="msync_card_stack",
         )
 
-    _NO_VAULT_HINT = (
+    _NO_VAULT_HINT = tr(
         "Open your vault to keep this key there instead: no passphrase to "
         "remember, and your vault recovery key can restore it."
     )
@@ -492,25 +530,29 @@ class _MemorySyncContentMixin:
 
     @staticmethod
     def _open_vault_buttons(show: bool) -> list:
-        return [Button(action_label("Open vault", "v"), id="msync_btn_open_vault")] if show else []
+        if not show:
+            return []
+        return [Button(action_label(tr("Open vault"), "v"), id="msync_btn_open_vault")]
 
     def _build_loading_card(self) -> Container:
         return Container(
             LoadingIndicator(id="msync_loading"),
-            Static("Checking where your key is kept…", id="msync_loading_text"),
+            Static(tr("Checking where your key is kept…"), id="msync_loading_text"),
             classes="msync_card msync_card_primary",
         )
 
     def _build_check_failed_card(self) -> Container:
         return Container(
-            Static("[bold]Could not check your key[/bold]", classes="msync_card_title"),
+            Static(tr("[bold]Could not check your key[/bold]"), classes="msync_card_title"),
             Static(
-                "Servonaut could not check where your Memory Sync key is kept. "
-                "Try again in a moment.",
+                tr(
+                    "Servonaut could not check where your Memory Sync key is kept. "
+                    "Try again in a moment."
+                ),
                 classes="msync_card_body",
             ),
             Horizontal(
-                Button("Try again", variant="primary", id="msync_btn_retry"),
+                Button(tr("Try again"), variant="primary", id="msync_btn_retry"),
                 classes="msync_card_actions",
             ),
             classes="msync_card msync_card_primary",
@@ -534,19 +576,24 @@ class _MemorySyncContentMixin:
         )
         return Container(
             self._build_vault_card(
-                "Set up Memory Sync",
-                "Your key will be kept in your vault. No passphrase needed.",
+                tr("Set up Memory Sync"),
+                tr("Your key will be kept in your vault. No passphrase needed."),
                 [
-                    Button(action_label("Set up Memory Sync", "u"), variant="primary", id="msync_btn_setup"),
-                    Button(action_label("Learn more", "h"), id="msync_btn_learn"),
+                    Button(
+                        action_label(tr("Set up Memory Sync"), "u"),
+                        variant="primary", id="msync_btn_setup",
+                    ),
+                    Button(action_label(tr("Learn more"), "h"), id="msync_btn_learn"),
                 ],
                 benefits,
             ),
             Container(
-                Static("[bold]Heads-up[/bold]", classes="msync_card_title"),
+                Static(tr("[bold]Heads-up[/bold]"), classes="msync_card_title"),
                 Static(
-                    "Your vault recovery key is the only way back to your synced "
-                    "memory if you lose access to your vault. Keep it safe.",
+                    tr(
+                        "Your vault recovery key is the only way back to your synced "
+                        "memory if you lose access to your vault. Keep it safe."
+                    ),
                     classes="msync_card_body msync_card_warning",
                 ),
                 classes="msync_card",
@@ -556,34 +603,51 @@ class _MemorySyncContentMixin:
 
     def _build_needs_device_card(self) -> Container:
         return self._build_vault_card(
-            "Add this device to your vault first",
-            "Your account has a vault, and Memory Sync keeps its key there. "
-            "Add this device to your vault, then come back to set up Memory Sync.",
-            [Button(action_label("Open vault", "v"), variant="primary", id="msync_btn_open_vault")],
+            tr("Add this device to your vault first"),
+            tr(
+                "Your account has a vault, and Memory Sync keeps its key there. "
+                "Add this device to your vault, then come back to set up Memory Sync."
+            ),
+            [Button(
+                action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
+            )],
         )
 
     def _build_locked_vault_card(self) -> Container:
         return self._build_vault_card(
-            "Locked",
-            "Your Memory Sync key is kept in your vault. Unlock or add this "
-            "device to your vault to use Memory Sync here.",
-            [Button(action_label("Open vault", "v"), variant="primary", id="msync_btn_open_vault")],
+            trc("memory sync state", "Locked"),
+            tr(
+                "Your Memory Sync key is kept in your vault. Unlock or add this "
+                "device to your vault to use Memory Sync here."
+            ),
+            [Button(
+                action_label(tr("Open vault"), "v"), variant="primary", id="msync_btn_open_vault"
+            )],
         )
 
     def _build_vault_retry_card(self) -> Container:
         return self._build_vault_card(
-            "Locked",
-            "Your Memory Sync key is kept in your vault, which is unlocked, but "
-            "Memory Sync did not unlock. Try again.",
-            [Button(action_label("Try again", "u"), variant="primary", id="msync_btn_unlock_vault")],
+            trc("memory sync state", "Locked"),
+            tr(
+                "Your Memory Sync key is kept in your vault, which is unlocked, but "
+                "Memory Sync did not unlock. Try again."
+            ),
+            [Button(
+                action_label(tr("Try again"), "u"), variant="primary", id="msync_btn_unlock_vault"
+            )],
         )
 
     def _build_disabled_card(self) -> Container:
         return self._build_vault_card(
-            "Disabled on this device",
-            "Memory Sync is off on this device. Your encrypted memory on the "
-            "service is untouched. Enable it to unlock again.",
-            [Button(action_label("Enable Memory Sync", "e"), variant="primary", id="msync_btn_enable")],
+            tr("Disabled on this device"),
+            tr(
+                "Memory Sync is off on this device. Your encrypted memory on the "
+                "service is untouched. Enable it to unlock again."
+            ),
+            [Button(
+                action_label(tr("Enable Memory Sync"), "e"),
+                variant="primary", id="msync_btn_enable",
+            )],
         )
     def _build_benefits_list(self, items: list) -> Container:
         rows = []
@@ -602,19 +666,17 @@ class _MemorySyncContentMixin:
         status = getattr(sync, "status", None)
         if status is None:
             return
-        last_sync = getattr(status, "last_sync_at", None) or "never"
+        last_sync = getattr(status, "last_sync_at", None) or trc("last sync time", "never")
         quota = getattr(status, "quota", None)
-        quota_value = "— / — envelopes"
+        used = soft_cap = "—"
         if quota is not None:
-            quota_value = (
-                f"{getattr(quota, 'envelopes_used', '?'):,} / "
-                f"{getattr(quota, 'envelopes_soft_cap', '?'):,} envelopes"
-            )
+            used = f"{getattr(quota, 'envelopes_used', '?'):,}"
+            soft_cap = f"{getattr(quota, 'envelopes_soft_cap', '?'):,}"
         values = {
             "msync_last_sync_value": format_utc_timestamp(str(last_sync)),
-            "msync_quota_value": quota_value,
-            "msync_pending_value": (
-                f"{getattr(status, 'pending_envelopes', 0)} envelope(s)"
+            "msync_quota_value": tr("{used} / {limit} envelopes", used=used, limit=soft_cap),
+            "msync_pending_value": tr(
+                "{number} envelope(s)", number=getattr(status, "pending_envelopes", 0)
             ),
         }
         redaction = getattr(self.app, "redaction_service", None)
@@ -653,11 +715,11 @@ class _MemorySyncContentMixin:
     def _start_sync_now(self) -> None:
         if getattr(self.app, "_memory_manual_sync_in_progress", False):
             self.app.notify(
-                "Memory Sync is already running in the background.",
+                tr("Memory Sync is already running in the background."),
                 severity="information",
             )
             return
-        self._publish_manual_sync_progress("Scanning local memory cache…")
+        self._publish_manual_sync_progress(tr("Scanning local memory cache…"))
         self.app.run_worker(
             self._run_sync_now_background(),
             group="memory_sync_manual",
@@ -725,15 +787,17 @@ class _MemorySyncContentMixin:
             self._render_state()
         elif bid == "msync_btn_disable":
             self._confirm_then(
-                "Disable sync",
-                "Stop Memory Sync and forget the saved key passphrase on this device? "
-                "You can set it up again later.",
+                tr("Disable sync"),
+                tr(
+                    "Stop Memory Sync and forget the saved key passphrase on this device? "
+                    "You can set it up again later."
+                ),
                 self._do_disable,
             )
         elif bid == "msync_btn_forget":
             self._confirm_then(
-                "Forget on this device",
-                "Forget the stored passphrase? You will be asked for it on the next launch.",
+                tr("Forget on this device"),
+                tr("Forget the stored passphrase? You will be asked for it on the next launch."),
                 self._do_forget,
             )
 
@@ -817,9 +881,9 @@ class _MemorySyncContentMixin:
     async def _do_setup(self) -> None:
         sync = getattr(self.app, "memory_sync_service", None)
         if sync is None:
-            self.app.notify("Memory sync service not available.", severity="error")
+            self.app.notify(tr("Memory sync service not available."), severity="error")
             return
-        self._set_busy("Setting up Memory Sync — fetching settings, enrolling key…")
+        self._set_busy(tr("Setting up Memory Sync — fetching settings, enrolling key…"))
         succeeded = False
         try:
             await self.app.bootstrap_memory_cloud()
@@ -831,10 +895,10 @@ class _MemorySyncContentMixin:
         if not succeeded:
             return
         if sync.is_configured:
-            self.app.notify("Memory Sync is now active.", severity="information")
+            self.app.notify(tr("Memory Sync is now active."), severity="information")
         else:
             self.app.notify(
-                "Setup did not complete — try again from the Unlock button.",
+                tr("Setup did not complete — try again from the Unlock button."),
                 severity="warning",
             )
         self._render_state()
@@ -851,9 +915,9 @@ class _MemorySyncContentMixin:
         from servonaut.services.memory.sync_errors import describe_sync_error
 
         if exc.__class__.__name__ == "RuntimeError" and "cancelled" in str(exc).lower():
-            label = "Setup cancelled."
+            label = tr("Setup cancelled.")
         else:
-            label = describe_sync_error(exc, failure_prefix="Setup failed")
+            label = describe_sync_error(exc, failure_prefix=tr("Setup failed"))
         # The label can carry the server's error text: never parse it as markup.
         self.app.notify(label, severity="error", timeout=8, markup=False)
         try:
@@ -912,20 +976,22 @@ class _MemorySyncContentMixin:
         if sync is None or not sync.is_configured:
             return
         pending_before = getattr(sync.status, "pending_envelopes", 0)
-        self._publish_manual_sync_progress("Scanning local memory cache…")
+        self._publish_manual_sync_progress(tr("Scanning local memory cache…"))
         try:
             queued = sync.backfill_from_local_store()
         except Exception as exc:
             self._clear_busy()
-            self.app.notify(f"Backfill failed: {exc}", severity="error", markup=False)
+            self.app.notify(
+                tr("Backfill failed: {error}", error=exc), severity="error", markup=False
+            )
             return
         work_queued = pending_before + queued
         if work_queued:
             self._publish_manual_sync_progress(
-                f"Encrypting and uploading {work_queued} envelope(s)…"
+                tr("Encrypting and uploading {number} envelope(s)…", number=work_queued)
             )
         else:
-            self._publish_manual_sync_progress("Checking the sync queue…")
+            self._publish_manual_sync_progress(tr("Checking the sync queue…"))
         total_accepted = 0
         total_rejected = 0
         try:
@@ -937,16 +1003,19 @@ class _MemorySyncContentMixin:
                 total_rejected += batch_rejected
                 pending_now = getattr(sync.status, "pending_envelopes", 0)
                 self._publish_manual_sync_progress(
-                    f"{total_accepted} uploaded · {pending_now} pending"
+                    tr(
+                        "{uploaded} uploaded · {pending} pending",
+                        uploaded=total_accepted, pending=pending_now,
+                    )
                 )
                 if batch_accepted == 0 and batch_rejected == 0:
                     break
         except Exception as exc:
             self._clear_busy()
-            self.app.notify(f"Sync failed: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Sync failed: {error}", error=exc), severity="error", markup=False)
             return
         self._publish_manual_sync_progress(
-            "Upload finished · checking remote annotations and findings…"
+            tr("Upload finished · checking remote annotations and findings…")
         )
         status_after = sync.status
         pending_after = getattr(status_after, "pending_envelopes", 0)
@@ -955,28 +1024,40 @@ class _MemorySyncContentMixin:
 
         if total_accepted > 0 and total_rejected == 0:
             self.app.notify(
-                f"Synced {total_accepted} envelope(s).",
+                tr("Synced {number} envelope(s).", number=total_accepted),
                 severity="information",
             )
         elif total_accepted > 0:
             self.app.notify(
-                f"Synced {total_accepted} envelope(s); "
-                f"{total_rejected} rejected — see logs.",
+                tr(
+                    "Synced {number} envelope(s); {rejected} rejected — see logs.",
+                    number=total_accepted, rejected=total_rejected,
+                ),
                 severity="warning",
             )
         elif pending_after > 0:
-            reason = halted_reason or last_error or "unknown error (see logs)"
+            reason = halted_reason or last_error
             self.app.notify(
-                f"{pending_after} envelope(s) queued but none uploaded — "
-                f"sync halted: {reason}",
+                tr(
+                    "{number} envelope(s) queued but none uploaded — sync halted: {reason}",
+                    number=pending_after, reason=reason,
+                )
+                if reason
+                else tr(
+                    "{number} envelope(s) queued but none uploaded — "
+                    "sync halted: unknown error (see logs)",
+                    number=pending_after,
+                ),
                 severity="error",
                 timeout=10,
                 markup=False,
             )
         else:
             self.app.notify(
-                "Nothing to sync — local memory cache is empty. Probe a "
-                "server first from the Fleet memory screen.",
+                tr(
+                    "Nothing to sync — local memory cache is empty. Probe a "
+                    "server first from the Fleet memory screen."
+                ),
                 severity="information",
             )
 
@@ -1003,16 +1084,16 @@ class _MemorySyncContentMixin:
                     pass
 
         if updated or findings_updated:
-            parts = []
-            if updated:
-                parts.append(f"{updated} annotation(s)")
-            if findings_updated:
-                parts.append(f"{findings_updated} finding(s)")
-            self.app.notify(
-                f"{' and '.join(parts)} updated from sync.",
-                severity="information",
-                markup=False,
-            )
+            if updated and findings_updated:
+                message = tr(
+                    "{annotations} annotation(s) and {findings} finding(s) updated from sync.",
+                    annotations=updated, findings=findings_updated,
+                )
+            elif updated:
+                message = tr("{number} annotation(s) updated from sync.", number=updated)
+            else:
+                message = tr("{number} finding(s) updated from sync.", number=findings_updated)
+            self.app.notify(message, severity="information", markup=False)
 
     async def _do_rotate(self) -> None:
         sync = getattr(self.app, "memory_sync_service", None)
@@ -1028,7 +1109,7 @@ class _MemorySyncContentMixin:
         new_result = await self.app.push_screen_wait(PassphraseEnrolModal(mode="enrol"))
         if new_result is None:
             return
-        self._set_busy("Rotating keypair — this re-derives the wrap (~1s)…")
+        self._set_busy(tr("Rotating keypair — this re-derives the wrap (~1s)…"))
         succeeded = False
         try:
             await sync.rotate_keypair(old_result.passphrase, new_result.passphrase)
@@ -1070,7 +1151,7 @@ class _MemorySyncContentMixin:
                 self.app.config_manager.update(memory=updated_mem)
         except Exception as exc:
             logger.warning("_do_rotate: keychain update failed: %s", exc)
-        self.app.notify("Keypair rotated.", severity="information")
+        self.app.notify(tr("Keypair rotated."), severity="information")
         self._render_state()
 
     async def _do_remember(self) -> None:
@@ -1078,7 +1159,7 @@ class _MemorySyncContentMixin:
         sync = getattr(self.app, "memory_sync_service", None)
         if sync is None or not getattr(sync, "is_configured", False):
             self.app.notify(
-                "Unlock Memory Sync before enabling auto-unlock.",
+                tr("Unlock Memory Sync before enabling auto-unlock."),
                 severity="warning",
                 markup=False,
             )
@@ -1093,7 +1174,7 @@ class _MemorySyncContentMixin:
             return
         if not sync.can_unwrap_local(result.passphrase):
             self.app.notify(
-                "Wrong passphrase — auto-unlock remains off.",
+                tr("Wrong passphrase — auto-unlock remains off."),
                 severity="error",
                 markup=False,
             )
@@ -1102,7 +1183,7 @@ class _MemorySyncContentMixin:
         if not self._store_remembered_passphrase(result.passphrase):
             return
         self.app.notify(
-            "Auto-unlock enabled for 30 days on this device.",
+            tr("Auto-unlock enabled for 30 days on this device."),
             severity="information",
             markup=False,
         )
@@ -1114,14 +1195,14 @@ class _MemorySyncContentMixin:
 
         if not passphrase_store.keyring_available():
             self.app.notify(
-                "No trusted OS keychain is available on this device.",
+                tr("No trusted OS keychain is available on this device."),
                 severity="warning",
                 markup=False,
             )
             return False
         if not passphrase_store.store_passphrase(passphrase):
             self.app.notify(
-                "The OS keychain could not store the passphrase.",
+                tr("The OS keychain could not store the passphrase."),
                 severity="error",
                 markup=False,
             )
@@ -1152,7 +1233,7 @@ class _MemorySyncContentMixin:
                 cfg.memory = original_memory
             logger.warning("_do_remember: config update failed: %s", exc)
             self.app.notify(
-                "Auto-unlock could not be enabled; no passphrase was retained.",
+                tr("Auto-unlock could not be enabled; no passphrase was retained."),
                 severity="error",
                 markup=False,
             )
@@ -1186,7 +1267,7 @@ class _MemorySyncContentMixin:
         # Clear keychain passphrase and remember flag so there is no stale
         # credential left behind.
         self._do_forget(notify=False)
-        self.app.notify("Memory Sync disabled on this device.")
+        self.app.notify(tr("Memory Sync disabled on this device."))
         self._render_state()
 
     def _do_forget(self, *, notify: bool = True) -> None:
@@ -1211,7 +1292,7 @@ class _MemorySyncContentMixin:
             logger.warning("_do_forget: config update failed: %s", exc)
         if notify:
             self.app.notify(
-                "Passphrase forgotten — you will be prompted on next launch.",
+                tr("Passphrase forgotten — you will be prompted on next launch."),
                 severity="information",
             )
         self._render_state()
@@ -1237,17 +1318,17 @@ class _MemorySyncContentMixin:
         if sync is None:
             return
         if not await self._ask_modal(
-            ConfirmModal(title="Rotate keypair", message=_ROTATE_CONFIRM_MESSAGE)
+            ConfirmModal(title=tr("Rotate keypair"), message=_ROTATE_CONFIRM_MESSAGE)
         ):
             return
         self._custody_busy = True
-        self._set_busy("Rotating your key in the vault…")
+        self._set_busy(tr("Rotating your key in the vault…"))
         try:
             result = await sync.rotate_keypair_in_vault()
         except Exception as exc:
             self._custody_busy = False
             self._clear_busy()
-            self._notify_custody_failure(exc, "rotation", "Rotation failed")
+            self._notify_custody_failure(exc, "rotation", tr("Rotation failed"))
             self._render_state()
             return
         self._custody_busy = False
@@ -1256,14 +1337,19 @@ class _MemorySyncContentMixin:
         self._render_state()
 
     def _notify_rotation_result(self, result: Any) -> None:
-        text = "Keypair rotated. Your new key is kept in your vault."
-        if getattr(result, "old_item_kept", False):
-            text += " Your previous key stays in your vault until older memory ages out."
+        text = (
+            tr(
+                "Keypair rotated. Your new key is kept in your vault. "
+                "Your previous key stays in your vault until older memory ages out."
+            )
+            if getattr(result, "old_item_kept", False)
+            else tr("Keypair rotated. Your new key is kept in your vault.")
+        )
         self.app.notify(text, severity="information", markup=False)
         upload_error = getattr(result, "upload_error", None)
         if upload_error:
             self.app.notify(
-                f"Some memory could not be uploaded again yet: {upload_error}",
+                tr("Some memory could not be uploaded again yet: {error}", error=upload_error),
                 severity="warning", timeout=10, markup=False,
             )
 
@@ -1313,9 +1399,11 @@ class _MemorySyncContentMixin:
         from servonaut.screens.vault import VaultSecretPromptModal
 
         return await self._ask_modal(VaultSecretPromptModal(
-            "Confirm your recovery key",
-            "Type your vault recovery key to show you still have it. It is "
-            "checked against your vault and is not stored.",
+            tr("Confirm your recovery key"),
+            tr(
+                "Type your vault recovery key to show you still have it. It is "
+                "checked against your vault and is not stored."
+            ),
         ))
 
     async def _ask_passphrase(self) -> Optional[str]:
@@ -1335,7 +1423,7 @@ class _MemorySyncContentMixin:
         mover = self._build_mover()
         if mover is None:
             self.app.notify(
-                "Memory Sync is not ready to move yet. Try again in a moment.",
+                tr("Memory Sync is not ready to move yet. Try again in a moment."),
                 severity="warning", markup=False,
             )
             return
@@ -1353,7 +1441,7 @@ class _MemorySyncContentMixin:
             )
         except MoveAborted:
             self._finish_move()
-            self.app.notify("Move cancelled. Nothing was changed.", markup=False)
+            self.app.notify(tr("Move cancelled. Nothing was changed."), markup=False)
             return
         except MoveStopped as exc:
             self._finish_move()
@@ -1362,7 +1450,7 @@ class _MemorySyncContentMixin:
         except Exception as exc:
             logger.warning("Move to vault failed: %s", type(exc).__name__)
             self._finish_move()
-            self._notify_custody_failure(exc, "default", "Move failed")
+            self._notify_custody_failure(exc, "default", tr("Move failed"))
             return
         self._finish_move()
         self._notify_move_report(report)
@@ -1381,34 +1469,39 @@ class _MemorySyncContentMixin:
 
         outcome = getattr(report, "outcome", "")
         if outcome == OUTCOME_NOTHING_TO_MOVE:
-            text = "There was no Memory Sync key to move."
+            text = tr("There was no Memory Sync key to move.")
         elif outcome == OUTCOME_ALREADY_VAULT:
-            text = "Your Memory Sync key was already in your vault. This device is up to date."
+            text = tr(
+                "Your Memory Sync key was already in your vault. This device is up to date."
+            )
+        elif getattr(report, "vault_created", False):
+            text = tr(
+                "Your Memory Sync key is now kept in your vault. "
+                "A personal vault was created for it."
+            )
         else:
-            text = "Your Memory Sync key is now kept in your vault."
-            if getattr(report, "vault_created", False):
-                text += " A personal vault was created for it."
+            text = tr("Your Memory Sync key is now kept in your vault.")
         self.app.notify(text, severity="information", timeout=8, markup=False)
         for warning in getattr(report, "warnings", []) or []:
             self.app.notify(warning, severity="warning", timeout=10, markup=False)
 
     def _show_move_card(self) -> None:
-        self._set_status("⏳ Moving your key to the vault…", "$accent")
+        self._set_status(tr("⏳ Moving your key to the vault…"), "$accent")
         body = self.query_one("#msync_body", VerticalScroll)
         body.remove_children()
         body.mount(Container(
-            Static("[bold]Moving your key to the vault[/bold]", classes="msync_card_title"),
+            Static(tr("[bold]Moving your key to the vault[/bold]"), classes="msync_card_title"),
             LoadingIndicator(id="msync_move_loading"),
             Static("", id="msync_move_steps", classes="msync_card_body"),
             classes="msync_card msync_card_primary",
         ))
 
     def _on_move_step(self, step: str) -> None:
-        label = _MOVE_STEP_LABELS.get(step, "Working")
+        label = _MOVE_STEP_LABELS.get(step, tr("Working…"))
         lines = self._move_lines
         if lines:
             lines[-1] = lines[-1].replace("· ", "✓ ", 1)
-        lines.append(f"· {label}…")
+        lines.append(f"· {label}")
         try:
             self.query_one("#msync_move_steps", Static).update(escape("\n".join(lines)))
         except Exception:
@@ -1423,23 +1516,23 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
         # One key per button id; the same id is built by several cards but only one shows.
-        Binding("l", "press_button('msync_btn_login')", "Sign in", show=True),
-        Binding("b", "press_button('msync_btn_billing')", "Billing", show=True),
-        Binding("c", "press_button('msync_btn_compare')", "Compare plans", show=True),
-        Binding("u", "press_button('msync_btn_setup')", "Set up", show=True),
-        Binding("u", "press_button('msync_btn_unlock_vault')", "Unlock", show=True),
-        Binding("h", "press_button('msync_btn_learn')", "Learn more", show=True),
-        Binding("v", "press_button('msync_btn_open_vault')", "Open vault", show=True),
-        Binding("m", "press_button('msync_btn_move_to_vault')", "Move to vault", show=True),
-        Binding("e", "press_button('msync_btn_enable')", "Enable", show=True),
-        Binding("s", "press_button('msync_btn_sync_now')", "Sync now", show=True),
-        Binding("R", "press_button('msync_btn_rotate')", "Rotate keypair", show=True),
-        Binding("a", "press_button('msync_btn_remember')", "Auto-unlock", show=True),
-        Binding("D", "press_button('msync_btn_disable')", "Disable sync", show=False),
-        Binding("F", "press_button('msync_btn_forget')", "Forget on device", show=False),
+        Binding("l", "press_button('msync_btn_login')", tr("Sign in"), show=True),
+        Binding("b", "press_button('msync_btn_billing')", tr("Billing"), show=True),
+        Binding("c", "press_button('msync_btn_compare')", tr("Compare plans"), show=True),
+        Binding("u", "press_button('msync_btn_setup')", tr("Set up"), show=True),
+        Binding("u", "press_button('msync_btn_unlock_vault')", tr("Unlock"), show=True),
+        Binding("h", "press_button('msync_btn_learn')", tr("Learn more"), show=True),
+        Binding("v", "press_button('msync_btn_open_vault')", tr("Open vault"), show=True),
+        Binding("m", "press_button('msync_btn_move_to_vault')", tr("Move to vault"), show=True),
+        Binding("e", "press_button('msync_btn_enable')", tr("Enable"), show=True),
+        Binding("s", "press_button('msync_btn_sync_now')", tr("Sync now"), show=True),
+        Binding("R", "press_button('msync_btn_rotate')", tr("Rotate keypair"), show=True),
+        Binding("a", "press_button('msync_btn_remember')", tr("Auto-unlock"), show=True),
+        Binding("D", "press_button('msync_btn_disable')", tr("Disable sync"), show=False),
+        Binding("F", "press_button('msync_btn_forget')", tr("Forget on device"), show=False),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -1451,7 +1544,7 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Memory sync")
+        yield WorkspaceControls(tr("Memory sync"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield from compose_sync_container(extra_classes="workspace-content")
@@ -1549,7 +1642,7 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
         soft_cap = "—"
         pending = 0
         if status is not None:
-            last_sync = getattr(status, "last_sync_at", None) or "never"
+            last_sync = getattr(status, "last_sync_at", None) or trc("last sync time", "never")
             quota = getattr(status, "quota", None)
             if quota is not None:
                 used = f"{getattr(quota, 'envelopes_used', '?'):,}"
@@ -1565,10 +1658,10 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
 
                 fingerprint = short_fingerprint(fp_func(material.public_key))
             except Exception:
-                fingerprint = "loaded"
+                fingerprint = trc("key fingerprint", "loaded")
 
         # Auto-unlock status — read from config (no network needed).
-        auto_unlock_label = "off"
+        auto_unlock_label = trc("auto-unlock state", "off")
         is_remembered = False
         try:
             from servonaut.services.memory import passphrase_store
@@ -1580,7 +1673,7 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
             cfg = self.app.config_manager.get()
             is_remembered = bool(getattr(cfg.memory, "sync_remember_device", False))
             if is_remembered:
-                auto_unlock_label = "on"
+                auto_unlock_label = trc("auto-unlock state", "on")
                 # Surface the remember TTL so the user knows when they'll be
                 # asked to re-enter the passphrase.
                 raw_exp = getattr(cfg.memory, "sync_remember_expires_at", "") or ""
@@ -1593,34 +1686,45 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
                             exp = exp.replace(tzinfo=timezone.utc)
                         days_left = (exp - datetime.now(timezone.utc)).days
                         if days_left < 0:
-                            auto_unlock_label = "on (expired — will re-prompt)"
+                            auto_unlock_label = tr("on (expired — will re-prompt)")
                         else:
-                            auto_unlock_label = f"on (re-prompt in {days_left}d)"
+                            auto_unlock_label = tr("on (re-prompt in {days}d)", days=days_left)
                     except Exception:
                         pass
             else:
-                auto_unlock_label = "off"
+                auto_unlock_label = trc("auto-unlock state", "off")
         except Exception:
             pass
         if not remember_available:
-            auto_unlock_label = "unavailable (no supported OS keychain)"
+            auto_unlock_label = tr("unavailable (no supported OS keychain)")
 
         in_vault = state == STATE_ACTIVE_VAULT
         actions_children: list = [
-            Button(action_label("Sync all local memory", "s"), variant="primary", id="msync_btn_sync_now"),
-            Button(action_label("Rotate keypair", "R"), id="msync_btn_rotate"),
-            Button(action_label("Disable sync", "D"), variant="warning", id="msync_btn_disable"),
+            Button(
+                action_label(tr("Sync all local memory"), "s"),
+                variant="primary", id="msync_btn_sync_now",
+            ),
+            Button(action_label(tr("Rotate keypair"), "R"), id="msync_btn_rotate"),
+            Button(
+                action_label(tr("Disable sync"), "D"), variant="warning", id="msync_btn_disable"
+            ),
         ]
         extra_notes: list = []
         if state == STATE_ACTIVE_MOVABLE:
-            actions_children.append(Button(action_label("Move key to vault", "m"), id="msync_btn_move_to_vault"))
+            actions_children.append(Button(
+                action_label(tr("Move key to vault"), "m"), id="msync_btn_move_to_vault"
+            ))
             extra_notes.append(Static(
-                "Your vault can keep this key, so you would not need a passphrase "
-                "any more. Moving it cannot be undone.",
+                tr(
+                    "Your vault can keep this key, so you would not need a passphrase "
+                    "any more. Moving it cannot be undone."
+                ),
                 classes="msync_card_body", id="msync_move_hint",
             ))
         elif state == STATE_ACTIVE_NO_VAULT:
-            actions_children.append(Button(action_label("Open vault", "v"), id="msync_btn_open_vault"))
+            actions_children.append(
+                Button(action_label(tr("Open vault"), "v"), id="msync_btn_open_vault")
+            )
             extra_notes.append(Static(
                 self._NO_VAULT_HINT, classes="msync_card_body", id="msync_vault_hint",
             ))
@@ -1628,11 +1732,11 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
             pass  # no passphrase, so no forget or auto-unlock control
         elif is_remembered:
             actions_children.append(
-                Button(action_label("Forget on this device", "F"), id="msync_btn_forget")
+                Button(action_label(tr("Forget on this device"), "F"), id="msync_btn_forget")
             )
         elif remember_available:
             actions_children.append(
-                Button(action_label("Enable auto-unlock", "a"), id="msync_btn_remember")
+                Button(action_label(tr("Enable auto-unlock"), "a"), id="msync_btn_remember")
             )
         if getattr(self.app, "_memory_manual_sync_in_progress", False):
             for action in actions_children:
@@ -1640,44 +1744,53 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
 
         return Container(
             Container(
-                Static("[bold]Device and encrypted store[/bold]", classes="msync_card_title"),
+                Static(
+                    tr("[bold]Device and encrypted store[/bold]"), classes="msync_card_title"
+                ),
                 Vertical(
                     self._kv_row(
-                        "Last sync",
+                        tr("Last sync"),
                         format_utc_timestamp(str(last_sync)),
                         value_id="msync_last_sync_value",
                     ),
                     self._kv_row(
-                        "Quota used",
-                        f"{used} / {soft_cap} envelopes",
+                        tr("Quota used"),
+                        tr("{used} / {limit} envelopes", used=used, limit=soft_cap),
                         value_id="msync_quota_value",
                     ),
                     self._kv_row(
-                        "Pending",
-                        f"{pending} envelope(s)",
+                        tr("Pending"),
+                        tr("{number} envelope(s)", number=pending),
                         value_id="msync_pending_value",
                     ),
                     *(
-                        [self._kv_row("Key", "kept in your vault", value_id="msync_key_value")]
+                        [self._kv_row(
+                            tr("Key"), tr("kept in your vault"), value_id="msync_key_value"
+                        )]
                         if in_vault else []
                     ),
-                    self._kv_row("Key fingerprint", fingerprint),
-                    *([] if in_vault else [self._kv_row("Auto-unlock", auto_unlock_label)]),
+                    self._kv_row(tr("Key fingerprint"), fingerprint),
+                    *(
+                        [] if in_vault
+                        else [self._kv_row(tr("Auto-unlock"), auto_unlock_label)]
+                    ),
                     classes="msync_kv_grid",
                 ),
                 classes="msync_card msync_card_primary",
             ),
             Container(
-                Static("[bold]Sync and key controls[/bold]", classes="msync_card_title"),
+                Static(tr("[bold]Sync and key controls[/bold]"), classes="msync_card_title"),
                 Horizontal(
                     *actions_children,
                     classes="msync_card_actions msync_configured_actions",
                 ),
                 *extra_notes,
                 Static(
-                    "[dim]Disabling stops the background sync loop on this "
-                    "device but leaves your encrypted data intact on the "
-                    "server. Turn it back on from this screen at any time.[/dim]",
+                    tr(
+                        "[dim]Disabling stops the background sync loop on this "
+                        "device but leaves your encrypted data intact on the "
+                        "server. Turn it back on from this screen at any time.[/dim]"
+                    ),
                     classes="msync_card_body",
                 ),
                 classes="msync_card",

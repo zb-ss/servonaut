@@ -25,6 +25,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.widgets import Button, Checkbox, Footer, Label, Select, SelectionList, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens.memory_key_change import MemberKeyChangeScreen
 from servonaut.screens.memory_share import (
@@ -37,7 +38,7 @@ from servonaut.screens.memory_share import (
 from servonaut.services.memory import bulk_share as bulk
 from servonaut.services.memory.interfaces import MemoryBackendError
 from servonaut.services.retry_after import wait_text
-from servonaut.utils.markup import literal, scrub
+from servonaut.utils.markup import literal, message_content, scrub
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.styles import CSS_FILES
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -46,61 +47,113 @@ logger = logging.getLogger(__name__)
 
 # Why a server was skipped or left alone, as the summary says it.
 _REASON_TEXT: Dict[str, str] = {
-    bulk.ID_NOT_ACCEPTED: "Memory Sync does not accept this server's id",
-    bulk.NO_SNAPSHOT: "no snapshot on the service yet; let Memory Sync upload one first",
-    bulk.NEVER_PROBED: "never probed; scan it first",
-    bulk.MEMORY_OFF: "memory is turned off for this server",
-    bulk.UNRESOLVED: "the real server is not known in demo mode",
-    bulk.SAME_SETTINGS: "it already has these settings, and every member who may read it can",
-    bulk.WITHOUT_AUTHORED: (
+    bulk.ID_NOT_ACCEPTED: tr("Memory Sync does not accept this server's id"),
+    bulk.NO_SNAPSHOT: tr("no snapshot on the service yet; let Memory Sync upload one first"),
+    bulk.NEVER_PROBED: tr("never probed; scan it first"),
+    bulk.MEMORY_OFF: tr("memory is turned off for this server"),
+    bulk.UNRESOLVED: tr("the real server is not known in demo mode"),
+    bulk.SAME_SETTINGS: tr("it already has these settings, and every member who may read it can"),
+    bulk.WITHOUT_AUTHORED: tr(
         "shared without notes and findings; to add them, tick \"Update existing shares to "
         "these settings\" with annotations and findings ticked, or use Share on the server"
     ),
-    bulk.KEY_RACE: "a member's key changed while sharing; nothing was shared for it",
-    bulk.REVOKED_ONLY: "the old share was stopped but the new one was not created; share it again",
-    bulk.NOT_ADDED: "the service did not add the members who cannot read it yet; try again",
-    bulk.UNLISTED: (
+    bulk.KEY_RACE: tr("a member's key changed while sharing; nothing was shared for it"),
+    bulk.REVOKED_ONLY: tr(
+        "the old share was stopped but the new one was not created; share it again"
+    ),
+    bulk.NOT_ADDED: tr("the service did not add the members who cannot read it yet; try again"),
+    bulk.UNLISTED: tr(
         "already shared, but the service does not list that share to you, "
         "so it cannot be changed from here"
     ),
 }
 
 # Under the readers: what happens for a member who sets up Memory Sync later.
-LATER_MEMBERS_TEXT = (
+LATER_MEMBERS_TEXT = tr(
     "Members who set up Memory Sync later can read the snapshots you upload after that. "
     "To add them to servers already shared, tick \"Update existing shares to these settings\"."
 )
 
 # What the screen says while a batch runs and the user tries to leave.
-_HOLD_TEXT = "Sharing is in progress. Press s (Stop) to end it after the current server."
+_HOLD_TEXT = tr("Sharing is in progress. Press s (Stop) to end it after the current server.")
 
 # The headline counts, in the order the summary lists the groups.
-_GROUPS: Tuple[Tuple[str, str], ...] = (
-    (bulk.SHARED, "shared"),
-    (bulk.UPDATED, "updated"),
-    (bulk.READERS_ADDED, "opened to more members"),
-    (bulk.ALREADY_SHARED, "already shared"),
-    (bulk.SKIPPED, "skipped"),
-    (bulk.FAILED, "failed"),
-    (bulk.NOT_SENT, "not sent"),
+_GROUPS = (
+    (bulk.SHARED, lambda count: trn("{count} shared", "{count} shared", count=count)),
+    (bulk.UPDATED, lambda count: trn("{count} updated", "{count} updated", count=count)),
+    (bulk.READERS_ADDED, lambda count: trn(
+        "{count} opened to more members", "{count} opened to more members", count=count
+    )),
+    (bulk.ALREADY_SHARED, lambda count: trn(
+        "{count} already shared", "{count} already shared", count=count
+    )),
+    (bulk.SKIPPED, lambda count: trn("{count} skipped", "{count} skipped", count=count)),
+    (bulk.FAILED, lambda count: trn("{count} failed", "{count} failed", count=count)),
+    (bulk.NOT_SENT, lambda count: trn("{count} not sent", "{count} not sent", count=count)),
 )
+
+# Why a batch ended in an error, as one whole sentence per case and cause. The
+# cases: the readers could not be listed, nothing was shared, some were shared.
+# A memory key that does not match its fingerprint:
+_BAD_KEY_TEXT = {
+    "readers": lambda who, **_: tr(
+        "Could not check who can read them: the service sent a memory key for {who} that "
+        "does not match its fingerprint.",
+        who=who,
+    ),
+    "nothing": lambda who, **_: tr(
+        "Nothing was shared: the service sent a memory key for {who} that does not "
+        "match its fingerprint.",
+        who=who,
+    ),
+    "partial": lambda who, changed, total: tr(
+        "Sharing ended early after {changed} of {total} servers were changed (open Fleet "
+        "memory to see what is shared): the service sent a memory key for {who} that does "
+        "not match its fingerprint.",
+        who=who, changed=changed, total=total,
+    ),
+}
+# Demo mode, where the service's wording is dropped:
+_HIDDEN_REASON_TEXT = {
+    "readers": lambda **_: tr(
+        "Could not check who can read them. Turn demo mode off to see why."
+    ),
+    "nothing": lambda **_: tr("Nothing was shared. Turn demo mode off to see why."),
+    "partial": lambda changed, total: tr(
+        "Sharing ended early after {changed} of {total} servers were changed (open Fleet "
+        "memory to see what is shared). Turn demo mode off to see why.",
+        changed=changed, total=total,
+    ),
+}
+# Anything else, with the service's own wording:
+_FAILED_TEXT = {
+    "readers": lambda error, **_: tr(
+        "Could not check who can read them: {error}", error=error
+    ),
+    "nothing": lambda error, **_: tr("Nothing was shared: {error}", error=error),
+    "partial": lambda error, changed, total: tr(
+        "Sharing ended early after {changed} of {total} servers were changed (open Fleet "
+        "memory to see what is shared): {error}",
+        error=error, changed=changed, total=total,
+    ),
+}
 
 
 def _failure(exc: BaseException) -> str:
     """The error's type (and HTTP status) for a log line; the service's text can name people."""
     status = getattr(exc, "status", None)
     name = type(exc).__name__
-    return f"{name} (HTTP {status})" if isinstance(status, int) else name
+    return f"{name} (HTTP {status})" if isinstance(status, int) else name  # not-ui: log text
 
 
 def headline(report: bulk.BulkShareReport) -> str:
     """``12 shared, 2 skipped, 1 failed`` — the non-zero counts of *report*."""
     parts = [
-        f"{len(report.with_status(status))} {words}"
-        for status, words in _GROUPS
+        counted(len(report.with_status(status)))
+        for status, counted in _GROUPS
         if report.with_status(status)
     ]
-    return ", ".join(parts) or "nothing to share"
+    return trc("between items of a list", ", ").join(parts) or tr("nothing to share")
 
 
 #: Lines that take no row while they say nothing.
@@ -125,8 +178,8 @@ class BulkShareScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("s", "stop_batch", "Stop after this server", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("s", "stop_batch", tr("Stop after this server"), show=True),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -159,17 +212,17 @@ class BulkShareScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         count = len(self._targets)
-        servers = f"{count} server" if count == 1 else f"{count} servers"
         yield SafeHeader()
-        yield WorkspaceControls("Share memory")
+        yield WorkspaceControls(tr("Share memory"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="bulk_outer", classes="workspace-content"):
                 with Container(id="bulk-container"):
                     yield Static(
-                        Content.from_markup(
-                            "[bold]Share memory: $servers[/bold]",
-                            servers=servers,
+                        trn(
+                            "[bold]Share memory: {count} server[/bold]",
+                            "[bold]Share memory: {count} servers[/bold]",
+                            count=count,
                         ),
                         id="bulk-title",
                         classes="screen-title",
@@ -185,35 +238,37 @@ class BulkShareScreen(WorkspaceScreen):
                                 with Container(id="bulk-access-panel") as access:
                                     # The title sits on the border: a heading row
                                     # would be one row less for the form.
-                                    access.border_title = "Team access"
+                                    access.border_title = tr("Team access")
                                     with Container(classes="bulk-field-row"):
-                                        yield Label("Team")
+                                        yield Label(tr("Team"))
                                         yield Select(
-                                            options=[("Loading...", "__loading__")],
+                                            options=[(tr("Loading..."), "__loading__")],
                                             value="__loading__",
                                             id="bulk-team-select",
                                         )
                                     with Container(classes="bulk-field-row"):
-                                        yield Label("Lowest role that may read")
+                                        yield Label(tr("Lowest role that may read"))
                                         yield Select(options=_ROLE_OPTIONS, value="viewer",
                                                      id="bulk-role-select")
                                     yield Static("", id="bulk-readers")
                                 with Container(id="bulk-modules-panel") as modules:
-                                    modules.border_title = "Modules to share"
+                                    modules.border_title = tr("Modules to share")
                                     yield SelectionList(*_module_options(), id="bulk-modules-list")
                                     yield Static(AUTHORED_MODULES_TEXT, id="bulk-authored-hint")
                             yield Checkbox(
-                                "Update existing shares to these settings",
+                                tr("Update existing shares to these settings"),
                                 value=False,
                                 id="bulk-update-existing",
                             )
                         yield Static("", id="bulk-summary")
                     with Horizontal(id="bulk-btn-row"):
-                        yield Button("Cancel", variant="default", id="bulk-btn-cancel")
-                        yield Button("Stop after this server", variant="warning", id="bulk-btn-stop")
+                        yield Button(tr("Cancel"), variant="default", id="bulk-btn-cancel")
                         yield Button(
-                            f"Share {servers}", variant="primary",
-                            id="bulk-btn-confirm", disabled=True,
+                            tr("Stop after this server"), variant="warning", id="bulk-btn-stop"
+                        )
+                        yield Button(
+                            trn("Share {count} server", "Share {count} servers", count=count),
+                            variant="primary", id="bulk-btn-confirm", disabled=True,
                         )
         yield Footer()
 
@@ -237,7 +292,7 @@ class BulkShareScreen(WorkspaceScreen):
             logger.error("Failed to load teams: %s", _failure(exc))
             self._teams = []
         options = [(Text(self._team_label(t)), t.get("slug", "?")) for t in self._teams] \
-            or [("No teams available", "__none__")]
+            or [(tr("No teams available"), "__none__")]
         select = self.query_one("#bulk-team-select", Select)
         select.set_options(options)
         select.value = options[0][1]
@@ -256,7 +311,9 @@ class BulkShareScreen(WorkspaceScreen):
         return self.app.redaction_service.redact_name(name) if self._demo() else name
 
     def _team_name(self, slug: str) -> str:
-        return next((self._team_label(t) for t in self._teams if t.get("slug") == slug), "the team")
+        return next(
+            (self._team_label(t) for t in self._teams if t.get("slug") == slug), tr("the team")
+        )
 
     def _label(self, target: bulk.ShareTarget) -> str:
         return _shown_names(self.app, [target.label or target.instance_id])
@@ -277,19 +334,19 @@ class BulkShareScreen(WorkspaceScreen):
     def _show_error(self, message: str) -> None:
         self._say_to("#bulk-status", literal(message, "$text-error"))
 
-    def _explain(self, what: str, exc: BaseException) -> str:
+    def _explain(self, case: str, exc: BaseException) -> str:
         """A one-line, plain-text reason; the service's wording is dropped in demo mode."""
         from servonaut.services.memory.team_service import UnusableMemberKeyError
 
+        counts = (
+            {"changed": self._changed, "total": len(self._targets)}
+            if case == "partial" else {}
+        )
         if isinstance(exc, UnusableMemberKeyError):
-            who = _shown_names(self.app, exc.names)
-            return (
-                f"{what}: the service sent a memory key for {who} that does not "
-                "match its fingerprint."
-            )
+            return _BAD_KEY_TEXT[case](who=_shown_names(self.app, exc.names), **counts)
         if self._demo():
-            return f"{what}. Turn demo mode off to see why."
-        return f"{what}: {exc}"
+            return _HIDDEN_REASON_TEXT[case](**counts)
+        return _FAILED_TEXT[case](error=exc, **counts)
 
     def refresh_after_demo_toggle(self) -> None:
         """Redraw every name for the new demo mode."""
@@ -305,9 +362,14 @@ class BulkShareScreen(WorkspaceScreen):
             self._render_report()
 
     def _render_servers(self) -> None:
-        names = ", ".join(self._label(t) for t in self._targets)
-        self._say_to("#bulk-servers", Content.assemble(
-            Content.styled(f"Servers ({len(self._targets)}): ", "bold"), literal(names)))
+        names = trc("between items of a list", ", ").join(self._label(t) for t in self._targets)
+        self._say_to("#bulk-servers", message_content(
+            tr(
+                "[bold]Servers ({number}): [/bold]{names}",
+                number=len(self._targets), names="${names}",
+            ),
+            names=names,
+        ))
 
     # ------------------------------------------------------------------
     # The readers, for the chosen team and role
@@ -335,13 +397,15 @@ class BulkShareScreen(WorkspaceScreen):
             self._render_readers()
             return
         if slug not in self._keys_by_team:
-            self._say_to("#bulk-readers", "[$text-warning]Checking who can read them…[/$text-warning]")
+            self._say_to(
+                "#bulk-readers", tr("[$text-warning]Checking who can read them…[/$text-warning]")
+            )
             try:
                 self._keys_by_team[slug] = await service.list_team_member_keys(slug)
             except Exception as exc:  # noqa: BLE001 — a worker reports, never crashes the screen
                 logger.error("Could not load the team's member keys: %s", _failure(exc))
                 self._say_to("#bulk-readers", "")
-                self._show_error(self._explain("Could not check who can read them", exc))
+                self._show_error(self._explain("readers", exc))
                 return
         self._render_readers()
 
@@ -355,11 +419,16 @@ class BulkShareScreen(WorkspaceScreen):
         role = str(self.query_one("#bulk-role-select", Select).value or "viewer")
         service = getattr(self.app, "team_memory_service", None)
         eligible = service.eligible_members(keys, role) if service else keys
-        who = _shown_names(self.app, [m.name or f"member {m.user_id}" for m in eligible])
+        who = _shown_names(
+            self.app, [m.name or tr("member {id}", id=m.user_id) for m in eligible]
+        )
         line = (
-            Content.assemble(f"Will be able to read them ({len(eligible)}): ", literal(who))
+            literal(tr(
+                "Will be able to read them ({number}): {names}",
+                number=len(eligible), names=who,
+            ))
             if eligible
-            else Content("No member with a memory key has this role yet.")
+            else Content(tr("No member with a memory key has this role yet."))
         )
         self._say(readers, Content.assemble(line, "\n", LATER_MEMBERS_TEXT))
 
@@ -383,7 +452,7 @@ class BulkShareScreen(WorkspaceScreen):
             return
         self._stop_requested = True
         stop = self.query_one("#bulk-btn-stop", Button)
-        stop.label = "Stopping after this server…"
+        stop.label = tr("Stopping after this server…")
         stop.disabled = True
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -400,12 +469,12 @@ class BulkShareScreen(WorkspaceScreen):
         """``(team, role, modules, update_existing)`` from the form, or None after saying why."""
         team = self._selected_team()
         if not team:
-            self._show_error("Choose a team first.")
+            self._show_error(tr("Choose a team first."))
             return None
         # Always an explicit list: an empty selection never widens to "everything".
         modules = tuple(self.query_one("#bulk-modules-list", SelectionList).selected)
         if not modules:
-            self._show_error("Select at least one module to share.")
+            self._show_error(tr("Select at least one module to share."))
             return None
         role = str(self.query_one("#bulk-role-select", Select).value or "viewer")
         update = bool(self.query_one("#bulk-update-existing", Checkbox).value)
@@ -434,7 +503,7 @@ class BulkShareScreen(WorkspaceScreen):
     async def _run_batch(self, choices: Tuple[str, str, Tuple[str, ...], bool]) -> None:
         service = self._service()
         if service is None:
-            self._show_error("Team memory service not available.")
+            self._show_error(tr("Team memory service not available."))
             return
         self._say_to("#bulk-status", "")  # an older batch's error no longer applies
         self._stop_requested, self._changed = False, 0
@@ -453,7 +522,7 @@ class BulkShareScreen(WorkspaceScreen):
         from servonaut.services.memory.team_service import KeyChangedError
 
         team, role, modules, update = choices
-        self._progress(Content.styled("Checking member keys…", "$text-warning"))
+        self._progress(Content.styled(tr("Checking member keys…"), "$text-warning"))
         try:
             return await service.share(
                 team, role, list(modules), self._targets,
@@ -465,26 +534,22 @@ class BulkShareScreen(WorkspaceScreen):
             self._ask_keys(exc.changes, choices)
         except bulk.BatchRateLimitedError as exc:
             self._progress(None)
-            self._show_error(
-                f"The service is limiting requests. Nothing was shared; {wait_text(exc.retry_after)}."
-            )
+            self._show_error(tr(
+                "The service is limiting requests. Nothing was shared; {wait}.",
+                wait=wait_text(exc.retry_after),
+            ))
         except bulk.MemorySyncLockedError:
             self._progress(None)
-            self._show_error("Unlock Memory Sync first. Nothing was shared.")
+            self._show_error(tr("Unlock Memory Sync first. Nothing was shared."))
         except Exception as exc:  # noqa: BLE001 — shown to the user, not raised from a worker
             logger.error("Bulk share failed: %s", _failure(exc))
             self._progress(None)
-            self._show_error(self._explain(self._interrupted_text(), exc))
+            self._show_error(self._explain(self._interrupted_case(), exc))
         return None
 
-    def _interrupted_text(self) -> str:
+    def _interrupted_case(self) -> str:
         """How a batch that ended in an error is described: did it change anything?"""
-        if not self._changed:
-            return "Nothing was shared"
-        return (
-            f"Sharing ended early after {self._changed} of {len(self._targets)} servers "
-            "were changed (open Fleet memory to see what is shared)"
-        )
+        return "partial" if self._changed else "nothing"
 
     def _set_sending(self, sending: bool) -> None:
         """Hold Share and offer Stop while a batch runs; the screen may be closing."""
@@ -494,7 +559,7 @@ class BulkShareScreen(WorkspaceScreen):
         try:
             stop = self.query_one("#bulk-btn-stop", Button)
             stop.set_class(sending, "-shown")
-            stop.label, stop.disabled = "Stop after this server", False
+            stop.label, stop.disabled = tr("Stop after this server"), False
             if not self._ran:
                 self.query_one("#bulk-btn-confirm", Button).disabled = sending or not self._teams
         except NoMatches:
@@ -514,8 +579,10 @@ class BulkShareScreen(WorkspaceScreen):
         bad = outcome.status in (bulk.FAILED, bulk.NOT_SENT)
         mark, style = ("✓", "$text-success") if good else ("✗", "$text-error") if bad else ("–", "")
         self._progress(Content.assemble(
-            Content.styled(f"Sharing {index} / {total}", "$text-accent"),
-            "  ·  last: ", literal(self._label(outcome.target)), " ",
+            Content.styled(
+                tr("Sharing {index} / {total}", index=index, total=total), "$text-accent"
+            ),
+            "  ·  ", literal(tr("last: {server}", server=self._label(outcome.target))), " ",
             Content.styled(mark, style) if style else mark,
         ))
 
@@ -526,17 +593,20 @@ class BulkShareScreen(WorkspaceScreen):
     def _ask_keys(self, changes: List[Any], choices: Tuple[str, str, Tuple[str, ...], bool]) -> None:
         def answered(confirmed: Optional[List[Any]]) -> None:
             if not confirmed:
-                who = _shown_names(self.app, [c.name or f"member {c.user_id}" for c in changes])
-                self._show_error(
-                    f"Nothing was shared. {who} cannot read them until you confirm the new key."
+                who = _shown_names(
+                    self.app, [c.name or tr("member {id}", id=c.user_id) for c in changes]
                 )
+                self._show_error(tr(
+                    "Nothing was shared. {who} cannot read them until you confirm the new key.",
+                    who=who,
+                ))
                 return
             self.run_worker(
                 functools.partial(self._after_confirmation, choices, confirmed),
                 group="memory_bulk_share", name="bulk_confirm_keys", exclusive=True,
             )
 
-        self._show_error("A member's memory key changed. Nothing was shared.")
+        self._show_error(tr("A member's memory key changed. Nothing was shared."))
         self.app.push_screen(MemberKeyChangeScreen(changes, mode="share"), answered)  # type: ignore[arg-type]
 
     async def _after_confirmation(
@@ -549,7 +619,7 @@ class BulkShareScreen(WorkspaceScreen):
             await asyncio.to_thread(service.confirm_member_keys, choices[0], confirmed)
         except (OSError, ValueError, MemoryBackendError) as exc:
             logger.error("Could not save the confirmed keys: %s", type(exc).__name__)
-            self._show_error("Could not save the confirmed keys. Nothing was shared.")
+            self._show_error(tr("Could not save the confirmed keys. Nothing was shared."))
             return
         self._keys_by_team.pop(choices[0], None)
         await self._run_batch(choices)
@@ -564,10 +634,14 @@ class BulkShareScreen(WorkspaceScreen):
         self._progress(None)
         self.query_one("#bulk-form").add_class("-done")
         self.query_one("#bulk-btn-confirm", Button).display = False
-        self.query_one("#bulk-btn-cancel", Button).label = "Close"
+        self.query_one("#bulk-btn-cancel", Button).label = tr("Close")
         self._render_report()
         self.app.notify(
-            f"Shared with team {self._team_name(team)}: {headline(report)}.", markup=False,
+            tr(
+                "Shared with team {team}: {summary}.",
+                team=self._team_name(team), summary=headline(report),
+            ),
+            markup=False,
         )
         self.query_one("#bulk-btn-cancel", Button).focus()
 
@@ -577,34 +651,40 @@ class BulkShareScreen(WorkspaceScreen):
             return
         style = "$text-success" if not (report.with_status(bulk.FAILED) or report.not_sent) \
             else "$text-warning"
-        self._say_to("#bulk-status", Content.assemble(
-            Content.styled("Done: ", f"bold {style}"),
-            Content.styled(f"{headline(report)}.", style),
-        ))
+        done = message_content(
+            tr("[bold]Done: [/bold]{summary}.", summary="${summary}"), summary=headline(report),
+        )
+        self._say_to("#bulk-status", done.stylize_before(style))
         self._say_to("#bulk-summary", self._summary(report))
 
     def _summary(self, report: bulk.BulkShareReport) -> Content:
         parts: List[Content] = [Content.assemble(
-            "Team: ", literal(self._team_name(self._report_team)), "\n")]
-        self._group(parts, report.with_status(bulk.SHARED), "Shared")
-        self._group(parts, report.with_status(bulk.UPDATED), "Already shared, updated to these settings")
+            literal(tr("Team: {team}", team=self._team_name(self._report_team))), "\n")]
+        self._group(parts, report.with_status(bulk.SHARED), tr("Shared"))
+        self._group(parts, report.with_status(bulk.UPDATED),
+                    tr("Already shared, updated to these settings"))
         self._group(parts, report.with_status(bulk.READERS_ADDED),
-                    "Already shared, opened to members who could not read it yet")
+                    tr("Already shared, opened to members who could not read it yet"))
         left = report.with_status(bulk.ALREADY_SHARED)
         # Only for the shares left because the option was off.
-        hint = (
+        hint = tr(
             "Tick \"Update existing shares to these settings\" to change them, "
             "or to add members who cannot read them yet."
         ) if not report.update_existing and left else ""
-        self._group(parts, left, "Already shared, left as it was", hint)
-        self._group(parts, report.with_status(bulk.SKIPPED), "Skipped")
-        self._group(parts, report.with_status(bulk.FAILED), "Failed")
-        self._group(parts, report.with_status(bulk.NOT_SENT), "Not sent", self._stop_text(report))
+        self._group(parts, left, tr("Already shared, left as it was"), hint)
+        self._group(parts, report.with_status(bulk.SKIPPED), tr("Skipped"))
+        self._group(parts, report.with_status(bulk.FAILED), tr("Failed"))
+        self._group(
+            parts, report.with_status(bulk.NOT_SENT), tr("Not sent"), self._stop_text(report)
+        )
         if report.pending:
             waiting = _shown_names(
-                self.app, [str(p.get("name") or f"member {p.get('user_id')}") for p in report.pending])
-            parts.append(Content.assemble(
-                "\nNo memory key yet: ", literal(waiting), ". Ask them to set up Memory Sync.\n"))
+                self.app,
+                [str(p.get("name") or tr("member {id}", id=p.get("user_id"))) for p in report.pending],
+            )
+            parts.append(Content.assemble("\n", literal(tr(
+                "No memory key yet: {names}. Ask them to set up Memory Sync.", names=waiting,
+            )), "\n"))
         return Content.assemble(*parts)
 
     def _group(self, parts: List[Content], outcomes: List[bulk.ShareOutcome], title: str,
@@ -630,7 +710,7 @@ class BulkShareScreen(WorkspaceScreen):
             return members
         detail = outcome.detail
         if detail and self._demo():
-            detail = "turn demo mode off to see why"
+            detail = tr("turn demo mode off to see why")
         text = _REASON_TEXT.get(outcome.reason, "")
         if text and detail:
             return f"{text} ({detail})"
@@ -640,20 +720,23 @@ class BulkShareScreen(WorkspaceScreen):
         """Whom an existing share was opened to, and whom the service did not take."""
         parts = []
         if outcome.added:
-            parts.append(f"now also {_shown_names(self.app, list(outcome.added))}")
+            parts.append(tr("now also {names}", names=_shown_names(self.app, list(outcome.added))))
         if outcome.not_added:
-            parts.append(
-                f"could not add {_shown_names(self.app, list(outcome.not_added))}; "
-                "open the server's share to see why"
-            )
-        return "; ".join(parts)
+            parts.append(tr(
+                "could not add {names}; open the server's share to see why",
+                names=_shown_names(self.app, list(outcome.not_added)),
+            ))
+        return trc("between list items that hold commas", "; ").join(parts)
 
     def _stop_text(self, report: bulk.BulkShareReport) -> str:
         reason = report.stop_reason
         if reason == bulk.RATE_LIMITED:
-            return f"The service kept limiting requests, so the rest was not sent; {wait_text(report.retry_after)}."
+            return tr(
+                "The service kept limiting requests, so the rest was not sent; {wait}.",
+                wait=wait_text(report.retry_after),
+            )
         if reason == bulk.KEY_RACE:
-            return "A member's key changed while sharing, so the rest was not sent. Try again."
+            return tr("A member's key changed while sharing, so the rest was not sent. Try again.")
         if reason == bulk.STOPPED:
-            return "You stopped the batch, so the rest was not sent."
-        return "The service could not take more shares, so the rest was not sent."
+            return tr("You stopped the batch, so the rest was not sent.")
+        return tr("The service could not take more shares, so the rest was not sent.")

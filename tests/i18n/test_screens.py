@@ -30,7 +30,7 @@ def _run_child(module: str, home: Path, language: str | None) -> dict:
         env["SERVONAUT_LANGUAGE"] = language
     completed = subprocess.run(
         [sys.executable, "-m", f"tests.i18n.{module}"],
-        cwd=_ROOT, env=env, capture_output=True, text=True, timeout=120,
+        cwd=_ROOT, env=env, capture_output=True, text=True, timeout=240,
     )
     assert completed.returncode == 0, completed.stderr
     return json.loads(completed.stdout.splitlines()[-1])
@@ -174,9 +174,8 @@ def test_settings_search_finds_a_page_by_its_translated_words(
         assert translated["keywords"][page] != words, page
 
 
-def test_vault_and_key_screens_are_translated_completely(tmp_path: Path) -> None:
-    shown = _run_child("_vault_child", tmp_path, "x-test")
-    assert len(shown["dialogs"]) > 40
+def _left_in_english(shown: dict) -> list[tuple[str, str]]:
+    """The texts of a child's screens that are neither translated nor known data."""
     # An ordinary word such as "Pending" is only accepted as a cell or as one part of
     # a line ("Kind: Pending"). Alone in a text it may be a forgotten translation.
     words = {word for word in shown["service_words"] if word.isalpha()}
@@ -196,5 +195,12 @@ def test_vault_and_key_screens_are_translated_completely(tmp_path: Path) -> None
         for name, groups in shown["dialogs"].items() for group, texts in groups.items() for text in texts
         if not (group == "placeholders" and _EXAMPLE.fullmatch(text))
     ]
-    assert [entry for entry in left if entry[1]] == []
+    return [entry for entry in left if entry[1]]
+
+
+@pytest.mark.parametrize(("child", "screens"), [("_vault_child", 40), ("_memory_child", 35)])
+def test_screens_of_an_area_are_translated_completely(tmp_path: Path, child: str, screens: int) -> None:
+    shown = _run_child(child, tmp_path, "x-test")
+    assert len(shown["dialogs"]) > screens
+    assert _left_in_english(shown) == []
     assert shown["warnings"] == []

@@ -16,6 +16,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static, Switch
+from servonaut.i18n import tr, trc
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.secret_input import SecretInput
@@ -30,7 +31,13 @@ from servonaut.widgets.dialogs import (
 logger = logging.getLogger(__name__)
 
 # Strength labels. Index == score (0–4).
-_STRENGTH_LABEL = ["Very weak", "Weak", "Fair", "Strong", "Very strong"]
+_STRENGTH_LABEL = [
+    trc("passphrase strength", "Very weak"),
+    trc("passphrase strength", "Weak"),
+    trc("passphrase strength", "Fair"),
+    trc("passphrase strength", "Strong"),
+    trc("passphrase strength", "Very strong"),
+]
 
 
 @dataclass
@@ -136,10 +143,10 @@ class PassphraseEnrolModal(ButtonKeysMixin, ModalScreen[Optional[PassphraseResul
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("enter", "confirm", "Enrol", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("enter", "confirm", tr("Enrol"), show=False),
         # ctrl+s, not ctrl+r: the passphrase field uses ctrl+r to reveal.
-        Binding("ctrl+s", "press_button('enrol-btn-confirm')", "Enrol", show=False),
+        Binding("ctrl+s", "press_button('enrol-btn-confirm')", tr("Enrol"), show=False),
     ]
 
     def __init__(
@@ -165,17 +172,19 @@ class PassphraseEnrolModal(ButtonKeysMixin, ModalScreen[Optional[PassphraseResul
     def compose(self) -> ComposeResult:
         is_enrol = self._mode == "enrol"
         title = (
-            "[bold $text-accent]Enrol Memory Encryption Keypair[/bold $text-accent]"
+            tr("[bold $text-accent]Enrol Memory Encryption Keypair[/bold $text-accent]")
             if is_enrol
-            else "[bold $text-accent]Unlock Memory Encryption Keypair[/bold $text-accent]"
+            else tr("[bold $text-accent]Unlock Memory Encryption Keypair[/bold $text-accent]")
         )
         blurb = (
-            "[bold]Warning: this passphrase cannot be recovered. "
-            "If lost, your synced memory data will be permanently inaccessible.[/bold]"
+            tr(
+                "[bold]Warning: this passphrase cannot be recovered. "
+                "If lost, your synced memory data will be permanently inaccessible.[/bold]"
+            )
             if is_enrol
-            else "Enter your passphrase to decrypt the stored keypair."
+            else tr("Enter your passphrase to decrypt the stored keypair.")
         )
-        btn_label = "Enrol" if is_enrol else "Unlock"
+        btn_label = tr("Enrol") if is_enrol else tr("Unlock")
         remember_classes = "" if self._remember_available else "hidden"
         yield DialogNotificationSpace()
         yield DialogFrame(
@@ -183,17 +192,17 @@ class PassphraseEnrolModal(ButtonKeysMixin, ModalScreen[Optional[PassphraseResul
             body=DialogBody(
                 Static(blurb, id="enrol-blurb"),
                 Static("", id="enrol-rules", markup=False, classes="" if is_enrol else "hidden"),
-                SecretInput(placeholder="Passphrase", id="enrol-pass1"),
+                SecretInput(placeholder=tr("Passphrase"), id="enrol-pass1"),
                 SecretInput(
-                    placeholder="Confirm passphrase",
+                    placeholder=tr("Confirm passphrase"),
                     id="enrol-pass2",
                     classes="" if is_enrol else "hidden",
                 ),
-                Static("Strength: —", id="enrol-strength", classes="" if is_enrol else "hidden"),
+                Static(tr("Strength: —"), id="enrol-strength", classes="" if is_enrol else "hidden"),
                 Static("", id="enrol-mismatch", markup=False, classes="" if is_enrol else "hidden"),
                 Horizontal(
                     Static(
-                        "Keep unlocked for 30 days (secure OS keychain)",
+                        tr("Keep unlocked for 30 days (secure OS keychain)"),
                         id="enrol-remember-label",
                     ),
                     Switch(value=self._remember_default, id="enrol-remember"),
@@ -203,7 +212,7 @@ class PassphraseEnrolModal(ButtonKeysMixin, ModalScreen[Optional[PassphraseResul
                 id="enrol-body",
             ),
             actions=DialogActions(
-                Button("Cancel", variant="default", id="enrol-btn-cancel"),
+                Button(tr("Cancel"), variant="default", id="enrol-btn-cancel"),
                 Button(action_label(btn_label, "ctrl+s"), variant="primary", id="enrol-btn-confirm", disabled=True),
                 id="enrol-btn-row",
             ),
@@ -253,27 +262,34 @@ class PassphraseEnrolModal(ButtonKeysMixin, ModalScreen[Optional[PassphraseResul
                 for rule, met in zip(assessment.requirements, assessment.requirements_met, strict=True)
             ))
             score = assessment.score
+            required = _STRENGTH_LABEL[assessment.minimum_score]
             strength = (
-                f"[bold]{_STRENGTH_LABEL[score]} ({score}/4)[/bold]"
-                if assessment.checked else "unavailable"
+                tr(
+                    "Strength: [bold]{level} ({score}/4)[/bold]. "
+                    "Required: {required} ({minimum}/4).",
+                    level=_STRENGTH_LABEL[score], score=score,
+                    required=required, minimum=assessment.minimum_score,
+                )
+                if assessment.checked
+                else tr(
+                    "Strength: unavailable. Required: {required} ({minimum}/4).",
+                    required=required, minimum=assessment.minimum_score,
+                )
             )
-            self.query_one("#enrol-strength", Static).update(
-                f"Strength: {strength}. "
-                f"Required: {_STRENGTH_LABEL[assessment.minimum_score]} ({assessment.minimum_score}/4)."
-            )
+            self.query_one("#enrol-strength", Static).update(strength)
             feedback = (
                 [message for message in assessment.feedback if message not in assessment.requirements]
-                if pass1 else ["Enter a passphrase."]
+                if pass1 else [tr("Enter a passphrase.")]
             )
             if pass1 and not pass2:
-                feedback.append("Enter the same passphrase in the confirmation field.")
+                feedback.append(tr("Enter the same passphrase in the confirmation field."))
             elif pass2 and pass1 != pass2:
-                feedback.append("Passphrases do not match.")
+                feedback.append(tr("Passphrases do not match."))
             ok = bool(pass1) and assessment.acceptable and pass1 == pass2
             if ok:
-                feedback = ["Passphrases match. You can enrol."]
+                feedback = [tr("Passphrases match. You can enrol.")]
             elif pass1 and pass1 == pass2 and not feedback:
-                feedback = ["Passphrases match. Meet the rules to enrol."]
+                feedback = [tr("Passphrases match. Meet the rules to enrol.")]
             message = self.query_one("#enrol-mismatch", Static)
             message.update("\n".join(feedback))
             message.set_class(ok, "ready")

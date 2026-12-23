@@ -10,6 +10,7 @@ from textual.containers import Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable
 
+from servonaut.i18n import tr
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens.memory_drift import _MemoryDriftContentMixin, compose_drift_container
 from servonaut.screens.memory_export import _MemoryExportContentMixin
@@ -40,11 +41,11 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
         self.app.theme_changed_signal.subscribe(self, self._restyle_rows)
         table = self.query_one("#drift-table", DataTable)
         table.cursor_type = "row"
-        table.add_column("When", key="when")
-        table.add_column("Instance", key="instance")
-        table.add_column("Module", key="module")
-        table.add_column("Severity", key="severity")
-        table.add_column("Status", key="status")
+        table.add_column(tr("When"), key="when")
+        table.add_column(tr("Instance"), key="instance")
+        table.add_column(tr("Module"), key="module")
+        table.add_column(tr("Severity"), key="severity")
+        table.add_column(tr("Status"), key="status")
 
     def _restyle_rows(self, _theme: Any = None) -> None:
         if not self.is_attached or not self._loaded_once:
@@ -129,7 +130,7 @@ class MemoryDriftPane(_MemoryDriftContentMixin, Vertical):
 
     def action_refresh(self) -> None:
         self._load_drift_events()
-        self.app.notify("Refreshing drift events…")
+        self.app.notify(tr("Refreshing drift events…"))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if self._handle_drift_button(event.button.id):
