@@ -20,6 +20,7 @@ from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.demo_display import display_text
 from servonaut.utils.formatting import format_file_size
 from servonaut.utils.markup import literal, single_line_text
@@ -33,7 +34,14 @@ BAR_FULL = "█"
 BAR_EMPTY = "░"
 BAR_WIDTH = 12
 BAR_WIDTH_NARROW = 6
-PAUSE_TOOLTIP = "Queued transfers wait; the one that is running finishes."
+PAUSE_TOOLTIP = tr("Queued transfers wait; the one that is running finishes.")
+
+_COUNT_TEXTS = {
+    "running": lambda count: trn("{count} running", "{count} running", count=count),
+    "done": lambda count: trn("{count} done", "{count} done", count=count),
+    "failed": lambda count: trn("{count} failed", "{count} failed", count=count),
+    "cancelled": lambda count: trn("{count} cancelled", "{count} cancelled", count=count),
+}
 
 
 def progress_bar(percent: int, width: int) -> str:
@@ -47,14 +55,15 @@ def format_speed(bytes_per_second: float) -> str:
 
 def queued_text(summary: Any) -> str:
     """'2 queued', or '2 queued (paused)' while Pause all holds them."""
-    held = " (paused)" if getattr(summary, "paused", False) else ""
-    return f"{summary.queued} queued{held}"
+    if getattr(summary, "paused", False):
+        return trn("{count} queued (paused)", "{count} queued (paused)", count=summary.queued)
+    return trn("{count} queued", "{count} queued", count=summary.queued)
 
 
 def counts_text(summary: Any) -> str:
     """'1 running · 1 queued · 1 done · 1 failed' with the zero parts left out."""
     parts = [
-        queued_text(summary) if name == "queued" else f"{count} {name}"
+        queued_text(summary) if name == "queued" else _COUNT_TEXTS[name](count)
         for name, count in (
             ("running", summary.running), ("queued", summary.queued),
             ("done", summary.done), ("failed", summary.failed),
@@ -62,23 +71,23 @@ def counts_text(summary: Any) -> str:
         )
         if count
     ]
-    return " · ".join(parts) if parts else "nothing queued"
+    return " · ".join(parts) if parts else tr("nothing queued")
 
 
 def status_text(item: Any, *, narrow: bool = False) -> str:
     """The state-dependent part of a row (plain text, no markup)."""
     if item.state == "done":
         size = format_file_size(item.total_bytes) if item.total_bytes is not None else ""
-        text = f"{size} · done" if size else "done"
+        text = tr("{size} · done", size=size) if size else trc("transfer state", "done")
         return f"{text} · {item.note}" if getattr(item, "note", "") else text
     if item.state == "queued":
-        return "queued"
+        return trc("transfer state", "queued")
     if item.state == "finishing":
-        return "finishing"
+        return trc("transfer state", "finishing")
     if item.state == "failed":
-        return item.error or "failed"
+        return item.error or trc("transfer state", "failed")
     if item.state == "cancelled":
-        return "cancelled"
+        return trc("transfer state", "cancelled")
     percent = item.percent
     if percent is None:
         return f"{format_file_size(item.bytes_done)} · {format_speed(item.speed_bps)}" \
@@ -100,13 +109,19 @@ def where_text(item: Any) -> str:
 
 def _direction_text(item: Any) -> str:
     """The 'Direction' line of the details dialog."""
-    verb = "Move" if getattr(item, "delete_source_after", False) else "Copy"
+    move = getattr(item, "delete_source_after", False)
     if item.direction == "relay":
         source = getattr(item, "source_server_name", "") or item.server_name
-        return f"{verb} from {source} to {item.server_name}"
+        if move:
+            return tr("Move from {source} to {server}", source=source, server=item.server_name)
+        return tr("Copy from {source} to {server}", source=source, server=item.server_name)
     if item.direction == "in_place":
-        return f"{verb} on {item.server_name}"
-    return "Upload to the server" if item.direction == "upload" else "Download to this computer"
+        if move:
+            return tr("Move on {server}", server=item.server_name)
+        return tr("Copy on {server}", server=item.server_name)
+    if item.direction == "upload":
+        return tr("Upload to the server")
+    return tr("Download to this computer")
 
 
 class _TransferRow(Horizontal):
@@ -126,13 +141,13 @@ class _TransferRow(Horizontal):
         yield Static("", classes="transfer-file")
         yield Static("", classes="transfer-status")
         with Horizontal(classes="transfer-links"):
-            cancel = LinkButton("Cancel", classes="transfer-cancel")
+            cancel = LinkButton(tr("Cancel"), classes="transfer-cancel")
             cancel.can_focus = False
             yield cancel
-            retry = LinkButton("Retry", classes="transfer-retry")
+            retry = LinkButton(tr("Retry"), classes="transfer-retry")
             retry.can_focus = False
             yield retry
-            details = LinkButton("Details", classes="transfer-details")
+            details = LinkButton(tr("Details"), classes="transfer-details")
             details.can_focus = False
             yield details
 
@@ -195,18 +210,18 @@ class TransferQueuePanel(Vertical):
     def compose(self) -> ComposeResult:
         with Horizontal(id="transfer_line"):
             yield Static("", id="transfer_line_text")
-            show = LinkButton("Show transfers", id="transfers_show")
+            show = LinkButton(tr("Show transfers"), id="transfers_show")
             show.can_focus = False
             yield show
         with Horizontal(id="transfer_header"):
-            yield Static("Transfers", id="transfer_title", markup=False)
+            yield Static(tr("Transfers"), id="transfer_title", markup=False)
             yield Static("", id="transfer_counts", markup=False)
-            pause = LinkButton("Pause all", id="transfers_pause", tooltip=PAUSE_TOOLTIP)
+            pause = LinkButton(tr("Pause all"), id="transfers_pause", tooltip=PAUSE_TOOLTIP)
             pause.can_focus = False
             yield pause
             clear = LinkButton(
-                "Clear done", id="transfers_clear",
-                tooltip="Remove the finished, failed and cancelled transfers from the list",
+                tr("Clear done"), id="transfers_clear",
+                tooltip=tr("Remove the finished, failed and cancelled transfers from the list"),
             )
             clear.can_focus = False
             yield clear
@@ -288,9 +303,9 @@ class TransferQueuePanel(Vertical):
             self.query_one("#transfer_counts", Static).update(counts_text(summary))
             self.query_one("#transfer_line_text", Static).update(self._line_content(items, summary))
         pause = self.query_one("#transfers_pause", Button)
-        pause.label = "Resume" if paused else "Pause all"
+        pause.label = trc("button", "Resume") if paused else tr("Pause all")
         self.query_one("#transfers_show", Button).label = (
-            "Hide transfers" if self.expanded else "Show transfers"
+            tr("Hide transfers") if self.expanded else tr("Show transfers")
         )
 
     def _line_content(self, items: List[Any], summary: Any) -> Content:
@@ -305,7 +320,7 @@ class TransferQueuePanel(Vertical):
         if summary.queued:
             parts.append(Content(queued_text(summary)))
         if summary.failed:
-            parts.append(Content(f"{summary.failed} failed"))
+            parts.append(Content(_COUNT_TEXTS["failed"](summary.failed)))
         if not parts:
             parts.append(Content(counts_text(summary)))
         return Content(" · ").join(parts)

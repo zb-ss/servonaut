@@ -86,8 +86,8 @@ def test_bytes_crossing_text():
     total = int(2.2 * 1024 ** 3)
     assert format_file_size(total) == '2.2 GB'
     assert bytes_crossing_text(total, True) == (
-        'about 2.2 GB down and 2.2 GB up cross this computer')
+        'About 2.2 GB down and 2.2 GB up cross this computer.')
     assert bytes_crossing_text(None, True) == (
-        'the data crosses this computer (size unknown)')
+        'The data crosses this computer (size unknown).')
     assert bytes_crossing_text(5, False) == (
-        'nothing crosses this computer: the server moves it itself')
+        'Nothing crosses this computer: the server moves it itself.')

@@ -18,6 +18,7 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Static, TextArea
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._demo_resolve import display_text
 from servonaut.utils.markup import inert_text, literal, single_line_text
 from servonaut.widgets.dialogs import (
@@ -68,7 +69,7 @@ class _Redacting:
 class CopyConflictModal(_Redacting, ModalScreen["tuple[str, bool] | None"]):
     """Ask what to do when a copy or move meets files that already exist."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
     AUTO_FOCUS = "#conflict_overwrite_if_newer"
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
 
@@ -77,8 +78,8 @@ class CopyConflictModal(_Redacting, ModalScreen["tuple[str, bool] | None"]):
         title: str,
         rows: List[CompareRow],
         new_names: List[str],
-        here_heading: str = "On this computer",
-        there_heading: str = "On the server",
+        here_heading: str = tr("On this computer"),
+        there_heading: str = tr("On the server"),
     ) -> None:
         super().__init__(classes="dialog-screen")
         self._title = title
@@ -94,30 +95,37 @@ class CopyConflictModal(_Redacting, ModalScreen["tuple[str, bool] | None"]):
         )
 
     def _intro(self) -> str:
-        count = len(self._rows)
-        if count == 1:
-            return "1 of them already exists there:"
-        return f"{count} of them already exist there:"
+        return trn(
+            "{count} of them already exists there:",
+            "{count} of them already exist there:",
+            count=len(self._rows),
+        )
 
     def _new_line(self) -> str:
         if not self._new_names:
             return ""
         if len(self._new_names) == 1:
-            return f"{self._shown(self._new_names[0])} is new and is copied in every case."
-        return f"{len(self._new_names)} items are new and are copied in every case."
+            name = self._shown(self._new_names[0])
+            return tr("{name} is new and is copied in every case.", name=name)
+        return trn(
+            "{count} item is new and is copied in every case.",
+            "{count} items are new and are copied in every case.",
+            count=len(self._new_names),
+        )
 
     def _side(self, text: str, is_newer: bool) -> Content:
         shown = self._shown(text)
         if not is_newer:
             return literal(shown)
-        return Content.assemble(literal(shown), "  ", literal("newer", "bold green"))
+        newer = trc("file date", "newer")
+        return Content.assemble(literal(shown), "  ", literal(newer, "bold green"))  # not-ui: a style
 
     def compose(self) -> ComposeResult:
         body: list = [Static(self._intro(), id="conflict_intro", markup=False)]
         # One grid, so each side column is as wide as its widest entry in
         # every row, and the name column takes the rest of the width.
         cells: list = [
-            Static("Name", classes="conflict-name conflict-head", markup=False),
+            Static(tr("Name"), classes="conflict-name conflict-head", markup=False),
             Static(self._here_heading, classes="conflict-here conflict-head", markup=False),
             Static(self._there_heading, classes="conflict-there conflict-head", markup=False),
         ]
@@ -134,24 +142,26 @@ class CopyConflictModal(_Redacting, ModalScreen["tuple[str, bool] | None"]):
             body.append(Static(literal(new_line), id="conflict_new_line"))
         if any(row.is_dir for row in self._rows):
             body.append(Static(
-                "Folders that already exist are merged and the files inside them are "
-                "overwritten, so \"Overwrite if newer\" is not offered.",
+                tr(
+                    "Folders that already exist are merged and the files inside them are "
+                    "overwritten, so \"Overwrite if newer\" is not offered."
+                ),
                 id="conflict_merge_line", markup=False,
             ))
         buttons = [
-            Button("Cancel", id="conflict_cancel"),
-            Button("Skip existing", id="conflict_skip_existing"),
-            Button("Overwrite all", id="conflict_overwrite_all"),
+            Button(tr("Cancel"), id="conflict_cancel"),
+            Button(tr("Skip existing"), id="conflict_skip_existing"),
+            Button(tr("Overwrite all"), id="conflict_overwrite_all"),
         ]
         if self._offer_if_newer:
             buttons.append(
-                Button("Overwrite if newer", variant="primary", id="conflict_overwrite_if_newer"),
+                Button(tr("Overwrite if newer"), variant="primary", id="conflict_overwrite_if_newer"),
             )
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(literal(self._shown(self._title), "bold"), id="conflict_title"),
             body=DialogBody(*body, id="conflict_body"),
-            status=Vertical(Checkbox("Use this answer for the rest of this session", id="conflict_remember")),
+            status=Vertical(Checkbox(tr("Use this answer for the rest of this session"), id="conflict_remember")),
             actions=DialogActions(*buttons, id="conflict_buttons"),
             id="conflict_container",
             # Standard: as tall as its rows, and the rows scroll when there are many.
@@ -175,7 +185,7 @@ class CopyConflictModal(_Redacting, ModalScreen["tuple[str, bool] | None"]):
 class DeleteConfirmModal(_Redacting, ModalScreen[bool]):
     """List exactly what will be deleted; Cancel is focused by default."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
     AUTO_FOCUS = "#delete_cancel"
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
 
@@ -187,18 +197,26 @@ class DeleteConfirmModal(_Redacting, ModalScreen[bool]):
 
     def _title(self) -> str:
         count = len(self._rows)
-        noun = "item" if count == 1 else "items"
-        place = "on this computer" if self._is_local else f"on {self._shown(self._where)}"
-        return f"Delete {count} {noun} {place}?"
+        if self._is_local:
+            return trn(
+                "Delete {count} item on this computer?",
+                "Delete {count} items on this computer?",
+                count=count,
+            )
+        return trn(
+            "Delete {count} item on {server}?",
+            "Delete {count} items on {server}?",
+            count=count,
+            server=self._shown(self._where),
+        )
 
     def _warning(self) -> str:
         if self._is_local:
-            return "This can't be undone: the files are not moved to the trash."
-        return "This can't be undone: the server has no trash."
+            return tr("This can't be undone: the files are not moved to the trash.")
+        return tr("This can't be undone: the server has no trash.")
 
     def compose(self) -> ComposeResult:
-        count = len(self._rows)
-        noun = "item" if count == 1 else "items"
+        confirm = trn("Delete {count} item", "Delete {count} items", count=len(self._rows))
         rows = [
             Horizontal(
                 Static(literal(self._shown(row.path)), classes="delete-path"),
@@ -213,8 +231,8 @@ class DeleteConfirmModal(_Redacting, ModalScreen[bool]):
             body=DialogBody(*rows, id="delete_body"),
             status=Static(self._warning(), id="delete_warning", markup=False),
             actions=DialogActions(
-                Button("Cancel", id="delete_cancel"),
-                Button(f"Delete {count} {noun}", variant="error", id="delete_confirm"),
+                Button(tr("Cancel"), id="delete_cancel"),
+                Button(confirm, variant="error", id="delete_confirm"),
                 id="delete_buttons",
             ),
             id="delete_container",
@@ -230,13 +248,16 @@ class DeleteConfirmModal(_Redacting, ModalScreen[bool]):
         self.dismiss(False)
 
 
-MOVE_NOT_CARRIED_TEXT = "File owners, ACLs and extended attributes are not carried over."
+MOVE_NOT_CARRIED_TEXT = tr("File owners, ACLs and extended attributes are not carried over.")
 
 
 class MoveConfirmModal(_Redacting, ModalScreen[bool]):
-    """Name both ends, every item and the bytes that cross this computer."""
+    """Name both ends, every item and the bytes that cross this computer.
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    *crossing* is a full sentence (see ``files_ends.bytes_crossing_text``).
+    """
+
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
     AUTO_FOCUS = "#move_cancel"
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
 
@@ -251,16 +272,16 @@ class MoveConfirmModal(_Redacting, ModalScreen[bool]):
         self._target = target
         self._crossing = crossing
 
-    def _noun(self) -> str:
-        count = len(self._rows)
-        return f"{count} {'item' if count == 1 else 'items'}"
-
     def _status(self) -> str:
-        crossing = self._crossing[:1].upper() + self._crossing[1:]
-        crossing = crossing if crossing.endswith(".") else crossing + "."
-        return f"{crossing} The originals are deleted after each item has arrived."
+        return tr(
+            "{crossing} The originals are deleted after each item has arrived.",
+            crossing=self._crossing,
+        )
 
     def compose(self) -> ComposeResult:
+        count = len(self._rows)
+        heading = trn("Move {count} item?", "Move {count} items?", count=count)
+        confirm = trn("Move {count} item", "Move {count} items", count=count)
         rows = [
             Horizontal(
                 Static(literal(self._shown(row.path)), classes="move-path"),
@@ -275,18 +296,18 @@ class MoveConfirmModal(_Redacting, ModalScreen[bool]):
         )
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(f"Move {self._noun()}?", id="move_title", markup=False),
+            heading=Static(heading, id="move_title", markup=False),
             body=DialogBody(
-                Static(literal(f"From {self._shown(self._source)}"), id="move_from"),
-                Static(literal(f"To {self._shown(self._target)}"), id="move_to"),
+                Static(literal(tr("From {path}", path=self._shown(self._source))), id="move_from"),
+                Static(literal(tr("To {path}", path=self._shown(self._target))), id="move_to"),
                 *notice,
                 *rows,
                 id="move_body",
             ),
             status=Static(literal(self._shown(self._status())), id="move_crossing"),
             actions=DialogActions(
-                Button("Cancel", id="move_cancel"),
-                Button(f"Move {self._noun()}", variant="warning", id="move_confirm"),
+                Button(tr("Cancel"), id="move_cancel"),
+                Button(confirm, variant="warning", id="move_confirm"),
                 id="move_buttons",
             ),
             id="move_container",
@@ -305,7 +326,7 @@ class MoveConfirmModal(_Redacting, ModalScreen[bool]):
 class NameInputModal(_Redacting, ModalScreen[Optional[str]]):
     """One-line input for a name or a path, with the full resulting path shown."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
     AUTO_FOCUS = "#name_input"
 
     def __init__(
@@ -334,7 +355,7 @@ class NameInputModal(_Redacting, ModalScreen[Optional[str]]):
 
     def _problem(self, value: str) -> str:
         if self._mode == "name" and "/" in value:
-            return "A name cannot contain '/'."
+            return tr("A name cannot contain '/'.")
         return ""
 
     def compose(self) -> ComposeResult:
@@ -345,7 +366,7 @@ class NameInputModal(_Redacting, ModalScreen[Optional[str]]):
             heading=Static(literal(self._title, "bold"), id="name_title"),
             body=DialogBody(
                 Static(
-                    literal(f"Current: {self._shown(self._shown_initial)}")
+                    literal(tr("Current: {value}", value=self._shown(self._shown_initial)))
                     if self._masked_initial else "",
                     id="name_current",
                 ),
@@ -354,8 +375,8 @@ class NameInputModal(_Redacting, ModalScreen[Optional[str]]):
                 Static("", id="name_error", markup=False),
             ),
             actions=DialogActions(
-                Button("OK", variant="primary", id="name_ok"),
-                Button("Cancel", id="name_cancel"),
+                Button(tr("OK"), variant="primary", id="name_ok"),
+                Button(tr("Cancel"), id="name_cancel"),
                 id="name_buttons",
             ),
             id="name_container",
@@ -389,7 +410,7 @@ class NameInputModal(_Redacting, ModalScreen[Optional[str]]):
         value = self.query_one("#name_input", Input).value
         if not value.strip() or self._problem(value):
             self.query_one("#name_error", Static).update(
-                self._problem(value) or "Enter a value first."
+                self._problem(value) or tr("Enter a value first.")
             )
             return
         self.dismiss(value)
@@ -401,7 +422,7 @@ class NameInputModal(_Redacting, ModalScreen[Optional[str]]):
 class TransferDetailsModal(ModalScreen[None]):
     """The full details and error text of one transfer, selectable."""
 
-    BINDINGS = [Binding("escape", "close", "Close", show=True)]
+    BINDINGS = [Binding("escape", "close", tr("Close"), show=True)]
     AUTO_FOCUS = "#details_close"
 
     def __init__(self, file: str, direction: str, destination: str, error: str) -> None:
@@ -413,11 +434,11 @@ class TransferDetailsModal(ModalScreen[None]):
 
     def _text(self) -> str:
         lines = [
-            f"File: {self._file}",
-            f"Direction: {self._direction}",
-            f"Destination: {self._destination}",
+            tr("File: {file}", file=self._file),
+            tr("Direction: {direction}", direction=self._direction),
+            tr("Destination: {destination}", destination=self._destination),
             "",
-            self._error or "No error text.",
+            self._error or tr("No error text."),
         ]
         return inert_text(display_text(self.app, "\n".join(lines)))
 
@@ -425,9 +446,9 @@ class TransferDetailsModal(ModalScreen[None]):
         area = TextArea(self._text(), read_only=True, id="details_text", soft_wrap=True)
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("Transfer details", id="details_title"),
+            heading=Static(tr("Transfer details"), id="details_title"),
             body=area,
-            actions=DialogActions(Button("Close", variant="primary", id="details_close")),
+            actions=DialogActions(Button(tr("Close"), variant="primary", id="details_close")),
             id="details_container",
             size="large",
         )

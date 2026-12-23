@@ -84,7 +84,7 @@ def _move() -> MoveConfirmModal:
     rows = [MoveRow("/srv/app/data", "folder · 2.2 GB"), MoveRow("/srv/app/a b.txt", "1 KB")]
     return MoveConfirmModal(
         rows, "db-1:/srv/app", "web-1:/srv/www",
-        "about 2.2 GB down and 2.2 GB up cross this computer.",
+        "About 2.2 GB down and 2.2 GB up cross this computer.",
     )
 
 
@@ -178,7 +178,7 @@ async def test_details_direction_texts() -> None:
     assert _direction_text(_item("download")) == "Download to this computer"
 
 
-async def test_move_confirm_puts_a_full_stop_after_the_crossing_text() -> None:
+async def test_move_confirm_shows_the_crossing_text_as_its_own_sentence() -> None:
     from servonaut.screens.files_ends import bytes_crossing_text
 
     modal = MoveConfirmModal(
@@ -188,6 +188,7 @@ async def test_move_confirm_puts_a_full_stop_after_the_crossing_text() -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         await _open(pilot, modal)
         crossing = _text(app.screen.query_one("#move_crossing", Static))
+        assert crossing.startswith("About 14 B down")
         assert "cross this computer. The originals" in crossing
 
 
@@ -210,7 +211,7 @@ async def test_move_confirm_is_not_taller_than_its_content() -> None:
 
 async def test_move_confirm_with_many_items_scrolls_and_keeps_its_buttons() -> None:
     rows = [MoveRow(f"/srv/app/page-{i:02d}.html", "2 KB") for i in range(40)]
-    modal = MoveConfirmModal(rows, "db-1:/srv/app", "web-1:/srv/www", "about 80 KB down and 80 KB up cross this computer")
+    modal = MoveConfirmModal(rows, "db-1:/srv/app", "web-1:/srv/www", "About 80 KB down and 80 KB up cross this computer.")
     app = DialogHost()
     async with app.run_test(size=(100, 30)) as pilot:
         await _open(pilot, modal)

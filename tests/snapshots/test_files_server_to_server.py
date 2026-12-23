@@ -166,7 +166,7 @@ def test_files_move_confirm(
         ]
         modal = MoveConfirmModal(
             rows, f"{_SOURCE}:{_FOLDER}/releases", f"{_TARGET}:{_FOLDER}",
-            "about 2.2 GB down and 2.2 GB up cross this computer",
+            "About 2.2 GB down and 2.2 GB up cross this computer.",
         )
         await pilot.app.push_screen(modal)
         await _harness.wait_for_screen(pilot, "MoveConfirmModal")

@@ -10,6 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+from servonaut.i18n import tr
 from servonaut.screens._demo_resolve import display_text
 from servonaut.utils.markup import literal, single_line_text
 from servonaut.widgets.dialogs import (
@@ -24,9 +25,9 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
     """Filterable list of servers; dismisses with the chosen row itself."""
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("down", "move(1)", "Next", show=False),
-        Binding("up", "move(-1)", "Previous", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("down", "move(1)", tr("Next"), show=False),
+        Binding("up", "move(-1)", tr("Previous"), show=False),
     ]
     AUTO_FOCUS = "#server_picker_filter"
 
@@ -36,7 +37,7 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
         current_id: Optional[str] = None,
         *,
         places: Optional[List[Tuple[str, str]]] = None,
-        title: str = "Switch server",
+        title: str = tr("Switch server"),
     ) -> None:
         super().__init__(classes="dialog-screen")
         self._rows = list(rows)
@@ -47,7 +48,7 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
         self._visible: List[Tuple[str, Any]] = []
 
     def _place_label(self, label: str) -> str:
-        return f"This computer · {single_line_text(display_text(self.app, label))}"
+        return tr("This computer · {label}", label=single_line_text(display_text(self.app, label)))
 
     def _entries(self) -> List[Tuple[str, Any]]:
         entries: List[Tuple[str, Any]] = [
@@ -64,7 +65,7 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
                 parts.append(value)
         text = " · ".join(single_line_text(display_text(self.app, p)) for p in parts)
         if self._current_id is not None and str(row.get("id")) == self._current_id:
-            text += "  (current)"
+            text = tr("{server}  (current)", server=text)
         return text
 
     def compose(self) -> ComposeResult:
@@ -72,7 +73,7 @@ class ServerPickerModal(ModalScreen[Optional[Dict[str, Any]]]):
         yield DialogFrame(
             heading=Static(literal(self._title), id="server_picker_title"),
             body=DialogBody(
-                Input(placeholder="Filter servers", id="server_picker_filter"),
+                Input(placeholder=tr("Filter servers"), id="server_picker_filter"),
                 OptionList(id="server_picker_list"),
             ),
             actions=DialogActions(),

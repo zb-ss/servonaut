@@ -8,6 +8,8 @@ import sys
 from typing import Any
 import webbrowser
 
+from servonaut.i18n import tr
+
 # Text browsers Python's webbrowser falls back to where no desktop is
 # reachable. Started from the TUI, one would take over its terminal.
 _TERMINAL_BROWSERS = frozenset({"www-browser", "links", "links2", "elinks", "lynx", "w3m"})
@@ -47,10 +49,10 @@ def open_browser_url(
     """Open *url* in the user's browser and report accurately whether it launched."""
     opened = launch_browser(url)
     if opened:
-        notify_fn(opened_text or f"Opened {url}", markup=False)
+        notify_fn(opened_text or tr("Opened {url}", url=url), markup=False)
     else:
         notify_fn(
-            f"Open {url} in your browser.",
+            tr("Open {url} in your browser.", url=url),
             severity="warning",
             markup=False,
         )
