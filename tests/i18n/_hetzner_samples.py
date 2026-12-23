@@ -56,7 +56,7 @@ FIREWALL = {
     ],
 }
 ADDRESS = {
-    "id": 61, "name": "ip-1", "address": "9.9.9.10", "family": "ipv4", "home_location": "fsn1",
+    "id": 61, "name": "ip-1", "address": "1.1.1.1", "family": "ipv4", "home_location": "fsn1",
     "network_zone": "eu-central", "server_id": 801, "assignment_known": True, "delete_protected": False,
     "blocked": False,
 }
@@ -90,8 +90,8 @@ SUBACCOUNT = {"id": 113, "name": "sub-1", "description": "note-1", "home_directo
               "access_settings": {"readonly": True}, "username": "user-1-sub1"}
 GROUP = {"id": 121, "name": "group-1", "type": "spread", "server_ids": [801], "members": [SERVER]}
 ROBOT_ROW = {
-    "name": "metal-1", "server_number": 131, "primary_ipv4": "9.9.9.11", "ipv6_network": "2a01:4f8::/64",
-    "ips": ["9.9.9.11"], "subnets": [], "product": "AX41", "datacenter": "FSN1-DC1",
+    "name": "metal-1", "server_number": 131, "primary_ipv4": "8.8.8.8", "ipv6_network": "2a01:4f8::/64",
+    "ips": ["8.8.8.8"], "subnets": [], "product": "AX41", "datacenter": "FSN1-DC1",
     "provisioning_status": "ready", "runtime_state": "unknown",
 }
 PRICE = {"currency": "EUR", "monthly_price_gross": "5.00", "hourly_price_gross": "0.01"}
