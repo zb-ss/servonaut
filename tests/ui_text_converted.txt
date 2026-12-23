@@ -181,6 +181,7 @@ widgets/account_picker.py
 widgets/action_button.py
 widgets/chat_panel.py
 widgets/chat_tool_result.py
+widgets/command_palette.py
 widgets/console_tab.py
 widgets/dialogs/frame.py
 widgets/file_pane.py

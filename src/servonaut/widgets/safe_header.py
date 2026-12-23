@@ -19,12 +19,17 @@ from __future__ import annotations
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
-from textual.events import Mount
+from textual.events import Enter, Mount
+from textual.widget import Widget
 from textual.widgets import Header, Static
+
+from servonaut.i18n import tr
 
 # CSS type name of the title child that ``Header.compose`` creates. The class
 # itself is private to Textual, so it is looked up by name.
 _TITLE_SELECTOR = "HeaderTitle"
+# What Textual itself writes on the icon at the left of the header.
+_ICON_TOOLTIP = "Open the command palette"  # not-ui: compared with Textual's text
 
 
 class SafeHeader(Header):
@@ -38,6 +43,12 @@ class SafeHeader(Header):
         for owner in (self.app, self.screen):
             self.watch(owner, "title", self._refresh_title)
             self.watch(owner, "sub_title", self._refresh_title)
+
+    def on_enter(self, event: Enter) -> None:
+        """Show the icon's tooltip in the app's language: Textual sets its own, in English."""
+        icon = event.node
+        if icon is not self and isinstance(icon, Widget) and icon.tooltip == _ICON_TOOLTIP:
+            icon.tooltip = tr("Open the command palette")
 
     def format_title(self) -> Content:
         # Keep title and version readable on the header's themed background.

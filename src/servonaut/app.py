@@ -34,6 +34,7 @@ from servonaut.services.apt_runtime import (
 from servonaut.updates.status import UpdateCheckOutcome
 from servonaut.styles import CSS_FILES, widen_parse_cache
 from servonaut.styles.parse_cache import install_shared_parse_cache
+from servonaut.widgets.command_palette import CommandPalette, built_in_command
 from servonaut.widgets.workspace import WorkspaceScreen, WorkspaceState
 from servonaut.styles.user_themes import LoadResult, ThemeError, UserTheme, load_user_themes
 from servonaut.styles.themes import (
@@ -209,6 +210,9 @@ class ServonautApp(App):
         Binding("question_mark", "show_help", tr("Help"), show=True,
                 tooltip=tr("This help screen")),
         Binding("f2", "toggle_chat", tr("Chat"), show=True, tooltip=tr("Show or hide the chat panel")),
+        # Textual's own entry for its palette, with our words; the footer shows it on the right.
+        Binding(App.COMMAND_PALETTE_BINDING, "command_palette", tr("palette"), show=False,
+                priority=True, tooltip=tr("Open the command palette")),
         # Fallback for terminals/multiplexers that swallow F-keys.
         Binding("ctrl+g", "toggle_chat", tr("Chat"), show=False),
         Binding("f3", "end_chat", tr("End chat"), show=False,
@@ -3705,7 +3709,7 @@ class ServonautApp(App):
         from servonaut.screens.settings.registry import PANELS
         from servonaut.widgets.sidebar import Sidebar, _aws_switched_on, is_nav_route_visible
 
-        yield from super().get_system_commands(screen)
+        yield from map(built_in_command, super().get_system_commands(screen))
         if (self._transfers_active() and type(screen).__name__ != "FilesScreen"
                 and not isinstance(screen, ModalScreen)):
             yield SystemCommand(
@@ -4263,8 +4267,14 @@ class ServonautApp(App):
             self._apt_restart_pending = False
 
     def action_command_palette(self) -> None:
-        if not self._refuse_navigation():
-            super().action_command_palette()
+        if self._refuse_navigation():
+            return
+        if self.use_command_palette and not CommandPalette.is_open(self):
+            self.push_screen(CommandPalette.for_commands())
+
+    def search_themes(self) -> None:
+        """Show the list of themes; picking one changes the app's theme."""
+        self.push_screen(CommandPalette.for_themes())
 
     def open_settings_screen(self, panel_id: Optional[str] = None) -> None:
         """Show Settings, opened on *panel_id* (e.g. ``"ai_provider"``) if given.
