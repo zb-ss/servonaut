@@ -35,7 +35,8 @@ def test_an_ending_attached_to_a_value_does_not_swallow_it() -> None:
 
 def test_every_message_names_its_values_with_braces() -> None:
     source = Path(__file__).parents[1] / "src" / "servonaut"
-    unbraced = re.compile(r"""\b\w+=["']\$\w+["']""")
+    # Names of values are lower case; "$HCLOUD_TOKEN" is a variable shown to the user.
+    unbraced = re.compile(r"""\b\w+=["']\$[a-z]\w*["']""")
     found = [
         f"{path.relative_to(source)}:{number}"
         for folder in ("screens", "widgets", "utils", "i18n")
