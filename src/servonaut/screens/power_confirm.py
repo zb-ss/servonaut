@@ -34,6 +34,11 @@ from servonaut.widgets.dialogs import (
 
 # Keyed by the action the callers pass: button words, title and question.
 _WORDING: dict[str, tuple[str, str, str]] = {
+    "Start": (
+        tr("Start"),
+        tr("Start server"),
+        tr("Start [bold]{server}[/bold] ({provider})?", server="${server}", provider="${provider}"),
+    ),
     "Stop": (
         tr("Stop"),
         tr("Stop server"),
