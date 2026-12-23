@@ -45,6 +45,7 @@ from servonaut.styles.themes import (
 
 from servonaut.utils.instance_resolver import resolve_instance_from_lists
 from servonaut.utils.click_policy import click_action_allowed
+from servonaut.utils.label_width_guard import install as install_label_width_guard
 from servonaut.utils.markup import is_web_url
 from servonaut.utils.markup_backstop import install as install_markup_backstop
 from servonaut.utils.terminal_output import install as install_terminal_output_filter
@@ -377,6 +378,7 @@ class ServonautApp(App):
         """
         install_terminal_output_filter()
         install_markup_backstop()
+        install_label_width_guard()
         super().__init__(**kwargs)
         self._announced_blocked_vaults = set()
         install_shared_parse_cache(self.stylesheet)
