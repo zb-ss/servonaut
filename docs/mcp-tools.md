@@ -76,7 +76,6 @@ This applies to OVH, Hetzner, server memory, AWS and IP-ban tools.
 | Hetzner firewalls (local MCP) | `hetzner_list_firewalls`, `hetzner_get_firewall`, `hetzner_get_firewall_action_status`, `hetzner_create_firewall`, `hetzner_set_firewall_rules`, `hetzner_apply_firewall`, `hetzner_remove_firewall`, `hetzner_delete_firewall` |
 | Hetzner Floating IPs (local MCP) | `hetzner_list_floating_ips`, `hetzner_get_floating_ip`, `hetzner_list_pending_floating_ip_actions`, `hetzner_get_floating_ip_action_status`, `hetzner_allocate_floating_ip`, `hetzner_assign_floating_ip`, `hetzner_unassign_floating_ip`, `hetzner_move_floating_ip`, `hetzner_set_floating_ip_protection`, `hetzner_release_floating_ip` |
 | OVHcloud | `ovh_list_ips`, `ovh_firewall_rules`, `ovh_ssh_keys`, `ovh_snapshots`, `ovh_dns_records`, `ovh_billing`, `ovh_invoices`, `ovh_create_instance`, `ovh_delete_instance`, `ovh_start_instance`, `ovh_stop_instance`, `ovh_reboot_instance` |
-| Connected providers | `server_start`, `server_stop`, `server_reboot` (for servers of connected providers only; AWS, OVH and Hetzner servers use their own tools above) |
 | Session and backend | `whoami`, `api_request`, `relay_status`, `relay_reconnect`, `mcp_tool_call` |
 
 Notes:

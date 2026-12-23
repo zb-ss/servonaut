@@ -361,3 +361,48 @@ def test_a_provider_that_cannot_be_listed_keeps_the_other_servers(registered_fak
 
     assert "api-1" in out
     assert "the ExampleCloud inventory" in out and "Token refused." in out
+
+
+def _cancel_during(tools, service, method: str) -> None:
+    """Reboot lab/web-1 and give up while *method* has not answered."""
+    async def scenario() -> None:
+        started = asyncio.Event()
+
+        async def never_answers(*_args) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        setattr(service, method, never_answers)
+        call = asyncio.ensure_future(tools.server_reboot("lab/web-1"))
+        await started.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    tools._accounts.service_for = MagicMock(return_value=service)
+    _run(scenario())
+
+
+def test_an_accepted_action_is_recorded_before_its_state_is_read(registered_fake):  # noqa: F811
+    tools = _tools()
+    _cancel_during(tools, SimpleNamespace(power=AsyncMock()), "server_state")
+    assert _audit(tools) == ("server_reboot", True, "")
+
+
+def test_an_action_nobody_waited_for_is_recorded(registered_fake):  # noqa: F811
+    tools = _tools()
+    _cancel_during(tools, SimpleNamespace(), "power")
+    assert _audit(tools) == ("server_reboot", False, "cancelled")
+
+
+def test_a_server_without_an_address_shows_its_host_name(registered_fake):  # noqa: F811
+    tools = _tools()
+
+    listed = _run(tools.list_instances())
+    status = _run(tools.check_status("lab/web-1"))
+
+    lab = next(line for line in listed.splitlines() if line.startswith("lab/web-1"))
+    assert "web-1.lab.example" in lab
+    assert "Hostname:   web-1.lab.example" in status
+    # The other account's server has an address and no host name.
+    assert "Hostname" not in _run(tools.check_status("prod/web-1"))

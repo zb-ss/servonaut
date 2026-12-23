@@ -29,6 +29,7 @@ from servonaut.mcp.hetzner_robot import RobotTools
 from servonaut.providers import descriptor_for, row_family, title_for
 from servonaut.providers.contract import PowerAction, ProviderError
 from servonaut.providers.descriptors import registered
+from servonaut.providers.rows import ssh_hints
 from servonaut.providers.scrub import scrub
 from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.mcp.db_staging import (
@@ -262,6 +263,19 @@ def _power_failed(action: PowerAction, server: str, message: str) -> str:
     else:
         template = "Error: {server} could not be rebooted. {message}"
     return template.format(server=server, message=message)
+
+
+def _listed_address(row: Mapping[str, Any]) -> str:
+    """The address column of a listed server.
+
+    A registered provider's server without any IP address is reached by its
+    host name.
+    """
+    if row.get('public_ip'):
+        return str(row['public_ip'])
+    if row.get('private_ip'):
+        return '-'
+    return ssh_hints(row).hostname or '-'
 
 
 def _power_accepted(action: PowerAction, server: str, provider: str) -> str:
@@ -1789,6 +1803,9 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             f"Private IP: {instance.get('private_ip') or '-'}",
             f"Key Name:   {instance.get('key_name') or '-'}",
         ]
+        hostname = ssh_hints(instance).hostname
+        if hostname:
+            lines.append(f"Hostname:   {hostname}")
         result = '\n'.join(lines)
         self._audit.log('check_status', {'instance_id': instance_id}, result, True)
         return MCPDisplayText(result)
@@ -7153,7 +7170,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
                 f"{name:<30} "
                 f"{i.get('id', ''):<20} "
                 f"{i.get('state', ''):<10} "
-                f"{(i.get('public_ip') or '-'):<16} "
+                f"{_listed_address(i):<16} "
                 f"{i.get('region', ''):<14}"
             )
         return '\n'.join(lines)
@@ -7224,6 +7241,10 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
 
         try:
             await service.power(instance, action)
+        except asyncio.CancelledError:
+            # The provider may have accepted it already.
+            self._audit.log(tool_name, payload, '', False, 'cancelled')
+            raise
         except ProviderError as exc:
             # Already scrubbed of the account's secrets.
             self._audit.log(tool_name, payload, '', False, f"provider_error:{exc.code.value}")
@@ -7233,15 +7254,17 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             self._audit.log(tool_name, payload, '', False, f"api_error: {message}")
             return _power_failed(action, server, message)
 
-        lines = [_power_accepted(action, server, provider)]
-        if "state" in descriptor.capabilities:
-            try:
-                lines.append(_state_now(await service.server_state(instance)))
-            except Exception as exc:  # noqa: BLE001 - the action was accepted all the same
-                lines.append(_state_unread(scrub(str(exc) or type(exc).__name__)))
-        result = " ".join(lines)
-        self._audit.log(tool_name, payload, result, True)
-        return result
+        accepted = _power_accepted(action, server, provider)
+        # Before the state is read: a caller that stops waiting then must not
+        # leave an accepted action without its row.
+        self._audit.log(tool_name, payload, accepted, True)
+        if "state" not in descriptor.capabilities:
+            return accepted
+        try:
+            state = _state_now(await service.server_state(instance))
+        except Exception as exc:  # noqa: BLE001 - the action was accepted all the same
+            state = _state_unread(scrub(str(exc) or type(exc).__name__))
+        return f"{accepted} {state}"
 
     async def server_start(self, identifier: str, account: str = "") -> str:
         """Start a server of a registered provider."""
