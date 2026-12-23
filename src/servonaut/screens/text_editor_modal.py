@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import ModalScreen

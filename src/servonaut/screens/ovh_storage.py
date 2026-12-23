@@ -772,6 +772,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.notify(
                 f"Snapshot '{self._display_name(snap_name)}' created from volume '{self._display_name(volume_name)}'",
                 severity="information",
+                markup=False,
             )
         except Exception as exc:
             logger.error("create_volume_snapshot failed for %s: %s", volume_id, exc)

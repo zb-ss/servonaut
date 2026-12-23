@@ -6,7 +6,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from textual import work
 from textual.binding import Binding
 from textual.css.query import NoMatches
@@ -14,6 +14,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static
 
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._demo_resolve import display_text
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
@@ -116,10 +117,8 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
             pass
 
     def _safe_error(self, exc: Exception) -> str:
-        msg = str(exc)
-        if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None):
-            msg = self.app.redaction_service.scrub_stream(msg)
-        return escape(msg)
+        # Demo mode replaces names before escaping, which would stop them matching.
+        return escape(display_text(self.app, str(exc)))
 
     def _vault_options(self) -> list[tuple[str, str]]:
         demo = bool(getattr(self.app, "demo_mode", False))

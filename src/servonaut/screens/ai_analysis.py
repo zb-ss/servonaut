@@ -15,13 +15,12 @@ from textual.events import TextSelected
 from textual.timer import Timer
 from textual.widgets import Footer, Static, Button, TextArea, Input, Label
 
-from rich.markup import escape
 
 from servonaut.config.secrets import resolve_secret, is_secret_ref
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens.log_picker import LogPickerModal, AddPathModal, ADD_PATH_SENTINEL
 from servonaut.utils.formatting import format_tokens_remaining
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import escape_markup as escape, literal
 from servonaut.utils.ssh_names import SSHRefusal
 from servonaut.utils.ssh_utils import run_ssh_subprocess
 from servonaut.widgets.progress_indicator import ProgressIndicator
@@ -157,7 +156,7 @@ class AIAnalysisScreen(WorkspaceScreen):
         screen's AI Provider section so the two surfaces stay in sync.
 
         All user-influenced strings (model names from server, provider
-        labels from config) are passed through :func:`rich.markup.escape`
+        labels from config) are passed through :func:`escape_markup`
         before interpolation (Rich-markup escaping convention).
         """
         config = self.app.config_manager.get()

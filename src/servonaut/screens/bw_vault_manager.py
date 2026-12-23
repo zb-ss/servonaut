@@ -22,7 +22,7 @@ import asyncio
 import logging
 from typing import Dict, List, Optional, TYPE_CHECKING
 
-from rich.markup import escape
+from servonaut.utils.markup import escape_markup as escape
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding

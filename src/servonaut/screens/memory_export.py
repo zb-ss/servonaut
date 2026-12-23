@@ -20,6 +20,7 @@ from textual.widgets import Button, Footer, Input, Label, Static
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.utils.markup import escape_markup
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -249,14 +250,14 @@ class _MemoryExportContentMixin:
         try:
             status.update("[$text-warning]Starting export…[/$text-warning]")
             tarball_path = await export_service.export(from_=from_val, to_=to_val)
-            display_path = _s(str(tarball_path))
+            display_path = escape_markup(_s(str(tarball_path)))
             status.update(f"[$text-warning]Verifying signature: {display_path}…[/$text-warning]")
             valid = await export_service.verify_export(tarball_path)
             if valid:
                 status.update(
                     f"[$text-success]Export verified: {display_path}[/$text-success]"
                 )
-                self.app.notify(f"Export saved and verified: {tarball_path}")
+                self.app.notify(f"Export saved and verified: {tarball_path}", markup=False)
             else:
                 status.update(
                     f"[$text-error]Signature INVALID: {display_path}[/$text-error]"
@@ -267,8 +268,7 @@ class _MemoryExportContentMixin:
                 )
         except Exception as exc:
             logger.error("Export failed: %s", exc)
-            from rich.markup import escape as _esc
-            status.update(f"[$text-error]Export failed: {_esc(str(exc))}[/$text-error]")
+            status.update(f"[$text-error]Export failed: {escape_markup(str(exc))}[/$text-error]")
             self.app.notify(f"Export failed: {exc}", severity="error", markup=False)
 
     def _handle_export_button(self, button_id: Optional[str]) -> bool:

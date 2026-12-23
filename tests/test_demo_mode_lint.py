@@ -319,7 +319,7 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("widgets/chat_panel.py", "_update_thinking_status", "update",
                    "Receives display_accumulated which is fully scrubbed on every "
                    "token by the token handler (C1: always-scrub, heuristic removed). "
-                   "_rich_escape also applied inside _update_thinking_status."),
+                   "escape_markup also applied inside _update_thinking_status."),
 
     # chat_panel.py — _show_welcome writes static UI placeholder content.
     AllowlistEntry("widgets/chat_panel.py", "_show_welcome", "update",

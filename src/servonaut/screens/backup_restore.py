@@ -10,10 +10,13 @@ from typing import Any, Dict, List, Optional
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
+from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Static
 
 from servonaut.screens._compact_actions import sync_compact_buttons
+from servonaut.screens._demo_resolve import display_text
+from servonaut.utils.markup import literal
 from servonaut.config.manager import MAX_BACKUPS, MAX_UPGRADE_BACKUPS, describe_backup
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.dialogs import (
@@ -162,7 +165,9 @@ class BackupRestoreScreen(WorkspaceScreen):
             self._backups = cm.list_backups()
         except Exception as exc:
             logger.error("Failed to list backups: %s", exc)
-            self._set_status(f"[$text-error]Failed to list backups: {exc}[/$text-error]")
+            self._set_status(
+                literal(display_text(self.app, f"Failed to list backups: {exc}"), "$text-error")
+            )
             return
         self._render_table()
         n = len(self._backups)
@@ -253,7 +258,7 @@ class BackupRestoreScreen(WorkspaceScreen):
             return None
         return self._backups[row]
 
-    def _set_status(self, msg: str) -> None:
+    def _set_status(self, msg: str | Content) -> None:
         try:
             self.query_one("#backups_status", Static).update(msg)
             empty = self.query_one("#backups_empty", Static)
