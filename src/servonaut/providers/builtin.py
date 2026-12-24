@@ -21,6 +21,8 @@ from servonaut.providers.descriptors import (
 GCP_DESCRIPTOR = ProviderDescriptor(
     "gcp", "Google Cloud",
     frozenset(("list", "state", "power.start", "power.stop", "power.reboot")),
+    # services.gcp.mapping.PROJECT_TAG, which is not imported before it is used.
+    project_tag="gcp-project",
 )
 
 

@@ -95,6 +95,11 @@ Google Cloud off to stop listing it.
 The **Zones** field limits an account to some zones, such as
 `europe-west1-b, us-central1-a`. Empty means all zones.
 
+Two servers may have the same name, for example in two projects. The details
+beside the server list, the server page and the question before a stop name the
+project, and the search box finds servers by project ID. Where a name fits
+several servers, use the ID that the message lists with each project and zone.
+
 Server names, `label/name` references and the other rules for accounts are in
 [Multiple accounts per provider](multiple-accounts.md).
 

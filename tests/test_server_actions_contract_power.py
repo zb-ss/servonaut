@@ -221,6 +221,29 @@ async def test_a_built_in_providers_sentence_reaches_the_question(monkeypatch) -
             unregister_provider("gcp")
 
 
+@pytest.mark.asyncio
+async def test_the_project_is_on_the_page_and_in_the_question() -> None:
+    backend = FakeBackend([
+        record("101", "web-1", tags={"gcp-project": "example-shop", "env": "prod"}),
+    ])
+    with without_builtin("gcp"):
+        register_provider(
+            ProviderDescriptor("gcp", "Google Cloud", CAPABILITIES, project_tag="gcp-project"),
+            accounts=lambda _config: [ProviderAccount("main", lambda: backend)],
+            builtin=True,
+        )
+        try:
+            async with _server_actions(family="gcp") as (app, screen, pilot):
+                await wait_until(lambda: bool(screen.query("#btn_power_stop")))
+                assert "Project: example-shop" in screen._server_info_text.plain
+                await _press(pilot, "#btn_power_stop")
+
+                assert "(Google Cloud, example-shop)?" in await _question(app)
+                await click_action(pilot, "#btn_power_confirm_no")
+        finally:
+            unregister_provider("gcp")
+
+
 UNREPORTED = "The provider did not report the state of this server."
 
 

@@ -9,8 +9,9 @@ from rich.cells import cell_len
 from rich.text import Text
 from textual.color import Color, ColorParseError
 
+from servonaut.providers.descriptors import project_of, title_for
 from servonaut.providers.rows import ssh_hints
-from servonaut.utils.instance_resolver import display_name, row_identity
+from servonaut.utils.instance_resolver import display_name, is_contract_row, row_identity
 from servonaut.services.shared_servers import fold_shared
 from servonaut.widgets._layout_refit import LayoutRefitMixin
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -120,7 +121,8 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
     ``shared`` and the team's name match a team's server, and one of the
     user's own servers that a team shares too. A custom server keeps its
     host in both IP fields, so its hostname matches as well; a registered
-    provider's server carries its host name as an SSH hint.
+    provider's server carries its host name as an SSH hint, and is found by
+    its provider's full name and its project too.
     """
     fields = [
         instance.get("name"),
@@ -131,6 +133,8 @@ def _search_fields(instance: dict, shared_with: Sequence[str] = ()) -> List[str]
         instance.get("public_ip"),
         instance.get("private_ip"),
         ssh_hints(instance).hostname,
+        project_of(instance),
+        title_for(instance) if is_contract_row(instance) else None,
     ]
     if shared_with:
         fields.extend(["shared", *shared_with])

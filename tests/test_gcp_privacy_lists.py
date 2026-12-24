@@ -15,6 +15,7 @@ from servonaut.app import ServonautApp
 from servonaut.config.schema import AppConfig, GCPAccount
 from servonaut.providers.descriptors import (
     ProviderDescriptor,
+    project_of,
     register_provider,
     unregister_provider,
 )
@@ -307,3 +308,13 @@ def test_servers_of_registered_providers_are_the_users_own(example_family) -> No
 
 def test_google_cloud_servers_are_the_users_own() -> None:
     assert is_personal_server({"id": "gcp-1", "name": "web-1", "provider": "gcp"})
+
+
+def test_demo_mode_hides_the_project_of_a_server() -> None:
+    row = {
+        "id": "gcp-1", "native_id": "1", "name": "web-1", "provider": "gcp", "account": "gcp",
+        "tags": {"gcp-project": "example-shop"},
+    }
+    assert project_of(row) == "example-shop"
+    shown = project_of(RedactionService().redact_instance(row))
+    assert shown and "example-shop" not in shown
