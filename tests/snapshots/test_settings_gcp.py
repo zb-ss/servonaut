@@ -27,7 +27,7 @@ sizes = pytest.mark.parametrize("size", list(_harness.SIZES))
 
 _REPORT = ConnectionReport(
     sign_in_kind="key_file",
-    identity="reader@example-shop.iam.gserviceaccount.com",
+    identity="reader@example.com",
     reason=None,
     message="",
     projects=(

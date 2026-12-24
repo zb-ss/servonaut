@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import functools
+import json
+import logging
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List
+from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Set
 
 from servonaut.config.accounts import account_cache_path
 from servonaut.config.gcp_accounts import (
@@ -20,10 +22,16 @@ from servonaut.services.gcp.auth import key_file_secrets, sign_in_available
 from servonaut.services.gcp.backend import GcpBackend, GcpLimits
 from servonaut.services.gcp.errors import GcpError, GcpReason
 from servonaut.services.gcp.locations import LocationStore
+from servonaut.services.gcp.mapping import PROJECT_TAG
+from servonaut.utils.atomic_file import write_json_atomic
 
 if TYPE_CHECKING:
     from servonaut.config.schema import AppConfig
 
+logger = logging.getLogger(__name__)
+
+# The account registry names the server cache this way for every contract provider.
+_CACHE_FILE = "gcp_cache.json"
 _LOCATIONS_FILE = "gcp_locations.json"
 # Google's own upper limit for one page of a list.
 _MAX_PAGE_SIZE = 500
@@ -53,14 +61,71 @@ def limits_from(config: "AppConfig") -> GcpLimits:
 
 def backend_for(settings: GcpAccountSettings, config: "AppConfig") -> GcpBackend:
     """The backend of one account. Does no IO and never raises."""
+    locations = LocationStore(_account_file(_LOCATIONS_FILE, settings.ref.key))
+    return GcpBackend(settings, limits_from(config), locations=locations)
+
+
+def forget_unlisted(
+    before: Sequence[GcpAccountSettings], after: Sequence[GcpAccountSettings],
+) -> None:
+    """Drop what is cached about servers that no account names any more.
+
+    A listing that fails shows the cache, so it must not keep the servers of
+    a removed or renamed account, or of a project an account no longer names.
+    A file that cannot be changed is logged, never raised.
+    """
+    named = _projects_by_key(after)
+    for key, projects in _projects_by_key(before).items():
+        cache = _account_file(_CACHE_FILE, key)
+        # What a command-line lookup remembers of the last listing.
+        record = cache.with_name(cache.name + ".listing")
+        if key not in named:
+            for path in (cache, record, _account_file(_LOCATIONS_FILE, key)):
+                _delete(path)
+        elif projects - named[key]:
+            _drop_projects(cache, projects - named[key])
+            _delete(record)
+
+
+def _account_file(name: str, key: str) -> Path:
+    """The file of one account, beside the server cache and keyed by its label."""
     from servonaut.services.cache_service import CacheService
 
-    # Beside the account's server cache, and keyed by its label like it.
-    base_path = str(Path(CacheService.CACHE_PATH).with_name(_LOCATIONS_FILE))
-    locations = LocationStore(
-        Path(account_cache_path(base_path, settings.ref.key)).expanduser()
-    )
-    return GcpBackend(settings, limits_from(config), locations=locations)
+    base_path = str(Path(CacheService.CACHE_PATH).with_name(name))
+    return Path(account_cache_path(base_path, key)).expanduser()
+
+
+def _projects_by_key(accounts: Sequence[GcpAccountSettings]) -> Dict[str, Set[str]]:
+    named: Dict[str, Set[str]] = {}
+    for account in accounts:
+        named.setdefault(account.ref.key, set()).update(account.project_ids)
+    return named
+
+
+def _delete(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Failed to delete a Google Cloud cache file: %s", exc)
+
+
+def _drop_projects(path: Path, projects: Set[str]) -> None:
+    """Take the servers of *projects* out of a server cache; its age stays."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["instances"] = [
+            row for row in data["instances"]
+            if row.get("tags", {}).get(PROJECT_TAG) not in projects
+        ]
+        # A kept problem text may be about a project that is gone.
+        data.pop("problem", None)
+        write_json_atomic(path, data)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+        # Better no cache than one that still shows the dropped servers.
+        logger.warning("Failed to rewrite a Google Cloud server cache: %s", exc)
+        _delete(path)
 
 
 def provider_accounts(config: "AppConfig") -> List[ProviderAccount]:

@@ -23,6 +23,7 @@ from textual.css.query import NoMatches
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, LoadingIndicator, Select, Static
 
+from servonaut.config.accounts import primary_label
 from servonaut.config.gcp_accounts import (
     SIGN_IN_KEY_FILE,
     SIGN_IN_MACHINE,
@@ -56,6 +57,15 @@ _LOGIN_COMMAND = "gcloud auth application-default login"  # not-ui: a shell comm
 _RESTRICT_COMMAND = "chmod 600"  # not-ui: a shell command
 _CREDENTIALS_ENV = "GOOGLE_APPLICATION_CREDENTIALS"
 _TEST_GROUP = "gcp_test"
+# What the shared section calls the two things demo mode refuses.
+_ADDING = "Adding accounts"  # not-ui: a key, the sentences are in refused_in_demo_mode
+# The section's one-letter keys, as ``check_action`` receives them.
+_LETTER_ACTIONS = (
+    ("account_add", ()),
+    ("account_edit", ()),
+    ("account_remove", ()),
+    ("press_button", ("btn_gcp_account_test",)),
+)
 
 # The form's fields, in the order they are shown and checked.
 _LABEL = "gcp_account_label"
@@ -350,6 +360,11 @@ def _split_names(text: str) -> List[str]:
     return list(dict.fromkeys(name for name in re.split(r"[,\s]+", text) if name))
 
 
+def _default_first_label(config: Any) -> str:
+    """The label the first account gets when its own is left empty."""
+    return primary_label("gcp", replace(config, gcp=replace(config.gcp, label="")))
+
+
 def _account_at(config: Any, row: AccountRow) -> GcpAccountSettings:
     """The settings behind a table row."""
     position = 0 if row.index is None else row.index + 1
@@ -431,6 +446,8 @@ class GcpAccountsSection(AccountsSection):
         self._editing: Optional[AccountRow] = None
         # Raised for every new or dropped test, so a late result is ignored.
         self._test_run = 0
+        # The accounts as they were before the change being saved.
+        self._accounts_before: Optional[List[GcpAccountSettings]] = None
 
     # ------------------------------------------------------------------
     # Composition
@@ -560,8 +577,47 @@ class GcpAccountsSection(AccountsSection):
             "btn_gcp_account_cancel": self.close_open_form,
         }.get(button_id or "")
 
+    def check_action(self, action: str, parameters: tuple) -> Optional[bool]:
+        # From a button or a menu of the open form, a letter would replace the
+        # form and lose what was typed.
+        if (action, parameters) in _LETTER_ACTIONS and self._focus_in_form():
+            return False
+        return super().check_action(action, parameters)
+
+    def _focus_in_form(self) -> bool:
+        # No query here: this runs for every key each time the footer refreshes.
+        focused = self.screen.focused if self.is_attached else None
+        return focused is not None and any(
+            node.id == "gcp_account_form" and node.display
+            for node in focused.ancestors_with_self
+        )
+
+    def on_string_list_editor_changed(self, event: StringListEditor.Changed) -> None:
+        # After "+ Add" the next project ID is typed where the last one was.
+        if event.editor.id == _PROJECTS and self.screen.focused is event.editor.query_one(
+            ".list-add", Button
+        ):
+            event.editor.query_one(".list-new", Input).focus()
+
+    def refused_in_demo_mode(self, what: str) -> bool:
+        """As the shared one, with each sentence whole so it can be translated."""
+        if demo_redaction(self.app) is None:
+            return False
+        if what == _ADDING:
+            sentence = tr(
+                "Adding accounts is disabled in demo mode — the form would show the real "
+                "account names. Press ctrl+shift+d to turn demo mode off."
+            )
+        else:
+            sentence = tr(
+                "Editing accounts is disabled in demo mode — the form would show the real "
+                "account names. Press ctrl+shift+d to turn demo mode off."
+            )
+        self.app.notify(sentence, severity="warning", markup=False)
+        return True
+
     def add_account(self) -> None:
-        if not self.refused_in_demo_mode(tr("Adding accounts")):
+        if not self.refused_in_demo_mode(_ADDING):
             self._open_form(None)
 
     def edit_account(self, row: AccountRow) -> None:
@@ -573,11 +629,26 @@ class GcpAccountsSection(AccountsSection):
             "removed. Switch Google Cloud off to stop listing it."
         )
 
+    def _remove_extra(self, row: AccountRow) -> None:
+        self._accounts_before = configured_gcp_accounts(self.app.config_manager.get())
+        super()._remove_extra(row)
+
     def accounts_changed(self, message: str) -> None:
         # An open form or a test result may belong to an account that moved.
         self._close_form()
         self.clear_test()
+        self._forget_unlisted()
         super().accounts_changed(message)
+
+    def _forget_unlisted(self) -> None:
+        """Before the accounts are rebuilt: drop cached servers no account names."""
+        before, self._accounts_before = self._accounts_before, None
+        if before is None:
+            return
+        # Imported here: it loads the sign-in code, which drawing does not need.
+        from servonaut.services.gcp.accounts import forget_unlisted
+
+        forget_unlisted(before, configured_gcp_accounts(self.app.config_manager.get()))
 
     # ------------------------------------------------------------------
     # Connection test
@@ -675,7 +746,9 @@ class GcpAccountsSection(AccountsSection):
             )
             block = config.gcp if row.primary else config.gcp.accounts[row.index]
             label = block.label.strip()
-        label_input.placeholder = row.label if row and row.primary else tr("e.g. staging")
+        label_input.placeholder = (
+            _default_first_label(config) if row and row.primary else tr("e.g. staging")
+        )
         label_input.value = label
         sign_in = account.sign_in if account else SIGN_IN_MACHINE
         self.query_one(f"#{_SIGN_IN}", Select).value = sign_in
@@ -713,7 +786,7 @@ class GcpAccountsSection(AccountsSection):
         if self._editing is not None and self._editing.primary:
             first = tr(
                 "The first account. Leave the label empty to show it as {label}.",
-                label=self.PROVIDER,
+                label=_default_first_label(self.app.config_manager.get()),
             )
             hint = "\n".join((first, hint))
         self.query_one("#gcp_account_form_hint", Static).update(hint)
@@ -772,7 +845,11 @@ class GcpAccountsSection(AccountsSection):
 
     def _problem(self, config: Any, draft: _Draft, slot: Optional[int]) -> Optional[Tuple[str, str]]:
         """The first thing that stops a save: the field and the sentence."""
-        problem = label_error(config, self.PROVIDER, draft.label, index=slot)
+        # An empty label of the first account is always free: the config picks
+        # a name no other account holds.
+        problem = None if slot is None and not draft.label else label_error(
+            config, self.PROVIDER, draft.label, index=slot,
+        )
         if problem is not None:
             return _LABEL, problem
         if draft.sign_in == SIGN_IN_KEY_FILE and not draft.key_file:
@@ -831,6 +908,7 @@ class GcpAccountsSection(AccountsSection):
             else:
                 accounts[index] = replace(accounts[index], **values)
             block = replace(config.gcp, accounts=accounts)
+        self._accounts_before = configured_gcp_accounts(config)
         self.app.config_manager.update(gcp=block)
         saved = configured_gcp_accounts(self.app.config_manager.get())[0]
         shown = shown_label(self.app, draft.label or saved.ref.label)

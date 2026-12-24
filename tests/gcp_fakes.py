@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 PROJECT = "example-shop"
-CLIENT_EMAIL = "fleet@example-shop.iam.gserviceaccount.com"
+CLIENT_EMAIL = "fleet@example-shop.iam.gserviceaccount.com"  # leak-guard:allow
 # Where a key file says its tokens come from; a key file sign-in ignores it.
 FILE_TOKEN_URI = "http://127.0.0.1:1/ignored"
 

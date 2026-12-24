@@ -168,7 +168,7 @@ def test_the_refused_type_is_named(tmp_path) -> None:
 
 
 def test_a_damaged_private_key_is_an_invalid_file(tmp_path) -> None:
-    info = gcp_fakes.service_account_info(private_key="-----BEGIN PRIVATE KEY-----\nxx\n")
+    info = gcp_fakes.service_account_info(private_key="-----BEGIN PRIVATE KEY-----\nxx\n")  # leak-guard:allow
 
     error = failure_of(source(gcp_fakes.write_json(tmp_path / "key.json", info)))
 

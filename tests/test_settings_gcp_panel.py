@@ -9,6 +9,7 @@ backend, so nothing here reaches Google.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 from typing import Any, List, Optional
@@ -21,13 +22,15 @@ from textual.widgets import Button, DataTable, Input, LoadingIndicator, Select, 
 
 from servonaut.app import ServonautApp
 from servonaut.config.manager import ConfigManager
-from servonaut.config.schema import AppConfig, AWSConfig, GCPAccount, GCPConfig
+from servonaut.config.schema import AppConfig, AWSAccount, AWSConfig, GCPAccount, GCPConfig
+from servonaut.screens.settings import gcp_accounts as gcp_settings
 from servonaut.screens.settings.accounts import label_error
 from servonaut.screens.settings.gcp_accounts import Facts, reason_sentence, report_lines
 from servonaut.screens.settings.panels.gcp import GcpPanel
 from servonaut.screens.settings.shell import SettingsScreen
 from servonaut.screens.settings.widgets import StringListEditor
 from servonaut.services.gcp import accounts as gcp_service_accounts
+from servonaut.services.cache_service import CacheService
 from servonaut.services.gcp import auth
 from servonaut.services.gcp.check import ConnectionReport, ProjectCheck
 from servonaut.services.gcp.errors import GcpReason
@@ -526,6 +529,145 @@ async def test_the_keys_n_d_and_t_press_their_buttons(
         assert "Add a Google Cloud account" in _text(panel, "#gcp_account_form_title")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES)
+async def test_letters_typed_after_add_do_not_replace_the_form(
+    tmp_path: Path, size: tuple,
+) -> None:
+    app = Shell(_manager(tmp_path))
+    async with app.run_test(size=size) as pilot:
+        panel = await _shell_panel(app, pilot)
+        _table(panel).focus()
+        await pilot.press("e")
+        await wait_until(lambda: app.focused is panel.query_one("#gcp_account_label"))
+        editor = panel.query_one("#gcp_account_projects", StringListEditor)
+        new = editor.query_one(".list-new", Input)
+        await _tab_until(pilot, app, "#gcp_account_projects .list-new")
+        await pilot.press(*"example-shop", "tab", "enter")  # "+ Add" by keyboard
+        await wait_until(lambda: app.focused is new)
+        await pilot.press(*"nebula-prod")
+        assert new.value == "nebula-prod"
+        add = editor.query_one(".list-add", Button)
+        add.scroll_visible(animate=False, immediate=True)
+        await pilot.pause()
+        await pilot.click(add)
+        await wait_until(lambda: editor.get_values() == ["example-shop", "nebula-prod"])
+        await wait_until(lambda: app.focused is new)
+        assert "Edit the Google Cloud account" in _text(panel, "#gcp_account_form_title")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES)
+async def test_the_letter_keys_do_nothing_from_a_menu_or_button_of_the_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: tuple,
+) -> None:
+    backend = Backend(_report(_ok("example-shop")))
+    _use_backend(monkeypatch, backend)
+    app = Shell(_manager(tmp_path, _two_accounts()))
+    async with app.run_test(size=size) as pilot:
+        panel = await _shell_panel(app, pilot)
+        _table(panel).focus()
+        await pilot.press("e")
+        await wait_until(lambda: app.focused is panel.query_one("#gcp_account_label"))
+        user = panel.query_one("#gcp_account_ssh_user", Input)
+        user.value = "kept"
+        for selector in ("#gcp_account_sign_in", "#btn_gcp_account_save"):
+            panel.query_one(selector).focus()
+            await wait_until(lambda: app.focused is panel.query_one(selector))
+            for key in "nedt":
+                await pilot.press(key)
+                await pilot.pause()
+        assert app.screen is app.screen_stack[-1] and isinstance(app.screen, SettingsScreen)
+        assert "Edit the Google Cloud account" in _text(panel, "#gcp_account_form_title")
+        assert user.value == "kept" and backend.asked == []
+        # From the table the same keys still work.
+        _table(panel).focus()
+        await pilot.press("n")
+        await wait_until(
+            lambda: "Add a Google Cloud account" in _text(panel, "#gcp_account_form_title")
+        )
+
+
+# ---------------------------------------------------------------------------
+# The first account's label, and what demo mode says
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_empty_first_label_saves_beside_an_account_named_gcp(tmp_path: Path) -> None:
+    aws = AWSConfig(accounts=[AWSAccount(label="gcp", profile="second")])
+    app = Host(_manager(tmp_path, _two_accounts(), aws=aws))
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _ready(app, pilot)
+        await _open(pilot, panel, 0)
+        assert "show it as gcp-2." in _text(panel, "#gcp_account_form_hint")
+        await _fill(pilot, panel, user="ops")
+        await _save_form(pilot, panel)
+        await wait_until(lambda: _saved(tmp_path).default_username == "ops")
+        assert _saved(tmp_path).label == ""
+
+
+@pytest.mark.asyncio
+async def test_each_demo_refusal_is_one_translated_sentence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gcp_settings, "tr", lambda text, **values: f"<{text}>")
+    app = Host(_manager(tmp_path, _two_accounts()), demo=True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _ready(app, pilot)
+        for button_id, verb in (("add", "Adding"), ("edit", "Editing")):
+            app.notes.clear()
+            _press(panel, f"btn_gcp_account_{button_id}")
+            await wait_until(lambda: app.notes)
+            assert app.notes == [
+                f"<{verb} accounts is disabled in demo mode — the form would show the "
+                "real account names. Press ctrl+shift+d to turn demo mode off.>"
+            ]
+
+
+# ---------------------------------------------------------------------------
+# What stays cached after an account or project goes
+# ---------------------------------------------------------------------------
+
+
+def _cache(directory: Path, name: str) -> Path:
+    path = directory / name
+    rows = [
+        {"id": project, "native_id": project, "tags": {"gcp-project": project}}
+        for project in ("example-shop", "example-lab", "example-tools")
+    ]
+    path.write_text(json.dumps({"timestamp": "2026-01-01T00:00:00", "instances": rows}))
+    return path
+
+
+@pytest.mark.asyncio
+async def test_saving_and_removing_forget_what_is_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(CacheService, "CACHE_PATH", tmp_path / "cache.json")
+    first = _cache(tmp_path, "gcp_cache.gcp.json")
+    lab = _cache(tmp_path, "gcp_cache.lab.json")
+    app = Host(_manager(tmp_path, _two_accounts()))
+    at_rebuild: List[tuple] = []
+    app.rebuild_accounts = lambda: at_rebuild.append(
+        (len(json.loads(first.read_text())["instances"]), lab.exists())
+    )
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _ready(app, pilot)
+        await _open(pilot, panel, 0)
+        panel.query_one("#gcp_account_projects", StringListEditor).set_values(["example-shop"])
+        await pilot.pause()
+        await _save_form(pilot, panel)
+        await wait_until(lambda: len(at_rebuild) == 1)
+        _table(panel).move_cursor(row=1)
+        _press(panel, "btn_gcp_account_remove")
+        await wait_until(lambda: app.screen.query("#confirm_yes_btn"))
+        app.screen.query_one("#confirm_yes_btn", Button).press()
+        await wait_until(lambda: len(at_rebuild) == 2)
+    # Both were done before the accounts were rebuilt.
+    assert at_rebuild == [(2, True), (2, False)]
+
+
 # ---------------------------------------------------------------------------
 # Connection test
 # ---------------------------------------------------------------------------
@@ -618,8 +760,8 @@ def test_failures_come_first_and_the_fine_projects_share_one_line() -> None:
 
 @pytest.mark.parametrize("report,expected", [
     (
-        _report(sign_in_kind="key_file", identity="reader@example-shop.iam"),
-        ["Signed in with the key file of reader@example-shop.iam."],
+        _report(sign_in_kind="key_file", identity="reader@example.com"),
+        ["Signed in with the key file of reader@example.com."],
     ),
     (_report(sign_in_kind="key_file"), ["Signed in with a key file."]),
     (
@@ -740,7 +882,7 @@ async def test_demo_mode_shows_no_real_names_and_refuses_the_form(
     report = _report(
         _ok("acme-shop-prod"),
         ProjectCheck("acme-lab-prod", None, None, GcpReason.OTHER, "No acme-lab-prod here."),
-        sign_in_kind="key_file", identity="reader@acme-shop.iam",
+        sign_in_kind="key_file", identity="reader@example.com",
     )
     _use_backend(monkeypatch, Backend(report))
     gcp = GCPConfig(
@@ -757,7 +899,7 @@ async def test_demo_mode_shows_no_real_names_and_refuses_the_form(
             [_text(panel, "#gcp_test_text"), _text(panel, "#gcp_test_title"),
              *(cell for row in _rows(panel) for cell in row)]
         )
-        assert "acme" not in shown
+        assert "acme" not in shown and "reader@example.com" not in shown
         for button_id in ("btn_gcp_account_add", "btn_gcp_account_edit"):
             app.notes.clear()
             _press(panel, button_id)
