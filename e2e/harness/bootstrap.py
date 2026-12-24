@@ -22,7 +22,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Mapping, Optional
 
 HARNESS_DIR = Path(__file__).resolve().parent
@@ -276,6 +276,14 @@ def _tool_env(shim_dir: Path) -> dict[str, str]:
     }
 
 
+def _dead_gcp_env(home: Path) -> dict[str, str]:
+    """``endpoints.gcp_env`` with nothing behind it (the fakes replace it)."""
+    from e2e.harness import endpoints
+
+    nowhere = SimpleNamespace(gcp_api_url=DEAD_HTTP_URL, gcp_token_url=DEAD_HTTP_URL)
+    return endpoints.gcp_env(nowhere, home)
+
+
 def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
     """Cloud SDKs and Servonaut endpoints: fake credentials, refused endpoints.
 
@@ -301,6 +309,9 @@ def _service_env(home: Path, ca_cert: Path) -> dict[str, str]:
         "SERVONAUT_RELEASE_MANIFEST_URL": f"{DEAD_HTTPS_URL}/manifest.json",
         # Only the suite's own CA is trusted.
         "SSL_CERT_FILE": str(ca_cert),
+        # Google Cloud: refused token and Compute endpoints, no metadata
+        # server probe, and the gcloud login of this home only.
+        **_dead_gcp_env(home),
     }
     if sys.platform == "darwin":
         # macOS trust evaluation ignores SSL_CERT_FILE, so pip (truststore)
