@@ -224,8 +224,10 @@ async def test_a_raised_level_runs_without_asking(tui, seed, fake_cloud, journey
 
 
 async def test_an_unanswered_question_is_refused_in_time(tui, seed, fake_cloud, journey):
-    _seed(seed, fake_cloud, reserve=1.0)
-    ttl = 8
+    # The question ends after 7 seconds. The other 5 cover a slow machine and the
+    # service's clock, which is only known to the second.
+    _seed(seed, fake_cloud, reserve=5.0)
+    ttl = 12
     async with tui() as t:
         agent = await _connected(t, fake_cloud)
 
