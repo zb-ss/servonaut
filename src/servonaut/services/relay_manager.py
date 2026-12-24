@@ -742,6 +742,7 @@ class RelayManager:
         executors.set_team_policy(getattr(app, "team_policy", None))
         executors.set_memory_service(getattr(app, "memory_service", None))
         probe_bridge = self._build_probe_bridge(executors)
+        agent_calls = self._build_agent_calls(executors)
         return RelayListener(
             executors=executors,
             base_url=cfg.base_url,
@@ -770,11 +771,33 @@ class RelayManager:
             # the settings are advertised without restarting the relay.
             providers_configured=lambda: _resolve_providers_configured(app),
             probe_bridge=probe_bridge,
+            agent_calls=agent_calls,
             accounts=lambda: _resolve_account_labels(app),
             vault_event_handler=(
                 vault_runtime.handle_event if vault_runtime is not None else None
             ),
         )
+
+    def _bridge_collaborators(self, executors) -> dict[str, Any] | None:
+        """What every tool bridge of the relay is built from, or None.
+
+        None when the collaborators aren't wired yet (free / unauthenticated
+        boot).
+        """
+        app = self._app
+        api_client = getattr(app, "api_client", None)
+        if api_client is None or self._auth_service is None:
+            return None
+        from servonaut.mcp.audit import AuditTrail
+
+        return {
+            "api_client": api_client,
+            "relay_executors": executors,
+            "mcp_audit": AuditTrail(self._config_manager.get().mcp.audit_path),
+            "auth_service": self._auth_service,
+            "servonaut_tools": getattr(app, "servonaut_tools", None),
+            "ip_ban_service": getattr(app, "ip_ban_service", None),
+        }
 
     def _build_probe_bridge(self, executors):
         """Build the proactive-probe bridge for the TUI's listener.
@@ -786,33 +809,77 @@ class RelayManager:
         headless `servonaut connect`. The bridge uses the fixed probe
         policy (readonly + in-DB introspection, never a prompt) and
         tags audit rows source="proactive". Returns None when the
-        collaborators aren't wired yet (free / unauthenticated boot) —
-        the listener then answers probes with a structured error.
+        collaborators aren't wired yet — the listener then answers probes
+        with a structured error.
         """
         try:
-            from servonaut.mcp.audit import AuditTrail
             from servonaut.services.ai_tool_bridge import AIToolBridge
             from servonaut.services.relay_listener import build_probe_confirm
 
-            app = self._app
-            api_client = getattr(app, "api_client", None)
-            auth = self._auth_service
-            if api_client is None or auth is None:
+            collaborators = self._bridge_collaborators(executors)
+            if collaborators is None:
                 return None
-            cfg_all = self._config_manager.get()
             return AIToolBridge(
-                api_client=api_client,
-                relay_executors=executors,
-                mcp_audit=AuditTrail(cfg_all.mcp.audit_path),
+                **collaborators,
                 confirm_callback=build_probe_confirm(),
-                auth_service=auth,
-                servonaut_tools=getattr(app, "servonaut_tools", None),
-                ip_ban_service=getattr(app, "ip_ban_service", None),
                 audit_source="proactive",
                 audit_origin="proactive",
             )
         except Exception as exc:  # noqa: BLE001 — probes degrade to errors
             logger.debug("Probe bridge init skipped: %s", exc)
+            return None
+
+    def _build_agent_calls(self, executors):
+        """Build the runner that answers AI agents' calls while the app is open.
+
+        Returns None without an app to ask on, or when it cannot be built;
+        the listener then only applies the configured policy.
+        """
+        app = self._app
+        run_worker = getattr(app, "run_worker", None)
+        if run_worker is None:
+            return None
+        try:
+            collaborators = self._bridge_collaborators(executors)
+            if collaborators is None:
+                return None
+            from servonaut.screens.tool_confirm_modal import build_agent_call_ask
+            from servonaut.services.ai_tool_bridge import AIToolBridge
+            from servonaut.services.relay_agent_calls import AgentCallRunner
+
+            config = self._config_manager.get
+
+            def bridge_factory(confirm):
+                bridge = AIToolBridge(
+                    **collaborators,
+                    confirm_callback=confirm,
+                    audit_source="ai_chat",
+                    audit_origin="relay",
+                    readonly_commands=lambda: (
+                        config().ai_provider.readonly_command_allowlist
+                    ),
+                )
+                # Demo mode shows stand-in ids; tools need the real ones.
+                bridge.instance_id_resolver = getattr(app, "real_instance_id", None)
+                return bridge
+
+            def start(coro):
+                return run_worker(
+                    coro, name="agent_call", group="agent_calls",
+                    exclusive=False, exit_on_error=False,
+                )
+
+            ask, on_notice = build_agent_call_ask(app)
+            return AgentCallRunner(
+                bridge_factory=bridge_factory,
+                start=start,
+                ask=ask,
+                on_notice=on_notice,
+                policy=lambda: config().relay.ai_tool_auto_approve,
+                reserve_seconds=lambda: config().relay.agent_confirm_reserve_seconds,
+            )
+        except Exception:  # noqa: BLE001 — the relay works without it
+            logger.warning("Agent calls cannot be answered in the app", exc_info=True)
             return None
 
 

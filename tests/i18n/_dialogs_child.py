@@ -31,6 +31,9 @@ from servonaut.screens.server_picker import ServerPickerModal
 from servonaut.screens.snapshot_manager import ConfirmModal, LabelInputModal
 from servonaut.screens.text_editor_modal import TextEditorModal
 from servonaut.screens.theme_name_prompt import ThemeNamePromptScreen
+from servonaut.screens.tool_confirm_modal import (
+    AgentDangerousToolConfirmModal, AgentToolConfirmModal,
+)
 from servonaut.services.memory.private_address import PrivateMatch
 from servonaut.widgets.upsell_modal import (
     BackendMaintenanceModal, BetaWaitlistModal, UpsellModal,
@@ -77,6 +80,8 @@ def _dialogs() -> dict[str, object]:
         "commands": CommandPickerModal([], []),
         "save command": SaveCommandModal("uptime"),
         "bug report": BugReportConsentModal(),
+        "agent request": AgentToolConfirmModal("db-1", seconds=30),
+        "agent typed request": AgentDangerousToolConfirmModal("db-1", seconds=30),
         "rename server": _CustomRenameConfirmModal(SERVER, "db-1", []),
         "servers": ServerPickerModal([]),
         "editor": TextEditorModal(""),

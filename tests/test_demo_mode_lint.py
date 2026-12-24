@@ -292,6 +292,10 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "Writes a static 'Type RUN to confirm' hint constant — "
                    "no user/model/server-origin data to redact."),
 
+    AllowlistEntry("screens/tool_confirm_modal.py", "_show_time_left", "update",
+                   "Writes the seconds left of a countdown — a number, no "
+                   "user/model/server-origin data to redact."),
+
     # ip_ban.py — _load_audit_log: the line `audit_log.write(...)` that
     # writes the '[dim]No audit log entries yet.[/dim]' placeholder is safe.
     # The writes with real IP/msg data are guarded by the demo-mode check.
