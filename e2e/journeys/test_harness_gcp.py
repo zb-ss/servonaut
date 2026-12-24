@@ -356,17 +356,17 @@ def test_a_read_only_login_may_look_but_not_touch(cloud):
 # ---------------------------------------------------------------------------
 
 
-def test_the_child_environment_stays_local(providers, tmp_path: Path):
+def test_the_child_environment_stays_local(providers, journey):
     from servonaut.utils.endpoints import validate_endpoint_url
 
-    env = endpoints.gcp_env(providers, tmp_path)
+    env = endpoints.gcp_env(providers, journey.directory)
 
     for name in ("SERVONAUT_GCP_API_URL", "SERVONAUT_GCP_TOKEN_URL"):
         # The product accepts plain HTTP for a loopback host only.
         assert validate_endpoint_url(env[name], source=name) == env[name]
         assert env[name].startswith(providers.url)
     assert env["NO_GCE_CHECK"] == "true"
-    assert Path(env["CLOUDSDK_CONFIG"]).is_relative_to(tmp_path)
+    assert Path(env["CLOUDSDK_CONFIG"]).is_relative_to(journey.directory)
 
 
 def test_a_reset_forgets_accounts_projects_and_tokens(cloud):
