@@ -429,6 +429,9 @@ async def _shell_panel(app: Shell, pilot: Any) -> GcpPanel:
     await wait_until(lambda: app.screen._current_panel() is not None)
     panel = app.screen._current_panel()
     await wait_until(lambda: panel._loaded and not panel._settling)
+    # The page puts the focus in its first field itself. A test that moves the
+    # focus before that loses it again, and its keys go to that field.
+    await wait_until(lambda: app.focused is not None and panel in app.focused.ancestors)
     await pilot.pause()
     return panel
 
