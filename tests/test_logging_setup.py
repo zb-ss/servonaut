@@ -60,7 +60,7 @@ def test_the_login_file_path_google_auth_logs_stays_out_of_the_log(
 ):
     log_file = configure_rotating_log(tmp_path, debug=True)
     library_log = logging.getLogger("google.auth._default")
-    library_log.debug("Checking /home/someone/fake-key.json for explicit credentials")
+    library_log.debug("Checking /keys/fake-key.json for explicit credentials")
     library_log.warning("No project ID could be determined.")
     for handler in logging.getLogger().handlers:
         handler.flush()
