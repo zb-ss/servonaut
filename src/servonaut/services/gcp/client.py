@@ -8,7 +8,6 @@ the CLI may run several event loops in one process.
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -39,6 +38,7 @@ from servonaut.services.gcp.errors import (
     from_response,
     from_transport,
 )
+from servonaut.services.memory.path_segments import check_segment
 from servonaut.utils.endpoints import EndpointOverrideError, endpoint_or_default
 
 API_URL_ENV = "SERVONAUT_GCP_API_URL"
@@ -54,7 +54,6 @@ LOCATE_FIELDS = "nextPageToken,unreachables,items/*/warning,items/*/instances(id
 # A zone without servers is reported with a warning of its own.
 IGNORED_WARNINGS = frozenset({"NO_RESULTS_ON_PAGE"})
 
-_OPERATION_NAME_RE = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 # Pauses between looks at an operation that is still running.
 _FIRST_POLL_PAUSE_SECONDS = 0.2
 _LONGEST_POLL_PAUSE_SECONDS = 1.0
@@ -159,7 +158,9 @@ class ComputeClient:
         The action was accepted already, so failing to watch it (no permission
         to read operations, no answer, not done in time) is not a failure.
         """
-        if not re.fullmatch(_OPERATION_NAME_RE, operation):
+        try:
+            check_segment(operation, "operation name")
+        except ValueError:
             return None
         url = self._url(
             "projects", location.project, "zones", location.zone,
