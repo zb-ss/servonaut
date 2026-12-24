@@ -15,9 +15,10 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, replace
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from servonaut.utils.markup import escape_markup as escape
+from servonaut.i18n import tr, trc, trn
+from servonaut.utils.markup import cell, escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -47,6 +48,72 @@ _AWS_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
 
 # Characters an account label may not contain (see LABEL_RE).
 _LABEL_INVALID_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+@dataclass(frozen=True)
+class _NounText:
+    """The sentences that name one account of a provider."""
+
+    add: str
+    select_to_edit: str
+    select_to_remove: str
+    gone: str
+    confirm_removal: Callable[[str, str], str]
+    removed: Callable[[str, str], str]
+    primary_hint: Callable[[str], str]
+
+
+# Keyed by ``AccountsSection.NOUN``.
+_NOUN_TEXT: Dict[str, _NounText] = {
+    "account": _NounText(
+        add=tr("Add account"),
+        select_to_edit=tr("Select an account to edit"),
+        select_to_remove=tr("Select an account to remove"),
+        gone=tr("That account no longer exists"),
+        confirm_removal=lambda provider, name: tr(
+            "Remove the {provider} account [b]{name}[/b]?", provider=provider, name=name
+        ),
+        removed=lambda provider, name: tr(
+            "Removed {provider} account '{name}'", provider=provider, name=name
+        ),
+        primary_hint=lambda provider: tr(
+            "The primary account is the {provider} settings themselves and cannot be removed.",
+            provider=provider,
+        ),
+    ),
+    "project": _NounText(
+        add=tr("Add project"),
+        select_to_edit=tr("Select a project to edit"),
+        select_to_remove=tr("Select a project to remove"),
+        gone=tr("That project no longer exists"),
+        confirm_removal=lambda provider, name: tr(
+            "Remove the {provider} project [b]{name}[/b]?", provider=provider, name=name
+        ),
+        removed=lambda provider, name: tr(
+            "Removed {provider} project '{name}'", provider=provider, name=name
+        ),
+        primary_hint=lambda provider: tr(
+            "The primary project is the {provider} settings themselves and cannot be removed.",
+            provider=provider,
+        ),
+    ),
+    "Robot account": _NounText(
+        add=tr("Add Robot account"),
+        select_to_edit=tr("Select a Robot account to edit"),
+        select_to_remove=tr("Select a Robot account to remove"),
+        gone=tr("That Robot account no longer exists"),
+        confirm_removal=lambda provider, name: tr(
+            "Remove the {provider} Robot account [b]{name}[/b]?", provider=provider, name=name
+        ),
+        removed=lambda provider, name: tr(
+            "Removed {provider} Robot account '{name}'", provider=provider, name=name
+        ),
+        primary_hint=lambda provider: tr(
+            "The primary Robot account is the {provider} settings themselves and cannot be removed.",
+            provider=provider,
+        ),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -112,7 +179,11 @@ def label_error(
         return f"{problem[0].upper()}{problem[1:]}."
     holder = taken_labels(config, skip=(provider, index)).get(effective.lower())
     if holder is not None:
-        return f"The label {effective!r} is already used by {holder}."
+        return tr(
+            "The label {label} is already used by {holder}.",
+            label=repr(effective),
+            holder=holder,
+        )
     return None
 
 
@@ -145,7 +216,9 @@ def parse_regions(text: str) -> List[str]:
         if not region:
             continue
         if not _AWS_REGION_RE.match(region):
-            raise ValueError(f"{item.strip()!r} is not an AWS region name (e.g. eu-west-1).")
+            raise ValueError(
+                tr("{region} is not an AWS region name (e.g. eu-west-1).", region=repr(item.strip()))
+            )
         if region not in regions:
             regions.append(region)
     return regions
@@ -230,16 +303,16 @@ def provider_off(config: Any, provider: str) -> bool:
 def account_status(app: Any, config: Any, provider: str, row: AccountRow) -> str:
     """A one-word state for the table; the reasons are listed under it."""
     if provider_off(config, provider):
-        return "provider off"
+        return tr("provider off")
     if row.primary:
-        own = f"{PROVIDER_TITLES[provider]} primary"
+        own = f"{PROVIDER_TITLES[provider]} primary"  # not-ui: matches the config problem sentences
         if any(p.startswith(own) for p in primary_label_problems(config)):
-            return "check label"
+            return tr("check label")
     elif (provider, row.index) in account_problems(config):
-        return "skipped"
+        return trc("account state", "skipped")
     if f"{provider}:{row.label.lower()}" in _unavailable(app):
-        return "unavailable"
-    return "primary" if row.primary else "active"
+        return trc("account state", "unavailable")
+    return trc("account state", "primary") if row.primary else trc("account state", "active")
 
 
 def provider_problems(app: Any, config: Any, provider: str) -> List[str]:
@@ -257,13 +330,25 @@ def provider_problems(app: Any, config: Any, provider: str) -> List[str]:
             owner, _, label_key = key.partition(":")
             if owner == provider:
                 label = labels.get(label_key, label_key)
-                messages.append(f"{title} account {label!r} is not available: {reason}")
+                messages.append(
+                    tr(
+                        "{provider} account {account} is not available: {reason}",
+                        provider=title,
+                        account=repr(label),
+                        reason=reason,
+                    )
+                )
     inventory = _inventory(app, provider)
     duplicates = getattr(inventory, "duplicate_accounts", None) or {}
     for later, earlier in sorted(duplicates.items()):
         messages.append(
-            f"{title} account {later!r} lists the same servers as {earlier!r}; "
-            f"remove one of them."
+            tr(
+                "{provider} account {later} lists the same servers as {earlier}; "
+                "remove one of them.",
+                provider=title,
+                later=repr(later),
+                earlier=repr(earlier),
+            )
         )
     return messages
 
@@ -294,8 +379,11 @@ def rebuild_accounts(app: Any) -> bool:
     except Exception as exc:  # the config is saved; the next start picks it up
         logger.error("Rebuilding provider accounts failed: %s", exc)
         app.notify(
-            f"Saved, but the accounts could not be reloaded: {exc}. "
-            "Restart Servonaut to use them.",
+            tr(
+                "Saved, but the accounts could not be reloaded: {error}. "
+                "Restart Servonaut to use them.",
+                error=exc,
+            ),
             severity="error",
             markup=False,
         )
@@ -358,22 +446,35 @@ async def _refresh_in_background(app: Any, provider: str) -> None:
     except Exception as exc:  # any provider SDK error; nothing to keep
         logger.warning("%s refresh after an accounts change failed: %s", title, exc)
         app.notify(
-            f"{title} refresh failed: {shown_text(app, config, str(exc))}",
+            tr(
+                "{provider} refresh failed: {error}",
+                provider=title,
+                error=shown_text(app, config, str(exc)),
+            ),
             severity="warning",
             markup=False,
         )
         return
     if error:
         app.notify(
-            f"{title} refresh incomplete. {shown_text(app, config, error)}",
+            tr(
+                "{provider} refresh incomplete. {error}",
+                provider=title,
+                error=shown_text(app, config, error),
+            ),
             severity="warning",
             markup=False,
         )
         return
     accounts = len(getattr(_inventory(app, provider), "refs", None) or []) or 1
-    plural = "s" if accounts != 1 else ""
     app.notify(
-        f"{title}: {len(rows)} server(s) from {accounts} account{plural}.",
+        trn(
+            "{provider}: {servers} server(s) from {count} account.",
+            "{provider}: {servers} server(s) from {count} accounts.",
+            count=accounts,
+            provider=title,
+            servers=len(rows),
+        ),
         severity="information",
         markup=False,
     )
@@ -405,16 +506,17 @@ class AccountsSection(ButtonKeysMixin, Vertical):
     # Widget-level: active while focus is inside the section (the table, a
     # button); the mixin holds the letters back while a form Input has focus.
     BINDINGS = [
-        Binding("n", "account_add", "Add", show=False),
-        Binding("e", "account_edit", "Edit", show=False),
-        Binding("d", "account_remove", "Remove", show=False),
+        Binding("n", "account_add", tr("Add"), show=False),
+        Binding("e", "account_edit", tr("Edit"), show=False),
+        Binding("d", "account_remove", tr("Remove"), show=False),
     ]
 
-    # What one account of this provider is called ("project" for Hetzner).
+    # What one account of this provider is called ("project" for Hetzner);
+    # a key of ``_NOUN_TEXT``.
     NOUN: str = "account"
-    HEADING: str = "Accounts"
+    HEADING: str = tr("Accounts")
     HELP: str = ""
-    COLUMNS: Tuple[str, ...] = ("Label",)
+    COLUMNS: Tuple[str, ...] = (tr("Label"),)
 
     # Keep generic selectors unscoped for provider-specific account sections.
     # Button rules use the section's own class; the application stylesheet
@@ -483,14 +585,14 @@ class AccountsSection(ButtonKeysMixin, Vertical):
         p = self.PROVIDER
         return [
             Button(
-                action_label(f"Add {self.NOUN}", "n"),
+                action_label(_NOUN_TEXT[self.NOUN].add, "n"),
                 id=f"btn_{p}_account_add",
                 variant="primary",
                 classes="accounts-action",
             ),
-            Button(action_label("Edit", "e"), id=f"btn_{p}_account_edit", classes="accounts-action"),
+            Button(action_label(tr("Edit"), "e"), id=f"btn_{p}_account_edit", classes="accounts-action"),
             Button(
-                action_label("Remove", "d"),
+                action_label(tr("Remove"), "d"),
                 id=f"btn_{p}_account_remove",
                 variant="error",
                 classes="accounts-action",
@@ -532,12 +634,12 @@ class AccountsSection(ButtonKeysMixin, Vertical):
         # Status second: on a narrow terminal the table scrolls sideways,
         # and whether an account works matters more than its details.
         label, *details = self.COLUMNS
-        table.add_columns(label, "Status", *details)
+        table.add_columns(label, tr("Status"), *details)
         self._rows = self.rows(config)
         for row in self._rows:
             status = account_status(self.app, config, self.PROVIDER, row)
             shown, *rest = self.redacted_cells(config, row)
-            table.add_row(shown, status, *rest)
+            table.add_row(*(cell(value) for value in (shown, status, *rest)))
         if 0 < cursor < table.row_count:
             table.move_cursor(row=cursor)
 
@@ -595,13 +697,12 @@ class AccountsSection(ButtonKeysMixin, Vertical):
     def edit_account(self, row: AccountRow) -> None:
         raise NotImplementedError
 
-    def refused_in_demo_mode(self, what: str) -> bool:
+    def refused_in_demo_mode(self, refusal: str) -> bool:
         """Editing forms show real labels and credentials: not in demo mode."""
         if demo_redaction(self.app) is None:
             return False
         self.app.notify(
-            f"{what} is disabled in demo mode — the form would show the real "
-            "account names. Press ctrl+shift+d to turn demo mode off.",
+            refusal,
             severity="warning",
             markup=False,
         )
@@ -610,9 +711,14 @@ class AccountsSection(ButtonKeysMixin, Vertical):
     def _edit_selected(self) -> None:
         row = self.selected_row()
         if row is None:
-            self.app.notify(f"Select an {self.NOUN} to edit", severity="warning", markup=False)
+            self.app.notify(_NOUN_TEXT[self.NOUN].select_to_edit, severity="warning", markup=False)
             return
-        if self.refused_in_demo_mode("Editing accounts"):
+        if self.refused_in_demo_mode(
+            tr(
+                "Editing accounts is disabled in demo mode — the form would show the real "
+                "account names. Press ctrl+shift+d to turn demo mode off."
+            )
+        ):
             return
         self.edit_account(row)
 
@@ -621,17 +727,19 @@ class AccountsSection(ButtonKeysMixin, Vertical):
 
         row = self.selected_row()
         if row is None:
-            self.app.notify(f"Select an {self.NOUN} to remove", severity="warning", markup=False)
+            self.app.notify(_NOUN_TEXT[self.NOUN].select_to_remove, severity="warning", markup=False)
             return
         title = PROVIDER_TITLES[self.PROVIDER]
         if row.primary:
             self.app.notify(self.primary_removal_hint(), severity="warning", markup=False)
             return
         shown = shown_label(self.app, row.label)
-        message = (
-            f"Remove the {escape(title)} {self.NOUN} [b]{escape(shown)}[/b]?\n\n"
-            f"Its servers leave the server list. Nothing changes at {escape(title)}."
+        question = _NOUN_TEXT[self.NOUN].confirm_removal(escape(title), escape(shown))
+        effect = tr(
+            "Its servers leave the server list. Nothing changes at {provider}.",
+            provider=escape(title),
         )
+        message = f"{question}\n\n{effect}"
 
         def _confirmed(confirmed: Optional[bool]) -> None:
             if confirmed:
@@ -640,10 +748,7 @@ class AccountsSection(ButtonKeysMixin, Vertical):
         self.app.push_screen(SimpleConfirmModal(message), _confirmed)
 
     def primary_removal_hint(self) -> str:
-        return (
-            f"The primary {self.NOUN} is the {PROVIDER_TITLES[self.PROVIDER]} "
-            "settings themselves and cannot be removed."
-        )
+        return _NOUN_TEXT[self.NOUN].primary_hint(PROVIDER_TITLES[self.PROVIDER])
 
     def _remove_extra(self, row: AccountRow) -> None:
         config = self.app.config_manager.get()
@@ -659,13 +764,13 @@ class AccountsSection(ButtonKeysMixin, Vertical):
                 None,
             )
         if index is None:
-            self.app.notify(f"That {self.NOUN} no longer exists", severity="error", markup=False)
+            self.app.notify(_NOUN_TEXT[self.NOUN].gone, severity="error", markup=False)
             self.refresh_accounts()
             return
         del accounts[index]
         save_extra_accounts(self.app, self.PROVIDER, accounts)
         shown = shown_label(self.app, row.label)
-        self.accounts_changed(f"Removed {PROVIDER_TITLES[self.PROVIDER]} {self.NOUN} '{shown}'")
+        self.accounts_changed(_NOUN_TEXT[self.NOUN].removed(PROVIDER_TITLES[self.PROVIDER], shown))
 
     def accounts_changed(self, message: str) -> None:
         """After a save: reload the accounts, the fleet and this table."""
@@ -686,10 +791,10 @@ def _credential_kind(value: str) -> str:
     if not value:
         return ""
     if value.startswith("$"):
-        return "set (variable)"
+        return tr("set (variable)")
     if value.startswith("file:"):
-        return "set (file)"
-    return "set"
+        return tr("set (file)")
+    return trc("credential state", "set")
 
 
 class HetznerAccountsSection(AccountsSection):
@@ -697,18 +802,18 @@ class HetznerAccountsSection(AccountsSection):
 
     PROVIDER = "hetzner"
     NOUN = "project"
-    HEADING = "Projects"
-    HELP = (
+    HEADING = tr("Projects")
+    HELP = tr(
         "Each project has its own API token, SSH defaults and object storage "
         "keys; Add project or Edit opens its form."
     )
-    COLUMNS = ("Label", "API token")
+    COLUMNS = (tr("Label"), tr("API token"))
 
     def redacted_cells(self, config: Any, row: AccountRow) -> Tuple[str, ...]:
         block = config.hetzner
         token = block.api_token if row.primary else block.accounts[row.index].api_token
         state = _credential_kind(token) or (
-            "from environment" if row.primary else "missing"
+            tr("from environment") if row.primary else trc("credential state", "missing")
         )
         return (shown_label(self.app, row.label), state)
 
@@ -717,7 +822,7 @@ class HetznerAccountsSection(AccountsSection):
 
         if not self.app.config_manager.get().hetzner.enabled:
             self.app.notify(
-                "Set up Hetzner first (Setup Hetzner), then add more projects.",
+                tr("Set up Hetzner first (Setup Hetzner), then add more projects."),
                 severity="warning",
                 markup=False,
             )
@@ -733,7 +838,7 @@ class HetznerAccountsSection(AccountsSection):
             self.app.push_screen(HetznerSetupScreen(extra=row.index))
 
     def primary_removal_hint(self) -> str:
-        return (
+        return tr(
             "The primary project cannot be removed. To stop listing Hetzner, "
             "use Setup Hetzner → Disable Hetzner."
         )
@@ -747,30 +852,40 @@ def ovh_auth_kind(account: Any) -> str:
     if filled(account.client_id, account.client_secret):
         return "OAuth2"
     if filled(account.application_key, account.application_secret, account.consumer_key):
-        return "application key"
+        return "application key"  # not-ui: id, worded by _AUTH_KIND_NAME
     if (account.application_key or "").strip() or (account.client_id or "").strip():
         return "incomplete"
     return "missing"
+
+
+# What the accounts table shows for each ``ovh_auth_kind``.
+_AUTH_KIND_NAME = {
+    "OAuth2": "OAuth2",
+    "application key": tr("application key"),
+    "incomplete": trc("credential state", "incomplete"),
+    "missing": trc("credential state", "missing"),
+}
 
 
 class OvhAccountsSection(AccountsSection):
     """OVHcloud accounts; each has its own credentials, set in the wizard."""
 
     PROVIDER = "ovh"
-    HELP = (
+    HELP = tr(
         "Each account has its own API credentials, projects, SSH defaults and "
         "object storage keys; Add account or Edit opens its form."
     )
-    COLUMNS = ("Label", "Endpoint", "Auth", "Projects")
+    COLUMNS = (tr("Label"), tr("Endpoint"), tr("Auth"), tr("Projects"))
 
     def redacted_cells(self, config: Any, row: AccountRow) -> Tuple[str, ...]:
         account = config.ovh if row.primary else config.ovh.accounts[row.index]
         projects = len(account.cloud_project_ids)
+        kind = ovh_auth_kind(account)
         return (
             shown_label(self.app, row.label),
             account.endpoint or "ovh-eu",
-            ovh_auth_kind(account),
-            str(projects) if projects else "none",
+            _AUTH_KIND_NAME.get(kind, kind),
+            str(projects) if projects else trc("cloud projects", "none"),
         )
 
     def add_account(self) -> None:
@@ -778,7 +893,7 @@ class OvhAccountsSection(AccountsSection):
 
         if not self.app.config_manager.get().ovh.enabled:
             self.app.notify(
-                "Set up OVHcloud first (Setup OVHcloud), then add more accounts.",
+                tr("Set up OVHcloud first (Setup OVHcloud), then add more accounts."),
                 severity="warning",
                 markup=False,
             )
@@ -794,7 +909,7 @@ class OvhAccountsSection(AccountsSection):
             self.app.push_screen(OVHSetupScreen(extra=row.index))
 
     def primary_removal_hint(self) -> str:
-        return (
+        return tr(
             "The primary account cannot be removed. To stop listing OVHcloud, "
             "use Setup OVHcloud → Disable OVH."
         )

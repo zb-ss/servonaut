@@ -13,6 +13,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr
 from servonaut.widgets.dialogs import (
     DialogActions,
     DialogBody,
@@ -38,9 +39,9 @@ class ConfirmClearCacheModal(ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("y", "confirm", "Yes", show=True),
-        Binding("n", "cancel", "No", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("y", "confirm", tr("Yes"), show=True),
+        Binding("n", "cancel", tr("No"), show=True),
     ]
 
     AUTO_FOCUS = "#confirm_clear_no"
@@ -51,36 +52,39 @@ class ConfirmClearCacheModal(ModalScreen[bool]):
 
     def _fallback_text(self) -> str:
         if self._personal_config_cached:
-            return (
-                "  Your cached personal secrets-config is kept and applies "
-                "until you refresh from the server.\n"
+            return tr(
+                "Your cached personal secrets-config is kept and applies "
+                "until you refresh from the server."
             )
-        return (
-            "  The provider will fall back to the local store until you "
-            "refresh from the server.\n"
+        return tr(
+            "The provider will fall back to the local store until you "
+            "refresh from the server."
         )
 
     def compose(self) -> ComposeResult:
+        kept = tr("No on-disk secrets are deleted — only the cached team-config metadata.")
+        keys = tr(
+            "[bold $text-accent]y[/bold $text-accent] confirm   "
+            "[bold $text-accent]n[/bold $text-accent] / "
+            "[bold $text-accent]esc[/bold $text-accent] cancel"
+        )
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "[bold $text-warning]Clear the cached team secrets-config?"
-                "[/bold $text-warning]",
+                tr(
+                    "[bold $text-warning]Clear the cached team secrets-config?"
+                    "[/bold $text-warning]"
+                ),
             ),
             body=DialogBody(
                 Static(
-                    self._fallback_text()
-                    + "  No on-disk secrets are deleted — only the cached "
-                    "team-config metadata.\n\n"
-                    "  [bold $text-accent]y[/bold $text-accent] confirm   "
-                    "[bold $text-accent]n[/bold $text-accent] / "
-                    "[bold $text-accent]esc[/bold $text-accent] cancel",
+                    f"  {self._fallback_text()}\n  {kept}\n\n  {keys}",
                     id="confirm_clear_text",
                 ),
             ),
             actions=DialogActions(
-                Button("Confirm", id="confirm_clear_yes", variant="warning"),
-                Button("Cancel", id="confirm_clear_no", variant="default"),
+                Button(tr("Confirm"), id="confirm_clear_yes", variant="warning"),
+                Button(tr("Cancel"), id="confirm_clear_no", variant="default"),
                 id="confirm_clear_buttons",
             ),
             id="confirm_clear_container",

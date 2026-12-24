@@ -103,7 +103,8 @@ class PowerActionText:
 
     Every message names the server by the name its table row shows (a
     demo-mode stand-in stays a stand-in, an unnamed server shows the id the
-    table shows). ``{server}`` marks where that name goes.
+    table shows). ``{server}`` marks where that name goes. The texts are
+    translations, so a stray brace in one must not raise.
 
     Attributes:
         in_progress: Status-line verb while the action runs, e.g. ``"Rebooting"``.
@@ -119,11 +120,11 @@ class PowerActionText:
 
     def done_message(self, server: str) -> str:
         """The notice for an action the provider accepted."""
-        return self.done.format(server=server)
+        return self.done.replace("{server}", server)
 
     def failed_message(self, server: str, reason: str) -> str:
         """The notice for an action the provider refused, with its *reason*."""
-        return f"{self.failed.format(server=server)}: {reason}"
+        return f'{self.failed.replace("{server}", server)}: {reason}'
 
 
 class PowerActionConfirmModal(ButtonKeysMixin, ModalScreen[bool]):

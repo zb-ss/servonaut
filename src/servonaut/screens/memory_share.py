@@ -29,6 +29,7 @@ from textual.containers import Container, Horizontal, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Label, Select, SelectionList, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import connection_instance
@@ -37,7 +38,7 @@ from servonaut.services.memory.interfaces import MemoryBackendError
 from servonaut.services.memory.shared_view import missing_authored
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds, wait_text
 from servonaut.styles import CSS_FILES
-from servonaut.utils.markup import literal, scrub
+from servonaut.utils.markup import literal, message_content, scrub
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -46,10 +47,17 @@ from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, Di
 logger = logging.getLogger(__name__)
 
 _ROLE_OPTIONS: List[tuple[str, str]] = [
-    ("Viewer", "viewer"),
-    ("Member", "member"),
-    ("Admin", "admin"),
+    (tr("Viewer"), "viewer"),
+    (tr("Member"), "member"),
+    (tr("Admin"), "admin"),
 ]
+
+# The role of a share as a sentence names it; an unknown one is shown as it is.
+_ROLE_WORD = {
+    "viewer": trc("role in a sentence", "viewer"),
+    "member": trc("role in a sentence", "member"),
+    "admin": trc("role in a sentence", "admin"),
+}
 
 # Probed modules ticked by default: exactly what earlier releases offered
 # (minus a name the server never accepted). Every other module is offered
@@ -64,14 +72,14 @@ _DEFAULT_SHARED_MODULES = frozenset({"os", "runtimes", "services", "git", "logs"
 _AUTHORED_MODULES = ["annotations", "findings"]
 
 # Under the module list: what the notes and findings modules hold.
-AUTHORED_MODULES_TEXT = (
+AUTHORED_MODULES_TEXT = tr(
     "annotations and findings are free text written by people and agents "
     "(notes and findings); untick them to keep that text out of the share."
 )
 
 
 # Under the readers: what happens for a member who sets up Memory Sync later.
-LATER_MEMBERS_TEXT = (
+LATER_MEMBERS_TEXT = tr(
     "Members who set up Memory Sync later can read the snapshots you upload after that; "
     "this form then offers to add them to the ones already shared."
 )
@@ -84,21 +92,104 @@ def _shown_names(app: Any, names: List[str]) -> str:
     """Comma-separated names as plain text; stand-ins in demo mode."""
     redaction = getattr(app, "redaction_service", None)
     demo = bool(getattr(app, "demo_mode", False)) and redaction is not None
-    return ", ".join(redaction.redact_name(n) if demo else n for n in names)
+    separator = trc("between items of a list", ", ")
+    return separator.join(redaction.redact_name(n) if demo else n for n in names)
 
 
 # What the form says about a member the service did not add, by skip reason.
 _SKIPPED_WORDING = {
-    "key_changed": (
+    "key_changed": lambda who: tr(
         "Could not add {who}: their key changed meanwhile. "
-        "Review the share to confirm the new key."
+        "Review the share to confirm the new key.",
+        who=who,
     ),
-    "no_memory_key": (
+    "no_memory_key": lambda who: tr(
         "Could not add {who}: no memory key at the moment. "
-        "They need to set up Memory Sync again."
+        "They need to set up Memory Sync again.",
+        who=who,
     ),
-    "not_eligible": "Could not add {who}: can no longer read this share.",
-    "unconfirmed": "Could not add {who}: the service did not confirm it; try again.",
+    "not_eligible": lambda who: tr(
+        "Could not add {who}: can no longer read this share.", who=who
+    ),
+    "unconfirmed": lambda who: tr(
+        "Could not add {who}: the service did not confirm it; try again.", who=who
+    ),
+}
+
+
+# Why an action failed, as one whole sentence per action and cause.
+# A memory key that does not match its fingerprint:
+_BAD_KEY_TEXT = {
+    "check": lambda who: tr(
+        "Could not check the share: the service sent a memory key for {who} that does not "
+        "match its fingerprint. Nothing was changed.",
+        who=who,
+    ),
+    "share": lambda who: tr(
+        "Share failed: the service sent a memory key for {who} that does not "
+        "match its fingerprint. Nothing was changed.",
+        who=who,
+    ),
+    "revoke": lambda who: tr(
+        "Revoke failed: the service sent a memory key for {who} that does not "
+        "match its fingerprint. Nothing was changed.",
+        who=who,
+    ),
+    "reshare": lambda who: tr(
+        "Share again failed: the service sent a memory key for {who} that does not "
+        "match its fingerprint. Nothing was changed.",
+        who=who,
+    ),
+    "top_up": lambda who: tr(
+        "Could not share the latest snapshots: the service sent a memory key for {who} that "
+        "does not match its fingerprint. Nothing was changed.",
+        who=who,
+    ),
+    "purge": lambda who: tr(
+        "Could not delete the copies: the service sent a memory key for {who} that does not "
+        "match its fingerprint. Nothing was changed.",
+        who=who,
+    ),
+}
+# Too many requests:
+_RATE_LIMITED_TEXT = {
+    "check": lambda wait: tr(
+        "Could not check the share: the service is limiting requests; {wait}.", wait=wait
+    ),
+    "share": lambda wait: tr(
+        "Share failed: the service is limiting requests; {wait}.", wait=wait
+    ),
+    "revoke": lambda wait: tr(
+        "Revoke failed: the service is limiting requests; {wait}.", wait=wait
+    ),
+    "reshare": lambda wait: tr(
+        "Share again failed: the service is limiting requests; {wait}.", wait=wait
+    ),
+    "top_up": lambda wait: tr(
+        "Could not share the latest snapshots: the service is limiting requests; {wait}.",
+        wait=wait,
+    ),
+    "purge": lambda wait: tr(
+        "Could not delete the copies: the service is limiting requests; {wait}.", wait=wait
+    ),
+}
+# Demo mode, where the service's wording is dropped:
+_HIDDEN_REASON_TEXT = {
+    "check": tr("Could not check the share. Turn demo mode off to see why."),
+    "share": tr("Share failed. Turn demo mode off to see why."),
+    "revoke": tr("Revoke failed. Turn demo mode off to see why."),
+    "reshare": tr("Share again failed. Turn demo mode off to see why."),
+    "top_up": tr("Could not share the latest snapshots. Turn demo mode off to see why."),
+    "purge": tr("Could not delete the copies. Turn demo mode off to see why."),
+}
+# Anything else, with the service's own wording:
+_FAILED_TEXT = {
+    "check": lambda error: tr("Could not check the share: {error}", error=error),
+    "share": lambda error: tr("Share failed: {error}", error=error),
+    "revoke": lambda error: tr("Revoke failed: {error}", error=error),
+    "reshare": lambda error: tr("Share again failed: {error}", error=error),
+    "top_up": lambda error: tr("Could not share the latest snapshots: {error}", error=error),
+    "purge": lambda error: tr("Could not delete the copies: {error}", error=error),
 }
 
 
@@ -122,7 +213,7 @@ def _failure(exc: Exception) -> str:
     """The error's type (and HTTP status) for a log line; the service's text can name people."""
     status = getattr(exc, "status", None)
     name = type(exc).__name__
-    return f"{name} (HTTP {status})" if isinstance(status, int) else name
+    return f"{name} (HTTP {status})" if isinstance(status, int) else name  # not-ui: log text
 
 
 def _module_options() -> List[tuple[str, str, bool]]:
@@ -158,25 +249,27 @@ class PurgeCopiesModal(ButtonKeysMixin, ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "dismiss(False)", "Cancel", show=True),
+        Binding("escape", "dismiss(False)", tr("Cancel"), show=True),
         # Cancel stays focused: Enter on arrival never deletes.
-        Binding("y", "press_button('purge-btn-confirm')", "Delete copies", show=False),
+        Binding("y", "press_button('purge-btn-confirm')", tr("Delete copies"), show=False),
     ]
 
     def compose(self) -> ComposeResult:
         self.add_class("dialog-screen")
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Delete the members' copies?[/bold]", id="purge-title"),
+            heading=Static(tr("[bold]Delete the members' copies?[/bold]"), id="purge-title"),
             body=DialogBody(Static(
-                "This stops the sharing and deletes the copies the team's "
-                "members hold. Your own memory is not touched. They cannot "
-                "read the server again until you share it again.",
+                tr(
+                    "This stops the sharing and deletes the copies the team's "
+                    "members hold. Your own memory is not touched. They cannot "
+                    "read the server again until you share it again."
+                ),
                 id="purge-text",
             )),
             actions=DialogActions(
-                Button("Cancel", id="purge-btn-cancel"),
-                Button(action_label("Delete copies", "y"), variant="error", id="purge-btn-confirm"),
+                Button(tr("Cancel"), id="purge-btn-cancel"),
+                Button(action_label(tr("Delete copies"), "y"), variant="error", id="purge-btn-confirm"),
                 id="purge-btn-row",
             ),
             id="purge-box", size="compact", severity="danger",
@@ -207,10 +300,10 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
         # Both buttons sit in the "current share" panel, which shows only for a shared server.
-        Binding("k", "press_button('share-btn-keys')", "Review keys", show=True),
-        Binding("V", "press_button('share-btn-purge')", "Revoke and delete copies", show=True),
+        Binding("k", "press_button('share-btn-keys')", tr("Review keys"), show=True),
+        Binding("V", "press_button('share-btn-purge')", tr("Revoke and delete copies"), show=True),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -246,15 +339,16 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
     def compose(self) -> ComposeResult:
         name = str(self._instance.get("name") or self._instance.get("id", "?"))
         yield SafeHeader()
-        yield WorkspaceControls("Share memory")
+        yield WorkspaceControls(tr("Share memory"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield Container(
                 Container(
                     Container(
                         Static(
-                            Content.from_markup(
-                                "[bold]Share memory: $name[/bold]", name=name
+                            message_content(
+                                tr("[bold]Share memory: {name}[/bold]", name="${name}"),
+                                name=name,
                             ),
                             id="share-title",
                             classes="screen-title",
@@ -265,21 +359,23 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
                     VerticalScroll(
                         Horizontal(
                             Container(
-                                Static("Team access", classes="memory-secondary-heading"),
+                                Static(tr("Team access"), classes="memory-secondary-heading"),
                                 Container(
-                                    Label("Team"),
+                                    Label(tr("Team")),
                                     Select(
-                                        options=[("Loading...", "__loading__")],
+                                        options=[(tr("Loading..."), "__loading__")],
                                         value="__loading__",
+                                        prompt=tr("Select"),
                                         id="share-team-select",
                                     ),
                                     classes="share-field-row",
                                 ),
                                 Container(
-                                    Label("Required role"),
+                                    Label(tr("Required role")),
                                     Select(
                                         options=_ROLE_OPTIONS,
                                         value="viewer",
+                                        prompt=tr("Select"),
                                         id="share-role-select",
                                     ),
                                     classes="share-field-row",
@@ -288,7 +384,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
                                 id="share-access-panel",
                             ),
                             Container(
-                                Label("Modules to share", classes="memory-secondary-heading"),
+                                Label(tr("Modules to share"), classes="memory-secondary-heading"),
                                 SelectionList(
                                     *_module_options(),
                                     id="share-modules-list",
@@ -299,19 +395,19 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
                             id="share-access-fields",
                         ),
                         Container(
-                            Static("Current share", classes="memory-secondary-heading"),
+                            Static(tr("Current share"), classes="memory-secondary-heading"),
                             Static("", id="share-existing-text"),
                             Container(
-                                Button("Share with them too", id="share-btn-add"),
+                                Button(tr("Share with them too"), id="share-btn-add"),
                                 Button(
-                                    "Also share notes and findings",
+                                    tr("Also share notes and findings"),
                                     id="share-btn-add-authored",
                                 ),
-                                Button(action_label("Review changed keys", "k"), id="share-btn-keys"),
-                                Button("Share again", id="share-btn-reshare"),
-                                Button("Revoke", id="share-btn-revoke"),
+                                Button(action_label(tr("Review changed keys"), "k"), id="share-btn-keys"),
+                                Button(tr("Share again"), id="share-btn-reshare"),
+                                Button(tr("Revoke"), id="share-btn-revoke"),
                                 Button(
-                                    action_label("Revoke and delete members' copies", "V"),
+                                    action_label(tr("Revoke and delete members' copies"), "V"),
                                     variant="error",
                                     id="share-btn-purge",
                                 ),
@@ -322,9 +418,9 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
                         id="share-form-scroll",
                     ),
                     Horizontal(
-                        Button("Cancel", variant="default", id="share-btn-cancel"),
+                        Button(tr("Cancel"), variant="default", id="share-btn-cancel"),
                         Button(
-                            "Share", variant="primary", id="share-btn-confirm", disabled=True,
+                            tr("Share"), variant="primary", id="share-btn-confirm", disabled=True,
                         ),
                         id="share-btn-row",
                     ),
@@ -361,7 +457,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         team_options = [
             (Text(self._team_label(t)), t.get("slug", "?"))
             for t in self._teams
-        ] or [("No teams available", "__none__")]
+        ] or [(tr("No teams available"), "__none__")]
         try:
             sel = self.query_one("#share-team-select", Select)
             sel.set_options(team_options)
@@ -391,8 +487,8 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             markup = scrub(markup, redaction.scrub_stream)
         widget.update(markup)
 
-    def _explain(self, what: str, exc: Exception) -> str:
-        """A one-line, plain-text reason for a failure.
+    def _explain(self, action: str, exc: Exception) -> str:
+        """A one-line, plain-text reason why *action* failed.
 
         In demo mode the service's own wording is dropped: it may name a
         team, member or server, and nothing there can be redacted reliably.
@@ -400,17 +496,12 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         from servonaut.services.memory.team_service import UnusableMemberKeyError
 
         if isinstance(exc, UnusableMemberKeyError):
-            who = _shown_names(self.app, exc.names)
-            return (
-                f"{what}: the service sent a memory key for {who} that does not "
-                "match its fingerprint. Nothing was changed."
-            )
+            return _BAD_KEY_TEXT[action](_shown_names(self.app, exc.names))
         if is_rate_limited(exc):
-            wait = wait_text(retry_after_seconds(exc))
-            return f"{what}: the service is limiting requests; {wait}."
+            return _RATE_LIMITED_TEXT[action](wait_text(retry_after_seconds(exc)))
         if getattr(self.app, "demo_mode", False):
-            return f"{what}. Turn demo mode off to see why."
-        return f"{what}: {exc}"
+            return _HIDDEN_REASON_TEXT[action]
+        return _FAILED_TEXT[action](exc)
 
     def _say_to(self, selector: str, markup: Union[str, Content]) -> None:
         self._say(self.query_one(selector, Static), markup)
@@ -473,7 +564,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         status = self.query_one("#share-status", Static)
         if reload or slug not in self._keys_by_team:
             if not self._status_locked:
-                self._say(status, "[$text-warning]Checking who can read it…[/$text-warning]")
+                self._say(status, tr("[$text-warning]Checking who can read it…[/$text-warning]"))
             try:
                 self._keys_by_team[slug] = await team_memory_service.list_team_member_keys(slug)
                 self._grant = await team_memory_service.find_live_grant(slug, self._instance_id())
@@ -482,7 +573,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._grant = None
                 self._waiting, self._addable = [], []
                 self._keys_by_team.pop(slug, None)
-                self._show_error(self._explain("Could not check the share", exc))
+                self._show_error(self._explain("check", exc))
                 self._render_form(slug)
                 return
             await self._load_waiting(team_memory_service, slug)
@@ -513,7 +604,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         except ShareGoneError:
             self._grant = None
-            self._show_error("That share no longer exists. The form shows what is shared now.")
+            self._show_error(tr("That share no longer exists. The form shows what is shared now."))
         except Exception as exc:  # noqa: BLE001 — the line is optional
             logger.warning("Could not read who can open the share: %s", type(exc).__name__)
 
@@ -555,21 +646,27 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         else:
             service = getattr(self.app, "team_memory_service", None)
             eligible = service.eligible_members(keys, role) if service else keys
-            who = _shown_names(self.app, [m.name or f"member {m.user_id}" for m in eligible])
+            who = _shown_names(
+                self.app, [m.name or tr("member {id}", id=m.user_id) for m in eligible]
+            )
             line = (
-                Content.assemble(f"Will be able to read it ({len(eligible)}): ", literal(who))
+                literal(tr(
+                    "Will be able to read it ({number}): {names}",
+                    number=len(eligible), names=who,
+                ))
                 if eligible
-                else Content("No member with a memory key has this role yet.")
+                else Content(tr("No member with a memory key has this role yet."))
             )
             line = Content.assemble(line, "\n", LATER_MEMBERS_TEXT)
             if pending:
                 waiting = _shown_names(
-                    self.app, [str(p.get("name") or f"member {p.get('user_id')}") for p in pending]
+                    self.app,
+                    [str(p.get("name") or tr("member {id}", id=p.get("user_id"))) for p in pending],
                 )
-                line = Content.assemble(
-                    line, "\nNo memory key yet: ", literal(waiting),
-                    ". Ask them to set up Memory Sync.",
-                )
+                line = Content.assemble(line, "\n", literal(tr(
+                    "No memory key yet: {names}. Ask them to set up Memory Sync.",
+                    names=waiting,
+                )))
             self._say(readers, line)
         self._render_existing()
 
@@ -587,33 +684,42 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         self.refresh_bindings()
         if grant is None:
             return
-        modules = ", ".join(grant.modules) if grant.modules else "all modules"
+        separator = trc("between items of a list", ", ")
+        role = _ROLE_WORD.get(grant.required_role, grant.required_role)
         text = Content(
-            f"Already shared with this team: role {grant.required_role}, modules {modules}."
+            tr(
+                "Already shared with this team: role {role}, modules {modules}.",
+                role=role, modules=separator.join(grant.modules),
+            )
+            if grant.modules
+            else tr("Already shared with this team: role {role}, modules all modules.", role=role)
         )
         if missing:
-            text = Content.assemble(
-                text, f"\nNot shared: {', '.join(missing)} (notes and findings). "
+            note = tr(
+                "Not shared: {modules} (notes and findings). "
                 "Also share notes and findings to let the team read them; "
                 "the share is sent again as it is, and members who can read it now "
                 "also get their keys.",
+                modules=separator.join(missing),
             )
+            text = Content.assemble(text, f"\n{note}")
         if addable:
             who = _shown_names(self.app, list(self._addable))
-            text = Content.assemble(
-                text, "\nCannot read it yet: ", literal(who),
-                ". Share with them too to let them read the latest snapshots.",
-            )
+            text = Content.assemble(text, "\n", literal(tr(
+                "Cannot read it yet: {names}. "
+                "Share with them too to let them read the latest snapshots.",
+                names=who,
+            )))
         if waiting:
             who = _shown_names(self.app, [self._member_label(c) for c in self._waiting])
-            text = Content.assemble(
-                text, "\nKey changed, waiting for your confirmation: ", literal(who)
-            )
+            text = Content.assemble(text, "\n", literal(tr(
+                "Key changed, waiting for your confirmation: {names}", names=who,
+            )))
         self._say_to("#share-existing-text", text)
 
     @staticmethod
     def _member_label(change: Any) -> str:
-        return change.name or f"member {change.user_id}"
+        return change.name or tr("member {id}", id=change.user_id)
 
     def _gone(self, exc: Exception, team_slug: Optional[str] = None) -> bool:
         """True (after saying so) when the service no longer knows the share.
@@ -629,12 +735,12 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         if not (isinstance(exc, ShareGoneError) or (isinstance(exc, APIError) and exc.status == 404)):
             return False
         if team_slug is not None and team_slug != self._selected_team():
-            self.app.notify("That share no longer exists.", markup=False)
+            self.app.notify(tr("That share no longer exists."), markup=False)
             return True
         self._grant = None
         self._waiting, self._addable = [], []
         self._keys_by_team.pop(self._selected_team(), None)
-        self._show_error("That share no longer exists. The form shows what is shared now.")
+        self._show_error(tr("That share no longer exists. The form shows what is shared now."))
         self._start_refresh(reload=True)
         return True
 
@@ -725,7 +831,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         modules = list(self.query_one("#share-modules-list", SelectionList).selected)
         if not modules:
             self._say_to("#share-status",
-                "[$text-error]Select at least one module to share.[/$text-error]"
+                tr("[$text-error]Select at least one module to share.[/$text-error]")
             )
             return None
         return team_slug, role, modules
@@ -774,7 +880,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         """Say that a member's key changed during the share, and read the keys again."""
         self._keys_by_team.pop(team_slug, None)
         self._start_refresh(reload=True)
-        self._show_error("A member's key changed while sharing. Nothing was shared; try again.")
+        self._show_error(tr("A member's key changed while sharing. Nothing was shared; try again."))
 
     async def _do_share(self, action: _ShareAction) -> None:
         from servonaut.services.memory.team_service import (
@@ -786,12 +892,12 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         team_memory_service = getattr(self.app, "team_memory_service", None)
         status = self.query_one("#share-status", Static)
         if team_memory_service is None:
-            self._say(status, "[$text-error]Team memory service not available.[/$text-error]")
+            self._say(status, tr("[$text-error]Team memory service not available.[/$text-error]"))
             return
         try:
-            self._say(status, "[$text-warning]Fetching member keys…[/$text-warning]")
+            self._say(status, tr("[$text-warning]Fetching member keys…[/$text-warning]"))
             member_keys = await team_memory_service.list_team_member_keys(action.team_slug)
-            self._say(status, "[$text-warning]Sharing…[/$text-warning]")
+            self._say(status, tr("[$text-warning]Sharing…[/$text-warning]"))
             grant = await team_memory_service.share_instance(
                 team_slug=action.team_slug,
                 instance_id=action.instance_id,
@@ -807,14 +913,14 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             # Someone shared it meanwhile: show that share instead of failing.
             self._keys_by_team.pop(action.team_slug, None)
             self._start_refresh(reload=True)
-            self._show_error("This server is already shared with that team.")
+            self._show_error(tr("This server is already shared with that team."))
             return
         except InsufficientWrapsRequired:
             self._key_race(action.team_slug)
             return
         except Exception as exc:  # noqa: BLE001 — shown to the user, not raised from a worker
             logger.error("Share failed: %s", _failure(exc))
-            self._show_error(self._explain("Share failed", exc))
+            self._show_error(self._explain("share", exc))
             return
         self._finish_share(action.team_slug, grant)
 
@@ -823,13 +929,14 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         pending = list(getattr(grant, "pending_recipients", None) or [])
         # Built from the labels the screen shows (stand-ins in demo mode),
         # never from the real id or slug.
-        server = str(self._instance.get("name") or self._instance.get("id") or "the server")
+        server = str(self._instance.get("name") or self._instance.get("id") or tr("the server"))
         team = next(
             (self._team_label(t) for t in self._teams if t.get("slug") == team_slug),
-            "the team",
+            tr("the team"),
         )
         self.app.notify(
-            f"Shared {server} with team {team}.", severity="information", markup=False,
+            tr("Shared {server} with team {team}.", server=server, team=team),
+            severity="information", markup=False,
         )
         if not pending:
             self.app.pop_screen()
@@ -838,7 +945,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             return  # the form shows another team now; leave it alone
         self._grant = grant
         self._say_to("#share-status",
-            "[$text-success]Shared successfully.[/$text-success]"
+            tr("[$text-success]Shared successfully.[/$text-success]")
         )
         self._render_form(team_slug, pending)
 
@@ -853,9 +960,9 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             if self._gone(exc):
                 return
             logger.error("Revoke failed: %s", _failure(exc))
-            self._show_error(self._explain("Revoke failed", exc))
+            self._show_error(self._explain("revoke", exc))
             return
-        self.app.notify("Sharing stopped. Members can no longer read it.", markup=False)
+        self.app.notify(tr("Sharing stopped. Members can no longer read it."), markup=False)
         self._grant = None
         self._say_to("#share-status", "")
         self._render_form(team_slug)
@@ -869,7 +976,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         team_slug = action.team_slug
         status = self.query_one("#share-status", Static)
         try:
-            self._say(status, "[$text-warning]Sharing again…[/$text-warning]")
+            self._say(status, tr("[$text-warning]Sharing again…[/$text-warning]"))
             member_keys = await service.list_team_member_keys(team_slug)
             new_grant = await service.reshare_instance(
                 team_slug, action.grant_id, action.instance_id, action.role,
@@ -891,7 +998,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             # The revoke may have gone through: show what is true now.
             self._keys_by_team.pop(team_slug, None)
             self._start_refresh(reload=True)
-            self._show_error(self._explain("Share again failed", exc))
+            self._show_error(self._explain("reshare", exc))
             return
         self._keys_by_team[team_slug] = member_keys
         self._finish_share(team_slug, new_grant)
@@ -901,7 +1008,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         """Open the confirmation for *changes*; act on the answer for *action*."""
         if self._selected_team() != action.team_slug:
-            self._show_error("The team changed while sharing; nothing was shared.")
+            self._show_error(tr("The team changed while sharing; nothing was shared."))
             return
 
         def answered(confirmed: Optional[List[Any]]) -> None:
@@ -917,7 +1024,9 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _cancelled_keys(self, changes: List[Any]) -> str:
         who = _shown_names(self.app, [self._member_label(c) for c in changes])
-        return f"Nothing was changed. {who} cannot read it until you confirm the new key."
+        return tr(
+            "Nothing was changed. {who} cannot read it until you confirm the new key.", who=who
+        )
 
     async def _after_confirmation(
         self, action: _ShareAction, confirmed: List[Any], mode: str, again: bool
@@ -930,7 +1039,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             await self._save_confirmed(service, action.team_slug, confirmed)
         except (OSError, ValueError, MemoryBackendError) as exc:
             logger.error("Could not save the confirmed keys: %s", type(exc).__name__)
-            self._show_error("Could not save the confirmed keys. Nothing was changed.")
+            self._show_error(tr("Could not save the confirmed keys. Nothing was changed."))
             return
         if mode == "catch_up":
             await self._top_up(action)
@@ -967,7 +1076,9 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         if action.grant_id is None or service is None:
             return
         team_slug = action.team_slug
-        self._say_to("#share-status", "[$text-warning]Sharing the latest snapshots…[/$text-warning]")
+        self._say_to(
+            "#share-status", tr("[$text-warning]Sharing the latest snapshots…[/$text-warning]")
+        )
         try:
             result = await service.top_up_grant(
                 team_slug, action.grant_id, action.instance_id,
@@ -977,17 +1088,23 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             if self._gone(exc, team_slug):
                 return
             logger.error("Top-up failed: %s", _failure(exc))
-            self._show_error(self._explain("Could not share the latest snapshots", exc))
+            self._show_error(self._explain("top_up", exc))
             return
         self._say_to("#share-status", "")
         if result.sealed_names:
             who = _shown_names(self.app, list(result.sealed_names))
-            self.app.notify(f"The latest snapshots are shared with {who} now.", markup=False)
+            self.app.notify(
+                tr("The latest snapshots are shared with {who} now.", who=who), markup=False
+            )
         if result.skipped_names:
             self._show_error(self._skipped_text(result))
         elif not result.sealed_names:
-            nothing = "There was nothing to share right now."
-            self.app.notify(f"Keys confirmed. {nothing}" if confirmed_keys else nothing, markup=False)
+            self.app.notify(
+                tr("Keys confirmed. There was nothing to share right now.")
+                if confirmed_keys
+                else tr("There was nothing to share right now."),
+                markup=False,
+            )
         self._keys_by_team.pop(team_slug, None)
         self._start_refresh(reload=True)
 
@@ -999,7 +1116,7 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
         sentences = []
         for reason, names in by_reason.items():
             who = _shown_names(self.app, names)
-            sentences.append(_SKIPPED_WORDING.get(reason, _SKIPPED_WORDING["unconfirmed"]).format(who=who))
+            sentences.append(_SKIPPED_WORDING.get(reason, _SKIPPED_WORDING["unconfirmed"])(who))
         return " ".join(sentences)
 
     async def _do_purge(self) -> None:
@@ -1013,10 +1130,15 @@ class ShareInstanceScreen(ButtonKeysMixin, WorkspaceScreen):
             if self._gone(exc):
                 return
             logger.error("Purge failed: %s", _failure(exc))
-            self._show_error(self._explain("Could not delete the copies", exc))
+            self._show_error(self._explain("purge", exc))
             return
         self.app.notify(
-            f"Sharing stopped and {deleted} member copies deleted.", markup=False,
+            trn(
+                "Sharing stopped and {count} member copy deleted.",
+                "Sharing stopped and {count} member copies deleted.",
+                count=deleted,
+            ),
+            markup=False,
         )
         self._grant = None
         self._say_to("#share-status", "")

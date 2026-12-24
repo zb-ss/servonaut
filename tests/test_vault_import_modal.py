@@ -588,7 +588,7 @@ def test_failed_vault_listing_names_the_reason_and_logs_it(tmp_path: Path, caplo
     try:
         with caplog.at_level("WARNING"):
             asyncio.run(modal._load_existing())
-        message = modal._found_message("Found 2 local SSH key candidate(s).", 0)
+        message = modal._found_message("ssh", 2, 0)
     finally:
         harness.close()
     assert "HTTP 429, rate_limited" in message and "import is blocked" in message
@@ -607,7 +607,7 @@ def test_failed_vault_listing_blocks_the_import(tmp_path: Path) -> None:
         assert modal._existing_ok is False and modal._existing == {}
         modal._show_options = VaultImportModal._show_options.__get__(modal)
         asyncio.run(modal._import_selected())
-        message = modal._found_message("Found 2 local SSH key candidate(s).", 0)
+        message = modal._found_message("ssh", 2, 0)
     finally:
         harness.close()
     service.import_keys.assert_not_called()

@@ -21,6 +21,8 @@ from typing import Iterable, List, Tuple
 from rich.terminal_theme import TerminalTheme
 from textual.theme import Theme
 
+from servonaut.i18n import tr
+
 SERVONAUT_DARK = Theme(
     name="servonaut",
     primary="#4FACFE",
@@ -124,10 +126,10 @@ _LEGACY_THEME_NAMES = {
 
 # Names that title-casing would get wrong.
 _THEME_LABELS = {
-    SERVONAUT_DARK.name: "Servonaut",
-    SERVONAUT_LIGHT.name: "Servonaut Light",
-    "ansi-dark": "Terminal colours (dark)",
-    "ansi-light": "Terminal colours (light)",
+    SERVONAUT_DARK.name: "Servonaut",  # not-ui: product name
+    SERVONAUT_LIGHT.name: tr("Servonaut Light"),
+    "ansi-dark": tr("Terminal colours (dark)"),
+    "ansi-light": tr("Terminal colours (light)"),
 }
 
 

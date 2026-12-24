@@ -213,8 +213,12 @@ async def test_a_terminal_colour_theme_explains_why_it_has_no_preview(manager: C
     app = _Host(manager)
     async with app.run_test(size=(160, 50)) as pilot:
         panel = await _ready(app, pilot)
+        preview = panel.query_one("#appearance_preview", Static)
+        # The drawn sample keeps its lines whole; the sentence uses the full box.
+        await _until(lambda: preview.styles.text_wrap == "nowrap")
         (await _card(panel, "ansi-dark")).focus()
-        await _until(lambda: "terminal's own colours" in _text(panel.query_one("#appearance_preview", Static)))
+        await _until(lambda: "terminal's own colours" in _text(preview))
+        assert preview.styles.text_wrap == "wrap"
 
 
 # ---------------------------------------------------------------------- new from current

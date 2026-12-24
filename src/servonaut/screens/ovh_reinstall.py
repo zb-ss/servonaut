@@ -10,9 +10,10 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.i18n import tr
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import escape_markup as escape, with_bold_values
+from servonaut.utils.markup import cell, escape_markup as escape, message_content
 from servonaut.screens._demo_resolve import real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -41,8 +42,8 @@ class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "press_button('btn_reinstall')", "Reinstall", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "press_button('btn_reinstall')", tr("Reinstall"), show=True),
     ]
 
     AUTO_FOCUS = "#reinstall_container"
@@ -65,49 +66,63 @@ class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         """Compose the reinstall UI."""
         name = self._instance.get('name') or self._instance.get('id', 'VPS')
         yield SafeHeader()
-        yield WorkspaceControls("Reinstall")
+        yield WorkspaceControls(tr("Reinstall"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 BusyIndicator(id="read_loading", classes="read-loading"),
                 Vertical(
                     Static(
-                        f"[bold $text-accent]Reinstall VPS: {escape(str(name))}[/bold $text-accent]",
+                        tr(
+                            "[bold $text-accent]Reinstall VPS: {server}[/bold $text-accent]",
+                            server=escape(str(name)),
+                        ),
                         id="reinstall_title",
                     ),
                     Static(
-                        "Choose an OS image to install on this VPS. "
-                        "All existing data will be permanently destroyed.",
+                        tr(
+                            "Choose an OS image to install on this VPS. "
+                            "All existing data will be permanently destroyed."
+                        ),
                         id="reinstall_description",
                     ),
                     classes="provider-lifecycle-heading",
                 ),
                 Horizontal(
                     Container(
-                        Static("[bold]Available OS images[/bold]", classes="provider_catalog_heading"),
+                        Static(tr("[bold]Available OS images[/bold]"), classes="provider_catalog_heading"),
                         RedrawnTable(id="images_table"),
                         classes="provider_maintenance_catalog",
                     ),
                     Vertical(
                         Static(
-                            "[bold]Current instance[/bold]\n" + "\n".join(
-                                f"[dim]{label}:[/dim] {escape(str(self._instance[key]))}"
-                                for key, label in (("id", "ID"), ("os", "OS"), ("type", "Plan"), ("region", "Region"), ("account", "Account"))
-                                if self._instance.get(key)
-                            ),
+                            "\n".join((
+                                tr("[bold]Current instance[/bold]"),
+                                *(
+                                    f"[dim]{label}[/dim] {escape(str(self._instance[key]))}"
+                                    for key, label in (
+                                        ("id", tr("ID:")),
+                                        ("os", tr("OS:")),
+                                        ("type", tr("Plan:")),
+                                        ("region", tr("Region:")),
+                                        ("account", tr("Account:")),
+                                    )
+                                    if self._instance.get(key)
+                                ),
+                            )),
                             id="reinstall_context", classes="provider_instance_context",
                         ),
                         Static(
-                            "[dim]Select an image and click Reinstall[/dim]",
+                            tr("[dim]Select an image and click Reinstall[/dim]"),
                             id="reinstall_hint",
                         ),
                         Horizontal(
                             Button(
-                                action_label("Reinstall selected", "r"),
+                                action_label(tr("Reinstall selected"), "r"),
                                 variant="error",
                                 id="btn_reinstall",
                             ),
-                            Button("Back", variant="default", id="btn_back"),
+                            Button(tr("Back"), variant="default", id="btn_back"),
                             id="reinstall_actions",
                         ),
                         classes="provider-lifecycle-operations",
@@ -122,7 +137,7 @@ class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
     def on_mount(self) -> None:
         """Set up the DataTable and start loading images."""
         table = self.query_one("#images_table", DataTable)
-        table.add_columns("Name", "OS type")
+        table.add_columns(tr("Name"), tr("OS type"))
         table.cursor_type = "row"
         self.run_worker(self._load_images(), exclusive=True)
 
@@ -130,32 +145,35 @@ class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         """Fetch available images and populate the DataTable."""
         vps_name = real_instance_id(self.app, self._instance.get('id', ''))
         if not vps_name:
-            self.notify("No VPS ID found in instance data.", severity="error")
+            self.notify(tr("No VPS ID found in instance data."), severity="error")
             return
 
         ovh_vps_service = self._ovh_service("vps")
         if ovh_vps_service is None:
-            self.notify("OVH VPS service is not available.", severity="error")
+            self.notify(tr("OVH VPS service is not available."), severity="error")
             return
 
         try:
-            with self._read_loading.running('Loading images…'):
+            with self._read_loading.running(tr('Loading images…')):
                 self._images = await ovh_vps_service.list_images(vps_name)
         except Exception as e:
             logger.error("Error loading VPS images: %s", e)
-            self.notify(f"Failed to load images: {describe_provider_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Failed to load images: {error}", error=describe_provider_error(e)),
+                severity="error", markup=False,
+            )
             return
 
         table = self.query_one("#images_table", DataTable)
         table.clear()
         if not self._images:
-            self.notify("No images available for this VPS.", severity="warning")
+            self.notify(tr("No images available for this VPS."), severity="warning")
             return
 
         for image in self._images:
             table.add_row(
-                image.get('name', ''),
-                image.get('os_type', ''),
+                cell(image.get('name', '')),
+                cell(image.get('os_type', '')),
             )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -197,11 +215,11 @@ class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         row_key = table.cursor_row
 
         if row_key < 0 or row_key >= len(self._images):
-            self.notify("Please select an image from the list.", severity="warning")
+            self.notify(tr("Please select an image from the list."), severity="warning")
             return False
 
         image = self._images[row_key]
-        image_name = image.get('name', image.get('id', 'Unknown'))
+        image_name = image.get('name', image.get('id', 'Unknown'))  # not-ui: fallback, also audited
         shown_id = self._instance.get('id', '')
         # The row may carry demo-mode fakes: show them, act on the real VPS.
         vps_name = real_instance_id(self.app, shown_id)
@@ -211,17 +229,23 @@ class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Reinstall VPS",
-                description=with_bold_values(
-                    "Reinstall {} with {}.", instance_name, image_name,
+                title=tr("Reinstall VPS"),
+                description=message_content(
+                    tr(
+                        "Reinstall [bold]{server}[/bold] with [bold]{image}[/bold].",
+                        server="${server}",
+                        image="${image}",
+                    ),
+                    server=instance_name,
+                    image=image_name,
                 ),
                 consequences=[
-                    "All data on the VPS will be permanently destroyed",
-                    "A fresh OS will be installed",
-                    "SSH keys will need to be re-applied",
+                    tr("All data on the VPS will be permanently destroyed"),
+                    tr("A fresh OS will be installed"),
+                    tr("SSH keys will need to be re-applied"),
                 ],
                 confirm_text=instance_name,
-                action_label="Reinstall now",
+                action_label=tr("Reinstall now"),
                 severity="danger",
             )
         )
@@ -243,17 +267,24 @@ class OVHReinstallScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
 
         ovh_vps_service = self._ovh_service("vps")
         if ovh_vps_service is None:
-            self.notify("OVH VPS service is not available.", severity="error")
+            self.notify(tr("OVH VPS service is not available."), severity="error")
             return False
 
         try:
             await ovh_vps_service.reinstall(vps_name, image.get('id', ''))
         except Exception as e:
             logger.error("VPS reinstall failed: %s", e)
-            self.notify(f"Reinstall failed: {describe_provider_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Reinstall failed: {error}", error=describe_provider_error(e)),
+                severity="error", markup=False,
+            )
             return False
         self.notify(
-            f"Reinstall of {instance_name} with {image_name} has been queued.",
+            tr(
+                "Reinstall of {server} with {image} has been queued.",
+                server=instance_name,
+                image=image_name,
+            ),
             severity="information",
             markup=False,
         )

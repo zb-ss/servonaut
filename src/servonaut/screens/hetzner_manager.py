@@ -34,7 +34,8 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Static
 
-from servonaut.utils.markup import inert_text, literal, with_bold_values
+from servonaut.i18n import tr, trc, trn
+from servonaut.utils.markup import inert_text, literal, message_content
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.screens._hetzner_columns import COLUMNS, plan_columns
 from servonaut.screens._binding_guard import check_action_passthrough
@@ -91,36 +92,65 @@ _STOPPED = {"stopped", "off"}
 # a stopped server does not. Values: (verb shown to the user, consequence).
 _CONFIRM_POWER = {
     "shutdown": (
-        "Shut down",
-        "The operating system shuts down and the server's services stop "
-        "until it is started again.",
+        "Shut down",  # not-ui: action id for the confirm dialog
+        tr(
+            "The operating system shuts down and the server's services stop "
+            "until it is started again."
+        ),
     ),
     "power_off": (
-        "Power off",
-        "Power is cut at once, like pulling the plug: the operating system "
-        "gets no chance to shut down and unsaved data can be lost.",
+        "Power off",  # not-ui: action id for the confirm dialog
+        tr(
+            "Power is cut at once, like pulling the plug: the operating system "
+            "gets no chance to shut down and unsaved data can be lost."
+        ),
     ),
     "reboot": (
-        "Reboot",
-        "The server restarts and its services are unavailable until it is "
-        "back up.",
+        "Reboot",  # not-ui: action id for the confirm dialog
+        tr(
+            "The server restarts and its services are unavailable until it is "
+            "back up."
+        ),
     ),
 }
 
 # What each power action tells the user, naming the server as its row does.
+# The server name is filled in later, so ``{server}`` stays in the message.
 _POWER_TEXT = {
     "power_on": PowerActionText(
-        "Starting", "Start sent to {server}.", "Could not start {server}",
+        "Starting",  # not-ui: action id for the progress line
+        tr("Start sent to {server}.", server="{server}"),
+        tr("Could not start {server}", server="{server}"),
     ),
     "shutdown": PowerActionText(
-        "Shutting down", "Shutdown sent to {server}.", "Could not shut down {server}",
+        "Shutting down",  # not-ui: action id for the progress line
+        tr("Shutdown sent to {server}.", server="{server}"),
+        tr("Could not shut down {server}", server="{server}"),
     ),
     "power_off": PowerActionText(
-        "Powering off", "Power off sent to {server}.", "Could not power off {server}",
+        "Powering off",  # not-ui: action id for the progress line
+        tr("Power off sent to {server}.", server="{server}"),
+        tr("Could not power off {server}", server="{server}"),
     ),
     "reboot": PowerActionText(
-        "Rebooting", "Reboot sent to {server}.", "Could not reboot {server}",
+        "Rebooting",  # not-ui: action id for the progress line
+        tr("Reboot sent to {server}.", server="{server}"),
+        tr("Could not reboot {server}", server="{server}"),
     ),
+}
+
+# Command palette titles, keyed by the workspace button.
+_COMMAND_TITLES = {
+    "btn_hetzner_mgr_images": tr("Open Hetzner Images"),
+    "btn_hetzner_mgr_networks": tr("Open Hetzner Networks"),
+    "btn_hetzner_mgr_placement": tr("Open Hetzner Placement groups"),
+    "btn_hetzner_mgr_volumes": tr("Open Hetzner Volumes"),
+    "btn_hetzner_mgr_load_balancers": tr("Open Hetzner Load balancers"),
+    "btn_hetzner_mgr_firewalls": tr("Open Hetzner Firewalls"),
+    "btn_hetzner_mgr_floating_ips": tr("Open Hetzner Floating IPs"),
+    "btn_hetzner_mgr_dns": tr("Open Hetzner DNS"),
+    "btn_hetzner_mgr_boxes": tr("Open Hetzner Storage Boxes"),
+    "btn_hetzner_mgr_disposable_cleanup": tr("Open Hetzner Disposable cleanup"),
 }
 
 
@@ -136,41 +166,46 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     VERTICAL_BREAKPOINTS = [(0, "-short"), (48, "-tall")]
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("f5", "refresh", "Refresh", show=True),
-        Binding("n", "new", "New", show=True),
-        Binding("i", "images", "Images", show=False),
-        Binding("u", "disposable_cleanup", "Disposable cleanup", show=False),
-        Binding("w", "networks", "Networks", show=False),
-        Binding("g", "placement_groups", "Placement groups", show=False),
-        Binding("v", "volumes", "Volumes", show=False),
-        Binding("l", "load_balancers", "Load balancers", show=False),
-        Binding("f", "firewalls", "Firewalls", show=False),
-        Binding("z", "dns", "DNS", show=False),
-        Binding("x", "storage_boxes", "Storage Boxes", show=False),
-        Binding("o", "open", "Open", show=True),
-        Binding("s", "power_on", "Start", show=True),
-        Binding("t", "shutdown", "Shutdown", show=True),
-        Binding("b", "reboot", "Reboot", show=True),
-        Binding("p", "power_off", "Power off", show=True),
-        Binding("d", "delete", "Delete", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("f5", "refresh", tr("Refresh"), show=True),
+        Binding("n", "new", tr("New"), show=True),
+        Binding("i", "images", tr("Images"), show=False),
+        Binding("u", "disposable_cleanup", tr("Disposable cleanup"), show=False),
+        Binding("w", "networks", tr("Networks"), show=False),
+        Binding("g", "placement_groups", tr("Placement groups"), show=False),
+        Binding("v", "volumes", tr("Volumes"), show=False),
+        Binding("l", "load_balancers", tr("Load balancers"), show=False),
+        Binding("f", "firewalls", tr("Firewalls"), show=False),
+        Binding("z", "dns", tr("DNS"), show=False),
+        Binding("x", "storage_boxes", tr("Storage Boxes"), show=False),
+        Binding("o", "open", trc("verb", "Open"), show=True),
+        Binding("s", "power_on", tr("Start"), show=True),
+        Binding("t", "shutdown", tr("Shutdown"), show=True),
+        Binding("b", "reboot", tr("Reboot"), show=True),
+        Binding("p", "power_off", tr("Power off"), show=True),
+        Binding("d", "delete", tr("Delete"), show=True),
     ]
 
     _WORKSPACES = (
-        (ActionSpec("btn_hetzner_mgr_images", "Images", "i", disabled=False), "action_images"),
-        (ActionSpec("btn_hetzner_mgr_networks", "Networks", "w", disabled=False,
-                    tooltip="Open private networks for the selected server's project."), "action_networks"),
-        (ActionSpec("btn_hetzner_mgr_placement", "Placement groups", "g", short="Placement", disabled=False),
+        (ActionSpec("btn_hetzner_mgr_images", tr("Images"), "i", disabled=False), "action_images"),
+        (ActionSpec("btn_hetzner_mgr_networks", tr("Networks"), "w", disabled=False,
+                    tooltip=tr("Open private networks for the selected server's project.")), "action_networks"),
+        (ActionSpec("btn_hetzner_mgr_placement", tr("Placement groups"), "g",
+                    short=trc("short button label", "Placement"), disabled=False),
          "action_placement_groups"),
-        (ActionSpec("btn_hetzner_mgr_volumes", "Volumes", "v", disabled=False), "action_volumes"),
-        (ActionSpec("btn_hetzner_mgr_load_balancers", "Load balancers", "l", short="Balancers", disabled=False),
+        (ActionSpec("btn_hetzner_mgr_volumes", tr("Volumes"), "v", disabled=False), "action_volumes"),
+        (ActionSpec("btn_hetzner_mgr_load_balancers", tr("Load balancers"), "l",
+                    short=trc("short button label", "Balancers"), disabled=False),
          "action_load_balancers"),
-        (ActionSpec("btn_hetzner_mgr_firewalls", "Firewalls", "f", disabled=False), "action_firewalls"),
-        (ActionSpec("btn_hetzner_mgr_floating_ips", "Floating IPs", short="IPs", disabled=False), "action_floating_ips"),
-        (ActionSpec("btn_hetzner_mgr_dns", "DNS", "z", disabled=False), "action_dns"),
-        (ActionSpec("btn_hetzner_mgr_boxes", "Storage Boxes", "x", short="Boxes", disabled=False),
+        (ActionSpec("btn_hetzner_mgr_firewalls", tr("Firewalls"), "f", disabled=False), "action_firewalls"),
+        (ActionSpec("btn_hetzner_mgr_floating_ips", tr("Floating IPs"),
+                    short=trc("short button label", "IPs"), disabled=False), "action_floating_ips"),
+        (ActionSpec("btn_hetzner_mgr_dns", tr("DNS"), "z", disabled=False), "action_dns"),
+        (ActionSpec("btn_hetzner_mgr_boxes", tr("Storage Boxes"), "x",
+                    short=trc("short button label", "Boxes"), disabled=False),
          "action_storage_boxes"),
-        (ActionSpec("btn_hetzner_mgr_disposable_cleanup", "Disposable cleanup", "u", short="Cleanup", disabled=False),
+        (ActionSpec("btn_hetzner_mgr_disposable_cleanup", tr("Disposable cleanup"), "u",
+                    short=trc("short button label", "Cleanup"), disabled=False),
          "action_disposable_cleanup"),
     )
 
@@ -198,7 +233,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner servers")
+        yield WorkspaceControls(tr("Hetzner servers"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
@@ -210,15 +245,15 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
                 ),
                 classes="provider-manager-inventory",
             )
-            inventory_panel.border_title = "Cloud inventory"
+            inventory_panel.border_title = tr("Cloud inventory")
             selection = Vertical(
-                Static("Selected resource", classes="provider-manager-selection-label"),
+                Static(tr("Selected resource"), classes="provider-manager-selection-label"),
                 Static(
-                    "No server selected", id="hetzner_mgr_selection",
+                    tr("No server selected"), id="hetzner_mgr_selection",
                     classes="provider-manager-selection-name", markup=False,
                 ),
                 Static(
-                    "Choose a row to see its full ID and address.",
+                    tr("Choose a row to see its full ID and address."),
                     id="hetzner_mgr_identity",
                     classes="provider-manager-selection-identity", markup=False,
                 ),
@@ -227,43 +262,45 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
             actions = action_rail(
                 "hetzner_mgr_actions",
                 inventory=(
-                    ActionSpec("btn_hetzner_mgr_refresh", "Refresh", "f5", disabled=False),
-                    ActionSpec("btn_hetzner_mgr_new", "+ New", "n", role="primary", disabled=False),
+                    ActionSpec("btn_hetzner_mgr_refresh", tr("Refresh"), "f5", disabled=False),
+                    ActionSpec("btn_hetzner_mgr_new", tr("+ New"), "n", role="primary", disabled=False),
                 ),
                 selection=selection,
                 inspect=(
-                    ActionSpec("btn_hetzner_mgr_open", "Open server", "o", short="Open"),
+                    ActionSpec("btn_hetzner_mgr_open", tr("Open server"), "o", short=trc("verb", "Open")),
                 ),
                 power=(
-                    ActionSpec("btn_hetzner_mgr_power_on", "Start", "s", role="primary"),
-                    ActionSpec("btn_hetzner_mgr_shutdown", "Shutdown", "t"),
-                    ActionSpec("btn_hetzner_mgr_reboot", "Reboot", "b"),
+                    ActionSpec("btn_hetzner_mgr_power_on", tr("Start"), "s", role="primary"),
+                    ActionSpec("btn_hetzner_mgr_shutdown", tr("Shutdown"), "t"),
+                    ActionSpec("btn_hetzner_mgr_reboot", tr("Reboot"), "b"),
                     ActionSpec(
-                        "btn_hetzner_mgr_power_off", "Power off", "p", role="warning",
-                        tooltip="Hard power cut (like pulling the plug).",
+                        "btn_hetzner_mgr_power_off", tr("Power off"), "p", role="warning",
+                        tooltip=tr("Hard power cut (like pulling the plug)."),
                     ),
                 ),
                 danger=(
-                    ActionSpec("btn_hetzner_mgr_delete", "Delete", "d", role="error"),
+                    ActionSpec("btn_hetzner_mgr_delete", tr("Delete"), "d", role="error"),
                 ),
             )
-            actions.border_title = "Resource actions"
+            actions.border_title = tr("Resource actions")
             rail = Vertical(actions, classes="provider-manager-rail")
-            rail.border_title = "Resource workspace"
+            rail.border_title = tr("Resource workspace")
             yield ScrollableContainer(
                 Vertical(
                     Horizontal(
-                        Static("Hetzner Cloud servers", id="hetzner_mgr_header", classes="screen-title"),
+                        Static(tr("Hetzner Cloud servers"), id="hetzner_mgr_header", classes="screen-title"),
                         Static(
-                            "Inventory", id="hetzner_mgr_overview",
+                            tr("Inventory"), id="hetzner_mgr_overview",
                             classes="provider-manager-overview", markup=False,
                         ),
                         classes="provider-manager-heading-row",
                     ),
                     Static(
-                        "Select a server to manage its power. Start requires a "
-                        "stopped server; Shutdown, Power off and Reboot require "
-                        "a running one.",
+                        tr(
+                            "Select a server to manage its power. Start requires a "
+                            "stopped server; Shutdown, Power off and Reboot require "
+                            "a running one."
+                        ),
                         id="hetzner_mgr_hint",
                     ),
                     classes="provider-manager-heading",
@@ -298,13 +335,13 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         if self._loading:
             return
         if inventory(self.app, "hetzner") is None:
-            self._set_status(
+            self._set_status(tr(
                 "[$text-error]Hetzner Cloud is not configured. "
                 "Visit Settings → Hetzner to set up a token.[/$text-error]"
-            )
+            ))
             return
         self._loading = True
-        self._set_status("[dim]Loading servers…[/dim]")
+        self._set_status(tr("[dim]Loading servers…[/dim]"))
         self.run_worker(
             self._load_instances(update_fleet=update_fleet),
             exclusive=True,
@@ -331,13 +368,14 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
             self._render_table()
             n = len(instances)
             if n == 0:
-                self._set_status(
-                    "[dim]No servers in this project. Press [b]n[/b] to "
-                    "create one.[/dim]"
-                )
+                self._set_status(tr(
+                    "[dim]No servers in this project. Press [b]{key}[/b] to "
+                    "create one.[/dim]",
+                    key="n",
+                ))
             else:
                 self._set_status(Content.assemble(
-                    literal(f"{n} server{'s' if n != 1 else ''}.", "dim"),
+                    literal(trn("{count} server.", "{count} servers.", count=n), "dim"),
                     self._project_errors(svc),
                 ))
         except Exception as exc:
@@ -345,7 +383,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
             err_msg = self._short_err(exc)
             if self.app.demo_mode and self.app.redaction_service:
                 err_msg = self.app.redaction_service.scrub_stream(err_msg)
-            self._set_status(literal(f"Failed to load servers: {err_msg}", "$text-error"))
+            self._set_status(literal(tr("Failed to load servers: {error}", error=err_msg), "$text-error"))
         finally:
             self._loading = False
 
@@ -403,31 +441,37 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
             return
         count = len(self._instances)
         accounts = {str(row.get("account") or "") for row in self._instances}
-        summary = f"{count} server{'s' if count != 1 else ''}"
         if len(accounts) > 1:
-            summary += f" across {len(accounts)} projects"
+            summary = trn(
+                "{count} server across {projects} projects",
+                "{count} servers across {projects} projects",
+                count=count,
+                projects=len(accounts),
+            )
+        else:
+            summary = trn("{count} server", "{count} servers", count=count)
         overview.update(summary)
         instance = self._selected_instance()
         if instance is None:
-            selection.update("No server selected")
-            identity.update("Choose a row to see its full ID and address.")
+            selection.update(tr("No server selected"))
+            identity.update(tr("Choose a row to see its full ID and address."))
             return
         selection.update(Text(self._row_label(instance), style="bold"))
         fields = [
             (label, str(instance.get(key) or "—"))
-            for label, key in (("State", "state"), ("ID", "id"), ("Address", "public_ip"))
+            for label, key in ((tr("State:"), "state"), (tr("ID:"), "id"), (tr("Address:"), "public_ip"))
         ]
         # What the table has no room for is read here instead.
         if self._shown_columns:
-            if "Region" not in self._shown_columns:
-                fields.append(("Region", str(instance.get("region") or "—")))
-            if "Created" not in self._shown_columns:
-                fields.append(("Created", self._created(instance)))
+            if "Region" not in self._shown_columns:  # not-ui: column id
+                fields.append((tr("Region:"), str(instance.get("region") or "—")))
+            if "Created" not in self._shown_columns:  # not-ui: column id
+                fields.append((tr("Created:"), self._created(instance)))
         details = Text()
         for index, (label, value) in enumerate(fields):
             if index:
                 details.append("\n")
-            details.append(f"{label}: ", style="dim")
+            details.append(f"{label} ", style="dim")
             details.append(value)
         identity.update(details)
 
@@ -497,12 +541,12 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         running = state in _RUNNING
         return {
             "btn_hetzner_mgr_open": action_unavailable(has_row, True, ""),
-            "btn_hetzner_mgr_power_on": action_unavailable(has_row, state in _STOPPED, "Start needs a stopped server."),
-            "btn_hetzner_mgr_shutdown": action_unavailable(has_row, running, "Shutdown needs a running server."),
+            "btn_hetzner_mgr_power_on": action_unavailable(has_row, state in _STOPPED, tr("Start needs a stopped server.")),
+            "btn_hetzner_mgr_shutdown": action_unavailable(has_row, running, tr("Shutdown needs a running server.")),
             "btn_hetzner_mgr_power_off": action_unavailable(
-                has_row, running, "Power off needs a running server.",
+                has_row, running, tr("Power off needs a running server."),
             ),
-            "btn_hetzner_mgr_reboot": action_unavailable(has_row, running, "Reboot needs a running server."),
+            "btn_hetzner_mgr_reboot": action_unavailable(has_row, running, tr("Reboot needs a running server.")),
             "btn_hetzner_mgr_delete": action_unavailable(has_row, True, ""),
         }
 
@@ -515,8 +559,8 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
 
         for spec, handler in self._WORKSPACES:
             yield SystemCommand(
-                f"Open Hetzner {spec.text}",
-                "Use the selected server's project",
+                _COMMAND_TITLES[spec.button_id],
+                tr("Use the selected server's project"),
                 getattr(self, handler),
             )
 
@@ -559,7 +603,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         except UnknownAccountError:
             ref = None
         if account and ref is None:
-            self.notify("Selected Hetzner project is unavailable.", severity="warning", markup=False)
+            self.notify(tr("Selected Hetzner project is unavailable."), severity="warning", markup=False)
             return
         self.app.push_screen(screen(ref.label if ref is not None else None), callback=callback)
 
@@ -576,7 +620,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         if selected is not None:
             account = fetched_row(self._instances, self._raw_instances, selected).get("account")
             if account and registry_for(self.app, "hetzner") is None:
-                self.notify("Selected Hetzner project is unavailable.", severity="warning", markup=False)
+                self.notify(tr("Selected Hetzner project is unavailable."), severity="warning", markup=False)
                 return
             if self._owning_service(selected) is None:
                 return
@@ -607,7 +651,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         account = fetched_row(self._instances, self._raw_instances, selected).get("account") if selected else None
         registry = registry_for(self.app, "hetzner")
         if account and (registry is None or not any(ref.key == account.lower() for ref in registry.accounts("hetzner"))):
-            self.notify("The selected server's Hetzner project is unavailable.", severity="warning", markup=False)
+            self.notify(tr("The selected server's Hetzner project is unavailable."), severity="warning", markup=False)
             return
         if selected is not None and self._owning_service(selected) is None:
             return
@@ -621,7 +665,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         if selected is not None:
             account = fetched_row(self._instances, self._raw_instances, selected).get("account")
             if account and registry_for(self.app, "hetzner") is None:
-                self.notify("Selected Hetzner project is unavailable.", severity="warning", markup=False)
+                self.notify(tr("Selected Hetzner project is unavailable."), severity="warning", markup=False)
                 return
             if self._owning_service(selected) is None:
                 return
@@ -635,7 +679,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         if selected is not None:
             account = str(fetched_row(self._instances, self._raw_instances, selected).get("account") or "")
             if account and registry_for(self.app, "hetzner") is None:
-                self.notify("Selected Hetzner project is unavailable.", severity="warning", markup=False)
+                self.notify(tr("Selected Hetzner project is unavailable."), severity="warning", markup=False)
                 return
             if self._owning_service(selected) is None:
                 return
@@ -649,7 +693,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
     def action_new(self) -> None:
         if inventory(self.app, "hetzner") is None:
             self.notify(
-                "Hetzner is not configured. Visit Settings → Hetzner.",
+                tr("Hetzner is not configured. Visit Settings → Hetzner."),
                 severity="warning", markup=False,
             )
             return
@@ -668,7 +712,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         account = fetched_row(self._instances, self._raw_instances, selected).get("account") if selected else None
         registry = registry_for(self.app, "hetzner")
         if account and (registry is None or not any(ref.key == account.lower() for ref in registry.accounts("hetzner"))):
-            self.notify("The selected server's Hetzner project is unavailable.", severity="warning", markup=False)
+            self.notify(tr("The selected server's Hetzner project is unavailable."), severity="warning", markup=False)
             return
         if selected is not None and self._owning_service(selected) is None:
             return
@@ -724,7 +768,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         identifier = self._api_id(inst) or str(inst.get("name") or "")
         if not identifier:
             self.notify(
-                "Selected row has no id/name to act on.",
+                tr("Selected row has no id/name to act on."),
                 severity="warning", markup=False,
             )
             return
@@ -737,7 +781,7 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
                 self.app,
                 prompt=_CONFIRM_POWER.get(method),
                 server_name=label,
-                provider="Hetzner Cloud",
+                provider="Hetzner Cloud",  # not-ui: product name
                 in_progress_verb=_POWER_TEXT[method].in_progress,
                 set_status=self._set_status,
                 run=lambda: self._do_lifecycle(svc, method, identifier, label),
@@ -780,25 +824,32 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
         from servonaut.screens.confirm_action import ConfirmActionScreen
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Delete Hetzner server",
-                description=with_bold_values(
-                    "Delete {} ({}) in {}?",
-                    label, inst.get('type', ''), inst.get('region', ''),
+                title=tr("Delete Hetzner server"),
+                description=message_content(
+                    tr(
+                        "Delete [bold]{server}[/bold] ([bold]{type}[/bold]) in [bold]{region}[/bold]?",
+                        server="${server}",
+                        type="${type}",
+                        region="${region}",
+                    ),
+                    server=label,
+                    type=inst.get('type', ''),
+                    region=inst.get('region', ''),
                 ),
                 consequences=[
-                    "All data on the server will be permanently destroyed",
-                    "Any associated public IPs will be released",
-                    "Billing for this server stops immediately",
+                    tr("All data on the server will be permanently destroyed"),
+                    tr("Any associated public IPs will be released"),
+                    tr("Billing for this server stops immediately"),
                 ],
                 confirm_text="delete",
-                action_label="Delete server",
+                action_label=tr("Delete server"),
                 severity="danger",
             )
         )
         if not confirmed:
             return
 
-        self._set_status(literal(f"Deleting {label}…", "dim"))
+        self._set_status(literal(tr("Deleting {server}…", server=label), "dim"))
         try:
             await svc.delete_server(identifier)
         except Exception as exc:
@@ -809,14 +860,14 @@ class HetznerManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen)
             if self.app.demo_mode and self.app.redaction_service:
                 err_msg = self.app.redaction_service.scrub_stream(err_msg)
             self._set_status(
-                literal(f"Delete failed: {err_msg}", "$text-error")
+                literal(tr("Delete failed: {error}", error=err_msg), "$text-error")
             )
             self.notify(
-                f"Delete failed: {err_msg}",
+                tr("Delete failed: {error}", error=err_msg),
                 severity="error", markup=False,
             )
             return
-        self.notify(f"Server {label} deleted.", severity="information", markup=False)
+        self.notify(tr("Server {server} deleted.", server=label), severity="information", markup=False)
         await self._load_instances(update_fleet=True)
 
     # ------------------------------------------------------------------

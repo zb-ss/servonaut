@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[2]
 _WARNING = (
     "This will connect over SSH to {} and run your default directory listings "
@@ -16,7 +18,7 @@ _WARNING = (
 )
 
 
-def _run_child(module: str, home: Path, language: str | None) -> dict:
+def _run_child(module: str, home: Path, language: str | None, *arguments: str) -> dict:
     env = {
         key: value for key, value in os.environ.items() if key != "SERVONAUT_LANGUAGE"
     }
@@ -27,8 +29,8 @@ def _run_child(module: str, home: Path, language: str | None) -> dict:
     if language:
         env["SERVONAUT_LANGUAGE"] = language
     completed = subprocess.run(
-        [sys.executable, "-m", f"tests.i18n.{module}"],
-        cwd=_ROOT, env=env, capture_output=True, text=True, timeout=120,
+        [sys.executable, "-m", f"tests.i18n.{module}", *arguments],
+        cwd=_ROOT, env=env, capture_output=True, text=True, timeout=240,
     )
     assert completed.returncode == 0, completed.stderr
     return json.loads(completed.stdout.splitlines()[-1])
@@ -116,3 +118,140 @@ def test_the_manual_keeps_its_shape_in_every_language(tmp_path: Path) -> None:
         assert [topic for topic, found in shown["topics"].items() if not found] == []
     assert english["manual"]["table"] >= 9
     assert translated["manual"] == english["manual"]
+
+
+_TRANSLATED = re.compile("⟦[^⟦⟧]*⟧")
+# An example in an empty field: a path, an address, a host or an id, never a plain word.
+_EXAMPLE = re.compile(r"\S*[/~.:=_\d-]\S*|EUR|en|auto|Servonaut")
+# The Google Cloud and Azure pages are a preview and not converted yet.
+_PAGES_NOT_CONVERTED = {"gcp", "azure"}
+
+
+def _untranslated(text: str, values: list[str]) -> str:
+    """What is left of *text* without its translated parts, key hints and known values."""
+    left = _MARKS.sub("", text)
+    while _TRANSLATED.search(left):
+        left = _TRANSLATED.sub("", left)
+    for value in sorted(values, key=len, reverse=True):
+        left = left.replace(value, "")
+    return left.strip() if any(char.isalpha() for char in left) else ""
+
+
+@pytest.fixture(scope="module")
+def translated_settings(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    """Every settings page in the test language; mounting them all takes seconds."""
+    return _run_child("_settings_child", tmp_path_factory.mktemp("settings"), "x-test")
+
+
+def test_settings_pages_are_translated_completely(translated_settings: dict) -> None:
+    shown = translated_settings
+    assert len(shown["pages"]) > 20
+    pages = {
+        **{page: groups for page, groups in shown["pages"].items() if page not in _PAGES_NOT_CONVERTED},
+        "navigation": shown["navigation"], "discard": shown["discard"],
+    }
+    left = [
+        (page, _untranslated(text, shown["values"]))
+        for page, groups in pages.items() for group, texts in groups.items() for text in texts
+        if not (group == "placeholders" and _EXAMPLE.fullmatch(text))
+    ]
+    assert [entry for entry in left if entry[1]] == []
+    assert shown["warnings"] == []
+
+
+def test_settings_search_finds_a_page_by_its_translated_words(
+    tmp_path: Path, translated_settings: dict,
+) -> None:
+    english = _run_child("_settings_child", tmp_path, None)
+    translated = translated_settings
+    assert english["keywords"]["ip_ban"] == [
+        "ip", "ban", "waf", "security", "group", "nacl", "block",
+    ]
+    for shown in (english, translated):
+        assert shown["unfound"] == []
+    for page, words in english["keywords"].items():
+        assert len(translated["keywords"][page]) == len(words), page
+        assert translated["keywords"][page] != words, page
+
+
+def _left_in_english(shown: dict) -> list[tuple[str, str]]:
+    """The texts of a child's screens that are neither translated nor known data."""
+    # An ordinary word such as "Pending" is only accepted as a cell or as one part of
+    # a line ("Kind: Pending"). Alone in a text it may be a forgotten translation.
+    words = {word for word in shown["service_words"] if word.isalpha()}
+    names = [word for word in shown["service_words"] if word not in words]
+
+    def left_over(group: str, text: str) -> str:
+        if group not in ("cells", "statics", "logs"):
+            return _untranslated(text, shown["values"])
+        rest = _untranslated(text, shown["values"] + names)
+        if group == "statics" and text in words:
+            return rest
+        parts = (part.strip() for part in re.split(r"\n|·|:|  ", rest))
+        return "|".join(part for part in parts if part not in words and any(map(str.isalpha, part)))
+
+    left = [
+        (name, left_over(group, text))
+        for name, groups in shown["dialogs"].items() for group, texts in groups.items() for text in texts
+        if not (group == "placeholders" and _EXAMPLE.fullmatch(text))
+    ]
+    return [entry for entry in left if entry[1]]
+
+
+_CODE = re.compile(r'`[^`]*`|"[^"]*"|\S*[/:_@=$<>\d-]\S*')
+_ENGLISH = re.compile(r"(?<![^\s(⟦])[A-Za-z]{3,}(?=[.,;:!?)]*(?:\s|⟧|$))")
+
+
+# Keys, commands, product names and codes that stay the same inside a sentence, by child.
+_KNOWN_INSIDE = {
+    "_vault_child": {"AttributeError", "local"},
+    "_hetzner_child": {"hetzner", "servonaut"},
+    "_hetzner_dialogs_child": {"rollback"},
+    "_cloud_child": {"Enter", "Name", "debian", "ubuntu", "ovh", "Public", "Cloud", "PERMIT", "TCP", "icmp",
+                     "udp", "enabled"},
+    "_team_ai_child": {"Ollama"},
+    "_chat_child": {"servonaut"},
+}
+
+
+def _english_inside(shown: dict) -> set[str]:
+    """English words inside the translated texts: a word that was put into a sentence as a value."""
+    known = sorted({*shown["values"], *shown["service_words"]}, key=len, reverse=True)
+    found: set[str] = set()
+    for groups in shown["dialogs"].values():
+        for text in (text for texts in groups.values() for text in texts):
+            for value in known:
+                text = text.replace(value, "0")
+            for part in _inside(_CODE.sub("", text)):
+                found.update(_ENGLISH.findall(part))
+    return found
+
+
+def _inside(text: str) -> list[str]:
+    """The translated parts of *text*, each with the parts inside it."""
+    parts, start, depth = [], 0, 0
+    for place, char in enumerate(text):
+        if char == "⟦":
+            start, depth = (start if depth else place), depth + 1
+        elif char == "⟧" and depth:
+            depth -= 1
+            if not depth:
+                parts.append(text[start:place + 1])
+    return parts
+
+
+# The child process ends itself after 240 seconds (see _run_child).
+@pytest.mark.timeout(250)
+@pytest.mark.parametrize(("child", "screens"), [
+    ("_vault_child", 40), ("_memory_child", 35), ("_hetzner_child", 25), ("_hetzner_dialogs_child", 130),
+    ("_cloud_child aws1", 15), ("_cloud_child aws2", 15), ("_cloud_child ovh1", 15), ("_cloud_child ovh2", 15),
+    ("_cloud_child ovh3", 15), ("_cloud_child ovh4", 15), ("_team_ai_child teams1", 50),
+    ("_team_ai_child teams2", 50), ("_team_ai_child teams3", 25), ("_team_ai_child ai", 30), ("_chat_child", 65),
+])
+def test_screens_of_an_area_are_translated_completely(tmp_path: Path, child: str, screens: int) -> None:
+    module, *arguments = child.split()
+    shown = _run_child(module, tmp_path, "x-test", *arguments)
+    assert len(shown["dialogs"]) > screens
+    assert _left_in_english(shown) == []
+    assert _english_inside(shown) <= _KNOWN_INSIDE.get(module, set())
+    assert shown["warnings"] == []

@@ -13,6 +13,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._hetzner_image_write import redact_resource
 from servonaut.screens._hetzner_receipt_acknowledgement import HetznerReceiptAcknowledgement
@@ -37,8 +38,8 @@ if TYPE_CHECKING:
 
 
 _PENDING = {"pending", "unknown"}
-_UNAVAILABLE = "The selected Hetzner project is unavailable. Check Settings → Hetzner."
-_TARGET_BUSY = "A related volume operation is unresolved. Check its status before making another change."
+_UNAVAILABLE = tr("The selected Hetzner project is unavailable. Check Settings → Hetzner.")
+_TARGET_BUSY = tr("A related volume operation is unresolved. Check its status before making another change.")
 
 
 @dataclass(frozen=True)
@@ -69,8 +70,8 @@ class HetznerVolumesScreen(WorkspaceScreen):
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 94
     BINDINGS = [
-        Binding("escape", "back", "Back"), Binding("f5", "refresh", "Refresh"),
-        Binding("c", "create", "New"), Binding("m", "manage", "Actions"),
+        Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh")),
+        Binding("c", "create", trc("short button label", "New")), Binding("m", "manage", tr("Actions")),
     ]
 
     def __init__(self, account: str | None = None) -> None:
@@ -85,29 +86,29 @@ class HetznerVolumesScreen(WorkspaceScreen):
         self._pending_error: str | None = None
         self._error: tuple[str, str] | None = None
         self._detail: dict | None = None
-        self._detail_status = "Select a volume to inspect."
+        self._detail_status = tr("Select a volume to inspect.")
         self._result: dict | None = None
         self._loading = False
         self._working = False
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner volumes")
+        yield WorkspaceControls(tr("Hetzner volumes"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_volumes_workspace", classes="workspace-content provider-inspect"):
-                yield Static("Hetzner volumes", classes="screen-title")
+                yield Static(tr("Hetzner volumes"), classes="screen-title")
                 yield AccountPicker(
                     provider_accounts(self.app, "hetzner"), value=self._account or None,
-                    label="Project", id="hetzner_volumes_project", always_show=True,
+                    label=tr("Project"), id="hetzner_volumes_project", always_show=True,
                 )
                 yield ActionRow(
-                    ActionButton("Refresh", "f5", id="btn_hetzner_volumes_refresh"),
-                    ActionButton("New volume", "c", short="New", role="primary", id="btn_hetzner_volumes_create"),
-                    ActionButton("Inspect", "enter", id="btn_hetzner_volumes_inspect"),
-                    ActionButton("Actions", "m", id="btn_hetzner_volumes_manage"),
-                    ActionButton("Pending operations", short="Pending", id="btn_hetzner_volumes_pending"),
-                    ActionButton("Back", "esc", id="btn_hetzner_volumes_back"),
+                    ActionButton(tr("Refresh"), "f5", id="btn_hetzner_volumes_refresh"),
+                    ActionButton(tr("New volume"), "c", short=trc("short button label", "New"), role="primary", id="btn_hetzner_volumes_create"),
+                    ActionButton(tr("Inspect"), "enter", id="btn_hetzner_volumes_inspect"),
+                    ActionButton(tr("Actions"), "m", id="btn_hetzner_volumes_manage"),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"), id="btn_hetzner_volumes_pending"),
+                    ActionButton(tr("Back"), "esc", id="btn_hetzner_volumes_back"),
                     id="hetzner_volumes_actions", classes="provider-inspect-copy",
                 )
                 yield BusyIndicator(id="hetzner_volumes_busy")
@@ -115,10 +116,10 @@ class HetznerVolumesScreen(WorkspaceScreen):
                 yield Static("", id="hetzner_volumes_result", classes="provider-inspect-copy")
                 with Horizontal(id="hetzner_volumes_body", classes="provider-inspect-body"):
                     table = RedrawnTable(id="hetzner_volumes_table", classes="provider-inspect-list", zebra_stripes=True, cursor_type="row")
-                    table.border_title = "Volume inventory"
+                    table.border_title = tr("Volume inventory")
                     yield table
                     panel = VerticalScroll(Static(id="hetzner_volumes_detail", classes="provider-inspect-copy"), id="hetzner_volumes_detail_panel", classes="provider-inspect-panel")
-                    panel.border_title = "Volume details"
+                    panel.border_title = tr("Volume details")
                     yield panel
         yield Footer()
 
@@ -126,9 +127,9 @@ class HetznerVolumesScreen(WorkspaceScreen):
         if not self._can_draw():
             return
         table = self.query_one("#hetzner_volumes_table", DataTable)
-        table.add_column("ID")
-        table.add_column("Name", width=18)
-        table.add_columns("GB", "Location")
+        table.add_column(tr("ID"))
+        table.add_column(tr("Name"), width=18)
+        table.add_columns("GB", tr("Location"))  # not-ui: GB is a unit
         picker = self.query_one(AccountPicker)
         self._account = self._initial_account or picker.account
         show_account_labels(picker)
@@ -189,7 +190,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
         self._detail_request += 1
         self._volumes, self._pending = [], []
         self._detail, self._result = None, result
-        self._detail_status, self._inventory_status = "Select a volume to inspect.", ""
+        self._detail_status, self._inventory_status = tr("Select a volume to inspect."), ""
         self._error, self._pending_error = None, None
         self._render_table()
         project = self._project()
@@ -198,7 +199,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
             self._inventory_status = _UNAVAILABLE
             self.query_one("#hetzner_volumes_busy", BusyIndicator).stop()
         else:
-            self.query_one("#hetzner_volumes_busy", BusyIndicator).start("Loading volumes…")
+            self.query_one("#hetzner_volumes_busy", BusyIndicator).start(tr("Loading volumes…"))
             self.run_worker(self._load(project, preferred), group="hetzner_volumes_inventory", exclusive=True)
         self._redraw()
 
@@ -211,10 +212,11 @@ class HetznerVolumesScreen(WorkspaceScreen):
         self._loading = False
         self.query_one("#hetzner_volumes_busy", BusyIndicator).stop()
         if isinstance(volumes, Exception):
-            self._error = "Could not load volumes.", str(volumes)
+            self._error = tr("Could not load volumes."), str(volumes)
         else:
             self._volumes = volumes
-            self._inventory_status = f"{len(volumes)} volume(s)." if volumes else "No volumes in this project."
+            self._inventory_status = (trn("{count} volume.", "{count} volumes.", count=len(volumes))
+                                      if volumes else tr("No volumes in this project."))
         if isinstance(pending, Exception):
             self._pending_error = str(pending)
         else:
@@ -251,7 +253,8 @@ class HetznerVolumesScreen(WorkspaceScreen):
             message, error = self._error
             status = message if getattr(self.app, "demo_mode", False) else f"{message} {error}"
         if self._pending_error:
-            status += " Pending volume operations could not be loaded."
+            unloaded = tr("Pending volume operations could not be loaded.")
+            status += f" {unloaded}"
             if not getattr(self.app, "demo_mode", False):
                 status += f" {self._pending_error}"
         self.query_one("#hetzner_volumes_status", Static).update(literal(status.strip()))
@@ -264,17 +267,22 @@ class HetznerVolumesScreen(WorkspaceScreen):
         if volume is None:
             return self._detail_status
         protected = volume.get("delete_protected")
-        protection = "On" if protected is True else "Off" if protected is False else "Unknown"
+        if protected is True:
+            protection = tr("Deletion protection · On")
+        elif protected is False:
+            protection = tr("Deletion protection · Off")
+        else:
+            protection = tr("Deletion protection · Unknown")
         device = redact_resource(self.app, volume.get("linux_device"))
         return "\n".join([
             volume_identity(self.app, volume),
-            f"Billed allocation · {_value(volume.get('size'))} GB",
-            f"Location · {_value(volume.get('location'))}",
-            f"State · {_value(volume.get('status'))}",
-            f"Attachment · {attachment_text(self.app, volume)}",
-            f"Deletion protection · {protection}",
-            f"Linux device · {device}",
-            f"Provider format · {_value(volume.get('format'))}",
+            tr("Billed allocation · {size} GB", size=_value(volume.get("size"))),
+            tr("Location · {location}", location=_value(volume.get("location"))),
+            tr("State · {state}", state=_value(volume.get("status"))),
+            tr("Attachment · {attachment}", attachment=attachment_text(self.app, volume)),
+            protection,
+            tr("Linux device · {device}", device=device),
+            tr("Provider format · {format}", format=_value(volume.get("format"))),
         ])
 
     def _result_text(self) -> str:
@@ -282,25 +290,35 @@ class HetznerVolumesScreen(WorkspaceScreen):
             return ""
         receipt = self._result
         statuses = {
-            "success": "completed", "failed": "failed", "pending": "pending", "unknown": "outcome unknown",
-            "observed_absent": "absent from the project",
-            "not_sent": "request not sent", "observed_state": "requested state verified",
+            "success": trc("volume operation result", "completed"), "failed": trc("volume operation result", "failed"),
+            "pending": trc("volume operation result", "pending"),
+            "unknown": trc("volume operation result", "outcome unknown"),
+            "observed_absent": trc("volume operation result", "absent from the project"),
+            "not_sent": trc("volume operation result", "request not sent"),
+            "observed_state": trc("volume operation result", "requested state verified"),
         }
-        status = "outcome unknown" if receipt.get("operator_disposition") else statuses[receipt["status"]]
+        status = statuses["unknown"] if receipt.get("operator_disposition") else statuses[receipt["status"]]
         text = [f"{volume_operation_label(receipt)} · {status}"]
-        for field, label in (("volume_id", "Volume ID"), ("action_id", "Action ID"), ("marker", "Recovery reference")):
+        identifier_fields = (
+            ("volume_id", lambda identifier: tr("Volume ID {identifier}", identifier=identifier)),
+            ("action_id", lambda identifier: tr("Action ID {id}", id=identifier)),
+            ("marker", lambda identifier: tr("Recovery reference {reference}", reference=identifier)),
+        )
+        for field, line in identifier_fields:
             if value := receipt.get(field):
-                text.append(f"{label} {redact_resource(self.app, value, identifier=True)}")
+                text.append(line(redact_resource(self.app, value, identifier=True)))
         if volume := receipt.get("volume"):
-            text.append(f"Observed {volume.get('size', 'Unknown')} GB · {attachment_text(self.app, volume)}")
+            size = volume.get("size", trc("volume size", "Unknown"))
+            observed_size = tr("Observed {size} GB", size=size)
+            text.append(f"{observed_size} · {attachment_text(self.app, volume)}")
         if observed := receipt.get("observed_volume"):
-            text.append(f"Observed candidate {volume_identity(self.app, observed)}. Creation is unconfirmed")
+            text.append(tr("Observed candidate {volume}. Creation is unconfirmed", volume=volume_identity(self.app, observed)))
         if receipt.get("observed_result") == "expected_state" and receipt.get("accepted") is not True:
-            text.append("Hetzner shows the requested state. The original submission is unconfirmed")
+            text.append(tr("Hetzner shows the requested state. The original submission is unconfirmed"))
         if receipt.get("operator_disposition"):
-            text.append("Acknowledged locally. The provider outcome remains unknown")
+            text.append(tr("Acknowledged locally. The provider outcome remains unknown"))
         elif receipt["status"] in _PENDING:
-            text.append("Check status before retrying")
+            text.append(tr("Check status before retrying"))
         if receipt.get("error") and not getattr(self.app, "demo_mode", False):
             text.append(str(receipt["error"]))
         return " · ".join(text)
@@ -329,7 +347,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         if self._detail is not None and self._detail["id"] != self._selected_id():
             self._detail = None
-            self._detail_status = "Select a volume to inspect."
+            self._detail_status = tr("Select a volume to inspect.")
         self._redraw()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
@@ -357,7 +375,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
         if project is None or identifier is None or not self._current(project) or self._working:
             return
         self._detail_request += 1
-        self._detail, self._detail_status = None, "Loading volume details…"
+        self._detail, self._detail_status = None, tr("Loading volume details…")
         self._redraw()
         self.run_worker(self._inspect(project, identifier, self._detail_request), group="hetzner_volume_detail", exclusive=True)
 
@@ -365,9 +383,9 @@ class HetznerVolumesScreen(WorkspaceScreen):
         try:
             volume = await project.service.get_volume(identifier)
         except Exception:
-            volume, status = None, "Could not load volume details."
+            volume, status = None, tr("Could not load volume details.")
         else:
-            status = "" if volume["id"] == identifier else "Hetzner returned a different volume. Refresh and select it again."
+            status = "" if volume["id"] == identifier else tr("Hetzner returned a different volume. Refresh and select it again.")
             if status:
                 volume = None
         if self._current(project) and request == self._detail_request and identifier == self._selected_id():
@@ -409,13 +427,13 @@ class HetznerVolumesScreen(WorkspaceScreen):
             if preview is None or not self._current(project):
                 return
             if preview["operation"] != operation or str(preview["target"]) != target or not preview.get("marker"):
-                raise ValueError("The reviewed operation did not match the selected volume target.")
+                raise ValueError(tr("The reviewed operation did not match the selected volume target."))
             confirmed = await self.app.push_screen_wait(HetznerVolumeConfirmation(project.account, fields, preview))
             if confirmed and self._current(project) and not self._blocked(project, operation, target):
                 result = await self._submit(project, operation, target, arguments, preview)
         except Exception as exc:
             if self._current(project):
-                self._error = "Could not complete the volume operation.", str(exc)
+                self._error = tr("Could not complete the volume operation."), str(exc)
         finally:
             self._finish(project, identifier, result)
 
@@ -424,7 +442,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
         locations = []
         args: dict[str, Any] = {}
         busy = self.query_one("#hetzner_volumes_busy", BusyIndicator)
-        busy.start("Loading project locations…" if identifier is None else "Loading reviewed volume…")
+        busy.start(tr("Loading project locations…") if identifier is None else tr("Loading reviewed volume…"))
         try:
             if identifier is None:
                 fields = "create"
@@ -438,7 +456,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
             return None
         if volume is not None:
             if volume["id"] != identifier:
-                raise ValueError("Hetzner returned a different volume. Refresh and select it again.")
+                raise ValueError(tr("Hetzner returned a different volume. Refresh and select it again."))
             fields = await self.app.push_screen_wait(HetznerVolumeActions(project.account, volume))
             if fields is None or not self._current(project) or volume_action_reason(volume, fields):
                 return None
@@ -454,7 +472,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
 
     async def _prepare(self, project: _Project, operation: str, arguments: dict) -> dict | None:
         busy = self.query_one("#hetzner_volumes_busy", BusyIndicator)
-        busy.start("Preparing volume review…")
+        busy.start(tr("Preparing volume review…"))
         try:
             if operation == "attach":
                 identifier = arguments.pop("server")
@@ -468,7 +486,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
 
     async def _submit(self, project: _Project, operation: str, target: str, arguments: dict, preview: dict) -> dict:
         busy = self.query_one("#hetzner_volumes_busy", BusyIndicator)
-        busy.start("Submitting the reviewed volume operation…")
+        busy.start(tr("Submitting the reviewed volume operation…"))
         session = self._session()
         key = project.account, _target_key(operation, target)
         session.submitting.add(key)
@@ -499,7 +517,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
             if receipt is None or not self._current(project):
                 return
             indicator = self.query_one("#hetzner_volumes_busy", BusyIndicator)
-            indicator.start("Checking volume action status…")
+            indicator.start(tr("Checking volume action status…"))
             try:
                 if receipt.get("review_acknowledgement"):
                     result = await self._acknowledge_receipt(project, receipt)
@@ -513,7 +531,7 @@ class HetznerVolumesScreen(WorkspaceScreen):
                 _remember(self._session(), project, result)
         except Exception as exc:
             if self._current(project):
-                self._error = "Could not check volume status.", str(exc)
+                self._error = tr("Could not check volume status."), str(exc)
         finally:
             self._finish(project, identifier, result)
 
@@ -551,7 +569,7 @@ def _failed_create_needs_cleanup(receipt: dict) -> bool:
 
 
 def _value(value: object) -> str:
-    return "Unknown" if value is None or value == "" else str(value)
+    return tr("Unknown") if value is None or value == "" else str(value)
 
 
 def _observe_submission(task: asyncio.Task[dict]) -> None:

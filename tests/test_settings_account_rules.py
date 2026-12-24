@@ -238,6 +238,24 @@ class TestRefreshProviderFleet:
         assert kwargs["severity"] == "warning" and kwargs["markup"] is False
 
 
+def test_every_kind_of_account_has_its_words() -> None:
+    # Imported so that their sections are among the subclasses.
+    from servonaut.screens.settings import aws_accounts, hetzner_robot  # noqa: F401
+
+    sections = [rules.AccountsSection]
+    for section in sections:
+        sections.extend(section.__subclasses__())
+    assert {section.NOUN for section in sections} <= set(rules._NOUN_TEXT)
+    kinds = {
+        rules.ovh_auth_kind(account) for account in (
+            OVHAccount(client_id="c", client_secret="s"),
+            OVHAccount(application_key="a", application_secret="s", consumer_key="k"),
+            OVHAccount(application_key="a"), OVHAccount(),
+        )
+    }
+    assert kinds == set(rules._AUTH_KIND_NAME)
+
+
 def test_ovh_auth_kind_never_needs_the_values() -> None:
     assert rules.ovh_auth_kind(OVHAccount(client_id="c", client_secret="s")) == "OAuth2"
     assert rules.ovh_auth_kind(

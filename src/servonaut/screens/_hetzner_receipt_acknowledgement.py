@@ -6,35 +6,39 @@ import json
 
 from textual.binding import Binding
 
+from servonaut.i18n import tr
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.utils.markup import literal
 
 
 class HetznerReceiptAcknowledgement(ConfirmActionScreen):
     BINDINGS = [
-        Binding("escape", "action_cancel", "Cancel", show=True),
-        Binding("ctrl+e,ctrl+shift+d", "acknowledgement_demo", "Demo mode", show=False, priority=True),
+        Binding("escape", "action_cancel", tr("Cancel"), show=True),
+        Binding("ctrl+e,ctrl+shift+d", "acknowledgement_demo", tr("Demo mode"), show=False, priority=True),
     ]
 
     def __init__(self, review: dict, *, repeat_warning: str | None = None) -> None:
-        details = (
-            f"Project · {review['account']}\nOperation · {review['operation']}\n"
-            f"Target · {review['target']}\nReceipt · {review['marker']}\n"
-        )
+        lines = [
+            tr("Project · {project}", project=review["account"]),
+            tr("Operation · {operation}", operation=review["operation"]),
+            tr("Target · {target}", target=review["target"]),
+            tr("Receipt · {receipt}", receipt=review["marker"]),
+        ]
         if status := review.get("provider_status"):
-            details += f"Provider status · {status}\n"
-        details += "Check the earlier operation in Hetzner before continuing. Its effect may already have occurred."
+            lines.append(tr("Provider status · {status}", status=status))
+        lines.append(tr("Check the earlier operation in Hetzner before continuing. Its effect may already have occurred."))
+        details = "\n".join(lines)
         if overview := review.get("overview"):
             details += "\n\n" + json.dumps(overview, indent=2, ensure_ascii=False)
         if repeat_warning:
             details += f"\n\n{repeat_warning}"
         super().__init__(
-            "Acknowledge unresolved receipt", literal(details),
+            tr("Acknowledge unresolved receipt"), literal(details),
             [
-                "Record your acknowledgement on this device and release this receipt’s local write hold.",
-                "Keep the provider outcome and evidence. A future change requires a fresh review.",
+                tr("Record your acknowledgement on this device and release this receipt’s local write hold."),
+                tr("Keep the provider outcome and evidence. A future change requires a fresh review."),
             ],
-            review["confirmation_target"], "Acknowledge", severity="warning",
+            review["confirmation_target"], tr("Acknowledge"), severity="warning",
         )
 
     def action_acknowledgement_demo(self) -> None:

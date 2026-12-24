@@ -328,7 +328,7 @@ async def test_fetch_action_opens_confirm_modal_and_fetches(monkeypatch) -> None
         # Confirm connection
         await wait_for_click_target(app, "#auto_bind_confirm_yes")
         await pilot.click("#auto_bind_confirm_yes")
-        await wait_until(lambda: "Fetched host keys for 1 of 1 servers" in _status(app))
+        await wait_until(lambda: "Fetched host keys for 1 of 1 server" in _status(app))
 
         # web-2 is now fetched and selected
         rows = _rows(app)

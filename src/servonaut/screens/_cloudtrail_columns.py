@@ -13,6 +13,7 @@ from typing import Dict, Sequence
 
 from rich.cells import cell_len
 
+from servonaut.i18n import tr
 from servonaut.screens._ovh_columns import (
     _HARD_MIN_TEXT,
     _MIN_TEXT,
@@ -21,12 +22,22 @@ from servonaut.screens._ovh_columns import (
 )
 from servonaut.utils.text_fit import cut, cut_id
 
-COLUMNS = ("Time", "Event", "User", "Source IP", "Resource", "Region", "Error")
+COLUMNS = ("Time", "Event", "User", "Source IP", "Resource", "Region", "Error")  # not-ui: column ids
+# The column names above are ids; these are the headers shown.
+HEADERS = {
+    "Time": tr("Time"),
+    "Event": tr("Event"),
+    "User": tr("User"),
+    "Source IP": tr("Source IP"),
+    "Resource": tr("Resource"),
+    "Region": tr("Region"),
+    "Error": tr("Error"),
+}
 _CAPS = {"Event": 32, "User": 20, "Source IP": 15, "Resource": 24, "Region": 14, "Error": 16}
 # What goes first when the room runs out, in order.
-_DROP_ORDER = ("Region", "Resource", "Source IP")
+_DROP_ORDER = ("Region", "Resource", "Source IP")  # not-ui: column ids
 # Who gives up cells first: the event name is what a reader scans for.
-_SHRINK_ORDER = ("User", "Error", "Event")
+_SHRINK_ORDER = ("User", "Error", "Event")  # not-ui: column ids
 _YEAR = re.compile(r"^\d{4}-")
 
 
@@ -43,7 +54,7 @@ def plan_columns(rows: Sequence[Sequence[str]], available: int) -> Dict[str, int
         available: Cells the table has; 0 or less means no limit.
     """
     widths = {
-        label: max([cell_len(label)] + [cell_len(row[index]) for row in rows])
+        label: max([cell_len(HEADERS[label])] + [cell_len(row[index]) for row in rows])
         for index, label in enumerate(COLUMNS)
     }
     for label, cap in _CAPS.items():
@@ -56,7 +67,7 @@ def plan_columns(rows: Sequence[Sequence[str]], available: int) -> Dict[str, int
     if available > 0:
         if total() > available:
             widths["Time"] = max(
-                [cell_len("Time")] + [cell_len(_short_time(row[0])) for row in rows]
+                [cell_len(HEADERS["Time"])] + [cell_len(_short_time(row[0])) for row in rows]
             )
         for label in _DROP_ORDER:
             if total() > available:
@@ -64,8 +75,8 @@ def plan_columns(rows: Sequence[Sequence[str]], available: int) -> Dict[str, int
         _shrink(widths, _SHRINK_ORDER, _MIN_TEXT, total, available)
         _shrink(widths, _SHRINK_ORDER, _HARD_MIN_TEXT, total, available)
         if total() > available:
-            shown.remove("User")
-            _shrink(widths, ("Error", "Event"), _HARD_MIN_TEXT, total, available)
+            shown.remove("User")  # not-ui: column id
+            _shrink(widths, ("Error", "Event"), _HARD_MIN_TEXT, total, available)  # not-ui: column ids
     return {label: widths[label] for label in shown}
 
 

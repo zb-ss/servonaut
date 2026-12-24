@@ -16,10 +16,11 @@ from textual.containers import Container, Horizontal, ScrollableContainer, Verti
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Input, Label, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._demo_resolve import fleet_server_name
 from servonaut.utils.provider_errors import describe_provider_error
-from servonaut.utils.markup import cell, inert_text, with_bold_values
+from servonaut.utils.markup import cell, inert_text, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
@@ -59,14 +60,14 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 112
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("n", "press_button('btn_create')", "New volume", show=True),
-        Binding("a", "press_button('btn_attach')", "Attach", show=True),
-        Binding("u", "press_button('btn_detach')", "Detach", show=True),
-        Binding("d", "press_button('btn_delete')", "Delete", show=True),
-        Binding("s", "press_button('btn_snapshot')", "Snapshot", show=True),
-        Binding("ctrl+s", "press_button('btn_confirm_attach')", "Confirm attach", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("n", "press_button('btn_create')", tr("New volume"), show=True),
+        Binding("a", "press_button('btn_attach')", tr("Attach"), show=True),
+        Binding("u", "press_button('btn_detach')", tr("Detach"), show=True),
+        Binding("d", "press_button('btn_delete')", tr("Delete"), show=True),
+        Binding("s", "press_button('btn_snapshot')", trc("verb", "Snapshot"), show=True),
+        Binding("ctrl+s", "press_button('btn_confirm_attach')", tr("Confirm attach"), show=True),
     ]
 
     # Label of the chosen account; "" is the default account.
@@ -92,32 +93,32 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Block storage")
+        yield WorkspaceControls(tr("Block storage"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
-                Static("Volumes", classes="resource-section-title"),
+                Static(tr("Volumes"), classes="resource-section-title"),
                 RedrawnTable(id="volumes_table"),
                 classes="resource-panel provider-aux-inventory",
             )
             actions = Vertical(
                 Horizontal(
-                    Static("Volumes", classes="resource-action-label"),
+                    Static(tr("Volumes"), classes="resource-action-label"),
                     Horizontal(
-                        Button(action_label("Create volume", "n"), id="btn_create", variant="primary"),
-                        Button(action_label("Attach", "a"), id="btn_attach", variant="default"),
-                        Button(action_label("Detach", "u"), id="btn_detach", variant="default"),
-                        Button(action_label("Delete", "d"), id="btn_delete", variant="error"),
+                        Button(action_label(tr("Create volume"), "n"), id="btn_create", variant="primary"),
+                        Button(action_label(tr("Attach"), "a"), id="btn_attach", variant="default"),
+                        Button(action_label(tr("Detach"), "u"), id="btn_detach", variant="default"),
+                        Button(action_label(tr("Delete"), "d"), id="btn_delete", variant="error"),
                         classes="resource-action-buttons",
                     ),
                     classes="resource-action-group",
                 ),
                 Horizontal(
-                    Static("Tools", classes="resource-action-label"),
+                    Static(tr("Tools"), classes="resource-action-label"),
                     Horizontal(
-                        Button(action_label("Snapshot", "s"), id="btn_snapshot", variant="default"),
-                        Button(action_label("Refresh", "r"), id="btn_refresh", variant="default"),
-                        Button(action_label("Back", "esc"), id="btn_back", variant="default"),
+                        Button(action_label(trc("verb", "Snapshot"), "s"), id="btn_snapshot", variant="default"),
+                        Button(action_label(tr("Refresh"), "r"), id="btn_refresh", variant="default"),
+                        Button(action_label(tr("Back"), "esc"), id="btn_back", variant="default"),
                         classes="resource-action-buttons",
                     ),
                     classes="resource-action-group",
@@ -126,66 +127,68 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                 classes="resource-grouped-actions",
             )
             operations = Vertical(
-                Static("Selected resource", classes="provider-aux-section-heading"),
+                Static(tr("Selected resource"), classes="provider-aux-section-heading"),
                 Static(
-                    "Select a volume to review its ID and attachments.", id="storage_selected_resource",
+                    tr("Select a volume to review its ID and attachments."), id="storage_selected_resource",
                     classes="provider-aux-selection", markup=False,
                 ),
                 actions,
                 Container(
-                    Static("[bold]Create volume[/bold]", classes="section_header"),
-                    Label("Name:"),
-                    Input(placeholder="my-volume", id="input_vol_name"),
-                    Label("Size (GB):"),
+                    Static(f"[bold]{tr('Create volume')}[/bold]", classes="section_header"),
+                    Label(tr("Name:")),
+                    Input(placeholder="my-volume", id="input_vol_name"),  # not-ui: example name
+                    Label(tr("Size (GB):")),
                     Input(placeholder="50", id="input_vol_size"),
-                    Label("Region:"),
-                    Input(placeholder="GRA11", id="input_vol_region"),
-                    Label("Type:"),
-                    Input(placeholder="classic", id="input_vol_type"),
+                    Label(tr("Region:")),
+                    Input(placeholder="GRA11", id="input_vol_region"),  # not-ui: region code
+                    Label(tr("Type:")),
+                    Input(placeholder="classic", id="input_vol_type"),  # not-ui: volume type value
                     Horizontal(
-                        Button("Save volume", id="btn_save_vol", variant="primary"),
-                        Button(action_label("Cancel", "esc"), id="btn_cancel_form", variant="default"),
+                        Button(tr("Save volume"), id="btn_save_vol", variant="primary"),
+                        Button(action_label(tr("Cancel"), "esc"), id="btn_cancel_form", variant="default"),
                         classes="add_row",
                     ),
                     id="create_vol_form",
                 ),
                 Container(
-                    Static("[bold]Attach volume[/bold]", classes="section_header"),
-                    Label("Instance ID:"),
-                    Input(placeholder="instance-uuid", id="input_attach_instance_id"),
+                    Static(f"[bold]{tr('Attach volume')}[/bold]", classes="section_header"),
+                    Label(tr("Instance ID:")),
+                    Input(placeholder="instance-uuid", id="input_attach_instance_id"),  # not-ui: identifier format
                     Horizontal(
-                        Button(action_label("Attach", "ctrl+s"), id="btn_confirm_attach", variant="primary"),
-                        Button(action_label("Cancel", "esc"), id="btn_cancel_attach", variant="default"),
+                        Button(action_label(tr("Attach"), "ctrl+s"), id="btn_confirm_attach", variant="primary"),
+                        Button(action_label(tr("Cancel"), "esc"), id="btn_cancel_attach", variant="default"),
                         classes="add_row",
                     ),
                     id="attach_vol_form",
                 ),
                 Container(
-                    Static("[bold]Create snapshot[/bold]", classes="section_header"),
-                    Label("Snapshot name:"),
-                    Input(placeholder="snapshot-name", id="input_snapshot_name"),
+                    Static(f"[bold]{tr('Create snapshot')}[/bold]", classes="section_header"),
+                    Label(tr("Snapshot name:")),
+                    Input(placeholder="snapshot-name", id="input_snapshot_name"),  # not-ui: example name
                     Horizontal(
-                        Button("Create snapshot", id="btn_confirm_snapshot", variant="primary"),
-                        Button(action_label("Cancel", "esc"), id="btn_cancel_snapshot", variant="default"),
+                        Button(tr("Create snapshot"), id="btn_confirm_snapshot", variant="primary"),
+                        Button(action_label(tr("Cancel"), "esc"), id="btn_cancel_snapshot", variant="default"),
                         classes="add_row",
                     ),
                     id="snapshot_form",
                 ),
                 classes="provider-aux-operations",
             )
-            operations.border_title = "Volume operations"
+            operations.border_title = tr("Volume operations")
             yield ScrollableContainer(
                 BusyIndicator(id="read_loading", classes="read-loading"),
                 Horizontal(
                     Vertical(
                         Static(
-                            "OVH block storage",
+                            tr("OVH block storage"),
                             id="storage_title",
                             classes="screen-title",
                         ),
                         Static(
-                            "Public Cloud volumes: select a volume to attach, detach "
-                            "or snapshot it.",
+                            tr(
+                                "Public Cloud volumes: select a volume to attach, detach "
+                                "or snapshot it."
+                            ),
                             classes="resource-context",
                         ),
                         classes="provider-aux-heading",
@@ -225,7 +228,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _setup_table(self) -> None:
         table = self.query_one("#volumes_table", DataTable)
         table.cursor_type = "row"
-        table.add_columns("Name", "Size (GB)", "Region", "Status", "Attached to")
+        table.add_columns(tr("Name"), tr("Size (GB)"), tr("Region"), tr("Status"), tr("Attached to"))
 
     def _hide_all_forms(self) -> None:
         self.query_one("#create_vol_form").display = False
@@ -272,13 +275,13 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if not self.app.demo_mode:
             return value
         redactor = self.app.redaction_service
-        return redactor.redact_name(value) if redactor else "Hidden"
+        return redactor.redact_name(value) if redactor else tr("Hidden")
 
     def _display_instance_id(self, value: str) -> str:
         if not self.app.demo_mode:
             return value
         redactor = self.app.redaction_service
-        return redactor.redact_instance_id(value) if redactor else "Hidden"
+        return redactor.redact_instance_id(value) if redactor else tr("Hidden")
 
     def _attachment_label(self, volume: dict, instance_id: str, *, with_id: bool = False) -> str:
         """Server name for an attached instance when the fleet knows it, else the id."""
@@ -290,7 +293,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         return f"{shown_name} ({shown_id})" if with_id else shown_name
 
     def _provider_error(self, error: Exception) -> str:
-        return "Provider request failed. See logs for details." if self.app.demo_mode else describe_provider_error(error)
+        return tr("Provider request failed. See logs for details.") if self.app.demo_mode else describe_provider_error(error)
 
     @staticmethod
     def _attachment_instance_ids(volume: dict) -> List[str]:
@@ -326,17 +329,18 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         volume = self._get_selected_volume()
         if volume is None:
-            selected.update("Select a volume to review its ID and attachments.")
+            selected.update(tr("Select a volume to review its ID and attachments."))
             return
         name = str(volume.get("name") or volume.get("id") or "—")
         identifier = str(volume.get("id") or "—")
         content = Text(inert_text(self._display_name(name)), style="bold")
         content.append(f"\n{inert_text(self._display_name(identifier))}", style="")
         attachments = self._attachment_instance_ids(volume)
-        attached_to = ", ".join(
+        attached_to = trc("between items of a list", ", ").join(
             self._attachment_label(volume, item, with_id=True) for item in attachments
         )
-        content.append(f"\nAttached to: {inert_text(attached_to) or '—'}", style="")
+        line = tr("Attached to: {servers}", servers=inert_text(attached_to) or '—')
+        content.append(f"\n{line}", style="")
         selected.update(content)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -354,13 +358,13 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _load_volumes(self) -> None:
         svc = self._get_storage_service()
         if svc is None:
-            self.app.notify("OVHStorageService not initialised", severity="error")
+            self.app.notify(tr("{service} not initialised", service="OVHStorageService"), severity="error")
             return
 
         project_ids = self._get_project_ids()
         if not project_ids:
             self.app.notify(
-                "No cloud_project_ids configured for OVH", severity="warning"
+                tr("No {setting} configured for OVH", setting="cloud_project_ids"), severity="warning"
             )
             return
 
@@ -369,7 +373,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         self._loads += 1
         load = self._loads
         all_volumes: List[dict] = []
-        with self._read_loading.running('Loading volumes…'):
+        with self._read_loading.running(tr('Loading volumes…')):
             for pid in project_ids:
                 try:
                     vols = await svc.list_volumes(pid)
@@ -378,7 +382,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                     all_volumes.extend(vols)
                 except Exception as exc:
                     logger.error("list_volumes failed for project %s: %s", pid, exc)
-                    self.app.notify(f"Failed to load volumes: {self._provider_error(exc)}", severity="error", markup=False)
+                    self.app.notify(tr("Failed to load volumes: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
             if load != self._loads:
                 return
@@ -394,7 +398,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                 status = vol.get("status") or "—"
                 attachments = self._attachment_instance_ids(vol)
                 if attachments:
-                    attached_to = ", ".join(
+                    attached_to = trc("between items of a list", ", ").join(
                         self._attachment_label(vol, identifier) for identifier in attachments
                     )
                 else:
@@ -476,21 +480,21 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         vol_type = self.query_one("#input_vol_type", Input).value.strip() or "classic"
 
         if not name:
-            self.app.notify("Name is required", severity="error")
+            self.app.notify(tr("Name is required"), severity="error")
             self.query_one("#input_vol_name", Input).focus()
             return
         if not size_str.isdigit() or int(size_str) <= 0:
-            self.app.notify("Size must be a positive integer", severity="error")
+            self.app.notify(tr("Size must be a positive integer"), severity="error")
             self.query_one("#input_vol_size", Input).focus()
             return
         if not region:
-            self.app.notify("Region is required", severity="error")
+            self.app.notify(tr("Region is required"), severity="error")
             self.query_one("#input_vol_region", Input).focus()
             return
 
         project_ids = self._get_project_ids()
         if not project_ids:
-            self.app.notify("No cloud_project_ids configured", severity="error")
+            self.app.notify(tr("No {setting} configured", setting="cloud_project_ids"), severity="error")
             return
 
         self._hide_all_forms()
@@ -504,15 +508,15 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         svc = self._get_storage_service()
         if svc is None:
-            self.app.notify("OVHStorageService not initialised", severity="error")
+            self.app.notify(tr("{service} not initialised", service="OVHStorageService"), severity="error")
             return
         try:
             await svc.create_volume(project_id, name, size_gb, region, volume_type)
-            self.app.notify(f"Volume '{self._display_name(name)}' created", severity="information", markup=False)
+            self.app.notify(tr("Volume '{name}' created", name=self._display_name(name)), severity="information", markup=False)
             await self._load_volumes()
         except Exception as exc:
             logger.error("create_volume failed: %s", exc)
-            self.app.notify(f"Failed to create volume: {self._provider_error(exc)}", severity="error", markup=False)
+            self.app.notify(tr("Failed to create volume: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Delete volume
@@ -521,7 +525,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_delete(self) -> None:
         vol = self._get_selected_volume()
         if vol is None:
-            self.app.notify("No volume selected", severity="warning")
+            self.app.notify(tr("No volume selected"), severity="warning")
             return
 
         volume_name = vol.get("name") or vol.get("id", "unknown")
@@ -531,14 +535,17 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         async def _confirm_and_delete() -> None:
             confirmed = await self.app.push_screen_wait(
                 ConfirmActionScreen(
-                    title="Delete volume",
-                    description=with_bold_values("Permanently delete volume {}.", self._display_name(volume_name)),
+                    title=tr("Delete volume"),
+                    description=message_content(
+                        tr("Permanently delete volume [bold]{volume}[/bold].", volume="${volume}"),
+                        volume=self._display_name(volume_name),
+                    ),
                     consequences=[
-                        "All data on this volume will be permanently lost",
-                        "Any remaining snapshots may also be affected",
+                        tr("All data on this volume will be permanently lost"),
+                        tr("Any remaining snapshots may also be affected"),
                     ],
                     confirm_text=self._display_name(volume_name),
-                    action_label="Delete volume",
+                    action_label=tr("Delete volume"),
                     severity="danger",
                 )
             )
@@ -562,15 +569,15 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         svc = self._get_storage_service()
         if svc is None:
-            self.app.notify("OVHStorageService not initialised", severity="error")
+            self.app.notify(tr("{service} not initialised", service="OVHStorageService"), severity="error")
             return
         try:
             await svc.delete_volume(project_id, volume_id)
-            self.app.notify(f"Volume '{self._display_name(volume_name)}' deleted", severity="information", markup=False)
+            self.app.notify(tr("Volume '{name}' deleted", name=self._display_name(volume_name)), severity="information", markup=False)
             await self._load_volumes()
         except Exception as exc:
             logger.error("delete_volume failed for %s: %s", volume_id, exc)
-            self.app.notify(f"Failed to delete volume: {self._provider_error(exc)}", severity="error", markup=False)
+            self.app.notify(tr("Failed to delete volume: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Attach volume
@@ -579,14 +586,14 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_attach(self) -> None:
         vol = self._get_selected_volume()
         if vol is None:
-            self.app.notify("No volume selected", severity="warning")
+            self.app.notify(tr("No volume selected"), severity="warning")
             return
         self._show_attach_form()
 
     def _submit_attach(self) -> None:
         vol = self._get_selected_volume()
         if vol is None:
-            self.app.notify("No volume selected", severity="warning")
+            self.app.notify(tr("No volume selected"), severity="warning")
             self._hide_all_forms()
             return
 
@@ -594,7 +601,7 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if self.app.demo_mode and self.app.redaction_service:
             instance_id = self.app.redaction_service.real_instance_id(instance_id)
         if not instance_id:
-            self.app.notify("Instance ID is required", severity="error")
+            self.app.notify(tr("Instance ID is required"), severity="error")
             self.query_one("#input_attach_instance_id", Input).focus()
             return
 
@@ -605,14 +612,18 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         async def _confirm_and_attach() -> None:
             confirmed = await self.app.push_screen_wait(
                 ConfirmActionScreen(
-                    title="Attach volume",
-                    description=with_bold_values(
-                        "Attach volume {} to instance {}.",
-                        self._display_name(volume_name), self._display_instance_id(instance_id),
+                    title=tr("Attach volume"),
+                    description=message_content(
+                        tr(
+                            "Attach volume [bold]{volume}[/bold] to instance [bold]{instance}[/bold].",
+                            volume="${volume}", instance="${instance}",
+                        ),
+                        volume=self._display_name(volume_name),
+                        instance=self._display_instance_id(instance_id),
                     ),
-                    consequences=["The volume will be available as a block device on the instance"],
+                    consequences=[tr("The volume will be available as a block device on the instance")],
                     confirm_text=self._display_name(volume_name),
-                    action_label="Attach",
+                    action_label=tr("Attach"),
                     severity="warning",
                 )
             )
@@ -639,15 +650,15 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         svc = self._get_storage_service()
         if svc is None:
-            self.app.notify("OVHStorageService not initialised", severity="error")
+            self.app.notify(tr("{service} not initialised", service="OVHStorageService"), severity="error")
             return
         try:
             await svc.attach_volume(project_id, volume_id, instance_id)
-            self.app.notify(f"Volume '{self._display_name(volume_name)}' attached", severity="information", markup=False)
+            self.app.notify(tr("Volume '{name}' attached", name=self._display_name(volume_name)), severity="information", markup=False)
             await self._load_volumes()
         except Exception as exc:
             logger.error("attach_volume failed for %s: %s", volume_id, exc)
-            self.app.notify(f"Failed to attach volume: {self._provider_error(exc)}", severity="error", markup=False)
+            self.app.notify(tr("Failed to attach volume: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Detach volume
@@ -656,12 +667,12 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_detach(self) -> None:
         vol = self._get_selected_volume()
         if vol is None:
-            self.app.notify("No volume selected", severity="warning")
+            self.app.notify(tr("No volume selected"), severity="warning")
             return
 
         attachments = self._attachment_instance_ids(vol)
         if not attachments:
-            self.app.notify("Volume is not attached to any instance", severity="warning")
+            self.app.notify(tr("Volume is not attached to any instance"), severity="warning")
             return
 
         project_id = vol.get("_project_id", "")
@@ -672,17 +683,21 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         async def _confirm_and_detach() -> None:
             confirmed = await self.app.push_screen_wait(
                 ConfirmActionScreen(
-                    title="Detach volume",
-                    description=with_bold_values(
-                        "Detach volume {} from instance {}.",
-                        self._display_name(volume_name), self._display_instance_id(instance_id),
+                    title=tr("Detach volume"),
+                    description=message_content(
+                        tr(
+                            "Detach volume [bold]{volume}[/bold] from instance [bold]{instance}[/bold].",
+                            volume="${volume}", instance="${instance}",
+                        ),
+                        volume=self._display_name(volume_name),
+                        instance=self._display_instance_id(instance_id),
                     ),
                     consequences=[
-                        "The volume will no longer be accessible from the instance",
-                        "Data is preserved — you can re-attach later",
+                        tr("The volume will no longer be accessible from the instance"),
+                        tr("Data is preserved — you can re-attach later"),
                     ],
                     confirm_text=self._display_name(volume_name),
-                    action_label="Detach",
+                    action_label=tr("Detach"),
                     severity="warning",
                 )
             )
@@ -712,15 +727,15 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         svc = self._get_storage_service()
         if svc is None:
-            self.app.notify("OVHStorageService not initialised", severity="error")
+            self.app.notify(tr("{service} not initialised", service="OVHStorageService"), severity="error")
             return
         try:
             await svc.detach_volume(project_id, volume_id, instance_id)
-            self.app.notify(f"Volume '{self._display_name(volume_name)}' detached", severity="information", markup=False)
+            self.app.notify(tr("Volume '{name}' detached", name=self._display_name(volume_name)), severity="information", markup=False)
             await self._load_volumes()
         except Exception as exc:
             logger.error("detach_volume failed for %s: %s", volume_id, exc)
-            self.app.notify(f"Failed to detach volume: {self._provider_error(exc)}", severity="error", markup=False)
+            self.app.notify(tr("Failed to detach volume: {error}", error=self._provider_error(exc)), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Snapshot
@@ -729,20 +744,20 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_snapshot(self) -> None:
         vol = self._get_selected_volume()
         if vol is None:
-            self.app.notify("No volume selected", severity="warning")
+            self.app.notify(tr("No volume selected"), severity="warning")
             return
         self._show_snapshot_form()
 
     def _submit_snapshot(self) -> None:
         vol = self._get_selected_volume()
         if vol is None:
-            self.app.notify("No volume selected", severity="warning")
+            self.app.notify(tr("No volume selected"), severity="warning")
             self._hide_all_forms()
             return
 
         snap_name = self.query_one("#input_snapshot_name", Input).value.strip()
         if not snap_name:
-            self.app.notify("Snapshot name is required", severity="error")
+            self.app.notify(tr("Snapshot name is required"), severity="error")
             self.query_one("#input_snapshot_name", Input).focus()
             return
 
@@ -765,15 +780,18 @@ class OVHStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         svc = self._get_storage_service()
         if svc is None:
-            self.app.notify("OVHStorageService not initialised", severity="error")
+            self.app.notify(tr("{service} not initialised", service="OVHStorageService"), severity="error")
             return
         try:
             await svc.create_volume_snapshot(project_id, volume_id, snap_name)
             self.app.notify(
-                f"Snapshot '{self._display_name(snap_name)}' created from volume '{self._display_name(volume_name)}'",
+                tr(
+                    "Snapshot '{snapshot}' created from volume '{volume}'",
+                    snapshot=self._display_name(snap_name), volume=self._display_name(volume_name),
+                ),
                 severity="information",
                 markup=False,
             )
         except Exception as exc:
             logger.error("create_volume_snapshot failed for %s: %s", volume_id, exc)
-            self.app.notify(f"Failed to create snapshot: {self._provider_error(exc)}", severity="error", markup=False)
+            self.app.notify(tr("Failed to create snapshot: {error}", error=self._provider_error(exc)), severity="error", markup=False)

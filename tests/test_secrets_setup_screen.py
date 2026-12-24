@@ -88,7 +88,7 @@ async def test_list_projects_populates_option_list():
             option_list = app.screen.query_one("#project_list", OptionList)
             assert option_list.option_count == 2
             text = _rendered(app)
-    assert "Found 2 project(s)" in text
+    assert "Found 2 projects" in text
 
 
 @pytest.mark.asyncio

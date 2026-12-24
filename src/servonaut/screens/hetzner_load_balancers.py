@@ -12,6 +12,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Footer, Select, Static
 
 from servonaut.config.accounts import HETZNER, primary_label
+from servonaut.i18n import tr, trc
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._provider_accounts import (
     UnknownAccountError, account_service, provider_accounts, registry_for, show_account_labels, shown_label,
@@ -33,17 +34,31 @@ if TYPE_CHECKING:
     from servonaut.services.hetzner_service import HetznerService
 
 
-_PROMPT = "Select a load balancer to inspect."
-_UNAVAILABLE = "Hetzner project unavailable. Check Settings → Hetzner."
+_PROMPT = tr("Select a load balancer to inspect.")
+_UNAVAILABLE = tr("Hetzner project unavailable. Check Settings → Hetzner.")
+_PROVIDER_STATUS = {
+    "running": trc("provider action status", "running"),
+    "success": trc("provider action status", "success"),
+    "error": trc("provider action status", "error"),
+    "pending": trc("provider action status", "pending"),
+    "unknown": trc("provider action status", "unknown"),
+    "failed": trc("provider action status", "failed"),
+    "partial": trc("provider action status", "partial"),
+    "unchanged": trc("provider action status", "unchanged"),
+}
 
 
 def _operation_label(receipt: dict) -> str:
-    return ACTION_LABELS.get(receipt["operation"], "Load balancer change")
+    return ACTION_LABELS.get(receipt["operation"], tr("Load balancer change"))
+
+
+def _status_word(status: str) -> str:
+    return _PROVIDER_STATUS.get(status, status)
 
 
 class HetznerLoadBalancerChoices(ModalScreen[str | int | tuple[int, str] | None]):
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("ctrl+e,ctrl+shift+d", "demo", show=False, priority=True)]
+    BINDINGS = [Binding("escape", "back", tr("Back")), Binding("ctrl+e,ctrl+shift+d", "demo", show=False, priority=True)]
     DEFAULT_CSS = """
     HetznerLoadBalancerChoices Select { width: 1fr; }
     HetznerLoadBalancerChoices DialogBody > Button { width: 1fr; }
@@ -60,23 +75,27 @@ class HetznerLoadBalancerChoices(ModalScreen[str | int | tuple[int, str] | None]
         yield DialogNotificationSpace()
         pending = self._pending is not None
         yield DialogFrame(
-            heading=Static("Pending operations" if pending else "Manage load balancer"),
+            heading=Static(tr("Pending operations") if pending else tr("Manage load balancer")),
             body=DialogBody(Static(self._scope(), id="hetzner_load_balancer_choices_scope"), *self._options()),
-            actions=DialogActions(Button("Back", id="btn_hetzner_load_balancer_back"),
-                                  *([Button("Acknowledge…", id="btn_hetzner_load_balancer_acknowledge",
+            actions=DialogActions(Button(tr("Back"), id="btn_hetzner_load_balancer_back"),
+                                  *([Button(tr("Acknowledge…"), id="btn_hetzner_load_balancer_acknowledge",
                                             disabled=getattr(self.app, "demo_mode", False)),
-                                     Button("Check status", id="btn_hetzner_load_balancer_check_status", variant="primary")]
+                                     Button(tr("Check status"), id="btn_hetzner_load_balancer_check_status",
+                                            variant="primary")]
                                     if pending else ())),
         )
         yield Footer()
 
     def _scope(self):
-        project = shown_label(self.app, self._account) if self._account else "Default"
-        target = f" · {shown(self.app, self._balancer['name'])}" if self._balancer else ""
-        return literal(f"Project · {project}{target}")
+        project = shown_label(self.app, self._account) if self._account else tr("Default")
+        if self._balancer:
+            return literal(tr("Project · {project} · {name}", project=project,
+                              name=shown(self.app, self._balancer["name"])))
+        return literal(tr("Project · {project}", project=project))
 
     def _pending_options(self) -> list[tuple]:
-        return [(literal(f"{_operation_label(row)} · {shown(self.app, row['target'], identifier=True)} · {row['status']}"), index)
+        return [(literal(f"{_operation_label(row)} · {shown(self.app, row['target'], identifier=True)} · "
+                         f"{_status_word(row['status'])}"), index)
                 for index, row in enumerate(self._pending or [])]
 
     def _options(self) -> tuple:
@@ -96,9 +115,9 @@ class HetznerLoadBalancerChoices(ModalScreen[str | int | tuple[int, str] | None]
         choices = [Button(ACTION_LABELS[op], id=f"btn_hetzner_load_balancer_{op}", disabled=not enabled)
                    for op, enabled in available.items()]
         if has_private_target:
-            choices.append(Static("Remove private targets before detaching the network."))
+            choices.append(Static(tr("Remove private targets before detaching the network.")))
         if balancer["delete_protected"] is not False:
-            choices.append(Static("Deletion requires verified disabled protection."))
+            choices.append(Static(tr("Deletion requires verified disabled protection.")))
         return tuple(choices)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -137,7 +156,7 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 104
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("f5", "refresh", "Refresh")]
+    BINDINGS = [Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh"))]
 
     def __init__(self, account: str | None = None) -> None:
         super().__init__()
@@ -150,24 +169,25 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
         self._result: dict | None = None
         self._detail_status = _PROMPT
         self._error: tuple[str, str] | None = None
-        self._status = "Loading load balancers…"
+        self._status = tr("Loading load balancers…")
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner load balancers")
+        yield WorkspaceControls(tr("Hetzner load balancers"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_load_balancers_workspace", classes="workspace-content provider-inspect"):
-                yield Static("Hetzner load balancers", classes="screen-title")
-                yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label="Project",
+                yield Static(tr("Hetzner load balancers"), classes="screen-title")
+                yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label=tr("Project"),
                                     id="hetzner_load_balancers_project", always_show=True)
                 yield ActionRow(
-                    ActionButton("Create", role="primary", id="btn_hetzner_load_balancers_create", disabled=True),
-                    ActionButton("Inspect", "enter", id="btn_hetzner_load_balancers_inspect", disabled=True),
-                    ActionButton("Manage", id="btn_hetzner_load_balancers_manage", disabled=True),
-                    ActionButton("Pending operations", short="Pending", id="btn_hetzner_load_balancers_pending", disabled=True),
-                    ActionButton("Refresh", "f5", id="btn_hetzner_load_balancers_refresh"),
-                    ActionButton("Back", "esc", id="btn_hetzner_load_balancers_back"), id="hetzner_load_balancers_actions",
+                    ActionButton(tr("Create"), role="primary", id="btn_hetzner_load_balancers_create", disabled=True),
+                    ActionButton(tr("Inspect"), "enter", id="btn_hetzner_load_balancers_inspect", disabled=True),
+                    ActionButton(tr("Manage"), id="btn_hetzner_load_balancers_manage", disabled=True),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"),
+                                 id="btn_hetzner_load_balancers_pending", disabled=True),
+                    ActionButton(tr("Refresh"), "f5", id="btn_hetzner_load_balancers_refresh"),
+                    ActionButton(tr("Back"), "esc", id="btn_hetzner_load_balancers_back"), id="hetzner_load_balancers_actions",
                     classes="provider-inspect-copy",
                 )
                 yield Static(self._status, id="hetzner_load_balancers_status", classes="provider-inspect-copy")
@@ -176,20 +196,20 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
                         id="hetzner_load_balancers_table", zebra_stripes=True, cursor_type="row",
                         classes="provider-inspect-list",
                     )
-                    table.border_title = "Project load balancers"
+                    table.border_title = tr("Project load balancers")
                     yield table
                     detail = VerticalScroll(
                         Static(id="hetzner_load_balancers_detail", classes="provider-inspect-copy"),
                         id="hetzner_load_balancers_detail_panel", classes="provider-inspect-panel",
                     )
-                    detail.border_title = "Details and action status"
+                    detail.border_title = tr("Details and action status")
                     yield detail
         yield Footer()
 
     def on_mount(self) -> None:
         if self.is_being_dismantled():
             return
-        self.query_one(DataTable).add_columns("ID", "Name", "Location", "Listeners", "Targets")
+        self.query_one(DataTable).add_columns(tr("ID"), tr("Name"), tr("Location"), tr("Listeners"), tr("Targets"))
         picker = self.query_one(AccountPicker)
         if not self._account:
             self._account = picker.account
@@ -255,7 +275,7 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
         self._rows, self._pending = [], []
         self._detail, self._result = None, result
         self._detail_status, self._error = _PROMPT, None
-        self._status = "Loading load balancers…" if service else _UNAVAILABLE
+        self._status = tr("Loading load balancers…") if service else _UNAVAILABLE
         self._loading = service is not None
         self._render_workspace(preferred)
         if service is not None:
@@ -268,12 +288,14 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
             return
         self._loading = False
         if isinstance(rows, Exception):
-            self._error = ("Could not load load balancers. Refresh to retry.", str(rows))
+            self._error = (tr("Could not load load balancers. Refresh to retry."), str(rows))
         else:
             self._rows = rows
-            self._status = f"Load balancers · {len(rows)}" if rows else "No load balancers in this project."
+            self._status = (
+                tr("Load balancers · {total}", total=len(rows)) if rows else tr("No load balancers in this project.")
+            )
         if isinstance(pending, Exception):
-            self._error = self._error or ("Could not read pending operations.", str(pending))
+            self._error = self._error or (tr("Could not read pending operations."), str(pending))
         else:
             self._pending = pending
         self._render_workspace(preferred)
@@ -318,25 +340,31 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
 
     def _result_text(self, result: dict) -> str:
         state = result["status"]
-        lines = [f"{_operation_label(result)} · {state}"]
+        lines = [f"{_operation_label(result)} · {_status_word(state)}"]
         if (result.get("operator_disposition") or {}).get("fence_active") is False:
-            lines.append("Receipt acknowledged locally. Review any later change separately.")
-        acknowledgement = {True: "Accepted", False: "Rejected", None: "Unconfirmed"}
-        lines.append(f"Request · {acknowledgement[result.get('accepted')]}")
+            lines.append(tr("Receipt acknowledged locally. Review any later change separately."))
+        acknowledgement = {
+            True: tr("Request · Accepted"), False: tr("Request · Rejected"), None: tr("Request · Unconfirmed"),
+        }
+        lines.append(acknowledgement[result.get("accepted")])
         if result["operation"] == "delete" and state == "pending":
-            lines.append("Deletion pending. Use Check status to verify resource removal.")
+            lines.append(tr("Deletion pending. Use Check status to verify resource removal."))
         if result.get("action_status") is not None:
-            lines.append(f"Provider action · {result['action_status']}")
+            lines.append(tr("Provider action · {status}", status=_status_word(result["action_status"])))
         if "target_health" in result:
             health = result["target_health"]
-            lines.extend(("", "Observed target health", visible_json(self.app, health) if health else "No observation available."))
-        for label, key in (("Load balancer ID", "load_balancer_id"), ("Action ID", "action_id"), ("Recovery marker", "marker")):
-            if result.get(key) is not None:
-                lines.append(f"{label} · {shown(self.app, result[key], identifier=True)}")
+            observed = visible_json(self.app, health) if health else tr("No observation available.")
+            lines.extend(("", tr("Observed target health"), observed))
+        if result.get("load_balancer_id") is not None:
+            lines.append(tr("Load balancer ID · {id}", id=shown(self.app, result["load_balancer_id"], identifier=True)))
+        if result.get("action_id") is not None:
+            lines.append(tr("Action ID · {id}", id=shown(self.app, result["action_id"], identifier=True)))
+        if result.get("marker") is not None:
+            lines.append(tr("Recovery marker · {marker}", marker=shown(self.app, result["marker"], identifier=True)))
         if result.get("load_balancer") is not None:
-            lines.extend(("", "Observed configuration", load_balancer_text(self.app, result["load_balancer"])))
+            lines.extend(("", tr("Observed configuration"), load_balancer_text(self.app, result["load_balancer"])))
         elif result.get("observed_load_balancer") is not None:
-            lines.extend(("", "Observed candidate", load_balancer_text(self.app, result["observed_load_balancer"])))
+            lines.extend(("", tr("Observed candidate"), load_balancer_text(self.app, result["observed_load_balancer"])))
         if result.get("error") and not self.app.demo_mode:
             lines.append(single_line_text(result["error"]))
         return "\n".join(lines)
@@ -362,7 +390,7 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
             return
         self._working = True
         self._error = None
-        self._status = "Loading project details…"
+        self._status = tr("Loading project details…")
         self._redraw()
         self.run_worker(self._run_action(action, service, self._revision, selected), group="load-balancer operation")
 
@@ -377,25 +405,27 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
                 result = await self._inspect(action, selected, service, revision)
         except Exception as exc:
             if self._current(service, revision):
-                self._error = ("Could not complete the load balancer operation.", str(exc))
+                self._error = (tr("Could not complete the load balancer operation."), str(exc))
         finally:
             if self._current(service, revision):
                 self._working = False
                 if result is None:
-                    self._status = "Load balancer details ready." if self._detail is not None else "No change submitted."
+                    self._status = (
+                        tr("Load balancer details ready.") if self._detail is not None else tr("No change submitted.")
+                    )
                     self._redraw()
                 else:
                     self._refresh(preferred=result.get("load_balancer_id") or selected, result=result)
 
     async def _inspect(self, action: str, identifier: int, service: HetznerService, revision: int) -> dict | None:
         self._result, self._detail = None, None
-        self._detail_status = "Loading load balancer…"
+        self._detail_status = tr("Loading load balancer…")
         self._render_detail()
         balancer = await service.get_load_balancer(identifier)
         if not self._current(service, revision) or self._selected() != identifier:
             return None
         if balancer["id"] != identifier:
-            raise ValueError("Hetzner returned a different load balancer.")
+            raise ValueError(tr("Hetzner returned a different load balancer."))
         self._detail = balancer
         self._render_detail()
         self.query_one("#hetzner_load_balancers_detail_panel", VerticalScroll).scroll_home(animate=False)
@@ -436,7 +466,7 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
             arguments["server_id"] = server["id"]
         if not self._current(service, revision):
             return None
-        self._status = "Preparing load balancer review…"
+        self._status = tr("Preparing load balancer review…")
         self._redraw()
         preview = await service.prepare_load_balancer_action(operation, **arguments)
         if not self._current(service, revision):
@@ -444,7 +474,7 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
         confirmed = await self.app.push_screen_wait(HetznerLoadBalancerConfirmation(self._account, preview))
         if not confirmed or not self._current(service, revision):
             return None
-        self._status = "Submitting the reviewed load balancer change…"
+        self._status = tr("Submitting the reviewed load balancer change…")
         self._redraw()
         task = asyncio.create_task(service.apply_load_balancer_action(operation, expected=preview, **arguments))
         task.add_done_callback(_observe_submission)
@@ -462,7 +492,7 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
         if not isinstance(selection, int):
             return None
         receipt = pending[selection]
-        self._status = "Checking the provider action and current configuration…"
+        self._status = tr("Checking the provider action and current configuration…")
         self._redraw()
         return await service.get_load_balancer_action_status(receipt["operation"], receipt["target"], marker=receipt["marker"])
 
@@ -475,14 +505,14 @@ class HetznerLoadBalancersScreen(WorkspaceScreen):
 
         if not current():
             return None
-        self._status = "Preparing load balancer acknowledgement…"
+        self._status = tr("Preparing load balancer acknowledgement…")
         self._redraw()
         review = await service.prepare_load_balancer_acknowledgement(marker, account=account)
         if not current():
             return None
         confirmed = await self.app.push_screen_wait(HetznerReceiptAcknowledgement(
-            review, repeat_warning="The earlier request may already have incurred charges. "
-            "Repeating it could duplicate the change or add charges.",
+            review, repeat_warning=tr("The earlier request may already have incurred charges. "
+                                      "Repeating it could duplicate the change or add charges."),
         ))
         if not confirmed or not current():
             return None

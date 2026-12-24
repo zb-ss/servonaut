@@ -25,6 +25,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Select, Static, Switch
 
+from servonaut.i18n import tr, trc
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 from servonaut.screens.settings.widgets import StringListEditor
@@ -32,21 +33,21 @@ from servonaut.screens.settings.widgets import StringListEditor
 logger = logging.getLogger(__name__)
 
 _GUARD_LEVEL_OPTIONS: List[tuple] = [
-    ("Read-only", "readonly"),
-    ("Standard", "standard"),
-    ("Dangerous", "dangerous"),
+    (trc("guard level", "Read-only"), "readonly"),
+    (trc("guard level", "Standard"), "standard"),
+    (trc("guard level", "Dangerous"), "dangerous"),
 ]
 
 # Inline warning text shown when certain risky options are in use.
-_WARN_DANGEROUS_GUARD = (
+_WARN_DANGEROUS_GUARD = tr(
     "Warning: 'Dangerous' tier grants the MCP client elevated tool access. "
     "Use only when you trust the AI agent fully."
 )
-_WARN_ALLOW_DESTRUCTIVE = (
+_WARN_ALLOW_DESTRUCTIVE = tr(
     "Warning: Enabling this allows destructive AWS operations (delete/terminate/purge) "
     "through the generic aws_call tool. The dangerous guard tier is also required."
 )
-_WARN_EMPTY_BLOCKLIST = (
+_WARN_EMPTY_BLOCKLIST = tr(
     "Warning: The command blocklist is empty. The MCP server will not block any "
     "commands by pattern. Re-add entries to restore protection."
 )
@@ -61,8 +62,8 @@ class McpPanel(SettingsPanel):
     """
 
     PANEL_ID = "mcp"
-    TITLE = "MCP server"
-    DESCRIPTION = 'Tool permissions, audit output and command policies.'
+    TITLE = tr("MCP server")
+    DESCRIPTION = tr('Tool permissions, audit output and command policies.')
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -91,10 +92,10 @@ class McpPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:  # noqa: D102
         """Yield the MCP form rows."""
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Tool guard policy', classes="settings-group-title", markup=False)
+            yield Static(tr('Tool guard policy'), classes="settings-group-title", markup=False)
             # Guard level
             yield setting_row(
-                "Guard level",
+                tr("Guard level"),
                 Select(
                     _GUARD_LEVEL_OPTIONS,
                     value="standard",
@@ -108,28 +109,28 @@ class McpPanel(SettingsPanel):
                 classes="mcp-warn",
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Audit and output', classes="settings-group-title", markup=False)
+            yield Static(tr('Audit and output'), classes="settings-group-title", markup=False)
 
             # Audit path
             yield setting_row(
-                "Audit log path",
+                tr("Audit log path"),
                 Input(
-                    placeholder="~/.servonaut/mcp_audit.jsonl",
+                    placeholder="~/.servonaut/mcp_audit.jsonl",  # not-ui: default path
                     id="mcp_audit_path",
                 ),
             )
 
             # Max output lines
             yield setting_row(
-                "Max output lines",
+                tr("Max output lines"),
                 Input(placeholder="500", id="mcp_max_output_lines"),
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static('Destructive AWS access', classes="settings-group-title", markup=False)
+            yield Static(tr('Destructive AWS access'), classes="settings-group-title", markup=False)
 
             # allow_destructive_aws_call switch
             yield setting_row(
-                "Allow destructive AWS calls",
+                tr("Allow destructive AWS calls"),
                 Switch(id="mcp_allow_destructive"),
             )
             yield Static(
@@ -139,10 +140,12 @@ class McpPanel(SettingsPanel):
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # Command blocklist
-            yield Static("Command blocklist (regex patterns)", classes="mcp-section-label settings-group-title")
+            yield Static(tr("Command blocklist (regex patterns)"), classes="mcp-section-label settings-group-title")
             yield Static(
-                "Patterns that are ALWAYS refused, regardless of guard level. "
-                "Leave empty at your own risk.",
+                tr(
+                    "Patterns that are ALWAYS refused, regardless of guard level. "
+                    "Leave empty at your own risk."
+                ),
                 classes="list-editor-label",
             )
             yield Static(
@@ -151,18 +154,18 @@ class McpPanel(SettingsPanel):
                 classes="mcp-warn",
             )
             yield StringListEditor(
-                placeholder="regex pattern, e.g. rm\\s+-rf",
+                placeholder=tr("regex pattern, e.g. rm\\s+-rf"),
                 id="mcp_blocklist",
             )
         with Vertical(classes="settings-form-section settings-operations-section"):
             # Command allowlist
-            yield Static("Command allowlist (standard tier stems)", classes="mcp-section-label settings-group-title")
+            yield Static(tr("Command allowlist (standard tier stems)"), classes="mcp-section-label settings-group-title")
             yield Static(
-                "Commands permitted under the 'standard' guard level.",
+                tr("Commands permitted under the 'standard' guard level."),
                 classes="list-editor-label",
             )
             yield StringListEditor(
-                placeholder="command stem, e.g. ls",
+                placeholder=tr("command stem, e.g. ls"),
                 id="mcp_allowlist",
             )
 
@@ -217,11 +220,11 @@ class McpPanel(SettingsPanel):
             max_lines = int(max_lines_raw)
         except ValueError as exc:
             raise ValidationError(
-                "mcp_max_output_lines", "Max output lines must be a whole number"
+                "mcp_max_output_lines", tr("Max output lines must be a whole number")
             ) from exc
         if max_lines < 1:
             raise ValidationError(
-                "mcp_max_output_lines", "Max output lines must be at least 1"
+                "mcp_max_output_lines", tr("Max output lines must be at least 1")
             )
 
         allow_destructive = bool(self.query_one("#mcp_allow_destructive", Switch).value)

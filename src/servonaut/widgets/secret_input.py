@@ -9,12 +9,14 @@ from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.widgets import Button, Input
 
+from servonaut.i18n import tr
+
 # Two cells wide in every terminal and in Textual's own measure; the single
 # eye (U+1F441) is not, and a width mismatch corrupts the whole row.
-_SHOW_LABEL = "👀 Show"
-_HIDE_LABEL = "👀 Hide"
-_SHOW_TOOLTIP = "Show what you typed (Ctrl+R)"
-_HIDE_TOOLTIP = "Hide it again (Ctrl+R)"
+_SHOW_LABEL = tr("👀 Show")
+_HIDE_LABEL = tr("👀 Hide")
+_SHOW_TOOLTIP = tr("Show what you typed (Ctrl+R)")
+_HIDE_TOOLTIP = tr("Hide it again (Ctrl+R)")
 
 
 class SecretInput(Horizontal):
@@ -44,7 +46,7 @@ class SecretInput(Horizontal):
     }
     """
 
-    BINDINGS = [Binding("ctrl+r", "toggle_reveal", "Show/hide", show=False)]
+    BINDINGS = [Binding("ctrl+r", "toggle_reveal", tr("Show/hide"), show=False)]
 
     def __init__(
         self,
@@ -90,7 +92,9 @@ class SecretInput(Horizontal):
     def reveal(self, shown: bool) -> None:
         """Show or mask the value; demo mode keeps it masked."""
         if shown and getattr(self.app, "demo_mode", False):
-            self.app.notify("Secrets stay hidden in demo mode.", severity="warning", markup=False)
+            self.app.notify(
+                tr("Secrets stay hidden in demo mode."), severity="warning", markup=False,
+            )
             shown = False
         self._input.password = not shown
         self._button.label = _HIDE_LABEL if shown else _SHOW_LABEL

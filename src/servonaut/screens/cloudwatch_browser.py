@@ -18,7 +18,8 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
 
-from servonaut.utils.markup import literal
+from servonaut.i18n import tr, trc, trn
+from servonaut.utils.markup import literal, message_content
 from servonaut.widgets._layout_refit import LayoutRefitMixin
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
@@ -39,51 +40,51 @@ from servonaut.widgets.account_picker import AccountPicker
 logger = logging.getLogger(__name__)
 
 _AWS_REGIONS = [
-    ("US East (N. Virginia)", "us-east-1"),
-    ("US East (Ohio)", "us-east-2"),
-    ("US West (N. California)", "us-west-1"),
-    ("US West (Oregon)", "us-west-2"),
-    ("EU (Ireland)", "eu-west-1"),
-    ("EU (Frankfurt)", "eu-central-1"),
-    ("EU (London)", "eu-west-2"),
-    ("EU (Paris)", "eu-west-3"),
-    ("EU (Stockholm)", "eu-north-1"),
-    ("EU (Milan)", "eu-south-1"),
-    ("Asia Pacific (Tokyo)", "ap-northeast-1"),
-    ("Asia Pacific (Seoul)", "ap-northeast-2"),
-    ("Asia Pacific (Singapore)", "ap-southeast-1"),
-    ("Asia Pacific (Sydney)", "ap-southeast-2"),
-    ("Asia Pacific (Mumbai)", "ap-south-1"),
-    ("Asia Pacific (Hong Kong)", "ap-east-1"),
-    ("Canada (Central)", "ca-central-1"),
-    ("South America (São Paulo)", "sa-east-1"),
-    ("Middle East (Bahrain)", "me-south-1"),
-    ("Africa (Cape Town)", "af-south-1"),
+    (tr("US East (N. Virginia)"), "us-east-1"),
+    (tr("US East (Ohio)"), "us-east-2"),
+    (tr("US West (N. California)"), "us-west-1"),
+    (tr("US West (Oregon)"), "us-west-2"),
+    (tr("EU (Ireland)"), "eu-west-1"),
+    (tr("EU (Frankfurt)"), "eu-central-1"),
+    (tr("EU (London)"), "eu-west-2"),
+    (tr("EU (Paris)"), "eu-west-3"),
+    (tr("EU (Stockholm)"), "eu-north-1"),
+    (tr("EU (Milan)"), "eu-south-1"),
+    (tr("Asia Pacific (Tokyo)"), "ap-northeast-1"),
+    (tr("Asia Pacific (Seoul)"), "ap-northeast-2"),
+    (tr("Asia Pacific (Singapore)"), "ap-southeast-1"),
+    (tr("Asia Pacific (Sydney)"), "ap-southeast-2"),
+    (tr("Asia Pacific (Mumbai)"), "ap-south-1"),
+    (tr("Asia Pacific (Hong Kong)"), "ap-east-1"),
+    (tr("Canada (Central)"), "ca-central-1"),
+    (tr("South America (São Paulo)"), "sa-east-1"),
+    (tr("Middle East (Bahrain)"), "me-south-1"),
+    (tr("Africa (Cape Town)"), "af-south-1"),
 ]
 
 _TIME_RANGE_OPTIONS = [
-    ("Last 1 min", 1),
-    ("Last 5 mins", 5),
-    ("Last 15 mins", 15),
-    ("Last 30 mins", 30),
-    ("Last 1 hour", 60),
-    ("Last 2 hours", 120),
-    ("Last 6 hours", 360),
-    ("Last 12 hours", 720),
-    ("Last 24 hours", 1440),
-    ("Last 48 hours", 2880),
-    ("Last 7 days", 10080),
+    (tr("Last 1 min"), 1),
+    (tr("Last 5 mins"), 5),
+    (tr("Last 15 mins"), 15),
+    (tr("Last 30 mins"), 30),
+    (tr("Last 1 hour"), 60),
+    (tr("Last 2 hours"), 120),
+    (tr("Last 6 hours"), 360),
+    (tr("Last 12 hours"), 720),
+    (tr("Last 24 hours"), 1440),
+    (tr("Last 48 hours"), 2880),
+    (tr("Last 7 days"), 10080),
 ]
 
 _PAGE_SIZE = 100
 
-_EVENT_COLUMNS = ("Time", "Stream", "Message")
+_EVENT_COLUMNS = (tr("Time"), tr("Stream"), tr("Message"))
 
 # Widest a column of the events table grows; wider values end in an ellipsis
 # (the full event is shown below the table when a row is selected).
 _STREAM_COLUMN_MAX = 32
 
-_TOP_IPS_HEADING = "Top IPs"
+_TOP_IPS_HEADING = tr("Top IPs")
 
 
 class _IpsHeader(LayoutRefitMixin, Horizontal):
@@ -101,14 +102,36 @@ class _IpsHeader(LayoutRefitMixin, Horizontal):
         if fit is not None:
             fit()
 
+# What WAF did with an address's requests, as the action column words it.
+_IP_ACTION_WORDS = {
+    "blocked": trc("WAF result", "BLOCKED"),
+    "allowed": trc("WAF result", "ALLOWED"),
+    "mixed": trc("WAF result", "MIXED"),
+}
+
 # The Top IPs action column is as wide as its longest label.
-_IP_ACTION_WIDTH = len("BLOCKED")
+_IP_ACTION_WIDTH = max(
+    len("BLOCKED"), *(cell_len(word) for word in _IP_ACTION_WORDS.values())  # not-ui: width only
+)
+
+# The filter button's words for each filter id.
+_IP_FILTER_WORDS = {
+    "All": tr("Filter: all"),
+    "Allowed": tr("Filter: allowed"),
+    "Blocked": tr("Filter: blocked"),
+}
 
 
 def _column_width(label: str, cells: Sequence[str], cap: Optional[int] = None) -> int:
     """Cells needed to show *label* and every value in *cells*, at most *cap*."""
     width = max([cell_len(label), *(cell_len(cell) for cell in cells)])
     return min(width, cap) if cap else width
+
+
+def _aligned(*labels: str) -> List[str]:
+    """*labels* indented and padded so that the values after them line up."""
+    width = max(cell_len(label) for label in labels) + 2
+    return [f"  {label}{' ' * (width - cell_len(label))}" for label in labels]
 
 
 def _reset_columns(table: DataTable, columns: Sequence[Tuple[str, int]]) -> None:
@@ -132,17 +155,17 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 125
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("f5", "fetch", "Fetch", show=True),
-        Binding("y", "copy_output", "Copy", show=True),
-        Binding("b", "ban_ip", "Ban IP", show=True),
-        Binding("n", "next_page", "Next", show=True),
-        Binding("p", "prev_page", "Prev", show=True),
-        Binding("f", "cycle_ip_filter", "Filter IPs", show=True),
-        Binding("i", "ip_info", "IP info", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("f5", "fetch", tr("Fetch"), show=True),
+        Binding("y", "copy_output", trc("verb", "Copy"), show=True),
+        Binding("b", "ban_ip", tr("Ban IP"), show=True),
+        Binding("n", "next_page", tr("Next"), show=True),
+        Binding("p", "prev_page", trc("short for previous page", "Prev"), show=True),
+        Binding("f", "cycle_ip_filter", tr("Filter IPs"), show=True),
+        Binding("i", "ip_info", tr("IP info"), show=True),
     ]
 
-    _IP_FILTERS = ["All", "Allowed", "Blocked"]
+    _IP_FILTERS = ["All", "Allowed", "Blocked"]  # not-ui: filter ids
 
     # Filter columns follow the available workspace content width. Terminal
     # height still supplies -short / -tall for compact vertical spacing.
@@ -182,13 +205,13 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("CloudWatch logs")
+        yield WorkspaceControls(tr("CloudWatch logs"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="cloudwatch_outer", classes="workspace-content"):
                 yield Horizontal(
-                    Label("[bold]CloudWatch logs[/bold]", id="cloudwatch_title", classes="screen-title"),
-                    Static("No events loaded", id="cloudwatch_context", classes="screen-status"),
+                    Label(tr("[bold]CloudWatch logs[/bold]"), id="cloudwatch_title", classes="screen-title"),
+                    Static(tr("No events loaded"), id="cloudwatch_context", classes="screen-status"),
                     id="cloudwatch_heading",
                 )
                 yield Container(
@@ -196,28 +219,28 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                     # stylesheet then gives the grid a column for it.
                     AccountPicker(provider_accounts(self.app, "aws"), id="cw_filter_account"),
                     Vertical(
-                        Label("Region"),
+                        Label(tr("Region")),
                         Select(
                             # The code first: a narrow control cuts the end off.
                             [(f"{value} — {label}", value) for label, value in _AWS_REGIONS],
-                            prompt="Select region",
+                            prompt=tr("Select region"),
                             id="cw_select_region",
                             allow_blank=True,
                         ),
                         id="cw_filter_region",
                     ),
                     Vertical(
-                        Label("Log group"),
+                        Label(tr("Log group")),
                         Select(
                             [],
-                            prompt="Select region first",
+                            prompt=tr("Select region first"),
                             id="cw_select_log_group",
                             allow_blank=True,
                         ),
                         id="cw_filter_log_group",
                     ),
                     Vertical(
-                        Label("Time range"),
+                        Label(tr("Time range")),
                         Select(
                             _TIME_RANGE_OPTIONS,
                             value=60,
@@ -227,16 +250,16 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                         id="cw_filter_time_range",
                     ),
                     Vertical(
-                        Label("Filter pattern"),
+                        Label(tr("Filter pattern")),
                         Input(
-                            placeholder="e.g. ERROR",
+                            placeholder=tr("e.g. ERROR"),
                             id="cw_input_filter_pattern",
                         ),
                         id="cw_filter_pattern",
                     ),
                     ActionRow(
-                        ActionButton("Fetch", "f5", role="primary", id="cw_btn_fetch"),
-                        ActionButton("Back", "esc", id="cw_btn_back"),
+                        ActionButton(tr("Fetch"), "f5", role="primary", id="cw_btn_fetch"),
+                        ActionButton(tr("Back"), "esc", id="cw_btn_back"),
                         id="cw_filter_actions",
                     ),
                     id="cloudwatch_filter_bar",
@@ -247,8 +270,11 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                         Vertical(
                             Static("", id="cw_page_info"),
                             ActionRow(
-                                ActionButton("Previous", "p", short="Prev", compact=True, id="cw_btn_prev"),
-                                ActionButton("Next", "n", compact=True, id="cw_btn_next"),
+                                ActionButton(
+                                    tr("Previous"), "p", short=trc("short for previous page", "Prev"),
+                                    compact=True, id="cw_btn_prev",
+                                ),
+                                ActionButton(tr("Next"), "n", compact=True, id="cw_btn_next"),
                                 id="cw_page_controls",
                             ),
                             id="cloudwatch_pager",
@@ -259,16 +285,16 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                         yield Vertical(
                             _IpsHeader(
                                 Label(f"[bold]{_TOP_IPS_HEADING}[/bold]", id="cw_top_ips_label"),
-                                ActionButton("Filter: all", "f", compact=True, id="cw_btn_ip_filter"),
+                                ActionButton(_IP_FILTER_WORDS["All"], "f", compact=True, id="cw_btn_ip_filter"),
                                 id="cw_top_ips_header",
                             ),
                             DataTable(id="cloudwatch_ips_table"),
-                            ActionButton("Ban selected IP", "b", role="error", compact=True, id="cw_btn_ban_ip"),
+                            ActionButton(tr("Ban selected IP"), "b", role="error", compact=True, id="cw_btn_ban_ip"),
                             id="cloudwatch_ips_panel",
                         )
                         yield VerticalScroll(
                             Static(
-                                "Select a log event to view the full message.",
+                                tr("Select a log event to view the full message."),
                                 id="cloudwatch_detail_text",
                             ),
                             id="cloudwatch_detail",
@@ -289,22 +315,22 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         width = header.size.width
         if not width:
             return
-        widest = max(len(f"Filter: {name.lower()}") for name in self._IP_FILTERS)
+        widest = max(cell_len(_IP_FILTER_WORDS[name]) for name in self._IP_FILTERS)
         needed = (
-            len(_TOP_IPS_HEADING)
+            cell_len(_TOP_IPS_HEADING)
             + toggle.natural_width(short=False, hint=True)
-            + widest - len(toggle.words)
+            + widest - cell_len(toggle.words)
         )
         header.set_class(needed > width, "-no-heading")
 
     def on_mount(self) -> None:
         self.call_after_refresh(self._fit_ips_header)
-        self.query_one("#cloudwatch_filter_bar").border_title = "Search logs"
-        self.query_one("#cloudwatch_events_panel").border_title = "Log events"
-        self.query_one("#cloudwatch_ips_panel").border_title = "Source IPs"
-        self.query_one("#cloudwatch_detail").border_title = "Selected event / IP details"
+        self.query_one("#cloudwatch_filter_bar").border_title = tr("Search logs")
+        self.query_one("#cloudwatch_events_panel").border_title = tr("Log events")
+        self.query_one("#cloudwatch_ips_panel").border_title = tr("Source IPs")
+        self.query_one("#cloudwatch_detail").border_title = tr("Selected event / IP details")
         events_table = self.query_one("#cloudwatch_events_table", DataTable)
-        _reset_columns(events_table, [(label, len(label)) for label in _EVENT_COLUMNS])
+        _reset_columns(events_table, [(label, cell_len(label)) for label in _EVENT_COLUMNS])
         events_table.cursor_type = "row"
 
         ips_table = self.query_one("#cloudwatch_ips_table", DataTable)
@@ -332,20 +358,26 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         page_info = self.query_one("#cw_page_info", Static)
         prev_btn = self.query_one("#cw_btn_prev", Button)
         next_btn = self.query_one("#cw_btn_next", Button)
+        loaded = len(self._events)
         self.query_one("#cloudwatch_context", Static).update(
-            f"{len(self._events):,} events loaded" if self._events else "No events loaded"
+            trn("{total} event loaded", "{total} events loaded", count=loaded, total=f"{loaded:,}")
+            if loaded else tr("No events loaded")
         )
 
         if total <= 1:
             page_info.update(
-                f"[dim]{len(self._events)} events total[/dim]" if self._events else ""
+                trn("[dim]{count} event total[/dim]", "[dim]{count} events total[/dim]", count=loaded)
+                if loaded else ""
             )
             prev_btn.disabled = True
             next_btn.disabled = True
         else:
             page_info.update(
-                f"Page {self._current_page + 1} of {total}  "
-                f"[dim]({len(self._events)} events total)[/dim]"
+                trn(
+                    "Page {page} of {total}  [dim]({count} event total)[/dim]",
+                    "Page {page} of {total}  [dim]({count} events total)[/dim]",
+                    count=loaded, page=self._current_page + 1, total=total,
+                )
             )
             prev_btn.disabled = self._current_page == 0
             next_btn.disabled = self._current_page >= total - 1
@@ -365,7 +397,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             except Exception:  # noqa: BLE001 - never fall back to raw private text
                 message = None
             if not isinstance(message, str):
-                message = "CloudWatch fetch failed: details unavailable in demo mode."
+                message = tr("CloudWatch fetch failed: details unavailable in demo mode.")
                 can_notify = False
         self.query_one("#cloudwatch_detail_text", Static).update(Text(message))
         return can_notify
@@ -453,14 +485,14 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         self._fetch_error = None
         self._current_page = 0
         events_table = self.query_one("#cloudwatch_events_table", DataTable)
-        _reset_columns(events_table, [(label, len(label)) for label in _EVENT_COLUMNS])
+        _reset_columns(events_table, [(label, cell_len(label)) for label in _EVENT_COLUMNS])
         _reset_columns(
             self.query_one("#cloudwatch_ips_table", DataTable), self._ip_columns([], [])
         )
         self._update_pager()
         self._finish_fetch()
         self.query_one("#cloudwatch_detail_text", Static).update(
-            "Select a log event to view the full message."
+            tr("Select a log event to view the full message.")
         )
         region = self.query_one("#cw_select_region", Select).value
         if region is not Select.NULL:
@@ -478,12 +510,12 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             else:
                 group_select = self.query_one("#cw_select_log_group", Select)
                 group_select.set_options([])
-                group_select.prompt = "Select region first"
+                group_select.prompt = tr("Select region first")
 
     def _discover_groups_for_region(self, region: str) -> None:
         group_select = self.query_one("#cw_select_log_group", Select)
         group_select.set_options([])
-        group_select.prompt = "Loading..."
+        group_select.prompt = tr("Loading...")
         self.run_worker(
             self._load_log_groups(region),
             name="load_groups",
@@ -500,20 +532,22 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                 prefix=prefix, region=region
             )
         except Exception as exc:
-            self.app.notify(f"Failed to load log groups: {exc}", severity="error", markup=False)
-            self.query_one("#cw_select_log_group", Select).prompt = "Error loading"
+            self.app.notify(
+                tr("Failed to load log groups: {error}", error=exc), severity="error", markup=False
+            )
+            self.query_one("#cw_select_log_group", Select).prompt = tr("Error loading")
             return
 
         group_select = self.query_one("#cw_select_log_group", Select)
         if not groups:
             group_select.set_options([])
-            group_select.prompt = "No log groups found"
-            self.app.notify("No log groups found in this region.", severity="warning")
+            group_select.prompt = tr("No log groups found")
+            self.app.notify(tr("No log groups found in this region."), severity="warning")
             return
 
-        group_select.set_options([(g["name"], g["name"]) for g in groups])
-        group_select.prompt = "Select log group"
-        self.app.notify(f"Found {len(groups)} log group(s).")
+        group_select.set_options([(literal(g["name"]), g["name"]) for g in groups])
+        group_select.prompt = tr("Select log group")
+        self.app.notify(trn("Found {count} log group.", "Found {count} log groups.", count=len(groups)))
 
     # ------------------------------------------------------------------
     # Fetch events
@@ -543,12 +577,12 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
 
         region = region_select.value
         if region is Select.NULL:
-            self.app.notify("Select a region first.", severity="warning")
+            self.app.notify(tr("Select a region first."), severity="warning")
             return
 
         log_group = group_select.value
         if log_group is Select.NULL:
-            self.app.notify("Select a log group first.", severity="warning")
+            self.app.notify(tr("Select a log group first."), severity="warning")
             return
 
         time_select = self.query_one("#cw_select_time_range", Select)
@@ -561,7 +595,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
 
         self._fetch_error = None
         self._hold_fetch()
-        self.query_one("#cloudwatch_detail_text", Static).update("Loading...")
+        self.query_one("#cloudwatch_detail_text", Static).update(tr("Loading..."))
         self.query_one("#cloudwatch_events_table", DataTable).clear()
         self.query_one("#cloudwatch_ips_table", DataTable).clear()
         self._events = []
@@ -595,7 +629,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                 max_events=0,  # Fetch all
             )
         except Exception as exc:
-            message = f"CloudWatch fetch failed: {exc}"
+            message = tr("CloudWatch fetch failed: {error}", error=exc)
             self._fetch_error = message
             if self._render_fetch_error():
                 self.app.notify(message, severity="error", markup=False)
@@ -616,21 +650,26 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         self._finish_fetch(found=bool(events))
         count = len(events)
         if count == 0:
-            self.query_one("#cloudwatch_detail_text", Static).update("No events found.")
+            self.query_one("#cloudwatch_detail_text", Static).update(tr("No events found."))
             # Say whether the filter or the window came up empty.
             reason = (
-                f"No events matched filter {filter_pattern} ({minutes}min window)."
+                tr(
+                    "No events matched filter {filter} ({minutes}min window).",
+                    filter=filter_pattern, minutes=minutes,
+                )
                 if filter_pattern
-                else f"No events in this log group ({minutes}min window)."
+                else tr("No events in this log group ({minutes}min window).", minutes=minutes)
             )
             self.app.notify(reason, severity="warning", markup=False)
         else:
             self.query_one("#cloudwatch_detail_text", Static).update(
-                "Select a log event to view the full message."
+                tr("Select a log event to view the full message.")
             )
             self.app.notify(
-                f"Loaded {count} events ({minutes}min window), "
-                f"{len(self._top_ips)} unique IPs."
+                tr(
+                    "Loaded {events} events ({minutes}min window), {addresses} unique IPs.",
+                    events=count, minutes=minutes, addresses=len(self._top_ips),
+                )
             )
 
     # ------------------------------------------------------------------
@@ -645,7 +684,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         self._ip_filter_index = (self._ip_filter_index + 1) % len(self._IP_FILTERS)
         label = self._IP_FILTERS[self._ip_filter_index]
         toggle = self.query_one("#cw_btn_ip_filter", ActionButton)
-        toggle.set_text(f"Filter: {label.lower()}", "f")
+        toggle.set_text(_IP_FILTER_WORDS[label], "f")
         toggle.set_role("error" if label == "Blocked" else "default")
         self._refresh_ips_table()
 
@@ -680,10 +719,12 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
     @staticmethod
     def _ip_columns(addresses: Sequence[str], counts: Sequence[str]) -> List[Tuple[str, int]]:
         """Top IPs columns, each as wide as its longest value."""
+        address_title = tr("IP")
+        count_title = trc("column heading", "Count")
         return [
-            ("IP", _column_width("IP", addresses)),
-            ("Count", _column_width("Count", counts)),
-            ("Action", _IP_ACTION_WIDTH),
+            (address_title, _column_width(address_title, addresses)),
+            (count_title, _column_width(count_title, counts)),
+            (trc("column heading", "Action"), _IP_ACTION_WIDTH),
         ]
 
     @staticmethod
@@ -692,11 +733,11 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         allowed = entry.get("allowed", 0)
         blocked = entry.get("blocked", 0)
         if blocked > 0 and allowed == 0:
-            return Content.styled("BLOCKED", "$text-error")
+            return Content.styled(_IP_ACTION_WORDS["blocked"], "$text-error")
         if allowed > 0 and blocked == 0:
-            return Content.styled("ALLOWED", "$text-success")
+            return Content.styled(_IP_ACTION_WORDS["allowed"], "$text-success")
         if blocked > 0 and allowed > 0:
-            return Content.styled("MIXED", "$text-warning")
+            return Content.styled(_IP_ACTION_WORDS["mixed"], "$text-warning")
         return Content.styled("—", "$text-muted")
 
     # ------------------------------------------------------------------
@@ -729,11 +770,14 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             message = self.app.redaction_service.scrub_stream(message)
         from rich.text import Text
         detail = Text()
-        detail.append("Time: ", style="bold")
+        time_label = tr("Time:")
+        detail.append(f"{time_label} ", style="bold")
         detail.append(f"{ts}\n")
-        detail.append("Stream: ", style="bold")
+        stream_label = tr("Stream:")
+        detail.append(f"{stream_label} ", style="bold")
         detail.append(f"{log_stream}\n\n")
-        detail.append("Message:\n", style="bold")
+        message_label = tr("Message:")
+        detail.append(f"{message_label}\n", style="bold")
         detail.append(message)
         self.query_one("#cloudwatch_detail_text", Static).update(detail)
 
@@ -759,9 +803,9 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             ip = self._get_selected_ip()
             if ip:
                 ip = _s(ip)
-                self._copy_text(ip, "IP copied to clipboard.")
+                self._copy_text(ip, tr("IP copied to clipboard."))
             else:
-                self.app.notify("Select an IP first.", severity="warning")
+                self.app.notify(tr("Select an IP first."), severity="warning")
             return
 
         if self._selected_event_row is not None and self._selected_event_row < len(
@@ -772,9 +816,9 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             text = "\n".join(_s(e.get("message", "")) for e in self._events)
 
         if not text:
-            self.app.notify("Nothing to copy.", severity="warning")
+            self.app.notify(tr("Nothing to copy."), severity="warning")
             return
-        self._copy_text(text, "Copied to clipboard.")
+        self._copy_text(text, tr("Copied to clipboard."))
 
     def _copy_text(self, text: str, message: str) -> None:
         from servonaut.utils.platform_utils import copy_to_clipboard
@@ -788,7 +832,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         ip = self._get_selected_ip()
         if not ip:
             self.app.notify(
-                "Select an IP from the Top IPs table first.", severity="warning"
+                tr("Select an IP from the Top IPs table first."), severity="warning"
             )
             return
         from servonaut.screens.ip_ban import IPBanScreen
@@ -803,7 +847,7 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         ip = self._get_selected_ip()
         if not ip:
             self.app.notify(
-                "Select an IP from the Top IPs table first.", severity="warning"
+                tr("Select an IP from the Top IPs table first."), severity="warning"
             )
             return
         self._fetch_error = None
@@ -812,7 +856,9 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         if self.app.demo_mode and self.app.redaction_service:
             display_ip = self.app.redaction_service.redact_ip(ip)
         self.query_one("#cloudwatch_detail_text", Static).update(
-            f"Looking up info for [bold]{display_ip}[/bold]..."
+            message_content(
+                tr("Looking up info for [bold]{address}[/bold]...", address="${address}"), address=display_ip
+            )
         )
         self.run_worker(
             self._fetch_ip_info(ip),
@@ -834,13 +880,19 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         if self.app.demo_mode and self.app.redaction_service:
             display_ip = self.app.redaction_service.redact_ip(ip)
 
+        title = tr("IP Info: {address}", address=display_ip)
         parts: List[Content] = [
-            literal(f"IP Info: {display_ip}\n", "bold"),
+            literal(f"{title}\n", "bold"),
             Content("─" * 40 + "\n"),
         ]
 
         def add(text: object, style: str = "") -> None:
             parts.append(literal(str(text), style))
+
+        def add_line(message: str) -> None:
+            parts.extend(["\n", Content.from_markup(message), "\n"])
+
+        yes = tr("Yes")
 
         # ip-api.com — free, no key needed
         geo = await self._fetch_ip_geo(ip)
@@ -850,24 +902,39 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         # ISP/org strings are too varied for regex scrubbing.
         demo = self.app.demo_mode and self.app.redaction_service
         if demo:
-            add("\nGeolocation: ", "bold $text-accent")
-            add("[redacted in demo mode]\n", "dim")
+            add_line(tr(
+                "[bold $text-accent]Geolocation:[/bold $text-accent] "
+                r"[dim]\[redacted in demo mode][/dim]"
+            ))
         elif geo:
-            add("\nGeolocation\n", "bold $text-accent")
-            add(f"  Country:  {geo.get('country', '?')} ({geo.get('countryCode', '')})\n")
-            add(f"  City:     {geo.get('city', '?')}, {geo.get('regionName', '?')}\n")
-            add(f"  ISP:      {geo.get('isp', '?')}\n")
-            add(f"  Org:      {geo.get('org', '?')}\n")
-            add(f"  AS:       {geo.get('as', '?')}\n")
+            heading = trc("IP info heading", "Geolocation")
+            add(f"\n{heading}\n", "bold $text-accent")
+            country, city, isp, org, asn, kind, proxy = _aligned(
+                trc("IP info field", "Country:"),
+                trc("IP info field", "City:"),
+                trc("IP info field", "ISP:"),
+                trc("IP info field", "Org:"),
+                trc("IP info field", "AS:"),
+                trc("IP info field", "Type:"),
+                trc("IP info field", "Proxy:"),
+            )
+            add(f"{country}{geo.get('country', '?')} ({geo.get('countryCode', '')})\n")
+            add(f"{city}{geo.get('city', '?')}, {geo.get('regionName', '?')}\n")
+            add(f"{isp}{geo.get('isp', '?')}\n")
+            add(f"{org}{geo.get('org', '?')}\n")
+            add(f"{asn}{geo.get('as', '?')}\n")
             if geo.get("hosting"):
-                add("  Type:     ", "bold")
-                add("Hosting/Datacenter\n", "$text-warning")
+                add(kind, "bold")
+                hosting = tr("Hosting/Datacenter")
+                add(f"{hosting}\n", "$text-warning")
             if geo.get("proxy"):
-                add("  Proxy:    ", "bold")
-                add("Yes\n", "$text-error")
+                add(proxy, "bold")
+                add(f"{yes}\n", "$text-error")
         else:
-            add("\nGeolocation: ", "bold $text-accent")
-            add("lookup failed\n", "$text-error")
+            add_line(tr(
+                "[bold $text-accent]Geolocation:[/bold $text-accent] "
+                "[$text-error]lookup failed[/$text-error]"
+            ))
 
         # AbuseIPDB — only if API key configured
         abuse = await self._fetch_abuse_info(ip)
@@ -877,29 +944,41 @@ class CloudWatchBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         if abuse is False:
             pass  # No API key, skip silently
         elif demo and abuse is not None:
-            add("\nAbuseIPDB: ", "bold $text-accent")
-            add("[redacted in demo mode]\n", "dim")
+            add_line(tr(
+                "[bold $text-accent]AbuseIPDB:[/bold $text-accent] "
+                r"[dim]\[redacted in demo mode][/dim]"
+            ))
         elif abuse is not None:
             score = abuse.get("abuseConfidenceScore", 0)
             total_reports = abuse.get("totalReports", 0)
             add("\nAbuseIPDB\n", "bold $text-accent")
-            add("  Abuse score:    ")
+            score_label, reports, usage, domain, provider, tor = _aligned(
+                trc("IP info field", "Abuse score:"),
+                trc("IP info field", "Total reports:"),
+                trc("IP info field", "Usage type:"),
+                trc("IP info field", "Domain:"),
+                trc("IP info field", "ISP:"),
+                trc("IP info field", "Tor exit:"),
+            )
+            add(score_label)
             score_style = (
                 "$text-success" if score < 25
                 else "$text-warning" if score < 75
                 else "bold $text-error"
             )
             add(f"{score}%\n", score_style)
-            add(f"  Total reports:  {total_reports}\n")
-            add(f"  Usage type:     {abuse.get('usageType', '?')}\n")
-            add(f"  Domain:         {abuse.get('domain', '?')}\n")
-            add(f"  ISP:            {abuse.get('isp', '?')}\n")
+            add(f"{reports}{total_reports}\n")
+            add(f"{usage}{abuse.get('usageType', '?')}\n")
+            add(f"{domain}{abuse.get('domain', '?')}\n")
+            add(f"{provider}{abuse.get('isp', '?')}\n")
             if abuse.get("isTor"):
-                add("  Tor exit:       ", "bold")
-                add("Yes\n", "$text-error")
+                add(tor, "bold")
+                add(f"{yes}\n", "$text-error")
         else:
-            add("\nAbuseIPDB: ", "bold $text-accent")
-            add("lookup failed\n", "$text-error")
+            add_line(tr(
+                "[bold $text-accent]AbuseIPDB:[/bold $text-accent] "
+                "[$text-error]lookup failed[/$text-error]"
+            ))
 
         detail = Content.assemble(*parts)
         self.query_one("#cloudwatch_detail_text", Static).update(detail)

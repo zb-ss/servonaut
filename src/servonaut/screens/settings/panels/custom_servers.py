@@ -20,6 +20,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalGroup
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr, trn
 from servonaut.screens.settings.base import SettingsPanel
 
 
@@ -32,7 +33,7 @@ class CustomServersPanel(SettingsPanel):
     """
 
     PANEL_ID = "custom_servers"
-    TITLE = "Custom servers"
+    TITLE = tr("Custom servers")
 
     DEFAULT_CSS = """
     CustomServersPanel .custom-servers-note {
@@ -57,14 +58,14 @@ class CustomServersPanel(SettingsPanel):
         """Yield the launcher row and count note."""
         with VerticalGroup(classes="settings-access-context"):
             yield Static(
-                "Manage non-AWS servers (DigitalOcean, Hetzner, bare-metal, etc.).",
+                tr("Manage non-AWS servers (DigitalOcean, Hetzner, bare-metal, etc.)."),
                 classes="custom-servers-note",
             )
         with VerticalGroup(classes="settings-access-status settings-access-launcher"):
             yield Static("", id="custom_servers_count", classes="custom-servers-count")
             yield Horizontal(
                 Button(
-                    "Open custom servers",
+                    tr("Open custom servers"),
                     id="open_custom_servers",
                     variant="primary",
                 ),
@@ -89,8 +90,12 @@ class CustomServersPanel(SettingsPanel):
             count = 0
         try:
             label = self.query_one("#custom_servers_count", Static)
-            noun = "server" if count == 1 else "servers"
-            label.update(escape(f"{count} custom {noun} configured."))
+            message = trn(
+                "{count} custom server configured.",
+                "{count} custom servers configured.",
+                count=count,
+            )
+            label.update(escape(message))
         except Exception:
             pass
 
@@ -108,7 +113,7 @@ class CustomServersPanel(SettingsPanel):
 
     def persist(self) -> None:
         """Nothing to persist — all changes happen in CustomServersScreen."""
-        self._finish_save("Custom server changes are saved from the Custom servers screen.")
+        self._finish_save(tr("Custom server changes are saved from the Custom servers screen."))
 
     def is_dirty(self) -> bool:
         """Always clean — this panel owns no editable fields."""

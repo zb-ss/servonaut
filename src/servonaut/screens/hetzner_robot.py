@@ -12,6 +12,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Label, LoadingIndicator, Select, Static
 
 from servonaut.config.accounts import HETZNER_ROBOT
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.power_confirm import PowerActionConfirmModal
@@ -50,7 +51,7 @@ class RobotTypedConfirmModal(ConfirmActionScreen):
 class HetznerRobotScreen(WorkspaceScreen):
     """Inspect dedicated servers, open their SSH actions, and review resets."""
 
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("f5", "refresh", "Refresh")]
+    BINDINGS = [Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh"))]
     AUTO_FOCUS = "#robot_account"
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 56
@@ -82,29 +83,29 @@ class HetznerRobotScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner Robot")
+        yield WorkspaceControls("Hetzner Robot")  # not-ui: product name
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(classes="workspace-content"):
                 with VerticalScroll(classes="robot-content"):
-                    yield Static("Robot dedicated servers", classes="screen-title")
-                    yield Label("Robot account", id="robot_account_label")
+                    yield Static(tr("Robot dedicated servers"), classes="screen-title")
+                    yield Label(tr("Robot account"), id="robot_account_label")
                     options = self._account_options()
                     yield Select(
-                        options, allow_blank=not options, prompt="Select a Robot account", id="robot_account",
+                        options, allow_blank=not options, prompt=tr("Select a Robot account"), id="robot_account",
                     )
                     yield RedrawnTable(id="robot_table", cursor_type="row", zebra_stripes=True)
                     with Horizontal(classes="robot-actions"):
-                        yield Button("Refresh", id="robot_refresh")
-                        yield Button("Details", id="robot_show", disabled=True)
-                        yield Button("Open server", id="robot_open", disabled=True)
-                    yield Static("Select a server to view its details.", id="robot_details", markup=False)
+                        yield Button(tr("Refresh"), id="robot_refresh")
+                        yield Button(tr("Details"), id="robot_show", disabled=True)
+                        yield Button(tr("Open server"), id="robot_open", disabled=True)
+                    yield Static(tr("Select a server to view its details."), id="robot_details", markup=False)
                     with Horizontal(classes="robot-actions"):
-                        yield Button("Software reset", id="robot_software", variant="warning", disabled=True)
-                        yield Button("Hardware reset", id="robot_hardware", variant="error", disabled=True)
+                        yield Button(tr("Software reset"), id="robot_software", variant="warning", disabled=True)
+                        yield Button(tr("Hardware reset"), id="robot_hardware", variant="error", disabled=True)
                     with Horizontal(classes="robot-actions"):
-                        yield Button("Reset receipt", id="robot_receipt", disabled=True)
-                        yield Button("Acknowledge reset", id="robot_acknowledge", disabled=True)
+                        yield Button(tr("Reset receipt"), id="robot_receipt", disabled=True)
+                        yield Button(tr("Acknowledge reset"), id="robot_acknowledge", disabled=True)
                 yield LoadingIndicator(id="robot_loading")
                 yield Static("", id="robot_status", markup=False)
         yield Footer()
@@ -128,7 +129,7 @@ class HetznerRobotScreen(WorkspaceScreen):
         self.action_refresh()
 
     def navigation_hold_reason(self) -> str | None:
-        return "Finish the active Robot review or wait for its receipt." if self._busy == "reset" else None
+        return tr("Finish the active Robot review or wait for its receipt.") if self._busy == "reset" else None
 
     def action_back(self) -> None:
         if not self.navigation_hold_reason():
@@ -147,10 +148,10 @@ class HetznerRobotScreen(WorkspaceScreen):
         except UnknownAccountError:
             self._service = None
             self._set_busy("")
-            self._status("Robot account unavailable. Check its web-service login in Settings → Hetzner.")
+            self._status(tr("Robot account unavailable. Check its web-service login in Settings → Hetzner."))
             return
         self._set_busy("inventory")
-        self._status("Loading Robot inventory…")
+        self._status(tr("Loading Robot inventory…"))
         self.run_worker(
             self._load_inventory(self._service, self._generation),
             group="robot-read", exclusive=True, exit_on_error=False,
@@ -161,22 +162,25 @@ class HetznerRobotScreen(WorkspaceScreen):
             rows = await service.list_servers_for_fleet()
         except RobotError as exc:
             if self._current(generation):
-                self._status_error("Robot inventory unavailable.", exc)
+                self._status_error(tr("Robot inventory unavailable."), exc)
         else:
             if self._current(generation):
                 self._rows = {row["server_number"]: row for row in rows}
                 self._draw_rows()
-                count = f"{len(rows)} dedicated servers"
-                self._status(count if rows else "No dedicated servers in this Robot account.")
+                count = trn("{count} dedicated server", "{count} dedicated servers", count=len(rows))
+                self._status(count if rows else tr("No dedicated servers in this Robot account."))
                 try:
                     pending = await service.list_pending_resets()
                 except RobotError as exc:
                     if self._current(generation):
-                        self._status_error("Reset recovery unavailable.", exc, prefix=True)
+                        self._status_error(tr("Reset recovery unavailable."), exc, prefix=True)
                 else:
                     if self._current(generation) and pending:
                         self._pending_numbers = {receipt["server_number"] for receipt in pending}
-                        self._status(f"{count} · {len(pending)} unresolved resets")
+                        unresolved = trn(
+                            "{count} unresolved reset", "{count} unresolved resets", count=len(pending)
+                        )
+                        self._status(f"{count} · {unresolved}")
         finally:
             if self._current(generation):
                 self._set_busy("")
@@ -191,7 +195,7 @@ class HetznerRobotScreen(WorkspaceScreen):
     def _status_error(self, summary: str, error: Exception, *, prefix: bool = False) -> None:
         detail = f"{summary} {error}" if prefix else str(error)
         if isinstance(error, RobotRateLimited):
-            summary = "Robot rate limit reached."
+            summary = tr("Robot rate limit reached.")
         self._status(summary, detail=detail)
 
     def _draw_status(self) -> None:
@@ -220,7 +224,11 @@ class HetznerRobotScreen(WorkspaceScreen):
         table = self.query_one("#robot_table", DataTable)
         selected = table.cursor_row
         table.clear(columns=True)
-        table.add_columns("Server", "Number", "IPv4", "Product", "Datacenter", "Provisioning", "Runtime")
+        table.add_columns(
+            tr("Server"), tr("Number"),
+            "IPv4",  # not-ui: protocol name
+            tr("Product"), tr("Datacenter"), tr("Provisioning"), tr("Runtime"),
+        )
         keys = (
             "name", "server_number", "primary_ipv4", "product", "datacenter", "provisioning_status", "runtime_state",
         )
@@ -257,31 +265,62 @@ class HetznerRobotScreen(WorkspaceScreen):
     def _draw_detail(self) -> None:
         target = self.query_one("#robot_details", Static)
         if self._detail is None:
-            target.update("Select a server and open Details to inspect the network and reset methods.")
+            target.update(tr("Select a server and open Details to inspect the network and reset methods."))
             return
         row = self.redact_row(self._detail)
         capability = self._capabilities
-        methods = (", ".join(capability["methods"]) or "None offered") if capability else "Unavailable"
+        separator = trc("between items of a list", ", ")
+        if not capability:
+            methods = tr("Reset methods Unavailable")
+        elif offered := separator.join(capability["methods"]):
+            methods = tr("Reset methods {methods}", methods=offered)
+        else:
+            methods = tr("Reset methods None offered")
         state = capability["runtime_state"] if capability else row["runtime_state"]
-        text = (
-            f"{row['name']} · {shown_label(self.app, self._account)} / {row['server_number']}\n"
-            f"{row['product']} · {row['datacenter']}\n"
-            f"Provisioning {row['provisioning_status']} · Runtime {state}\n"
-            f"IPv4 {row['primary_ipv4'] or '—'} · IPv6 network {row['ipv6_network'] or '—'}\n"
-            f"Addresses {', '.join(row['ips']) or '—'} · Subnets {', '.join(row['subnets']) or '—'}\n"
-            f"Reset methods {methods}"
-        )
+        lines = [
+            f"{row['name']} · {shown_label(self.app, self._account)} / {row['server_number']}",
+            f"{row['product']} · {row['datacenter']}",
+            tr(
+                "Provisioning {provisioning} · Runtime {runtime}",
+                provisioning=row["provisioning_status"],
+                runtime=state,
+            ),
+            tr(
+                "IPv4 {ipv4} · IPv6 network {ipv6}",
+                ipv4=row["primary_ipv4"] or "—",
+                ipv6=row["ipv6_network"] or "—",
+            ),
+            tr(
+                "Addresses {addresses} · Subnets {subnets}",
+                addresses=separator.join(row["ips"]) or "—",
+                subnets=separator.join(row["subnets"]) or "—",
+            ),
+            methods,
+        ]
         if (receipt := self._receipt) is not None:
             if self.app.demo_mode:
-                text += f"\n{self._receipt_summary(receipt)}\nRecovery marker (hidden in demo mode)"
+                lines.append(self._receipt_summary(receipt))
+                lines.append(tr("Recovery marker (hidden in demo mode)"))
             else:
                 detail = single_line_text(receipt["detail"])
-                text += f"\nReset {receipt['status']} · {detail}\nRecovery marker {receipt['marker']}"
+                lines.append(self._receipt_line(receipt["status"], detail))
+                lines.append(tr("Recovery marker {marker}", marker=receipt["marker"]))
                 if receipt.get("disposition"):
-                    text += "\nAcknowledged locally. The provider outcome remains unknown."
+                    lines.append(tr("Acknowledged locally. The provider outcome remains unknown."))
         elif self._detail["server_number"] in self._pending_numbers:
-            text += "\nA reset outcome is unresolved. Open the receipt to recover its marker."
-        target.update(text)
+            lines.append(tr("A reset outcome is unresolved. Open the receipt to recover its marker."))
+        target.update("\n".join(lines))
+
+    @staticmethod
+    def _receipt_line(status: str, detail: str) -> str:
+        """The receipt's outcome beside the detail saved with it."""
+        if status == "accepted":
+            return tr("Reset accepted · {detail}", detail=detail)
+        if status == "unknown":
+            return tr("Reset unknown · {detail}", detail=detail)
+        if status == "failed":
+            return tr("Reset failed · {detail}", detail=detail)
+        return tr("Reset {status} · {detail}", status=status, detail=detail)
 
     def _sync_actions(self) -> None:
         row = self._selected()
@@ -331,7 +370,7 @@ class HetznerRobotScreen(WorkspaceScreen):
             return
         self._clear_detail()
         self._set_busy("detail")
-        self._status("Loading Robot reset receipt…" if receipt else "Loading Robot server details…")
+        self._status(tr("Loading Robot reset receipt…") if receipt else tr("Loading Robot server details…"))
         self.run_worker(
             self._load_detail(service, row, self._generation, receipt=receipt),
             group="robot-read", exclusive=True, exit_on_error=False,
@@ -365,7 +404,7 @@ class HetznerRobotScreen(WorkspaceScreen):
             self._draw_detail()
         except RobotError as exc:
             if self._can_show(generation, number):
-                summary = "Reset receipt unavailable." if receipt else "Robot server details unavailable."
+                summary = tr("Reset receipt unavailable.") if receipt else tr("Robot server details unavailable.")
                 self._status_error(summary, exc)
         finally:
             if self._current(generation):
@@ -389,12 +428,12 @@ class HetznerRobotScreen(WorkspaceScreen):
             except UnknownAccountError:
                 current = None
             if current is not self._service:
-                self._status("Robot account changed. Refresh before opening the server.")
+                self._status(tr("Robot account changed. Refresh before opening the server."))
                 return
             try:
                 fresh = self._service.fleet_row(row)
             except RobotError as exc:
-                self._status_error("Robot server unavailable. Refresh before opening it.", exc)
+                self._status_error(tr("Robot server unavailable. Refresh before opening it."), exc)
                 return
             target = tag_rows([fresh], ref, qualified=registry.is_multi(HETZNER_ROBOT))[0]
             # Server Actions holds a fleet row so demo mode can redact the exact
@@ -416,7 +455,10 @@ class HetznerRobotScreen(WorkspaceScreen):
         ):
             return
         self._set_busy("reset")
-        self._status(f"Preparing {method} reset review…")
+        self._status(
+            tr("Preparing software reset review…") if method == "software"
+            else tr("Preparing hardware reset review…")
+        )
         self.run_worker(
             self._reset(service, row["server_number"], method),
             group="robot-reset", exit_on_error=False,
@@ -427,43 +469,48 @@ class HetznerRobotScreen(WorkspaceScreen):
         target = review["server"]
         name = single_line_text(target["name"])
         number, account, method = review["server_number"], review["account"], review["method"]
-        ip = target["primary_ipv4"] or next(iter(target["ips"]), "no public address")
+        ip = target["primary_ipv4"] or next(iter(target["ips"]), tr("no public address"))
         description = f"{name} · {account}/{number} · {ip}"
-        prior = "A previous reset with an unknown outcome may already have happened."
         if method == "hardware":
-            consequences = ["Interrupt power to this dedicated server", "Risk losing unsaved data"]
+            consequences = [tr("Interrupt power to this dedicated server"), tr("Risk losing unsaved data")]
             if review.get("prior_reset_may_have_happened"):
-                consequences.append(prior)
+                consequences.append(tr("A previous reset with an unknown outcome may already have happened."))
             return RobotTypedConfirmModal(
-                "Hardware reset", literal(description),
+                tr("Hardware reset"), literal(description),
                 consequences,
-                reset_confirmation(account, number, method), "Reset once",
-                description_on_demo_toggle=lambda: literal("Hardware reset cancelled."),
+                reset_confirmation(account, number, method), tr("Reset once"),
+                description_on_demo_toggle=lambda: literal(tr("Hardware reset cancelled.")),
             )
-        return RobotResetConfirmModal(
-            action="Software reset", provider="Hetzner Robot", server_name=description,
-            consequence=(
+        if review.get("prior_reset_may_have_happened"):
+            consequence = tr(
                 "A software reset restarts the server and interrupts its services. "
-                + (prior if review.get("prior_reset_may_have_happened") else "")
-            ),
+                "A previous reset with an unknown outcome may already have happened."
+            )
+        else:
+            consequence = tr("A software reset restarts the server and interrupts its services.")
+        return RobotResetConfirmModal(
+            action="Software reset",  # not-ui: action id for the confirm dialog
+            provider="Hetzner Robot",  # not-ui: product name
+            server_name=description,
+            consequence=consequence,
         )
 
     def _current_robot_access(self, service: HetznerRobotService) -> Callable[[], None]:
         manager = self.app.config_manager
         access = manager.read_current_robot_access()
         if access is None:
-            raise RobotError("Robot settings changed. Refresh and review the target again.")
+            raise RobotError(tr("Robot settings changed. Refresh and review the target again."))
 
         def require_current() -> None:
             saved = manager.read_current_robot_access()
             if saved is None or saved.revision != access.revision:
-                raise RobotError("Robot settings changed. Refresh and review the target again.")
+                raise RobotError("Robot settings changed. Refresh and review the target again.")  # not-ui: saved in the reset receipt
             try:
                 current = self.app.accounts.service(HETZNER_ROBOT, service.account)
             except UnknownAccountError:
                 current = None
             if current is not service:
-                raise RobotError("Robot account changed. Refresh and review the target again.")
+                raise RobotError("Robot account changed. Refresh and review the target again.")  # not-ui: saved in the reset receipt
 
         return require_current
 
@@ -475,10 +522,12 @@ class HetznerRobotScreen(WorkspaceScreen):
                 return
             confirmed = await self.app.push_screen_wait(self._reset_confirmation(review))
             if not confirmed or self.app.demo_mode or not self.is_attached:
-                self._status("Reset cancelled.")
+                self._status(tr("Reset cancelled."))
                 return
             require_current()
-            self._status(f"Submitting {method} reset…")
+            self._status(
+                tr("Submitting software reset…") if method == "software" else tr("Submitting hardware reset…")
+            )
             receipt = await service.apply_reset(
                 number, method, expected=review, require_current=require_current,
             )
@@ -486,7 +535,7 @@ class HetznerRobotScreen(WorkspaceScreen):
                 self._show_result(receipt)
         except (RobotError, UnknownAccountError) as exc:
             if self.is_attached:
-                self._status_error("Robot reset could not proceed.", exc)
+                self._status_error(tr("Robot reset could not proceed."), exc)
         finally:
             if self.is_attached:
                 self._set_busy("")
@@ -497,7 +546,7 @@ class HetznerRobotScreen(WorkspaceScreen):
         if self._busy or self.app.demo_mode or button.disabled or service is None or receipt is None:
             return
         self._set_busy("reset")
-        self._status("Checking the original Robot receipt…")
+        self._status(tr("Checking the original Robot receipt…"))
         self.run_worker(
             self._acknowledge(service, receipt), group="robot-reset", exit_on_error=False,
         )
@@ -511,20 +560,21 @@ class HetznerRobotScreen(WorkspaceScreen):
                 return
             target = review["confirmation_target"]
             name = single_line_text(review["server_name"])
-            address = review["server_address"] or "no public address"
+            address = review["server_address"] or tr("no public address")
+            warning = tr(
+                "Unknown {operation}. Verify the outcome independently. "
+                "The earlier reset may already have happened.",
+                operation=review["operation"],
+            )
             confirmed = await self.app.push_screen_wait(RobotTypedConfirmModal(
-                "Acknowledge unknown reset",
-                literal(
-                    f"{name} · {service.account}/{number} · {address}\n"
-                    f"Unknown {review['operation']}. Verify the outcome independently. "
-                    "The earlier reset may already have happened."
-                ),
-                ["Record the acknowledgement on this receipt", "Keep the provider outcome unknown"],
-                target, "Acknowledge locally", severity="warning",
-                description_on_demo_toggle=lambda: literal("Acknowledgement cancelled."),
+                tr("Acknowledge unknown reset"),
+                literal(f"{name} · {service.account}/{number} · {address}\n{warning}"),
+                [tr("Record the acknowledgement on this receipt"), tr("Keep the provider outcome unknown")],
+                target, tr("Acknowledge locally"), severity="warning",
+                description_on_demo_toggle=lambda: literal(tr("Acknowledgement cancelled.")),
             ))
             if not confirmed or self.app.demo_mode or not self.is_attached:
-                self._status("Acknowledgement cancelled.")
+                self._status(tr("Acknowledgement cancelled."))
                 return
             result = await service.acknowledge_reset(
                 number, marker, expected=review, confirmation=target, surface="tui",
@@ -534,7 +584,7 @@ class HetznerRobotScreen(WorkspaceScreen):
                 self._show_result(result)
         except RobotError as exc:
             if self.is_attached:
-                self._status_error("Robot acknowledgement could not proceed.", exc)
+                self._status_error(tr("Robot acknowledgement could not proceed."), exc)
         finally:
             if self.is_attached:
                 self._set_busy("")
@@ -542,16 +592,16 @@ class HetznerRobotScreen(WorkspaceScreen):
     @staticmethod
     def _receipt_summary(receipt: dict) -> str:
         if receipt["status"] == "accepted":
-            return "Reset accepted. Robot acknowledged the request."
+            return tr("Reset accepted. Robot acknowledged the request.")
         if receipt["status"] == "unknown":
             if receipt.get("disposition"):
-                return "Acknowledged locally. The provider outcome remains unknown."
-            return "Reset unknown. Verify the outcome independently before acting."
+                return tr("Acknowledged locally. The provider outcome remains unknown.")
+            return tr("Reset unknown. Verify the outcome independently before acting.")
         if receipt["status"] == "failed":
             if receipt.get("reason") == "rate_limited":
-                return "Reset failed. Robot rate limit reached."
-            return "Reset failed."
-        return "Reset receipt unavailable."
+                return tr("Reset failed. Robot rate limit reached.")
+            return tr("Reset failed.")
+        return tr("Reset receipt unavailable.")
 
     def _show_result(self, receipt: dict) -> None:
         self._receipt = receipt

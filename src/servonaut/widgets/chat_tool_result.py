@@ -22,11 +22,20 @@ from textual import events
 from textual.content import Content
 from textual.widgets import Collapsible, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.services.memory.trust_notices import MEMORY_TRUST_NOTICE
 from servonaut.utils.markup import literal
 
 #: A result of up to this many lines is shown in full; a longer one folds.
 FOLD_AFTER_LINES = 3
+
+#: Words for the statuses a tool result reports; another one shows as sent.
+_STATUS_WORDS = {
+    "ok": trc("tool result status", "ok"),
+    "error": trc("tool result status", "error"),
+    "timeout": trc("tool result status", "timeout"),
+    "denied": trc("tool result status", "denied"),
+}
 
 _HEADING = re.compile(r"^#{1,6}\s+(\S.*)$")
 
@@ -68,11 +77,12 @@ def result_header(
         name = literal(tool, "bold")
     else:
         name = Content.assemble(
-            Content.styled("Tool result", "dim italic"), " ", literal(tool_call_id, "bold"),
+            Content.styled(tr("Tool result"), "dim italic"),  # not-ui: text style
+            " ", literal(tool_call_id, "bold"),
         )
-    parts = [name, " ", literal(f"({status})", "dim")]
+    parts = [name, " ", literal(f"({_STATUS_WORDS.get(status, status)})", "dim")]
     if allowed_for_chat:
-        parts.extend([" ", Content.styled("allowed for this chat", "$text-success")])
+        parts.extend([" ", Content.styled(tr("allowed for this chat"), "$text-success")])
     return Content.assemble(*parts)
 
 
@@ -115,7 +125,7 @@ class FoldedToolResult(Collapsible):
         if not collapsed:
             return self._header
         more = self._hidden
-        count = Content.styled(f"+{more} line{'s' if more != 1 else ''}", "dim")
+        count = Content.styled(trn("+{count} line", "+{count} lines", count=more), "dim")
         return Content.assemble(self._header, "  ", count, "  ", line_content(self._first))
 
     def watch_collapsed(self, collapsed: bool) -> None:

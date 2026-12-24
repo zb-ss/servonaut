@@ -1,7 +1,16 @@
 """The SSH Certificates screen shows CA results in words, never as raw records."""
 from __future__ import annotations
 
-from servonaut.screens._ca_text import audit_text, enroll_text, report_text, status_text
+import ast
+import inspect
+from types import SimpleNamespace
+
+from servonaut.screens._ca_text import (
+    _JOB_STATES, _STEP_CHECKS, _STEP_NAMES, audit_text, enroll_text, report_text, status_text,
+)
+from servonaut.screens.ca import _USER_CA_ROLES
+from servonaut.services.vault import ca_enrollment
+from servonaut.services.vault.ca_client import CaStatus
 
 SERVER_ID = "server-0001-web"
 LABELS = {SERVER_ID: "server-1 (192.0.2.10)"}
@@ -116,3 +125,30 @@ def test_other_reports_use_the_cli_rows():
         "results.1.server: server-1",
         "results.1.status: ok",
     ]
+
+
+def _first_words(call: str, position: int = 0) -> set[str]:
+    """The literal argument at *position* of every ``call(...)`` in the enrollment code."""
+    return {
+        node.args[position].value
+        for node in ast.walk(ast.parse(inspect.getsource(ca_enrollment)))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == call
+        and len(node.args) > position and isinstance(node.args[position], ast.Constant)
+    }
+
+
+def test_every_enrollment_step_and_result_has_its_words():
+    steps, results = _first_words("EnrollmentStep"), _first_words("EnrollmentResult")
+    assert {"precheck", "rollback"} <= steps and "rolled_back" in results
+    assert steps <= set(_STEP_NAMES)
+    assert _first_words("EnrollmentStep", 1) == set(_STEP_CHECKS)
+    # A success is told in a sentence of its own.
+    assert results - {"succeeded"} <= set(_JOB_STATES)
+
+
+def test_every_role_of_a_user_ca_has_its_words():
+    trust = SimpleNamespace(
+        user_ca_previous_fingerprints=("a",), user_ca_next_fingerprint="b", user_ca_fingerprint="c",
+    )
+    roles = CaStatus.user_ca_roles.fget(trust)
+    assert len(roles) == 3 and set(roles.values()) == set(_USER_CA_ROLES)

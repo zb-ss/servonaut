@@ -15,6 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+from servonaut.i18n import tr, trc
 from servonaut.services.vault.ca_certificates import holder_label, when_label
 from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.errors import loggable_failure, vault_failure_reason
@@ -34,7 +35,7 @@ logger = logging.getLogger(__name__)
 # Answers like ``VaultCommandService.ca_certificates``: the certificates a revoke still acts on.
 CertificateLoader = Callable[[], Awaitable[Mapping[str, Any]]]
 
-_COLUMNS = ("Serial", "Member", "Logins", "Valid until")
+_COLUMNS = (tr("Serial"), tr("Member"), tr("Logins"), tr("Valid until"))
 _COLUMN_GAP = "  "
 # The padding on each side of a row.
 _ROW_PADDING = 2
@@ -46,10 +47,10 @@ _MIN_MEMBER_WIDTH = 12
 # The member column's largest share of the room it splits with the logins.
 _MEMBER_SHARE = 0.5
 
-_LOADING = "Loading the team's certificates…"
-_EMPTY = "No certificate in this team can still be revoked. Expired and revoked ones open nothing."
-_NO_MATCH = "No certificate matches the filter."
-_NO_CHOICE = "Enter a positive certificate serial integer."
+_LOADING = tr("Loading the team's certificates…")
+_EMPTY = tr("No certificate in this team can still be revoked. Expired and revoked ones open nothing.")
+_NO_MATCH = tr("No certificate matches the filter.")
+_NO_CHOICE = tr("Enter a positive certificate serial integer.")
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ def _certificates(listing: object) -> list[_Certificate]:
     """The rows of a ``ca_certificates`` answer; raises when it has no certificate list."""
     entries = listing.get("certificates") if isinstance(listing, Mapping) else None
     if not isinstance(entries, list):
-        raise ValueError("the certificate list has an invalid shape")
+        raise ValueError("the certificate list has an invalid shape")  # not-ui: logged, not shown
     rows = []
     for entry in entries:
         if not isinstance(entry, Mapping):
@@ -82,7 +83,7 @@ def _certificates(listing: object) -> list[_Certificate]:
         rows.append(_Certificate(
             serial=serial,
             member=holder_label(entry),
-            logins=", ".join(terminal_safe(login) for login in logins) or "none",
+            logins=trc("between items of a list", ", ").join(terminal_safe(login) for login in logins) or trc("no logins", "none"),
             valid_until=when_label(entry.get("valid_before")),
         ))
     return rows
@@ -121,7 +122,7 @@ def _line(cells: tuple[str, ...], widths: tuple[int, ...]) -> Text:
 class _CertificateList(OptionList):
     """The certificate rows. Enter reviews; a click only picks."""
 
-    BINDINGS = [Binding("enter", "review", "Review", show=False)]
+    BINDINGS = [Binding("enter", "review", tr("Review"), show=False)]
 
     class Review(Message):
         """Enter was pressed on the picked row."""
@@ -146,9 +147,9 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
 
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("up", "pick(-1)", "Previous certificate", show=False, priority=True),
-        Binding("down", "pick(1)", "Next certificate", show=False, priority=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("up", "pick(-1)", tr("Previous certificate"), show=False, priority=True),
+        Binding("down", "pick(1)", tr("Next certificate"), show=False, priority=True),
     ]
     AUTO_FOCUS = "#ca_revoke_filter"
 
@@ -160,20 +161,20 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
         self._picked: int | None = None
         # "loading", "ready", "empty" or "failed".
         self._state = "loading"
-        self._failure = ""
+        self._failure: str | None = None
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Revoke SSH certificate[/bold]", id="ca_revoke_title"),
+            heading=Static(tr("[bold]Revoke SSH certificate[/bold]"), id="ca_revoke_title"),
             body=DialogBody(
                 Static(
-                    "Pick the certificate to revoke. Only certificates that can still open a server are listed.",
+                    tr("Pick the certificate to revoke. Only certificates that can still open a server are listed."),
                     id="ca_revoke_intro",
                 ),
                 Horizontal(
-                    Input(placeholder="Type to filter by member, login, server or serial", id="ca_revoke_filter"),
+                    Input(placeholder=tr("Type to filter by member, login, server or serial"), id="ca_revoke_filter"),
                     Static("", id="ca_revoke_count"),
                     id="ca_revoke_filter_row",
                 ),
@@ -184,15 +185,15 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
                     _CertificateList(id="ca_revoke_list"),
                     id="ca_revoke_certificates",
                 ),
-                Static("Not in the list? Serial number", id="ca_revoke_serial_label"),
-                Input(placeholder="Serial integer (e.g. 42) — leave empty to use the one picked above",
+                Static(tr("Not in the list? Serial number"), id="ca_revoke_serial_label"),
+                Input(placeholder=tr("Serial integer (e.g. 42) — leave empty to use the one picked above"),
                       id="ca_revoke_serial"),
-                Static("Reason (optional)"),
-                Input(placeholder="Compromised laptop, rotation, …", id="ca_revoke_note"),
+                Static(tr("Reason (optional)")),
+                Input(placeholder=tr("Compromised laptop, rotation, …"), id="ca_revoke_note"),
             ),
             actions=DialogActions(
-                Button("Cancel", id="ca_revoke_cancel"),
-                Button("Review…", id="ca_revoke_confirm", variant="warning"),
+                Button(tr("Cancel"), id="ca_revoke_cancel"),
+                Button(tr("Review…"), id="ca_revoke_confirm", variant="warning"),
             ),
             id="ca_revoke_modal",
             size="standard",
@@ -202,7 +203,7 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
     def on_mount(self) -> None:
         self._render_list()
         if self._loader is None:
-            self._fail("not available in this session")
+            self._fail(None)
             return
         self.query_one("#ca_revoke_loading", BusyIndicator).start(_LOADING)
         self.run_worker(self._load(self._loader), group="ca_revoke_list")
@@ -220,9 +221,9 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
         if not certificates:
             self._focus_serial()
 
-    def _fail(self, reason: str) -> None:
+    def _fail(self, reason: str | None) -> None:
         self._state = "failed"
-        self._failure = reason.rstrip(". ")
+        self._failure = None if reason is None else reason.rstrip(". ")
         self._render_list()
         self._focus_serial()
 
@@ -254,9 +255,14 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
 
     def _message(self) -> str:
         if self._state == "failed":
-            return (
-                f"Couldn't load the team's certificates ({self.scrub_for_display(self._failure)}). "
-                "Type the serial number instead."
+            if self._failure is None:
+                return tr(
+                    "Couldn't load the team's certificates (not available in this session). "
+                    "Type the serial number instead."
+                )
+            return tr(
+                "Couldn't load the team's certificates ({reason}). Type the serial number instead.",
+                reason=self.scrub_for_display(self._failure),
             )
         if self._state == "empty":
             return _EMPTY
@@ -276,7 +282,8 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
         # A filter over a list that never came, or is empty, could not do anything.
         self.query_one("#ca_revoke_filter_row").display = self._state in ("loading", "ready")
         count = self.query_one("#ca_revoke_count", Static)
-        count.update(f"{len(self._shown)} of {len(self._certificates)}" if self._state == "ready" else "")
+        shown = tr("{shown} of {total}", shown=len(self._shown), total=len(self._certificates))
+        count.update(shown if self._state == "ready" else "")
         message = self.query_one("#ca_revoke_message", Static)
         text = self._message()
         message.update(literal(text))
@@ -324,7 +331,7 @@ class CaRevokeModal(ModalScreen[tuple[int, str | None] | None]):
 
     def _sync_review_label(self) -> None:
         serial = self._chosen_serial()
-        label = "Review…" if serial is None else f"Review revoke of #{serial}…"
+        label = tr("Review…") if serial is None else tr("Review revoke of #{serial}…", serial=serial)
         button = self.query_one("#ca_revoke_confirm", Button)
         if str(button.label) != label:
             button.label = label

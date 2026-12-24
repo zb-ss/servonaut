@@ -19,6 +19,7 @@ from pathlib import Path
 
 from typing import Any, Optional, Sequence
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -56,7 +57,7 @@ class AITopUpModal(ModalScreen[Optional[str]]):
     BILLING_ACTION = "__billing__"
 
     BINDINGS = [
-        Binding("escape", "dismiss_none", "Cancel", show=True),
+        Binding("escape", "dismiss_none", tr("Cancel"), show=True),
     ]
 
     CSS_PATH = Path(__file__).parent.parent / "styles/screens/ai_choice_dialogs.tcss"
@@ -125,10 +126,12 @@ class AITopUpModal(ModalScreen[Optional[str]]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         body = (
-            "Open billing in your browser to review available top-up options."
+            tr("Open billing in your browser to review available top-up options.")
             if self._show_billing_action and not self._packs else
-            "Pick a pack to open Stripe Checkout in your browser. Your "
-            "available balance updates after checkout completes."
+            tr(
+                "Pick a pack to open Stripe Checkout in your browser. Your "
+                "available balance updates after checkout completes."
+            )
         )
         children = [
             Static(
@@ -145,7 +148,7 @@ class AITopUpModal(ModalScreen[Optional[str]]):
                                     classes="ai_topup_pack_details",
                                 ),
                                 Button(
-                                    "Choose",
+                                    tr("Choose"),
                                     id=f"btn_topup_{index}",
                                     variant="primary",
                                 ),
@@ -154,7 +157,7 @@ class AITopUpModal(ModalScreen[Optional[str]]):
                             for index, pack in enumerate(self._packs)
                         ],
                         *(
-                            [Button("Open billing", id="btn_topup_billing", variant="default")]
+                            [Button(tr("Open billing"), id="btn_topup_billing", variant="default")]
                             if self._show_billing_action else []
                         ),
                         id="ai_topup_catalog",
@@ -165,7 +168,7 @@ class AITopUpModal(ModalScreen[Optional[str]]):
         ]
         frame = DialogFrame(
             heading=Static(
-                "[bold $text-accent]Top up Servonaut AI[/bold $text-accent]",
+                tr("[bold $text-accent]Top up Servonaut AI[/bold $text-accent]"),
                 id="ai_topup_title",
             ),
             body=DialogContent(*children),
@@ -179,7 +182,7 @@ class AITopUpModal(ModalScreen[Optional[str]]):
                 ) if self._reason else None
             ),
             actions=DialogActions(
-                Button("Cancel", id="btn_topup_cancel", variant="default"),
+                Button(tr("Cancel"), id="btn_topup_cancel", variant="default"),
                 id="ai_topup_cancel",
             ),
             id="ai_topup_container",
@@ -206,7 +209,7 @@ class AITopUpModal(ModalScreen[Optional[str]]):
         price = escape(safe_terminal_text(getattr(pack, "display_price", "")))
         credit = escape(safe_terminal_text(getattr(pack, "display_credit", "")))
         details = " · ".join(
-            part for part in (price, f"adds {credit}" if credit else "") if part
+            part for part in (price, tr("adds {credit}", credit=credit) if credit else "") if part
         )
         return f"[bold]{label}[/bold] — {details}" if details else label
 

@@ -8,7 +8,7 @@ from datetime import datetime
 import logging
 import sys
 import time
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Optional, Sequence
 
 from textual import events, on
 from textual.app import ComposeResult
@@ -19,6 +19,7 @@ from textual.worker import Worker
 from textual.widgets import Button, RadioButton, RadioSet, Static
 
 from servonaut import get_version
+from servonaut.i18n import tr, trc, trn
 from servonaut.runtime import DistributionKind, RuntimeLayout
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.services.client_identity import (
@@ -65,6 +66,8 @@ STACK_BREAKPOINT_WIDTH = 95
 
 _RELEASES_TAG_BASE = "https://github.com/zb-ss/servonaut/releases/tag/v"
 _APT_UPGRADE_COMMAND = APT_UPGRADE_COMMAND
+_PIP_UPGRADE_COMMAND = "pip install --upgrade servonaut"  # not-ui: command
+_PIPX_UPGRADE_COMMAND = "pipx upgrade servonaut"  # not-ui: command
 
 _CHECK_ERROR_RESULTS = frozenset({
     UpdateCheckResult.OFFLINE,
@@ -75,12 +78,12 @@ _CHECK_ERROR_RESULTS = frozenset({
 })
 
 # Shown when a failed check left no reason of its own.
-_STATUS_FALLBACK_FAILURE = "The last update check did not complete. Try again."
+_STATUS_FALLBACK_FAILURE = tr("The last update check did not complete. Try again.")
 
 _CHECK_OUTCOME_NOTIFICATIONS: dict[str, tuple[str, str]] = {
-    "busy": ("An update check is already running.", "information"),
-    "skipped": ("Automatic updates are turned off for this session.", "information"),
-    "failed": ("Couldn't start an update check.", "error"),
+    "busy": (tr("An update check is already running."), "information"),
+    "skipped": (tr("Automatic updates are turned off for this session."), "information"),
+    "failed": (tr("Couldn't start an update check."), "error"),
 }
 
 
@@ -108,20 +111,65 @@ _AppCheck = tuple[
     Optional[UpdateCheckResult], Optional[str], Optional[str], Optional[str], Optional[float],
 ]
 
-_UNNAMED_RELEASE = "The newest release"
-_BUILD_PENDING_DETAIL = "The build for this system hasn't been published yet. Check again later."
+# Stands for an unavailable release whose version is not known.
+_UNNAMED_RELEASE = "unnamed"
+_BUILD_PENDING_DETAIL = tr(
+    "The build for this system hasn't been published yet. Check again later."
+)
+
+
+def _platform_name(platform_name: Optional[str] = None) -> Optional[str]:
+    """Product name of the operating system, or None when it has none here."""
+    plat = (platform_name if platform_name is not None else sys.platform).lower()
+    if plat == "darwin":
+        return "macOS"  # not-ui: product name
+    if plat.startswith("linux"):
+        return "Linux"  # not-ui: product name
+    if plat == "win32":
+        return "Windows"  # not-ui: product name
+    return None
 
 
 def _platform_label(platform_name: Optional[str] = None) -> str:
-    """Human-readable operating system name for the "isn't available" headline."""
-    plat = (platform_name if platform_name is not None else sys.platform).lower()
-    if plat == "darwin":
-        return "macOS"
-    if plat.startswith("linux"):
-        return "Linux"
-    if plat == "win32":
-        return "Windows"
-    return "this system"
+    """Human-readable operating system name."""
+    return _platform_name(platform_name) or tr("this system")
+
+
+def _ready_line(version: str, postponed: bool) -> str:
+    """Status line of an update that is downloaded; *version* may be empty."""
+    if postponed:
+        return tr("{version} is ready", version=version) if version else tr("An update is ready")
+    if version:
+        return tr(
+            "{version} is ready  ·  starts the next time you open Servonaut", version=version,
+        )
+    return tr("An update is ready  ·  starts the next time you open Servonaut")
+
+
+def _offered_line(version: str, postponed: bool) -> str:
+    """Status line of an update that is not downloaded yet; *version* may be empty."""
+    if postponed:
+        return (
+            tr("{version} is available", version=version) if version
+            else tr("An update is available")
+        )
+    if version:
+        return tr("{version} is available  ·  will install in the background", version=version)
+    return tr("An update is available  ·  will install in the background")
+
+
+def _unavailable_headline(release: str) -> str:
+    """Headline for a release that has no build for this system."""
+    platform = _platform_name()
+    if release == _UNNAMED_RELEASE:
+        if platform is None:
+            return tr("The newest release isn't available for this system yet")
+        return tr("The newest release isn't available for {platform} yet", platform=platform)
+    if platform is None:
+        return tr("{version} isn't available for this system yet", version=release)
+    return tr(
+        "{version} isn't available for {platform} yet", version=release, platform=platform,
+    )
 
 
 def _offered_version(result: Optional[UpdateCheckResult], latest: Optional[str]) -> Optional[str]:
@@ -153,42 +201,111 @@ def describe_install_kind(
 ) -> str:
     """Human-readable label describing how Servonaut was installed."""
     if install_kind == DistributionKind.PIPX.value:
-        return "installed with pipx"
+        return tr("installed with pipx")
     if _is_apt_install(
         install_kind, platform_name=platform_name, apt_managed=apt_managed,
     ):
-        return "installed from the Servonaut APT repository"
+        return tr("installed from the Servonaut APT repository")
     if install_kind == DistributionKind.PIP.value:
-        return "installed with pip"
+        return tr("installed with pip")
     if install_kind == DistributionKind.SOURCE.value:
-        return "source checkout"
+        return tr("source checkout")
     if install_kind == DistributionKind.FROZEN_CLI.value:
-        return "standalone build"
+        return tr("standalone build")
     if install_kind == DistributionKind.PACKAGED_DESKTOP.value:
         plat = (platform_name if platform_name is not None else sys.platform).lower()
         if plat == "darwin":
-            return "macOS app"
+            return tr("macOS app")
         if plat.startswith("linux"):
-            return "Linux desktop app"
-        return "desktop app"
+            return tr("Linux desktop app")
+        return tr("desktop app")
     cleaned = _terminal_safe(install_kind).strip()
-    return f"installed ({cleaned})" if cleaned else "unknown installation"
+    return tr("installed ({kind})", kind=cleaned) if cleaned else tr("unknown installation")
 
 
-def format_checked_ago(checked_at: float, *, now: Optional[float] = None) -> str:
-    """Format a relative elapsed timestamp for the last interactive update check."""
+# Keyed by what the age belongs to ("" = the age alone), then by its unit.
+_AGE_MESSAGES: dict[str, dict[str, Callable[[int], str]]] = {
+    "": {
+        "now": lambda count: tr("just now"),
+        "minutes": lambda count: trn("{count} min ago", "{count} min ago", count=count),
+        "hours": lambda count: trn("{count} hr ago", "{count} hrs ago", count=count),
+        "days": lambda count: trn("{count} day ago", "{count} days ago", count=count),
+    },
+    "checked": {
+        "now": lambda count: tr("checked just now"),
+        "minutes": lambda count: trn(
+            "checked {count} min ago", "checked {count} min ago", count=count,
+        ),
+        "hours": lambda count: trn(
+            "checked {count} hr ago", "checked {count} hrs ago", count=count,
+        ),
+        "days": lambda count: trn(
+            "checked {count} day ago", "checked {count} days ago", count=count,
+        ),
+    },
+    "tried": {
+        "now": lambda count: tr("tried just now"),
+        "minutes": lambda count: trn(
+            "tried {count} min ago", "tried {count} min ago", count=count,
+        ),
+        "hours": lambda count: trn(
+            "tried {count} hr ago", "tried {count} hrs ago", count=count,
+        ),
+        "days": lambda count: trn(
+            "tried {count} day ago", "tried {count} days ago", count=count,
+        ),
+    },
+}
+
+# Separates the independent parts of a status line.
+_PART_SEPARATOR = "  ·  "
+
+
+def format_checked_ago(
+    checked_at: float, *, now: Optional[float] = None, lead: str = "",
+) -> str:
+    """Format a relative elapsed timestamp for the last interactive update check.
+
+    *lead* is ``"checked"`` or ``"tried"`` to say what happened then.
+    """
     current = time.time() if now is None else now
     elapsed = max(0, int(current - checked_at))
+    messages = _AGE_MESSAGES[lead]
     if elapsed < 60:
-        return "just now"
+        return messages["now"](0)
     minutes = elapsed // 60
     if minutes < 60:
-        return f"{minutes} min ago"
+        return messages["minutes"](minutes)
     hours = minutes // 60
     if hours < 24:
-        return f"{hours} hr ago" if hours == 1 else f"{hours} hrs ago"
-    days = hours // 24
-    return f"{days} day ago" if days == 1 else f"{days} days ago"
+        return messages["hours"](hours)
+    return messages["days"](hours // 24)
+
+
+# Monday first, as ``datetime.weekday`` counts.
+_WEEKDAYS = (
+    trc("short weekday", "Mon"),
+    trc("short weekday", "Tue"),
+    trc("short weekday", "Wed"),
+    trc("short weekday", "Thu"),
+    trc("short weekday", "Fri"),
+    trc("short weekday", "Sat"),
+    trc("short weekday", "Sun"),
+)
+_MONTHS = (
+    trc("short month", "Jan"),
+    trc("short month", "Feb"),
+    trc("short month", "Mar"),
+    trc("short month", "Apr"),
+    trc("short month", "May"),
+    trc("short month", "Jun"),
+    trc("short month", "Jul"),
+    trc("short month", "Aug"),
+    trc("short month", "Sep"),
+    trc("short month", "Oct"),
+    trc("short month", "Nov"),
+    trc("short month", "Dec"),
+)
 
 
 def format_postponed_until(timestamp: float) -> str:
@@ -197,7 +314,13 @@ def format_postponed_until(timestamp: float) -> str:
         dt = datetime.fromtimestamp(timestamp).astimezone()
     except (OverflowError, OSError, TypeError, ValueError):
         return ""
-    return f"{dt:%a} {dt.day} {dt:%b}, {dt:%H:%M}"
+    return tr(
+        "{weekday} {day} {month}, {time}",
+        weekday=_WEEKDAYS[dt.weekday()],
+        day=dt.day,
+        month=_MONTHS[dt.month - 1],
+        time=f"{dt:%H:%M}",
+    )
 
 
 def format_old_sessions(roles: Sequence[str], installed_version: str) -> str:
@@ -205,42 +328,95 @@ def format_old_sessions(roles: Sequence[str], installed_version: str) -> str:
     cleaned = [_terminal_safe(role).strip().lower() for role in roles if str(role).strip()]
     if not cleaned:
         return ""
-    ver = _terminal_safe(installed_version).strip() or "the previous version"
+    ver = _terminal_safe(installed_version).strip()
     counts = Counter(cleaned)
-    total = sum(counts.values())
 
     if len(counts) == 1:
         role, count = next(iter(counts.items()))
-        if role == "mcp":
-            if count == 1:
-                return f"1 MCP server keeps {ver} until your agent restarts it"
-            return f"{count} MCP servers keep {ver} until your agents restart them"
-        if role == "relay":
-            if count == 1:
-                return f"1 relay listener keeps {ver} until it restarts"
-            return f"{count} relay listeners keep {ver} until they restart"
-        if role in {"cli", "tui"}:
-            if count == 1:
-                return f"1 other session keeps {ver} until it restarts"
-            return f"{count} other sessions keep {ver} until they restart"
-        if count == 1:
-            return f"1 {role} session keeps {ver} until it restarts"
-        return f"{count} {role} sessions keep {ver} until they restart"
+        if ver:
+            return _one_role_line(role, count, ver)
+        return _one_role_previous_line(role, count)
 
-    parts = []
-    for role in sorted(counts):
-        count = counts[role]
-        if role == "mcp":
-            label = "MCP server" if count == 1 else "MCP servers"
-        elif role == "relay":
-            label = "relay listener" if count == 1 else "relay listeners"
-        elif role == "cli":
-            label = "CLI session" if count == 1 else "CLI sessions"
-        else:
-            label = f"{role} session" if count == 1 else f"{role} sessions"
-        parts.append(f"{count} {label}")
-    joined = ", ".join(parts)
-    return f"{total} sessions ({joined}) keep {ver} until they restart"
+    # TRANSLATORS: goes between the items of a list, such as "1 window, 2 relay listeners"
+    separator = trc("between items of a list", ", ")
+    joined = separator.join(_role_count(role, counts[role]) for role in sorted(counts))
+    total = sum(counts.values())
+    if ver:
+        return trn(
+            "{count} session ({sessions}) keeps {version} until it restarts",
+            "{count} sessions ({sessions}) keep {version} until they restart",
+            count=total, sessions=joined, version=ver,
+        )
+    return trn(
+        "{count} session ({sessions}) keeps the previous version until it restarts",
+        "{count} sessions ({sessions}) keep the previous version until they restart",
+        count=total, sessions=joined,
+    )
+
+
+def _one_role_line(role: str, count: int, version: str) -> str:
+    """Sessions of one role that keep *version*."""
+    if role == "mcp":
+        return trn(
+            "{count} MCP server keeps {version} until your agent restarts it",
+            "{count} MCP servers keep {version} until your agents restart them",
+            count=count, version=version,
+        )
+    if role == "relay":
+        return trn(
+            "{count} relay listener keeps {version} until it restarts",
+            "{count} relay listeners keep {version} until they restart",
+            count=count, version=version,
+        )
+    if role in {"cli", "tui"}:
+        return trn(
+            "{count} other session keeps {version} until it restarts",
+            "{count} other sessions keep {version} until they restart",
+            count=count, version=version,
+        )
+    return trn(
+        "{count} {role} session keeps {version} until it restarts",
+        "{count} {role} sessions keep {version} until they restart",
+        count=count, role=role, version=version,
+    )
+
+
+def _one_role_previous_line(role: str, count: int) -> str:
+    """Like :func:`_one_role_line`, when the version they keep is not known."""
+    if role == "mcp":
+        return trn(
+            "{count} MCP server keeps the previous version until your agent restarts it",
+            "{count} MCP servers keep the previous version until your agents restart them",
+            count=count,
+        )
+    if role == "relay":
+        return trn(
+            "{count} relay listener keeps the previous version until it restarts",
+            "{count} relay listeners keep the previous version until they restart",
+            count=count,
+        )
+    if role in {"cli", "tui"}:
+        return trn(
+            "{count} other session keeps the previous version until it restarts",
+            "{count} other sessions keep the previous version until they restart",
+            count=count,
+        )
+    return trn(
+        "{count} {role} session keeps the previous version until it restarts",
+        "{count} {role} sessions keep the previous version until they restart",
+        count=count, role=role,
+    )
+
+
+def _role_count(role: str, count: int) -> str:
+    """One entry of the list of sessions by role."""
+    if role == "mcp":
+        return trn("{count} MCP server", "{count} MCP servers", count=count)
+    if role == "relay":
+        return trn("{count} relay listener", "{count} relay listeners", count=count)
+    if role == "cli":
+        return trn("{count} CLI session", "{count} CLI sessions", count=count)
+    return trn("{count} {role} session", "{count} {role} sessions", count=count, role=role)
 
 
 def format_server_minimum_hint(
@@ -342,8 +518,8 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
     """Settings panel for update status, release channel, and update schedule."""
 
     PANEL_ID = "updates"
-    TITLE = "Updates"
-    DESCRIPTION = "Automatic update status, release channel, and version requirements."
+    TITLE = tr("Updates")
+    DESCRIPTION = tr("Automatic update status, release channel, and version requirements.")
     # Nothing sensitive here; versions and install kind stay visible in demo mode.
     DEMO_REDACTED_FIELDS: Dict[str, Any] = {}
 
@@ -384,7 +560,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         """Yield version summary, live update status, and release channel."""
         with Vertical(id="updates_summary_section", classes="settings-form-section"):
             with Horizontal(id="updates_installed_row", classes="updates-row"):
-                yield Static("Installed", id="updates_installed_label", classes="updates-label", markup=False)
+                yield Static(tr("Installed"), id="updates_installed_label", classes="updates-label", markup=False)
                 yield Static(
                     "",
                     id="updates_installed_value",
@@ -392,7 +568,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                     markup=False,
                 )
             with Horizontal(id="updates_status_row", classes="updates-row"):
-                yield Static("Status", classes="updates-label", markup=False)
+                yield Static(tr("Status"), classes="updates-label", markup=False)
                 with Vertical(id="updates_status_body"):
                     yield Static(
                         "",
@@ -414,15 +590,15 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                     )
                     with Horizontal(id="updates_status_links"):
                         yield LinkButton(
-                            "What's new →",
+                            tr("What's new →"),
                             id="updates_link_release_notes",
                         )
                         yield LinkButton(
-                            "Details →",
+                            tr("Details →"),
                             id="updates_link_details",
                         )
                         yield LinkButton(
-                            "Download and install →",
+                            tr("Download and install →"),
                             id="updates_link_download",
                         )
                     yield Static(
@@ -433,23 +609,23 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                     )
                     yield BusyIndicator(id="updates_busy")
                 with Vertical(id="updates_status_actions"):
-                    yield Button("Check now", id="updates_btn_check", variant="default")
-                    yield Button("Postpone 24 h", id="updates_btn_postpone", variant="default")
-                    yield Button("Try now", id="updates_btn_try", variant="primary")
-                    yield Button("Update now", id="updates_btn_update", variant="primary")
-                    yield Button("Install on quit", id="updates_btn_macos_install", variant="primary", classes="hidden")
-                    yield Button("Restart Servonaut", id="updates_btn_restart", variant="primary", classes="hidden")
+                    yield Button(tr("Check now"), id="updates_btn_check", variant="default")
+                    yield Button(tr("Postpone 24 h"), id="updates_btn_postpone", variant="default")
+                    yield Button(tr("Try now"), id="updates_btn_try", variant="primary")
+                    yield Button(tr("Update now"), id="updates_btn_update", variant="primary")
+                    yield Button(tr("Install on quit"), id="updates_btn_macos_install", variant="primary", classes="hidden")
+                    yield Button(tr("Restart Servonaut"), id="updates_btn_restart", variant="primary", classes="hidden")
 
         with Vertical(id="updates_channel_section", classes="settings-form-section"):
-            yield Static("Release channel", id="updates_channel_title", classes="settings-group-title", markup=False)
+            yield Static(tr("Release channel"), id="updates_channel_title", classes="settings-group-title", markup=False)
             yield RadioSet(
                 RadioButton(
-                    "Stable — recommended",
+                    tr("Stable — recommended"),
                     id="updates_channel_stable",
                     value=True,
                 ),
                 RadioButton(
-                    "Release candidates — early access to the next version; may have rough edges",
+                    tr("Release candidates — early access to the next version; may have rough edges"),
                     id="updates_channel_rc",
                 ),
                 id="updates_channel_radio",
@@ -467,9 +643,11 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                 markup=False,
             )
             yield Static(
-                "Updates install automatically in the background and take effect "
-                "the next time Servonaut starts. Sessions already running (other "
-                "windows, MCP servers) keep their version until they restart.",
+                tr(
+                    "Updates install automatically in the background and take effect "
+                    "the next time Servonaut starts. Sessions already running (other "
+                    "windows, MCP servers) keep their version until they restart."
+                ),
                 id="updates_auto_note",
                 classes="updates-note",
                 markup=False,
@@ -726,7 +904,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
     def collect(self) -> Dict[str, Any]:
         channel = self._selected_channel()
         if channel not in ("stable", "rc"):
-            raise ValidationError("updates_channel_radio", "Choose Stable or Release candidates.")
+            raise ValidationError("updates_channel_radio", tr("Choose Stable or Release candidates."))
         return {"channel": channel}
 
     def persist(self) -> None:
@@ -735,7 +913,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         fields = self.collect()
         channel: Channel = fields["channel"]
         if self._status.state == "managed_elsewhere" and not self._status.channel_selectable:
-            self._finish_save("No changes to save.")
+            self._finish_save(tr("No changes to save."))
             return
         self._saving_channel = True
         if self._status_worker is not None:
@@ -756,12 +934,12 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             if not self._is_live():
                 return
             if snapshot is None:
-                message = "Couldn't save the update channel right now. Try again."
+                message = tr("Couldn't save the update channel right now. Try again.")
                 self.mark_field_error("updates_channel_radio", message)
                 self.app.notify(message, severity="warning", markup=False)
                 return
             self._set_radio_channel(snapshot.channel)
-            self._finish_save("Release channel saved.")
+            self._finish_save(tr("Release channel saved."))
             self._accept_snapshot(snapshot, redraw=True)
             if snapshot.state == "managed_elsewhere":
                 # The packaged app has no background updater to notice the
@@ -803,13 +981,13 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         self._showing_check_failure = False
         self._showing_unavailable_release = False
 
-        installed = _terminal_safe(status.installed_version or get_version()).strip() or "unknown"
+        installed = _terminal_safe(status.installed_version or get_version()).strip() or tr("unknown")
         install_kind = status.install_kind or ""
         apt_managed = self._effective_apt_managed(install_kind)
         install_label = describe_install_kind(install_kind, apt_managed=apt_managed)
         apt_state = getattr(self.app, "apt_upgrade_state", None)
 
-        self.query_one("#updates_installed_label", Static).update("Running" if apt_state is not None else "Installed")
+        self.query_one("#updates_installed_label", Static).update(tr("Running") if apt_state is not None else tr("Installed"))
         self.query_one("#updates_installed_value", Static).update(
             f"{installed}  ·  {install_label}"
         )
@@ -861,26 +1039,27 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             btn_restart.display = True
             primary_widget.add_class("-accent")
         elif apt_state is not None and apt_state.change is AptChange.REMOVED:
-            primary_text = "The Servonaut package was removed."
-            secondary_text = "This running window remains available until you close it."
+            primary_text = tr("The Servonaut package was removed.")
+            secondary_text = tr("This running window remains available until you close it.")
             primary_widget.add_class("-warning")
         elif apt_state is not None and apt_state.change is AptChange.DEFERRED:
-            primary_text = "Waiting for the Servonaut package to finish configuring."
+            primary_text = tr("Waiting for the Servonaut package to finish configuring.")
             primary_widget.add_class("-warning")
         elif required_min:
             # State 4 — service requires a newer version (server minimum).
             hint = format_server_minimum_hint(
                 install_kind, apt_managed=apt_managed, policy=self._policy,
             )
-            primary_text = (
-                f"servonaut.dev needs {required_min} or later for team, "
-                "vault and AI features."
+            primary_text = tr(
+                "servonaut.dev needs {version} or later for team, "
+                "vault and AI features.",
+                version=required_min,
             )
             if _is_apt_install(install_kind, apt_managed=apt_managed):
-                secondary_text = "Local features keep working. To update now, run:"
+                secondary_text = tr("Local features keep working. To update now, run:")
                 command_text = hint
             else:
-                secondary_text = f"Local features keep working.  Update: {hint}"
+                secondary_text = tr("Local features keep working.  Update: {hint}", hint=hint)
             primary_widget.add_class("-warning")
             if _can_run_in_app_update(install_kind, apt_managed=apt_managed):
                 btn_update.display = True
@@ -902,22 +1081,27 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                 self._configure_release_notes_link(link_notes, notes_ver)
         elif status.ready_for_other_channel and status.target_version:
             target = _terminal_safe(status.target_version).strip()
-            primary_text = (
-                f"{target} was prepared for Release candidates and won't be used "
-                "on the Stable channel. You'll get the next stable release."
+            primary_text = tr(
+                "{version} was prepared for Release candidates and won't be used "
+                "on the Stable channel. You'll get the next stable release.",
+                version=target,
             )
             btn_check.display = True
         elif pinned_version and not status.ready_for_offer:
             # Manual install pinned to a specific version; not an error state
             # and never offers Postpone.
             if pinned_until_newer_than:
-                resume = (
-                    f"automatic updates resume when a release newer than "
-                    f"{pinned_until_newer_than} is out"
+                primary_text = tr(
+                    "Pinned to {version} by a manual install  ·  automatic updates resume "
+                    "when a release newer than {newest} is out",
+                    version=pinned_version, newest=pinned_until_newer_than,
                 )
             else:
-                resume = "automatic updates resume when a newer release is out"
-            primary_text = f"Pinned to {pinned_version} by a manual install  ·  {resume}"
+                primary_text = tr(
+                    "Pinned to {version} by a manual install  ·  automatic updates resume "
+                    "when a newer release is out",
+                    version=pinned_version,
+                )
             if self._check_error:
                 secondary_text = _terminal_safe(self._check_error).strip()
             btn_check.display = True
@@ -925,16 +1109,19 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             # State 3 — update failed / rolled back.
             target = _terminal_safe(status.target_version or "").strip()
             if target:
-                primary_text = (
-                    f"The update to {target} did not start correctly, "
-                    f"so Servonaut kept {installed}."
+                primary_text = tr(
+                    "The update to {version} did not start correctly, "
+                    "so Servonaut kept {installed}.",
+                    version=target,
+                    installed=installed,
                 )
             else:
-                primary_text = (
+                primary_text = tr(
                     "The last update did not start correctly, "
-                    f"so Servonaut kept {installed}."
+                    "so Servonaut kept {installed}.",
+                    installed=installed,
                 )
-            secondary_text = "It will try again at a later start."
+            secondary_text = tr("It will try again at a later start.")
             primary_widget.add_class("-error")
             btn_try.display = True
             failure_text = _terminal_safe(status.last_failure or "").strip()
@@ -942,7 +1129,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                 redactor = getattr(self.app, "redact_display_text", None)
                 if callable(redactor):
                     failure_text = redactor(failure_text)
-                link_details.label = "Hide details" if self._details_expanded else "Details →"
+                link_details.label = tr("Hide details") if self._details_expanded else tr("Details →")
                 link_details.display = True
                 details_widget.update(failure_text)
                 details_widget.display = self._details_expanded
@@ -954,25 +1141,21 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                 if status.postponed_until is not None else ""
             )
             if status.state == "ready":
-                primary_text = f"{target or 'An update'} is ready"
-                if not when:
-                    primary_text += "  ·  starts the next time you open Servonaut"
+                primary_text = _ready_line(target, postponed=bool(when))
             elif status.state == "building":
                 primary_text = (
-                    f"Preparing {target} in the background…"
+                    tr("Preparing {version} in the background…", version=target)
                     if target
-                    else "Preparing an update in the background…"
+                    else tr("Preparing an update in the background…")
                 )
             else:
-                primary_text = f"{target or 'An update'} is available"
-                if not when:
-                    primary_text += "  ·  will install in the background"
+                primary_text = _offered_line(target, postponed=bool(when))
             primary_widget.add_class("-accent")
 
             detail_lines = []
             if when:
                 detail_lines.append(
-                    f"Postponed until {when}, installs at the next start after that"
+                    tr("Postponed until {when}, installs at the next start after that", when=when)
                 )
             if status.old_sessions:
                 sessions_line = format_old_sessions(status.old_sessions, status.old_session_version or "")
@@ -990,17 +1173,15 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             # State 1 — up to date (or interactive check found a newer release).
             discovered = _terminal_safe(self._discovered_version or "").strip()
             if self._check_baseline is not None or status.checking:
-                primary_text = "Checking for updates…"
+                primary_text = tr("Checking for updates…")
                 btn_check.display = True
             elif discovered and self._is_newer(discovered, installed):
-                suffix = (
-                    f"  ·  checked {format_checked_ago(self._last_checked_at)}"
-                    if self._last_checked_at is not None
-                    else ""
-                )
-                primary_text = f"{discovered} is available{suffix}"
+                parts = [tr("{version} is available", version=discovered)]
+                if self._last_checked_at is not None:
+                    parts.append(format_checked_ago(self._last_checked_at, lead="checked"))
+                primary_text = _PART_SEPARATOR.join(parts)
                 secondary_text = "\n".join(filter(None, (
-                    "Automatic background update will install it, or update now.",
+                    tr("Automatic background update will install it, or update now."),
                     self._offline_detail(),
                 )))
                 primary_widget.add_class("-accent")
@@ -1087,7 +1268,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         With *app_check*, the app's own last check stands in until a check
         runs here, and no check at all is reported as such.
         """
-        ago = format_checked_ago(self._last_checked_at) if self._last_checked_at is not None else ""
+        checked_at = self._last_checked_at
         error = self._check_error
         unavailable = self._unavailable_release
         unchecked = False
@@ -1098,24 +1279,30 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             unchecked = result is None
         if error:
             self._showing_check_failure = True
-            tried = f"  ·  tried {ago}" if ago else ""
+            parts = [tr("Couldn't check for updates")]
+            if checked_at is not None:
+                parts.append(format_checked_ago(checked_at, lead="tried"))
             return (
-                f"Couldn't check for updates{tried}",
+                _PART_SEPARATOR.join(parts),
                 _terminal_safe(error).strip(),
                 True,
             )
         if unavailable:
             self._showing_unavailable_release = True
-            checked = f"  ·  checked {ago}" if ago else ""
+            parts = [_unavailable_headline(unavailable)]
+            if checked_at is not None:
+                parts.append(format_checked_ago(checked_at, lead="checked"))
             return (
-                f"{unavailable} isn't available for {_platform_label()} yet{checked}",
+                _PART_SEPARATOR.join(parts),
                 _BUILD_PENDING_DETAIL,
                 False,
             )
         if unchecked:
-            return "Not checked yet", "Check now looks for a newer version.", False
-        primary = f"Up to date  ·  checked {ago}" if ago else "Up to date"
-        return primary, idle_secondary, False
+            return tr("Not checked yet"), tr("Check now looks for a newer version."), False
+        parts = [tr("Up to date")]
+        if checked_at is not None:
+            parts.append(format_checked_ago(checked_at, lead="checked"))
+        return _PART_SEPARATOR.join(parts), idle_secondary, False
 
     def _managed_elsewhere_view(
         self,
@@ -1128,8 +1315,8 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         install_kind = status.install_kind or ""
         if _is_apt_install(install_kind, apt_managed=apt_managed):
             return (
-                "Updates are managed by apt.",
-                "To update now, run:",
+                tr("Updates are managed by apt."),
+                tr("To update now, run:"),
                 _APT_UPGRADE_COMMAND,
                 False,
                 False,
@@ -1137,8 +1324,8 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             )
         if install_kind == DistributionKind.SOURCE.value:
             return (
-                "Running from a source checkout — automatic updates are off.",
-                "Update your checkout to get newer versions.",
+                tr("Running from a source checkout — automatic updates are off."),
+                tr("Update your checkout to get newer versions."),
                 "",
                 False,
                 False,
@@ -1146,8 +1333,8 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             )
         if install_kind == DistributionKind.PIP.value:
             return (
-                "Updates are installed with pip.",
-                "To update now: pip install --upgrade servonaut",
+                tr("Updates are installed with pip."),
+                tr("To update now: {command}", command=_PIP_UPGRADE_COMMAND),
                 "",
                 False,
                 False,
@@ -1155,8 +1342,8 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             )
         if install_kind == DistributionKind.PIPX.value:
             return (
-                "Updates are managed by pipx.",
-                "To update now: pipx upgrade servonaut",
+                tr("Updates are managed by pipx."),
+                tr("To update now: {command}", command=_PIPX_UPGRADE_COMMAND),
                 "",
                 False,
                 False,
@@ -1172,7 +1359,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             ).strip()
             if available and (macos_update or self._is_newer(available, status.installed_version)):
                 return (
-                    f"{available} is available",
+                    tr("{version} is available", version=available),
                     self._offline_detail(),
                     "",
                     False,
@@ -1180,13 +1367,13 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                     available,
                 )
             primary, secondary, _ = self._up_to_date_lines(
-                "New releases are available from servonaut.dev/download.", app_check=True,
+                tr("New releases are available from servonaut.dev/download."), app_check=True,
             )
             return (primary, secondary, "", True, False, None)
 
         return (
-            "Updates are managed outside Servonaut.",
-            f"Download newer versions from {DEFAULT_UPDATE_URL}.",
+            tr("Updates are managed outside Servonaut."),
+            tr("Download newer versions from {url}.", url=DEFAULT_UPDATE_URL),
             "",
             False,
             False,
@@ -1197,7 +1384,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         if release_notes_url(version) is None:
             return
         self._release_notes_target = version
-        link.label = f"What's new in {version} →"
+        link.label = tr("What's new in {version} →", version=version)
         link.display = True
 
     def _sync_channel_controls(self, status: UpdateStatus) -> None:
@@ -1220,10 +1407,10 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             suite_display, _ = self._effective_apt_suite()
             if suite_display:
                 apt_summary.update(
-                    f"Release channel: {suite_display} (set in your APT source)"
+                    tr("Release channel: {suite} (set in your APT source)", suite=suite_display)
                 )
             else:
-                apt_summary.update("Release channel: set in your APT source")
+                apt_summary.update(tr("Release channel: set in your APT source"))
             apt_summary.display = True
         else:
             apt_summary.update("")
@@ -1247,15 +1434,17 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         install_kind = status.install_kind or ""
         apt_managed = self._effective_apt_managed(install_kind)
         if _is_apt_install(install_kind, apt_managed=apt_managed):
-            note.update("Servonaut does not modify APT configuration.")
+            note.update(tr("Servonaut does not modify APT configuration."))
             note.display = True
             return
         if self._selected_channel() == "stable" and _is_prerelease_version(
             status.installed_version
         ):
             note.update(
-                "You are running a release candidate. Switching back to Stable "
-                "waits for the next stable release (no downgrade)."
+                tr(
+                    "You are running a release candidate. Switching back to Stable "
+                    "waits for the next stable release (no downgrade)."
+                )
             )
             note.display = True
             return
@@ -1299,13 +1488,13 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             return
         busy = self.query_one("#updates_busy", BusyIndicator)
         if updating:
-            busy.start("Updating Servonaut…")
+            busy.start(tr("Updating Servonaut…"))
         elif self._status is None:
-            busy.start("Reading update status…")
+            busy.start(tr("Reading update status…"))
         elif self._checking_apt:
-            busy.start("Checking installation status…")
+            busy.start(tr("Checking installation status…"))
         elif checking:
-            busy.start("Checking for updates…")
+            busy.start(tr("Checking for updates…"))
         elif busy.is_active:
             busy.stop()
 
@@ -1370,7 +1559,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         self._busy = downloading
         busy = self.query_one("#updates_busy", BusyIndicator)
         if downloading:
-            busy.start("Downloading verified update…")
+            busy.start(tr("Downloading verified update…"))
         else:
             busy.stop()
             self._render_status()
@@ -1466,7 +1655,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         if callable(opener):
             opener(url)
             return
-        self.app.notify(f"Open: {url}", severity="information", markup=False)
+        self.app.notify(tr("Open: {url}", url=url), severity="information", markup=False)
 
     def _update_service(self) -> Optional[UpdateService]:
         existing = getattr(self.app, "update_service", None)
@@ -1489,7 +1678,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         busy = self.query_one("#updates_busy", BusyIndicator)
         self._busy = True
         self._sync_action_busy()
-        busy.start("Checking for updates…")
+        busy.start(tr("Checking for updates…"))
         try:
             service = self._update_service()
             requester = getattr(self.app, "request_update_check", None)
@@ -1570,7 +1759,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             if callable(requester) and outcome not in (None, "queued"):
                 toast_msg, toast_severity = _CHECK_OUTCOME_NOTIFICATIONS.get(
                     str(outcome),
-                    ("Couldn't start an update check.", "error"),
+                    (tr("Couldn't start an update check."), "error"),
                 )
                 self._accept_snapshot(status, redraw=True)
                 self.app.notify(toast_msg, severity=toast_severity, markup=False)
@@ -1589,7 +1778,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         busy = self.query_one("#updates_busy", BusyIndicator)
         self._busy = True
         self._sync_action_busy()
-        busy.start("Postponing update…")
+        busy.start(tr("Postponing update…"))
         try:
             ok = await asyncio.to_thread(postpone_update, version, self._runtime())
             status = await asyncio.to_thread(read_update_status, self._runtime())
@@ -1602,14 +1791,15 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
                     if status.postponed_until is not None else ""
                 )
                 self.app.notify(
-                    f"Postponed {_terminal_safe(version)} until {when}." if when
-                    else f"Postponed {_terminal_safe(version)}.",
+                    tr("Postponed {version} until {when}.", version=_terminal_safe(version), when=when)
+                    if when
+                    else tr("Postponed {version}.", version=_terminal_safe(version)),
                     severity="information",
                     markup=False,
                 )
             else:
                 self.app.notify(
-                    "This update could not be postponed.",
+                    tr("This update could not be postponed."),
                     severity="warning",
                     markup=False,
                 )
@@ -1626,14 +1816,14 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
         self._sync_action_busy()
         service = self._update_service()
         is_frozen = bool(service is not None and service.runtime.is_frozen)
-        busy.start("Downloading verified update…" if is_frozen else "Updating Servonaut…")
+        busy.start(tr("Downloading verified update…") if is_frozen else tr("Updating Servonaut…"))
         try:
             runner = getattr(self.app, "run_requested_upgrade", None)
             if is_frozen:
                 if service is None:
                     if self._is_live():
                         self.app.notify(
-                            "Updater is unavailable for this installation.",
+                            tr("Updater is unavailable for this installation."),
                             severity="error",
                             markup=False,
                         )
@@ -1647,7 +1837,7 @@ class UpdatesPanel(LayoutRefitMixin, SettingsPanel):
             else:
                 if self._is_live():
                     self.app.notify(
-                        "Updater is unavailable for this installation.",
+                        tr("Updater is unavailable for this installation."),
                         severity="error",
                         markup=False,
                     )

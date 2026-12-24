@@ -29,7 +29,8 @@ from servonaut.widgets.filterable_selection import (
 )
 from textual.widgets import Button, Checkbox, Input, Static
 
-from servonaut.utils.markup import literal
+from servonaut.i18n import tr, trc
+from servonaut.utils.markup import literal, message_content
 
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -70,8 +71,16 @@ _SOURCE_BUTTONS = ("#vault_import_local", "#vault_import_bitwarden")
 _IMPORT_HOLDS = (*_SOURCE_BUTTONS, "#vault_import_confirm", "#vault_import_break_glass", "#vault_import_cidrs")
 
 
-def _which_key(position: int, total: int) -> str:
-    return "the key" if total == 1 else f"key {position} of {total}"
+def _reading_message(position: int, total: int) -> str:
+    if total == 1:
+        return tr("Reading the key from Bitwarden…")
+    return tr("Reading key {position} of {total} from Bitwarden…", position=position, total=total)
+
+
+def _importing_message(position: int, total: int) -> str:
+    if total == 1:
+        return tr("Importing the key…")
+    return tr("Importing key {position} of {total}…", position=position, total=total)
 
 
 class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary | None]):
@@ -88,12 +97,12 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
 
     # The dialog has a search box and a CIDR field: ctrl+ keys only.
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
+        Binding("escape", "cancel", tr("Cancel")),
         *PICKER_BINDINGS,
-        Binding("ctrl+l", "press_button('vault_import_local')", "Local SSH files", show=False),
-        Binding("ctrl+o", "press_button('vault_import_bitwarden')", "Bitwarden", show=False),
-        Binding("ctrl+t", "press_button('vault_import_sort')", "Sort", show=False),
-        Binding("ctrl+s", "press_button('vault_import_confirm')", "Import selected", show=False),
+        Binding("ctrl+l", "press_button('vault_import_local')", tr("Local SSH files"), show=False),
+        Binding("ctrl+o", "press_button('vault_import_bitwarden')", "Bitwarden", show=False),  # not-ui: product name
+        Binding("ctrl+t", "press_button('vault_import_sort')", trc("verb", "Sort"), show=False),
+        Binding("ctrl+s", "press_button('vault_import_confirm')", tr("Import selected"), show=False),
     ]
 
     DEFAULT_CSS = """
@@ -164,7 +173,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         self._confirming = False
         self._importing = False
         self._fallback_redactor: Any = None
-        self._status_raw = "Choose a source to begin."
+        self._status_raw = tr("Choose a source to begin.")
         self._busy = BusyWork(self, "#vault_import_busy", display=self._display)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -207,7 +216,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         # so its key is told in a tooltip rather than on the label.
         sort_buttons = self.query("#vault_import_sort")
         if sort_buttons:
-            sort_buttons.first(Button).tooltip = "Change the sort order (Ctrl+T)"
+            sort_buttons.first(Button).tooltip = tr("Change the sort order (Ctrl+T)")
         self._sync_demo_cidr_mask()
         self._sync_break_glass_controls()
         if self._initial_source in {"bitwarden", "ssh"}:
@@ -261,10 +270,10 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
 
     def _title_content(self) -> Content:
         """The title, with the vault the keys go into when it is known."""
-        title = Content.styled("Import SSH key into encrypted vault", "bold")
+        title = Content.styled(tr("Import SSH key into encrypted vault"), "bold")
         if not self._vault_name:
             return title
-        return Content.assemble(title, "\n", literal(f"Vault: {self._vault_name}"))
+        return Content.assemble(title, "\n", literal(tr("Vault: {name}", name=self._vault_name)))
 
     def _team_note_widgets(self) -> list[Static]:
         if not self._team_vault:
@@ -276,25 +285,28 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         heading_widgets: list[Any] = [
             Static(self._title_content(), id="vault_import_title"),
             Static(
-                "Choose a source. Existing files and Bitwarden items are never deleted.",
+                tr("Choose a source. Existing files and Bitwarden items are never deleted."),
                 id="vault_import_intro",
             ),
             *self._team_note_widgets(),
             Horizontal(
-                Button(action_label("Local SSH files", "ctrl+l"), id="vault_import_local"),
-                Button(action_label("Bitwarden", "ctrl+o"), id="vault_import_bitwarden"),
+                Button(action_label(tr("Local SSH files"), "ctrl+l"), id="vault_import_local"),
+                Button(
+                    action_label("Bitwarden", "ctrl+o"),  # not-ui: product name
+                    id="vault_import_bitwarden",
+                ),
                 id="vault_import_choices",
             ),
         ]
         if self._allow_break_glass:
             heading_widgets.extend([
                 Checkbox(
-                    "Import as emergency break-glass key (team CA)",
+                    tr("Import as emergency break-glass key (team CA)"),
                     compact=True,
                     id="vault_import_break_glass",
                 ),
                 Input(
-                    placeholder="Allowed source CIDRs, e.g. 10.0.0.0/8, 192.0.2.0/24",
+                    placeholder=tr("Allowed source CIDRs, e.g. 10.0.0.0/8, 192.0.2.0/24"),
                     id="vault_import_cidrs",
                 ),
             ])
@@ -303,17 +315,17 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
             body=DialogContent(
                 FilterableSelection(
                     prefix="vault_import",
-                    sort_orders=(SortOrder("name", "Name"), SortOrder("fingerprint", "Fingerprint")),
+                    sort_orders=(SortOrder("name", tr("Name")), SortOrder("fingerprint", tr("Fingerprint"))),
                 ),
             ),
             status=Vertical(
-                Static("Choose a source to begin.", id="vault_import_status"),
+                Static(tr("Choose a source to begin."), id="vault_import_status"),
                 BusyIndicator(id="vault_import_busy"),
             ),
             actions=DialogActions(
-                Button(action_label("Cancel", "esc"), id="vault_import_cancel"),
+                Button(action_label(tr("Cancel"), "esc"), id="vault_import_cancel"),
                 Button(
-                    action_label("Import selected", "ctrl+s"), variant="primary",
+                    action_label(tr("Import selected"), "ctrl+s"), variant="primary",
                     id="vault_import_confirm", disabled=True,
                 ),
                 id="vault_import_actions",
@@ -335,7 +347,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         if show_input:
             self.call_after_refresh(cidr_input.focus)
         elif not event.value:
-            self._set_status("Break-glass mode disabled; selected key(s) will import as regular SSH keys.")
+            self._set_status(tr("Break-glass mode disabled; selected key(s) will import as regular SSH keys."))
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id != "vault_import_cidrs":
@@ -348,14 +360,15 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
             return
         parts = [part.strip() for part in event.value.split(",") if part.strip()]
         if not parts:
-            self._set_status("Enter comma-separated IPv4/IPv6 CIDRs (e.g. 10.0.0.0/8).")
+            self._set_status(tr("Enter comma-separated IPv4/IPv6 CIDRs (e.g. 10.0.0.0/8)."))
             return
         try:
             normalized = normalized_cidrs(parts)
         except VaultUserError as exc:
             self._set_status(str(exc))
             return
-        self._set_status("Break-glass source networks: " + ", ".join(normalized))
+        networks = trc("between items of a list", ", ").join(normalized)
+        self._set_status(tr("Break-glass source networks: {networks}", networks=networks))
 
     def _confirm(self) -> Button:
         return self.query_one("#vault_import_confirm", Button)
@@ -371,7 +384,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         picker = self._picker()
         count = len(picker.selected)
         button = self._confirm()
-        self._label_confirm(f"Import selected ({count})")
+        self._label_confirm(tr("Import selected ({selected})", selected=count))
         # A running import holds Import back and gives its state back when it ends.
         if (
             not self._busy.holds("#vault_import_confirm")
@@ -408,8 +421,8 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
             return ""
         name = self._existing[fingerprint].get("name")
         if isinstance(name, str) and name:
-            return f"already in this vault as {self._display(name)}"
-        return "already in this vault"
+            return tr("already in this vault as {name}", name=self._display(name))
+        return tr("already in this vault")
 
     def _existing_note(self, fingerprint: str | None) -> str:
         """Label suffix for a key the vault holds ('' when it does not)."""
@@ -418,16 +431,39 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         name = self._existing[fingerprint].get("name")
         if isinstance(name, str) and name:
             # A separator keeps a name ending in a backslash from escaping the closing tag.
-            return f"  [dim]already in this vault as {markup_literal(self._display(name))} [/dim]"
-        return "  [dim]already in this vault[/dim]"
+            note = tr("already in this vault as {name}", name=markup_literal(self._display(name)))
+            return f"  [dim]{note} [/dim]"
+        note = tr("already in this vault")
+        return f"  [dim]{note}[/dim]"
 
-    def _found_message(self, found: str, duplicates: int) -> str:
+    def _found_message(self, source: str, total: int, duplicates: int) -> str:
+        """What a source holds: local key files (``ssh``) or Bitwarden items."""
+        local = source == "ssh"
         if not self._existing_ok:
-            return (
-                f"{found[:-1]}; could not check the vault for existing keys ({self._existing_failure}), "
-                "so import is blocked. Cancel and reopen to retry."
+            if local:
+                return tr(
+                    "Found {total} local SSH key candidate(s); could not check the vault for existing keys "
+                    "({reason}), so import is blocked. Cancel and reopen to retry.",
+                    total=total, reason=self._existing_failure,
+                )
+            return tr(
+                "Found {total} Bitwarden SSH item(s); could not check the vault for existing keys "
+                "({reason}), so import is blocked. Cancel and reopen to retry.",
+                total=total, reason=self._existing_failure,
             )
-        return found + (f" {duplicates} already in this vault." if duplicates else "")
+        if not duplicates:
+            if local:
+                return tr("Found {total} local SSH key candidate(s).", total=total)
+            return tr("Found {total} Bitwarden SSH item(s).", total=total)
+        if local:
+            return tr(
+                "Found {total} local SSH key candidate(s). {duplicates} already in this vault.",
+                total=total, duplicates=duplicates,
+            )
+        return tr(
+            "Found {total} Bitwarden SSH item(s). {duplicates} already in this vault.",
+            total=total, duplicates=duplicates,
+        )
 
     def _directory_label(self) -> str:
         """The scanned directory as the user knows it: under ``~`` when it is in their home."""
@@ -439,14 +475,15 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
     async def _load_local(self) -> None:
         self._loading = True
         self._confirm().disabled = True
-        self._label_confirm("Import selected")
+        self._label_confirm(tr("Import selected"))
         self._set_status("")
         try:
-            with self._busy.running(f"Reading SSH keys in {self._directory_label()}…", hold=_SOURCE_BUTTONS):
+            reading = tr("Reading SSH keys in {directory}…", directory=self._directory_label())
+            with self._busy.running(reading, hold=_SOURCE_BUTTONS):
                 self._local_keys = await asyncio.to_thread(scan_directory, self._directory)
                 await self._load_existing()
         except KeyImportError:
-            self._show_options([], "Could not scan the selected SSH directory.")
+            self._show_options([], tr("Could not scan the selected SSH directory."))
             return
         finally:
             self._loading = False
@@ -467,11 +504,13 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
                 label += f"  [dim]→ {markup_literal(target)} [/dim]"
                 pieces.append(target)
             if key.encrypted:
-                label += "  [dim]encrypted — select to enter its passphrase[/dim]"
-                pieces.append("encrypted")
+                hint = tr("encrypted — select to enter its passphrase")
+                label += f"  [dim]{hint}[/dim]"
+                pieces.append(hint)
             if key.error:
-                label += "  [dim]unreadable or unsupported[/dim]"
-                pieces.append("unreadable or unsupported")
+                hint = tr("unreadable or unsupported")
+                label += f"  [dim]{hint}[/dim]"
+                pieces.append(hint)
             note = self._existing_note(fingerprint)
             if note:
                 duplicates += 1
@@ -486,32 +525,32 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
                 disabled=bool(note) or bool(key.error),
                 sort_keys={"name": name.casefold(), "fingerprint": shown_fingerprint},
             ))
-        found = f"Found {len(self._local_keys)} local SSH key candidate(s)."
-        self._show_options(rows, self._found_message(found, duplicates), keep_selection=keep_selection)
+        message = self._found_message("ssh", len(self._local_keys), duplicates)
+        self._show_options(rows, message, keep_selection=keep_selection)
 
     async def _load_bitwarden(self) -> None:
         service = self._bw_service()
         if service is None:
-            self._set_status("Bitwarden session service is unavailable.")
+            self._set_status(tr("Bitwarden session service is unavailable."))
             return
         self._loading = True
         self._confirm().disabled = True
-        self._label_confirm("Import selected")
+        self._label_confirm(tr("Import selected"))
         self._set_status("")
         try:
-            with self._busy.running("Unlocking Bitwarden…", hold=_SOURCE_BUTTONS) as job:
+            with self._busy.running(tr("Unlocking Bitwarden…"), hold=_SOURCE_BUTTONS) as job:
                 unlocked = await self.app.push_screen_wait(BwUnlockModal(service))
                 if unlocked is not True:
-                    self._set_status("Bitwarden remained locked; no items were read.")
+                    self._set_status(tr("Bitwarden remained locked; no items were read."))
                     return
-                self._busy.say(job, "Loading Bitwarden SSH items…")
+                self._busy.say(job, tr("Loading Bitwarden SSH items…"))
                 self._bw_items = await service.list_items(folder_id=None, ssh_only=True)
                 await self._load_existing()
         except BwError as exc:
             self._set_status(exc.message)
             return
         except Exception:
-            self._set_status("Could not list Bitwarden SSH items.")
+            self._set_status(tr("Could not list Bitwarden SSH items."))
             return
         finally:
             self._loading = False
@@ -524,7 +563,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         for index, item in enumerate(self._bw_items):
             if not item.id:
                 continue
-            name = self._display(item.name or "Unnamed SSH key")
+            name = self._display(item.name or tr("Unnamed SSH key"))
             detail = self._display(item.fingerprint or item.id)
             label = f"{markup_literal(name)}  [dim]{markup_literal(detail)} [/dim]"
             note = self._existing_note(item.fingerprint)
@@ -544,7 +583,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
                 },
             ))
         self._show_options(
-            rows, self._found_message(f"Found {len(rows)} Bitwarden SSH item(s).", duplicates),
+            rows, self._found_message("bitwarden", len(rows), duplicates),
             keep_selection=keep_selection,
         )
 
@@ -552,7 +591,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         try:
             raw = bytearray(await asyncio.to_thread(read_key_bytes, key.path))
         except KeyImportError:
-            self.app.notify("Could not read the selected SSH key file.", severity="warning", markup=False)
+            self.app.notify(tr("Could not read the selected SSH key file."), severity="warning", markup=False)
             return None
         try:
             if not key.encrypted:
@@ -577,7 +616,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
             try:
                 return await asyncio.to_thread(decrypt_private_key, data, passphrase)
             except WrongPassphraseError:
-                self.app.notify("Wrong passphrase. Try again or skip this key.", severity="warning", markup=False)
+                self.app.notify(tr("Wrong passphrase. Try again or skip this key."), severity="warning", markup=False)
             except KeyImportError as exc:
                 self.app.notify(exc.message, severity="warning", markup=False)
                 return None
@@ -612,7 +651,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
             return
         except Exception:
             summary["failed"] += 1
-            self.app.notify("Could not import the selected SSH key.", severity="error", markup=False)
+            self.app.notify(tr("Could not import the selected SSH key."), severity="error", markup=False)
             return
         finally:
             for position in range(len(private)):
@@ -622,7 +661,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
 
     async def _import_bitwarden(
         self, index: int, summary: ImportSummary, say: Callable[[str], None] = lambda _message: None,
-        which: str = "the key", *, break_glass_from_cidrs: list[str] | None = None,
+        position: int = 1, total: int = 1, *, break_glass_from_cidrs: list[str] | None = None,
     ) -> None:
         if not 0 <= index < len(self._bw_items):
             return
@@ -634,7 +673,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
                 summary["failed"] += 1
                 return
             resolver = BwResolver(session_getter=session.session)
-        say(f"Reading {which} from Bitwarden…")
+        say(_reading_message(position, total))
         try:
             private_text = await asyncio.to_thread(resolver.resolve_ssh_key, item.id)
             private = bytearray(private_text.encode("utf-8"))
@@ -644,9 +683,9 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
             return
         except Exception:
             summary["failed"] += 1
-            self.app.notify("Could not read the selected Bitwarden SSH key.", severity="error", markup=False)
+            self.app.notify(tr("Could not read the selected Bitwarden SSH key."), severity="error", markup=False)
             return
-        say(f"Importing {which}…")
+        say(_importing_message(position, total))
         kwargs: dict[str, Any] = {
             "source": "bitwarden",
             "vault_id": self._vault_id,
@@ -660,11 +699,11 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         try:
             result = await self._service.import_keys(**kwargs)
         except VaultDuplicateKey as exc:
-            self._note_duplicate(summary, item.name or "Bitwarden SSH key", exc)
+            self._note_duplicate(summary, item.name or tr("Bitwarden SSH key"), exc)
             return
         except Exception:
             summary["failed"] += 1
-            self.app.notify("Could not import the selected Bitwarden SSH key.", severity="error", markup=False)
+            self.app.notify(tr("Could not import the selected Bitwarden SSH key."), severity="error", markup=False)
             return
         finally:
             for position in range(len(private)):
@@ -675,7 +714,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
     def _note_duplicate(self, summary: ImportSummary, label: str, exc: VaultDuplicateKey) -> None:
         summary["duplicates"] += 1
         self.app.notify(
-            f"{self._display(label)}: {exc.described()}; skipped.", severity="warning", markup=False,
+            tr("{key}: {reason}; skipped.", key=self._display(label), reason=exc.described()), severity="warning", markup=False,
         )
         if exc.fingerprint:
             self._existing[exc.fingerprint] = {"item_id": exc.existing_item_id, "name": exc.existing_name}
@@ -711,10 +750,10 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
             reference["fingerprint"] = fingerprint
         summary["references"].append(reference)
 
-    def _selected_break_glass_label(self, index: int) -> str:
+    def _selected_break_glass_label(self, index: int) -> str | None:
         if self._source == "ssh" and 0 <= index < len(self._local_keys):
             return self._local_keys[index].filename
-        return "the selected SSH key"
+        return None
 
     def _validated_break_glass_cidrs(self) -> tuple[bool, list[str] | None]:
         """Validate optional break-glass source CIDRs before starting an import."""
@@ -729,7 +768,7 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         try:
             return True, normalized_cidrs(parts)
         except (VaultUserError, ValueError) as exc:
-            msg = str(exc) or (
+            msg = str(exc) or tr(
                 "Enter valid comma-separated IPv4/IPv6 CIDRs (for example 10.0.0.0/8), "
                 "or uncheck break-glass import."
             )
@@ -743,50 +782,64 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         if self._confirming or self._importing:
             return
         if self._source is None:
-            self.app.notify("Choose an import source first.", severity="warning", markup=False)
+            self.app.notify(tr("Choose an import source first."), severity="warning", markup=False)
             return
         if not self._existing_ok:
             self.app.notify(
-                "Could not check the vault for existing keys: import is blocked to avoid duplicates. "
-                "Cancel and reopen to retry.",
+                tr(
+                    "Could not check the vault for existing keys: import is blocked to avoid duplicates. "
+                    "Cancel and reopen to retry."
+                ),
                 severity="error", markup=False,
             )
             return
         selected = list(self._picker().selected)
         if not selected:
-            self.app.notify("Select at least one SSH key.", severity="warning", markup=False)
+            self.app.notify(tr("Select at least one SSH key."), severity="warning", markup=False)
             return
         cidrs_ok, cidrs = self._validated_break_glass_cidrs()
         if not cidrs_ok:
             return
         if cidrs is not None:
             if len(selected) != 1:
-                msg = "Select exactly one SSH key when importing a break-glass key."
+                msg = tr("Select exactly one SSH key when importing a break-glass key.")
                 self._set_status(msg)
                 self.app.notify(msg, severity="warning", markup=False)
                 return
             key_label = self._selected_break_glass_label(selected[0])
-            shown_cidrs = self._display(", ".join(cidrs))
+            shown_cidrs = self._display(trc("between items of a list", ", ").join(cidrs))
+            if key_label is None:
+                question = message_content(
+                    tr(
+                        "Import the selected SSH key as an emergency root break-glass key for source "
+                        "network(s) [bold]{networks}[/bold]?",
+                        networks="${networks}",
+                    ),
+                    networks=shown_cidrs,
+                )
+            else:
+                question = message_content(
+                    tr(
+                        "Import [bold]{key}[/bold] as an emergency root break-glass key for source "
+                        "network(s) [bold]{networks}[/bold]?",
+                        key="${key}", networks="${networks}",
+                    ),
+                    key=self._display(key_label), networks=shown_cidrs,
+                )
             self._confirming = True
             if self.is_mounted:
                 self._refresh_confirm()
             try:
                 confirmed = await self.app.push_screen_wait(
                     ConfirmActionScreen(
-                        "Confirm break-glass import",
-                        Content.assemble(
-                            "Import ",
-                            literal(self._display(key_label), "bold"),
-                            " as an emergency root break-glass key for source network(s) ",
-                            literal(shown_cidrs, "bold"),
-                            "?",
-                        ),
+                        tr("Confirm break-glass import"),
+                        question,
                         [
-                            "grant emergency root access when enrolled into hosts by the team CA",
-                            f"restrict key use to source network(s): {markup_literal(shown_cidrs)}",
+                            tr("grant emergency root access when enrolled into hosts by the team CA"),
+                            tr("restrict key use to source network(s): {networks}", networks=markup_literal(shown_cidrs)),
                         ],
                         "BREAK-GLASS",
-                        "Import break-glass key",
+                        tr("Import break-glass key"),
                         severity="danger",
                     )
                 )
@@ -800,15 +853,14 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         summary: ImportSummary = {"imported": 0, "skipped": 0, "failed": 0, "duplicates": 0, "imported_ids": [], "references": []}
         total = len(selected)
         try:
-            with self._busy.running(f"Importing {_which_key(1, total)}…", hold=_IMPORT_HOLDS) as job:
+            with self._busy.running(_importing_message(1, total), hold=_IMPORT_HOLDS) as job:
                 for position, index in enumerate(selected, start=1):
-                    which = _which_key(position, total)
                     if self._source == "ssh":
-                        self._busy.say(job, f"Importing {which}…")
+                        self._busy.say(job, _importing_message(position, total))
                         await self._import_local(index, summary, break_glass_from_cidrs=cidrs)
                     else:
                         await self._import_bitwarden(
-                            index, summary, partial(self._busy.say, job), which,
+                            index, summary, partial(self._busy.say, job), position, total,
                             break_glass_from_cidrs=cidrs,
                         )
             logger.info(
@@ -841,8 +893,8 @@ class VaultImportModal(ButtonKeysMixin, PickerActions, ModalScreen[ImportSummary
         if self._confirming:
             return
         if self._importing:
-            self._set_status("The import is still running: wait for it to finish before closing.")
+            self._set_status(tr("The import is still running: wait for it to finish before closing."))
         elif self._loading:
-            self._set_status("Still loading the key list: wait for it to finish before closing.")
+            self._set_status(tr("Still loading the key list: wait for it to finish before closing."))
         else:
             self.dismiss(None)
