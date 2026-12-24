@@ -449,14 +449,16 @@ def test_a_missing_key_file_does_not_make_the_account_unavailable(installed) -> 
 
 def test_without_the_package_the_account_is_not_available(monkeypatch) -> None:
     monkeypatch.setattr(accounts, "sign_in_available", lambda: False)
-    monkeypatch.setattr(accounts, "install_hint", lambda: "pip install example")
 
     [account] = accounts.provider_accounts(_config())
     with pytest.raises(GcpError) as caught:
         account.backend()
 
     assert caught.value.reason is GcpReason.SIGN_IN_PACKAGE_MISSING
-    assert str(caught.value).endswith("Install it with: pip install example")
+    assert str(caught.value) == (
+        "Google sign-in support is not installed. Open Settings, Google Cloud, "
+        "for the install command."
+    )
 
 
 def test_each_account_remembers_places_beside_its_cache(tmp_path, monkeypatch) -> None:

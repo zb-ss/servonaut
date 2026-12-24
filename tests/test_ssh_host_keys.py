@@ -512,7 +512,7 @@ class TestHostKeyAlias:
     @pytest.mark.parametrize("instance", [
         {"id": "custom-web-1", "is_custom": True, "region": ""},
         {"id": "i-0123456789abcdef0", "is_custom": True},
-        {"id": "gcp-1234", "provider": "gcp", "region": "europe-west1-b"},
+        {"id": "azure-1234", "provider": "azure", "region": "westeurope"},
         {"id": "", "is_hetzner": True},
         None,
     ])
@@ -526,13 +526,17 @@ class TestHostKeyAlias:
          "hetzner-robot:FSN1-DC14:hetzner-robot-v2-0123456789abcdef0123-7"),
         # A team's share of an EC2 instance keeps the alias its key is stored under.
         ({**AWS_INSTANCE, "provider": "Team Ops", "is_shared": True}, AWS_ALIAS),
+        ({"id": "gcp-1234", "provider": "gcp", "region": "europe-west1-b"}, "gcp:gcp-1234"),
     ])
     def test_stored_aliases_do_not_move(self, instance, alias):
         assert host_key_alias(instance) == alias
 
-    @pytest.mark.parametrize("label", ["gcp", "azure", "examplecloud"])
-    def test_another_providers_ec2_shaped_id_is_not_pinned_as_aws(self, label):
-        assert host_key_alias({**AWS_INSTANCE, "provider": label}) is None
+    @pytest.mark.parametrize("label, alias", [
+        # A registered provider pins under its own name; any other not at all.
+        ("gcp", f"gcp:{AWS_INSTANCE['id']}"), ("azure", None), ("examplecloud", None),
+    ])
+    def test_another_providers_ec2_shaped_id_is_not_pinned_as_aws(self, label, alias):
+        assert host_key_alias({**AWS_INSTANCE, "provider": label}) == alias
 
     def test_alias_comes_first_among_per_host_options(self, known_hosts):
         profile = ConnectionProfile(name="p", extra_ssh_options=["HostKeyAlias=override"])

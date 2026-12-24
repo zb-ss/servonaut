@@ -82,9 +82,9 @@ def machine_login_message(reason: GcpReason) -> str:
     if os.environ.get(_CREDENTIALS_ENV):
         return f"The Google login named by {_CREDENTIALS_ENV} cannot be used."
     lead = (
-        "No Google login was found on this computer."
+        "No Google login was found on this machine."
         if reason is GcpReason.NO_LOGIN
-        else "The Google login of this computer has expired or was revoked."
+        else "The Google login on this machine has expired or was withdrawn."
     )
     return f"{lead} Sign in with: gcloud auth application-default login"
 

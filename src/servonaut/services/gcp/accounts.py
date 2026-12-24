@@ -16,7 +16,7 @@ from servonaut.config.gcp_accounts import (
 from servonaut.config.schema import GCPConfig
 from servonaut.providers.contract import ErrorCode
 from servonaut.providers.descriptors import ProviderAccount
-from servonaut.services.gcp.auth import install_hint, key_file_secrets, sign_in_available
+from servonaut.services.gcp.auth import key_file_secrets, sign_in_available
 from servonaut.services.gcp.backend import GcpBackend, GcpLimits
 from servonaut.services.gcp.errors import GcpError, GcpReason
 from servonaut.services.gcp.locations import LocationStore
@@ -81,14 +81,15 @@ def _registered_backend(settings: GcpAccountSettings, config: "AppConfig") -> Gc
     """As :func:`backend_for`, but without the sign-in library there is none.
 
     Raising marks the account as not available, which is told once, instead of
-    a listing that fails at every start.
+    a listing that fails at every start. The registry may be built on the
+    interface thread, so the message names no install command: working one out
+    can run another program.
     """
     if not sign_in_available():
-        hint = install_hint()
         raise GcpError(
             ErrorCode.INVALID_SETTINGS,
-            f"The Google sign-in library is not installed. Install it with: {hint}"
-            if hint else "This version of Servonaut lacks the Google sign-in library.",
+            "Google sign-in support is not installed. Open Settings, Google Cloud, "
+            "for the install command.",
             reason=GcpReason.SIGN_IN_PACKAGE_MISSING,
         )
     return backend_for(settings, config)
