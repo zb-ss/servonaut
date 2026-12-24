@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Optional
 
+from servonaut.i18n import tr
+
 
 async def apply_vault_binding(
     app: Any,
@@ -21,7 +23,7 @@ async def apply_vault_binding(
     """
     server = str(instance.get("id") or "")
     if not server:
-        raise ValueError("This server has no usable identifier.")
+        raise ValueError(tr("This server has no usable identifier."))
     host_keys = [key.strip() for key in str(values.get("host_keys") or "").split(",") if key.strip()]
     if values.get("team"):
         result = await service.bind(
@@ -36,7 +38,7 @@ async def apply_vault_binding(
         )
     else:
         if not host_keys:
-            raise ValueError("Personal-server binding requires verified OpenSSH host keys.")
+            raise ValueError(tr("Personal-server binding requires verified OpenSSH host keys."))
         from servonaut.services.vault.personal_targets import instance_provider
 
         custom = instance.get("is_custom") is True
@@ -46,10 +48,10 @@ async def apply_vault_binding(
         login = values.get("login") or instance.get("username")
         if not hostname:
             raise ValueError(
-                "This server has no address to connect to, so no vault key can be bound to it."
+                tr("This server has no address to connect to, so no vault key can be bound to it.")
             )
         if not isinstance(port, int) or isinstance(port, bool) or not isinstance(login, str) or not login:
-            raise ValueError("The personal server needs a numeric port and login user.")
+            raise ValueError(tr("The personal server needs a numeric port and login user."))
         result = await service.bind_personal(
             vault_id=values["vault_id"],
             item_id=values["item_id"],
@@ -113,7 +115,7 @@ def format_vault_bind_error(exc: Exception) -> str:
     from servonaut.services.vault.errors import HostKeysNeeded, vault_failure_reason
 
     if isinstance(exc, HostKeysNeeded):
-        return (
+        return tr(
             "this machine does not trust a host key for the server yet: use Fetch host key "
             "(or connect to it once) and check its fingerprint, or paste verified host keys"
         )
@@ -147,29 +149,31 @@ async def resolve_bw_ssh_key_path(
         key_body = await asyncio.to_thread(bw_resolver.resolve_ssh_key, item_id)
     except BwCliMissingError:
         app.notify(
-            "Bitwarden CLI (bw) not found. Install it and ensure it is on your PATH.",
+            tr("Bitwarden CLI (bw) not found. Install it and ensure it is on your PATH."),
             severity="error",
             markup=False,
         )
         return None
     except BwSessionMissingError:
         app.notify(
-            "Bitwarden vault is locked. Run 'bw unlock' and export BW_SESSION, then retry.",
+            tr("Bitwarden vault is locked. Run 'bw unlock' and export BW_SESSION, then retry."),
             severity="error",
             markup=False,
         )
         return None
     except BwItemNotFoundError:
         app.notify(
-            "Bitwarden item not found — update this server's Bitwarden key (press k / r) "
-            "or check Secrets → Bitwarden SSH vault.",
+            tr(
+                "Bitwarden item not found — update this server's Bitwarden key (press k / r) "
+                "or check Secrets → Bitwarden SSH vault."
+            ),
             severity="error",
             markup=False,
         )
         return None
     except BwItemShapeError:
         app.notify(
-            "Bitwarden item shape unexpected — ensure it is a native SSH item (BW 2023.10+).",
+            tr("Bitwarden item shape unexpected — ensure it is a native SSH item (BW 2023.10+)."),
             severity="error",
             markup=False,
         )
@@ -177,7 +181,7 @@ async def resolve_bw_ssh_key_path(
     except Exception as exc:  # noqa: BLE001
         logging.getLogger(__name__).error("BW key resolution failed: %s", exc, exc_info=True)
         app.notify(
-            "Bitwarden key resolution failed. See logs for details.",
+            tr("Bitwarden key resolution failed. See logs for details."),
             severity="error",
             markup=False,
         )

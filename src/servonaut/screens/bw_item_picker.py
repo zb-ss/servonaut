@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -54,9 +55,9 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
     DEFAULT_CLASSES = "dialog-screen"
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
-        Binding("u", "open_pricing", "Pricing", show=False),
-        Binding("o", "open_docs", "Docs", show=False),
+        Binding("escape", "cancel", tr("Cancel")),
+        Binding("u", "open_pricing", tr("Pricing"), show=False),
+        Binding("o", "open_docs", tr("Docs"), show=False),
     ]
 
     DEFAULT_CSS = ""  # styling lives in app.css
@@ -99,9 +100,11 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
         actions = DialogActions()
         actions.display = False  # Each dynamic state retains its own actions.
         yield DialogFrame(
-            heading=Static("[bold $text-accent]Pick SSH key from Bitwarden[/bold $text-accent]", id="bw_picker_title"),
+            heading=Static(
+                tr("[bold $text-accent]Pick SSH key from Bitwarden[/bold $text-accent]"), id="bw_picker_title"
+            ),
             body=DialogContent(
-                Static("[dim]Loading…[/dim]"),
+                Static(tr("[dim]Loading…[/dim]")),
                 id="bw_picker_body",
             ),
             actions=actions,
@@ -128,7 +131,7 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
 
         svc = self._service()
         if svc is None:
-            self._render_message("Bitwarden session service unavailable. Sign in and try again.")
+            self._render_message(tr("Bitwarden session service unavailable. Sign in and try again."))
             return
 
         # Lazy unlock — push the unlock modal if not already unlocked.
@@ -136,14 +139,14 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
             state = await svc.status()
         except Exception as exc:  # noqa: BLE001
             logger.debug("bw status failed in picker: %s", exc)
-            self._render_message(f"Could not query Bitwarden: {exc}")
+            self._render_message(tr("Could not query Bitwarden: {error}", error=exc))
             return
 
         if state is not BwAuthState.UNLOCKED:
             unlocked = await self._lazy_unlock()
             if not unlocked:
                 self._render_message(
-                    "Vault is locked. Unlock Bitwarden to browse your SSH keys."
+                    tr("Vault is locked. Unlock Bitwarden to browse your SSH keys.")
                 )
                 return
 
@@ -155,7 +158,7 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
         guard = getattr(self.app, "entitlement_guard", None)
         if guard is None:
             # No guard wired (not signed in) — treat as unentitled.
-            self._render_upgrade_card("Sign in to Servonaut to use the Bitwarden SSH key picker.")
+            self._render_upgrade_card(tr("Sign in to Servonaut to use the Bitwarden SSH key picker."))
             return False
         allowed, reason = guard.check(_ENTITLEMENT_FEATURE)
         if not allowed:
@@ -189,7 +192,7 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
             self._render_table([])
             return
         except Exception as exc:  # noqa: BLE001
-            self.app.notify(f"Could not list vault items: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Could not list vault items: {error}", error=exc), severity="error", markup=False)
             self._render_table([])
             return
 
@@ -202,35 +205,35 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
     def _render_message(self, text: str) -> None:
         self._body().mount(
             Static(escape(text)),
-            Horizontal(Button("Close", variant="default", id="bw_picker_close")),
+            Horizontal(Button(tr("Close"), variant="default", id="bw_picker_close")),
         )
 
     def _render_upgrade_card(self, reason: str) -> None:
         self._body().mount(
-            Static("[bold $text-warning]Upgrade required[/bold $text-warning]"),
+            Static(tr("[bold $text-warning]Upgrade required[/bold $text-warning]")),
             Static(
-                "The Bitwarden SSH key picker is available on the Solo and Teams plans."
+                tr("The Bitwarden SSH key picker is available on the Solo and Teams plans.")
             ),
             Static(f"[dim]{escape(reason)}[/dim]"),
-            Static("[dim][b]u[/b] Pricing   ·   [b]o[/b] Docs[/dim]"),
-            Horizontal(Button("Close", variant="default", id="bw_picker_close")),
+            Static(tr("[dim][b]u[/b] Pricing   ·   [b]o[/b] Docs[/dim]")),
+            Horizontal(Button(tr("Close"), variant="default", id="bw_picker_close")),
         )
 
     def _render_list_shell(self) -> None:
         """Mount the search box, folder toggle, table, and action row once."""
         body = self._body()
         table = RedrawnTable(id="bw_picker_table", cursor_type="row", zebra_stripes=True)
-        table.add_columns("Name", "Type", "Username")
+        table.add_columns(tr("Name"), tr("Type"), tr("Username"))
         body.mount(
-            Input(placeholder="Search vault items…", id="bw_picker_search"),
+            Input(placeholder=tr("Search vault items…"), id="bw_picker_search"),
             Checkbox(
-                f"{escape(self._resolved_folder_name())} folder only",
+                tr("{folder} folder only", folder=escape(self._resolved_folder_name())),
                 value=True,
                 id="bw_picker_folder_toggle",
             ),
             table,
             Horizontal(
-                Button("Cancel", variant="default", id="bw_picker_cancel"),
+                Button(tr("Cancel"), variant="default", id="bw_picker_cancel"),
                 classes="bw_picker_actions",
             ),
         )
@@ -243,7 +246,7 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
         table.clear()
         self._name_by_id = {}
         if not items:
-            table.add_row("[dim]No SSH-key items found[/dim]", "", "", key="__empty__")
+            table.add_row(tr("[dim]No SSH-key items found[/dim]"), "", "", key="__empty__")
             return
         # Demo-mode: vault item names / usernames can reveal real server identity,
         # so scrub them before they reach the rendered row (and the name we carry
@@ -258,8 +261,8 @@ class BwItemPickerModal(ModalScreen[Optional[dict]]):
                 username = redactor.scrub_stream(username) if username else username
             self._name_by_id[item.id] = name
             table.add_row(
-                escape(name) or "[dim](unnamed)[/dim]",
-                "SSH",
+                escape(name) or tr("[dim](unnamed)[/dim]"),
+                "SSH",  # not-ui: protocol name
                 escape(username) if username else "—",
                 key=item.id,
             )

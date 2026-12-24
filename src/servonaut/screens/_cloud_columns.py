@@ -55,12 +55,11 @@ def plan_inventory(
         drop_order: What goes first when the room runs out, in order.
         available: Cells the table has; 0 or less means no limit.
     """
-    widths = {
-        label: max([cell_len(_HEADERS.get(label, label))] + [cell_len(row[index]) for row in rows])
-        for index, label in enumerate(columns)
-    }
-    for label, cap in _CAPS.items():
-        widths[label] = min(widths[label], cap)
+    widths = {}
+    for index, label in enumerate(columns):
+        widest = max((cell_len(row[index]) for row in rows), default=0)
+        # Only the values are cut: a translated title may be longer than an address.
+        widths[label] = max(cell_len(_HEADERS.get(label, label)), min(widest, _CAPS.get(label, widest)))
     shown = list(columns)
 
     def total() -> int:

@@ -823,7 +823,8 @@ class AgentActivityScreen(WorkspaceScreen):
         if isinstance(args, Mapping) and args.get("command"):
             parts.append(Content.assemble(
                 "\n",
-                literal(tr("Command:\n"), "bold"),
+                literal(tr("Command:"), "bold"),
+                "\n",
                 literal(self.scrub_text(str(args["command"]))),
                 "\n",
             ))
@@ -832,7 +833,8 @@ class AgentActivityScreen(WorkspaceScreen):
         raw_json = json.dumps(scrubbed_entry, indent=2, default=str)
         parts.append(Content.assemble(
             "\n",
-            literal(tr("Raw JSON:\n"), "bold"),
+            literal(tr("Raw JSON:"), "bold"),
+            "\n",
             literal(raw_json),
         ))
 

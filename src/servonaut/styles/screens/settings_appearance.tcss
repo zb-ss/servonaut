@@ -147,6 +147,7 @@ AppearancePanel .appearance-section-title {
     text-style: bold;
 }
 AppearancePanel #appearance_preview {
+    text-overflow: clip;
     height: auto;
     padding: 0;
 }

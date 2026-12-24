@@ -237,6 +237,23 @@ async def test_server_name_with_markup_characters_does_not_crash(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+async def test_a_missing_editor_is_named_exactly_as_it_was_set(tmp_path: Path) -> None:
+    app = _Host(_memory_service(tmp_path))
+    app.notify = MagicMock()
+
+    async with app.run_test(headless=True) as pilot:
+        await pilot.pause()
+        with (
+            patch.object(MemoryScreen, "_editor_argv", return_value=["my[1]editor", "notes"]),
+            patch.object(MemoryScreen, "_run_external_editor", side_effect=FileNotFoundError),
+        ):
+            app.screen.action_annotate()
+        (message,), options = app.notify.call_args
+    assert message.startswith("Editor not found: my[1]editor. ")
+    assert options["markup"] is False
+
+
+@pytest.mark.asyncio
 async def test_suspendable_terminal_still_uses_the_external_editor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -25,6 +25,7 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static, Switch
 
 from servonaut.config.accounts import HETZNER_ROBOT
+from servonaut.i18n import tr
 from servonaut.screens.settings.hetzner_robot import RobotAccountsSection
 from servonaut.screens.settings.accounts import (
     HetznerAccountsSection,
@@ -41,7 +42,7 @@ class HetznerPanel(SettingsPanel):
     """Hetzner Cloud settings and the opt-in Robot account section."""
 
     PANEL_ID = "hetzner"
-    TITLE = "Hetzner"
+    TITLE = "Hetzner"  # not-ui: a product name
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -78,58 +79,60 @@ class HetznerPanel(SettingsPanel):
             # Status + setup launcher
             yield Static("", id="hetzner_status_label", classes="hetzner-status")
             yield Horizontal(
-                Button("Setup Hetzner", id="btn_hetzner_setup", variant="primary"),
+                Button(tr("Setup Hetzner"), id="btn_hetzner_setup", variant="primary"),
                 classes="setting_row",
             )
             yield Static(
-                "API token, SSH and server defaults and object storage keys are in "
-                "each project's form: Setup Hetzner for the primary project, "
-                "Projects below for the others.",
+                tr(
+                    "API token, SSH and server defaults and object storage keys are in "
+                    "each project's form: Setup Hetzner for the primary project, "
+                    "Projects below for the others."
+                ),
                 classes="help-note",
             )
 
             # Enable switch
             yield setting_row(
-                "Enabled",
+                tr("Enabled"),
                 Switch(id="hetzner_enabled"),
             )
         with Vertical(classes="settings-form-section settings-provider-section"):
             # Server creation policy
-            yield Static("Server creation", classes="section-heading settings-group-title")
+            yield Static(tr("Server creation"), classes="section-heading settings-group-title")
             yield setting_row(
-                "Require SSH keys on create",
+                tr("Require SSH keys on create"),
                 Switch(id="hetzner_require_ssh_keys"),
             )
         with Vertical(classes="settings-form-section settings-provider-section"):
             # Cache / paths / alerts
-            yield Static("Cache & paths", classes="section-heading settings-group-title")
+            yield Static(tr("Cache & paths"), classes="section-heading settings-group-title")
             yield setting_row(
-                "Cache TTL (seconds)",
+                tr("Cache TTL (seconds)"),
                 Input(placeholder="300", id="hetzner_cache_ttl"),
             )
             yield setting_row(
-                "Cache path",
+                tr("Cache path"),
                 Input(
-                    placeholder="~/.servonaut/hetzner_cache.json",
+                    placeholder="~/.servonaut/hetzner_cache.json",  # not-ui: default path
                     id="hetzner_cache_path",
                 ),
             )
             yield setting_row(
-                "Audit log path",
+                tr("Audit log path"),
                 Input(
-                    placeholder="~/.servonaut/hetzner_audit.jsonl",
+                    placeholder="~/.servonaut/hetzner_audit.jsonl",  # not-ui: default path
                     id="hetzner_audit_path",
                 ),
             )
             yield setting_row(
-                "Cost alert threshold (0 = disabled)",
+                tr("Cost alert threshold (0 = disabled)"),
                 Input(placeholder="0.0", id="hetzner_cost_alert_threshold"),
             )
 
         # Projects (each one edited in its own form)
         yield HetznerAccountsSection(heading_classes="section-heading")
         with Vertical(classes="settings-form-section settings-provider-section"):
-            yield setting_row("Enable Robot dedicated servers", Switch(id="hetzner_robot_enabled"))
+            yield setting_row(tr("Enable Robot dedicated servers"), Switch(id="hetzner_robot_enabled"))
             yield RobotAccountsSection(heading_classes="section-heading")
 
     # ------------------------------------------------------------------
@@ -212,11 +215,11 @@ class HetznerPanel(SettingsPanel):
             cache_ttl = int(cache_ttl_raw)
         except ValueError as exc:
             raise ValidationError(
-                "hetzner_cache_ttl", "Cache TTL must be a whole number"
+                "hetzner_cache_ttl", tr("Cache TTL must be a whole number")
             ) from exc
         if cache_ttl < 0:
             raise ValidationError(
-                "hetzner_cache_ttl", "Cache TTL must be zero or greater"
+                "hetzner_cache_ttl", tr("Cache TTL must be zero or greater")
             )
 
         cost_raw = self.query_one(
@@ -227,12 +230,12 @@ class HetznerPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "hetzner_cost_alert_threshold",
-                "Cost alert threshold must be a number (e.g. 50.0)",
+                tr("Cost alert threshold must be a number (e.g. 50.0)"),
             ) from exc
         if cost_threshold < 0:
             raise ValidationError(
                 "hetzner_cost_alert_threshold",
-                "Cost alert threshold must be zero or greater",
+                tr("Cost alert threshold must be zero or greater"),
             )
 
         return {
@@ -282,7 +285,7 @@ class HetznerPanel(SettingsPanel):
         for sidebar in self.screen.query("Sidebar"):
             sidebar.refresh_hetzner_navigation()
         self._update_status_label(new_hetzner)
-        self._finish_save("Hetzner settings saved")
+        self._finish_save(tr("Hetzner settings saved"))
 
     # ------------------------------------------------------------------
     # Button handling (extends base on_button_pressed)
@@ -319,11 +322,11 @@ class HetznerPanel(SettingsPanel):
         except Exception:
             return
         if h is None or not h.enabled:
-            label.update("Status: Not configured")
+            label.update(tr("Status: Not configured"))
         elif h.api_token:
-            label.update("Status: Configured and enabled")
+            label.update(tr("Status: Configured and enabled"))
         else:
-            label.update("Status: Enabled but no token — run Setup Hetzner")
+            label.update(tr("Status: Enabled but no token — run Setup Hetzner"))
 
     def _open_hetzner_setup(self) -> None:
         """Push the primary project's form onto the navigation stack."""
@@ -334,7 +337,7 @@ class HetznerPanel(SettingsPanel):
         except Exception as exc:
             logger.error("Could not open Hetzner setup: %s", exc)
             self.app.notify(
-                "Could not open Hetzner setup screen.",
+                tr("Could not open Hetzner setup screen."),
                 severity="error",
                 markup=False,
             )

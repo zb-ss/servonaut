@@ -16,6 +16,7 @@ from servonaut.config.schema import AppConfig, ConnectionProfile, ConnectionRule
 from servonaut.screens.ai_conversations_screen import AIConversationsScreen
 from servonaut.screens.ai_fallback_prompt_modal import AIFallbackPromptModal
 from servonaut.screens.aws_manager import AWSManagerScreen
+from servonaut.screens.bw_vault_manager import _BwRefServerPickerModal, _VaultTargetPickerModal
 from servonaut.screens.settings.panels import ip_ban
 from servonaut.screens.text_editor_modal import TextEditorModal
 from servonaut.services.redaction_service import RedactionService
@@ -236,3 +237,15 @@ async def test_border_title() -> None:
         await pilot.pause()
         # The border title and the hint.
         await wait_until(lambda: "Hint " + NAME in _painted(app) and _painted(app).count(NAME) == 2)
+
+
+@pytest.mark.parametrize(("dialog", "select_id"), [
+    (lambda: _BwRefServerPickerModal([{"id": NAME, "name": NAME}], item_name="key", mode="attach"), "#bw_ref_picker_select"),
+    (lambda: _VaultTargetPickerModal([{"label": NAME}]), "#bw_vault_target_select"),
+])
+async def test_bitwarden_server_and_vault_choices(dialog, select_id: str) -> None:
+    app = App()
+    async with app.run_test(size=SIZE):
+        await app.push_screen(dialog())
+        select = app.screen.query_one(select_id, Select)
+        await wait_until(lambda: NAME in str(select.query_one("SelectCurrent #label", Static).render()))

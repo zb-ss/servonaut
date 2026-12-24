@@ -16,6 +16,7 @@ from textual.binding import Binding
 from textual.containers import Container, Horizontal, VerticalScroll
 from textual.widgets import Button, Footer, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.services.memory.notes import notes_for_display
 from servonaut.services.memory.shared_authored import (  # noqa: F401 — re-exported for the Memory screen
     display_record,
@@ -92,15 +93,19 @@ def notes_renderable(
         if out.plain:
             out.append("\n\n")
         labels = [label] if isinstance(label, str) else list(label)
-        named = ", ".join(redact.name(name) for name in labels)
-        matched = " · matched by private address" if any(n in private_labels for n in labels) else ""
-        out.append(f"Shared by {named} (read-only){matched}\n", style="dim italic")
+        separator = trc("between items of a list", ", ")
+        named = separator.join(redact.name(name) for name in labels)
+        if any(n in private_labels for n in labels):
+            heading = tr("Shared by {teams} (read-only) · matched by private address", teams=named)
+        else:
+            heading = tr("Shared by {teams} (read-only)", teams=named)
+        out.append(f"{heading}\n", style="dim italic")  # not-ui: style name
         out.append_text(_preview(redact.text(shared_text), preview_lines, False))
     if not out.plain:
-        message = "No notes yet. Press a to add some." if can_edit else "No notes shared."
+        message = tr("No notes yet. Press {key} to add some.", key="a") if can_edit else tr("No notes shared.")
         out.append(message, style="dim")
     for notice in notices:
-        out.append(f"\n\n{notice}", style="dim italic")
+        out.append(f"\n\n{notice}", style="dim italic")  # not-ui: style name
     return out
 
 
@@ -110,9 +115,15 @@ def _preview(text: str, preview_lines: int, can_edit: bool) -> Text:
     shown = Text("\n".join(lines[:limit]))
     hidden = len(lines) - limit
     if hidden > 0:
-        more = f"\n… {hidden} more line{'s' if hidden != 1 else ''}"
-        more += ". Press a to read them all." if can_edit else "."
-        shown.append(more, style="dim")
+        if can_edit:
+            more = trn(
+                "… {count} more line. Press {key} to read them all.",
+                "… {count} more lines. Press {key} to read them all.",
+                count=hidden, key="a",
+            )
+        else:
+            more = trn("… {count} more line.", "… {count} more lines.", count=hidden)
+        shown.append(f"\n{more}", style="dim")
     return shown
 
 
@@ -138,7 +149,9 @@ def confidence_label(record: Dict[str, Any], threshold: float) -> str:
     value = record.get("confidence")
     if value is None:
         return "—"
-    return f"{value:.2f} · recall only" if value < threshold else f"{value:.2f}"
+    if value < threshold:
+        return tr("{confidence} · recall only", confidence=f"{value:.2f}")
+    return f"{value:.2f}"
 
 
 def source_label(
@@ -146,10 +159,13 @@ def source_label(
 ) -> str:
     team = record.get("shared_by")
     source = record.get("source") or "unknown"
+    if source == "unknown":
+        source = trc("finding source", "unknown")
     if not team:
         return source
-    matched = " · private address" if team in private_labels else ""
-    return f"{source} · shared by {redact.name(team)}{matched}"
+    if team in private_labels:
+        return tr("{source} · shared by {team} · private address", source=source, team=redact.name(team))
+    return tr("{source} · shared by {team}", source=source, team=redact.name(team))
 
 
 def finding_rows(
@@ -169,7 +185,7 @@ def finding_rows(
         style = "dim" if superseded else ""
         title = redact.text(record["title"])
         if superseded:
-            title = f"(superseded) {title}"
+            title = tr("(superseded) {title}", title=title)
         rows.append(FindingRow(
             cells=(
                 Text(title, style=style),
@@ -184,13 +200,22 @@ def finding_rows(
 
 def findings_heading(active: int, superseded: int, show_superseded: bool) -> Text:
     """'Agent findings (N)', and how to show or hide the superseded ones."""
-    heading = Text("Agent findings", style="bold")
+    heading = Text(tr("Agent findings"), style="bold")
     heading.append(f" ({active})")
     if superseded:
-        verb = "hide" if show_superseded else "show"
-        heading.append(
-            f"  · {superseded} superseded — press f to {verb}", style="dim",
-        )
+        if show_superseded:
+            hint = trn(
+                "· {count} superseded — press {key} to hide",
+                "· {count} superseded — press {key} to hide",
+                count=superseded, key="f",
+            )
+        else:
+            hint = trn(
+                "· {count} superseded — press {key} to show",
+                "· {count} superseded — press {key} to show",
+                count=superseded, key="f",
+            )
+        heading.append(f"  {hint}", style="dim")
     return heading
 
 
@@ -234,7 +259,7 @@ class MemoryFindingScreen(WorkspaceScreen):
     CSS_PATH = [*_APP_CSS_FILES]
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
     ]
 
     def __init__(
@@ -254,7 +279,7 @@ class MemoryFindingScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Memory finding")
+        yield WorkspaceControls(tr("Memory finding"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="memory-finding-container", classes="workspace-content"):
@@ -267,15 +292,15 @@ class MemoryFindingScreen(WorkspaceScreen):
                                 id="memory-finding-notice",
                                 markup=False,
                             )
-                            yield Static("Record context", classes="memory-finding-heading")
+                            yield Static(tr("Record context"), classes="memory-finding-heading")
                             yield Static("", id="memory-finding-meta", markup=False)
                     with VerticalScroll(id="memory-finding-scroll"):
                         yield Static("", id="memory-finding-title", markup=False)
                         yield Static("", id="memory-finding-body", markup=False)
                         yield Static("", id="memory-finding-chain", markup=False)
                 with Horizontal(id="memory-finding-actions"):
-                    yield Static("Read-only finding", classes="memory-finding-action-note")
-                    yield Button("Back", id="btn_memory_finding_back")
+                    yield Static(tr("Read-only finding"), classes="memory-finding-action-note")
+                    yield Button(tr("Back"), id="btn_memory_finding_back")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -290,10 +315,12 @@ class MemoryFindingScreen(WorkspaceScreen):
         """Fill every field, through demo mode's redaction when it is on."""
         redact = Redact.for_app(self.app)
         record = self._record
-        server = display_name(self._instance) or self._instance.get("id") or "server"
-        self.query_one("#memory-finding-server", Static).update(
-            Text.assemble(("Agent finding: ", "bold"), (str(server), "bold"))
-        )
+        server = display_name(self._instance) or self._instance.get("id")
+        if server:
+            heading = tr("Agent finding: {server}", server=str(server))
+        else:
+            heading = tr("Agent finding: server")
+        self.query_one("#memory-finding-server", Static).update(Text(heading, style="bold"))
         self.query_one("#memory-finding-title", Static).update(
             Text(redact.text(record["title"]), style="bold")
         )
@@ -307,21 +334,26 @@ class MemoryFindingScreen(WorkspaceScreen):
         if value is None:
             context = "—"
         elif value >= self._threshold:
-            context = f"{value:.2f} (added to AI context)"
+            context = tr("{confidence} (added to AI context)", confidence=f"{value:.2f}")
         else:
-            context = f"{value:.2f} (recall only: below {self._threshold:.2f})"
+            context = tr(
+                "{confidence} (recall only: below {threshold})",
+                confidence=f"{value:.2f}",
+                threshold=f"{self._threshold:.2f}",
+            )
+        separator = trc("between items of a list", ", ")
         lines = [
-            ("Source", source_label(record, redact)),
-            ("Confidence", context),
-            ("Created", _date(record["created_at"]) or "—"),
-            ("Updated", _date(record["updated_at"]) or "—"),
-            ("Tags", ", ".join(redact.text(t) for t in record["tags"]) or "—"),
+            (tr("Source:"), source_label(record, redact)),
+            (tr("Confidence:"), context),
+            (tr("Created:"), _date(record["created_at"]) or "—"),
+            (tr("Updated:"), _date(record["updated_at"]) or "—"),
+            (tr("Tags:"), separator.join(redact.text(t) for t in record["tags"]) or "—"),
         ]
         out = Text()
         for index, (label, text) in enumerate(lines):
             if index:
                 out.append("\n")
-            out.append(f"{label}: ", style="bold")
+            out.append(f"{label} ", style="bold")
             out.append(text)
         return out
 
@@ -329,12 +361,13 @@ class MemoryFindingScreen(WorkspaceScreen):
         older, newer = supersede_chain(self._record, self._records)
         out = Text()
         if newer is not None:
-            out.append("Superseded by: ", style="bold")
+            label = tr("Superseded by:")
+            out.append(f"{label} ", style="bold")
             out.append(self._line(newer, redact))
         if older:
             if out.plain:
                 out.append("\n")
-            out.append("Replaces:", style="bold")
+            out.append(tr("Replaces:"), style="bold")
             for record in older:
                 out.append("\n  ")
                 out.append(self._line(record, redact))

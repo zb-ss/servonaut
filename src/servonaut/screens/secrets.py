@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -72,30 +73,25 @@ class SecretsScreen(WorkspaceScreen):
     # Short terminals get tighter cards, so the hub fits without scrolling.
     VERTICAL_BREAKPOINTS = [(0, "-short"), (40, "-tall")]
 
-    # Compact words for a row that is too narrow for the full ones, by label.
+    # Compact words for a row that is too narrow for the full ones, by hotkey.
     _ACTION_SHORT = {
-        "Guided Bitwarden setup": "Set up Bitwarden",
-        "Set up Bitwarden": "Set up Bitwarden",
-        "Bitwarden SSH vault": "BW SSH vault",
-        "DB-vault coverage": "DB coverage",
-        "Refresh from server": "Refresh",
-        "List stored secrets": "List secrets",
-        "Open team settings": "Open settings",
-        "Install bws": "Install bws",
-        "Clear cached config": "Clear cache",
-        "Upgrade for team secrets": "Upgrade",
+        "g": tr("Set up Bitwarden"),
+        "b": tr("BW SSH vault"),
+        "v": tr("DB coverage"),
+        "r": tr("Refresh"),
+        "l": tr("List secrets"),
+        "o": tr("Open settings"),
+        "c": tr("Clear cache"),
     }
     _ACTION_TIPS = {
-        "Guided Bitwarden setup": "Pick a project and test the connection",
-        "Set up Bitwarden": "Pick a project and test the connection",
-        "Bitwarden SSH vault": "Browse Bitwarden SSH-key items and referencing servers",
-        "DB-vault coverage": "See which servers are stored",
-        "List stored secrets": "Names only; values stay hidden",
-        "Open team settings": "Opens the team settings on the web",
-        "Open docs": "Opens the documentation in your browser",
-        "Open pricing": "Opens the pricing page in your browser",
-        "Install bws": "Install or re-install the Bitwarden Secrets CLI",
-        "Upgrade for team secrets": "Opens the pricing page in your browser",
+        "g": tr("Pick a project and test the connection"),
+        "b": tr("Browse Bitwarden SSH-key items and referencing servers"),
+        "v": tr("See which servers are stored"),
+        "l": tr("Names only; values stay hidden"),
+        "o": tr("Opens the team settings on the web"),
+        "d": tr("Opens the documentation in your browser"),
+        "u": tr("Opens the pricing page in your browser"),
+        "i": tr("Install or re-install the Bitwarden Secrets CLI"),
     }
     _ACTION_NAMES = {
         "r": "refresh", "l": "list_secrets", "c": "clear_cache",
@@ -105,18 +101,18 @@ class SecretsScreen(WorkspaceScreen):
     }
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("l", "list_secrets", "List", show=True),
-        Binding("c", "clear_cache", "Clear", show=False),
-        Binding("o", "open_team_settings", "Open settings", show=False),
-        Binding("u", "open_upgrade", "Upgrade", show=False),
-        Binding("d", "open_docs", "Open docs", show=False),
-        Binding("i", "install_bws", "Install bws", show=False),
-        Binding("g", "guided_setup", "Setup", show=True),
-        Binding("v", "db_coverage", "Coverage", show=True),
-        Binding("b", "bw_vault", "BW SSH vault", show=True),
-        Binding("s", "open_login", "Sign in", show=False),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("l", "list_secrets", trc("verb", "List"), show=True),
+        Binding("c", "clear_cache", trc("verb", "Clear"), show=False),
+        Binding("o", "open_team_settings", tr("Open settings"), show=False),
+        Binding("u", "open_upgrade", tr("Upgrade"), show=False),
+        Binding("d", "open_docs", tr("Open docs"), show=False),
+        Binding("i", "install_bws", tr("Install bws"), show=False),
+        Binding("g", "guided_setup", tr("Setup"), show=True),
+        Binding("v", "db_coverage", tr("Coverage"), show=True),
+        Binding("b", "bw_vault", tr("BW SSH vault"), show=True),
+        Binding("s", "open_login", tr("Sign in"), show=False),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -132,19 +128,21 @@ class SecretsScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Secrets")
+        yield WorkspaceControls(tr("Secrets"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield Container(
                 Vertical(
                     Horizontal(
-                        Static("Secrets management", id="secrets_title", classes="screen-title"),
+                        Static(tr("Secrets management"), id="secrets_title", classes="screen-title"),
                         Static("", id="secrets_status_pill"),
                         id="secrets_heading_row",
                     ),
                     Static(
-                        "Check your active provider, manage its cache, or browse secret names. "
-                        "Secret values stay hidden.",
+                        tr(
+                            "Check your active provider, manage its cache, or browse secret names. "
+                            "Secret values stay hidden."
+                        ),
                         id="secrets_subtitle",
                         classes="screen-description",
                     ),
@@ -200,17 +198,17 @@ class SecretsScreen(WorkspaceScreen):
             classes="secrets_kv_grid",
         )
 
-    def _actions(self, *items: tuple[str, str]) -> ActionRow:
-        """One standard button per action, each showing its own hotkey."""
+    def _actions(self, *items: tuple[str, ...]) -> ActionRow:
+        """One standard button per ``(hotkey, label)``; a third item is its own short label."""
         return ActionRow(
             *[
                 ActionButton(
                     label, key, role=self._action_role(index, key),
-                    short=self._ACTION_SHORT.get(label),
-                    tooltip=self._ACTION_TIPS.get(label, label), id=f"secrets_action_{key}",
+                    short=short[0] if short else self._ACTION_SHORT.get(key),
+                    tooltip=self._ACTION_TIPS.get(key, label), id=f"secrets_action_{key}",
                     classes="secrets_action",
                 )
-                for index, (key, label) in enumerate(items)
+                for index, (key, label, *short) in enumerate(items)
             ],
             keep_hints=True,
             classes="secrets_actions",
@@ -290,13 +288,15 @@ class SecretsScreen(WorkspaceScreen):
 
         summary = self._summary()
         if summary is None:
-            pill.update("[bold $text-error]✕ Unavailable[/bold $text-error]")
+            pill.update(tr("[bold $text-error]✕ Unavailable[/bold $text-error]"))
             self._mount_card(body, self._card(
-                "Unavailable",
+                tr("Unavailable"),
                 Static(
-                    "Could not read the secrets-management state. "
-                    "Check [dim]~/.servonaut/logs/servonaut.log[/dim] "
-                    "for details.",
+                    tr(
+                        "Could not read the secrets-management state. "
+                        "Check [dim]{path}[/dim] for details.",
+                        path="~/.servonaut/logs/servonaut.log",
+                    ),
                 ),
                 warning=True,
             ))
@@ -316,60 +316,67 @@ class SecretsScreen(WorkspaceScreen):
             return
         # Fallback — resolver returned None but the user IS entitled
         # (e.g. transient resolver hiccup). Surface what we can.
-        pill.update("[bold $text-warning]⚠ No active provider[/bold $text-warning]")
+        pill.update(tr("[bold $text-warning]⚠ No active provider[/bold $text-warning]"))
         self._mount_card(body, self._card(
-            "No active provider",
+            tr("No active provider"),
             Static(
-                "SSH falls back to [dim]~/.ssh[/dim] discovery. "
-                "Run [bold]Refresh[/bold] to re-read your team's "
-                "configuration.",
+                tr(
+                    "SSH falls back to [dim]{path}[/dim] discovery. "
+                    "Run [bold]Refresh[/bold] to re-read your team's "
+                    "configuration.",
+                    path="~/.ssh",
+                ),
             ),
             warning=True,
         ))
         self._mount_card(body, self._card(
-            "Actions",
+            tr("Actions"),
             self._actions(
-                ("r", "Refresh from server"),
+                ("r", tr("Refresh from server")),
             ),
         ))
 
     # --- variants -----------------------------------------------------
 
     def _render_unauthenticated(self, pill: Static, body: VerticalScroll) -> None:
-        pill.update("[bold $text-warning]⚪ Not signed in[/bold $text-warning]")
+        pill.update(tr("[bold $text-warning]⚪ Not signed in[/bold $text-warning]"))
         self._mount_card(body, self._card(
-            "Sign in required",
+            tr("Sign in required"),
             Static(
-                "Sign in to your Servonaut account to manage SSH keys and "
-                "named secrets across your fleet.",
+                tr(
+                    "Sign in to your Servonaut account to manage SSH keys and "
+                    "named secrets across your fleet."
+                ),
             ),
             primary=True,
         ))
         self._mount_card(body, self._card(
-            "Actions",
+            tr("Actions"),
             self._actions(
-                ("s", "Open login"),
-                ("d", "Open docs"),
+                ("s", tr("Open login")),
+                ("d", tr("Open docs")),
             ),
         ))
 
     def _render_free_tier(
         self, pill: Static, body: VerticalScroll, s: SecretsStatusSummary,
     ) -> None:
-        pill.update("[bold $text-warning]⚠ Upgrade required[/bold $text-warning]")
+        pill.update(tr("[bold $text-warning]⚠ Upgrade required[/bold $text-warning]"))
+        solo = tr(
+            "[bold]Solo[/bold] — local-only secret storage with "
+            "optional Bitwarden integration."
+        )
+        teams = tr(
+            "[bold]Teams[/bold] — shared team-wide secret pools "
+            "managed by your admin."
+        )
         self._mount_card(body, self._card(
-            "Upgrade required",
+            tr("Upgrade required"),
             Static(
-                "Secrets management is available on the Solo and Teams plans.",
+                tr("Secrets management is available on the Solo and Teams plans."),
             ),
-            Static(
-                "  • [bold]Solo[/bold] — local-only secret storage with "
-                "optional Bitwarden integration.",
-            ),
-            Static(
-                "  • [bold]Teams[/bold] — shared team-wide secret pools "
-                "managed by your admin.",
-            ),
+            Static(f"  • {solo}"),
+            Static(f"  • {teams}"),
             Static(
                 f"[dim]{escape(s.entitlement_reason)}[/dim]",
                 classes="secrets_card_note",
@@ -377,16 +384,16 @@ class SecretsScreen(WorkspaceScreen):
             primary=True,
         ))
         self._mount_card(body, self._card(
-            "Actions",
+            tr("Actions"),
             self._actions(
-                ("u", "Open pricing"),
-                ("d", "Open docs"),
+                ("u", tr("Open pricing")),
+                ("d", tr("Open docs")),
             ),
         ))
 
     @staticmethod
-    def _scope_suffix(s: SecretsStatusSummary) -> str:
-        """"(team)" / "(personal)" / "" from the config source.
+    def _by_scope(s: SecretsStatusSummary, team: str, personal: str, unscoped: str) -> str:
+        """The wording for where the config came from: team, personal or neither.
 
         Tells the operator whether the active config came from a team
         (admin-managed) or their personal ``/me`` config — the precedence
@@ -394,58 +401,75 @@ class SecretsScreen(WorkspaceScreen):
         default).
         """
         if s.config_source == "team":
-            return " (team)"
+            return team
         if s.config_source == "user":
-            return " (personal)"
-        return ""
+            return personal
+        return unscoped
 
     def _render_bitwarden(
         self, pill: Static, body: VerticalScroll, s: SecretsStatusSummary,
     ) -> None:
-        scope = self._scope_suffix(s)
         if s.has_health_warning:
-            pill.update(
-                f"[bold $text-warning]⚠ Bitwarden{scope} — needs attention[/bold $text-warning]"
-            )
+            pill.update(self._by_scope(
+                s,
+                tr("[bold $text-warning]⚠ Bitwarden (team) — needs attention[/bold $text-warning]"),
+                tr("[bold $text-warning]⚠ Bitwarden (personal) — needs attention[/bold $text-warning]"),
+                tr("[bold $text-warning]⚠ Bitwarden — needs attention[/bold $text-warning]"),
+            ))
         else:
-            pill.update(f"[bold $text-success]● Bitwarden{scope} — active[/bold $text-success]")
+            pill.update(self._by_scope(
+                s,
+                tr("[bold $text-success]● Bitwarden (team) — active[/bold $text-success]"),
+                tr("[bold $text-success]● Bitwarden (personal) — active[/bold $text-success]"),
+                tr("[bold $text-success]● Bitwarden — active[/bold $text-success]"),
+            ))
         # All server-supplied strings escaped before interpolation.
-        proj = escape(s.bitwarden_project_id or "(none)")
-        env_var = escape(s.bitwarden_token_env_var or "(none)")
-        token_state = "[$text-success]set[/$text-success]" if s.bws_token_set else "[$text-error]NOT SET[/$text-error]"
+        proj = escape(s.bitwarden_project_id) if s.bitwarden_project_id else tr("(none)")
+        env_var = escape(s.bitwarden_token_env_var) if s.bitwarden_token_env_var else tr("(none)")
+        token_cell = (
+            tr("{name} ([$text-success]set[/$text-success])", name=env_var) if s.bws_token_set
+            else tr("{name} ([$text-error]NOT SET[/$text-error])", name=env_var)
+        )
         bws_state = (
-            escape(s.bws_path) if s.bws_path else "[$text-error]not installed[/$text-error]"
+            escape(s.bws_path) if s.bws_path else tr("[$text-error]not installed[/$text-error]")
         )
         fetched_age = format_relative_age(s.cache_fetched_at)
 
         project_cell = f"[dim]{proj}[/dim]"
         if s.project_id_invalid:
-            project_cell = f"[$text-error]{proj} — not a valid project UUID[/$text-error]"
+            project_cell = tr("[$text-error]{project} — not a valid project UUID[/$text-error]", project=proj)
 
         rows = [
-            ("Active provider", f"Bitwarden{self._scope_suffix(s)}"),
-            ("Project", project_cell),
-            ("Token env var", f"{env_var} ({token_state})"),
-            ("bws CLI", bws_state),
-            ("Last fetched", fetched_age),
+            (tr("Active provider"), self._by_scope(
+                s, tr("Bitwarden (team)"), tr("Bitwarden (personal)"), "Bitwarden",  # not-ui: product name
+            )),
+            (tr("Project"), project_cell),
+            (tr("Token env var"), token_cell),
+            (tr("bws CLI"), bws_state),
+            (tr("Last fetched"), fetched_age),
         ]
         if s.shadowed_user_project_id:
             rows.insert(2, (
-                "Personal (shadowed)",
-                f"[dim]{escape(s.shadowed_user_project_id)}[/dim] "
-                "[$text-warning]— hidden by team config[/$text-warning]",
+                tr("Personal (shadowed)"),
+                tr(
+                    "[dim]{project}[/dim] [$text-warning]— hidden by team config[/$text-warning]",
+                    project=escape(s.shadowed_user_project_id),
+                ),
             ))
         if s.team_config_broken and s.broken_team_project_id:
             # A broken team config was skipped in favour of this (personal)
             # config — show the team id that's being ignored.
             rows.insert(2, (
-                "Team (ignored)",
-                f"[$text-error]{escape(s.broken_team_project_id)}[/$text-error] "
-                "[$text-warning]— invalid, using your personal config[/$text-warning]",
+                tr("Team (ignored)"),
+                tr(
+                    "[$text-error]{project}[/$text-error] "
+                    "[$text-warning]— invalid, using your personal config[/$text-warning]",
+                    project=escape(s.broken_team_project_id),
+                ),
             ))
 
         self._mount_card(body, self._card(
-            "Provider",
+            tr("Provider"),
             self._kv_grid(*rows),
             primary=not s.has_health_warning,
             warning=s.has_health_warning,
@@ -453,22 +477,22 @@ class SecretsScreen(WorkspaceScreen):
         if s.has_health_warning:
             problems = []
             if s.project_id_invalid:
-                problems.append(
+                problems.append(tr(
                     "the configured project id is not a valid UUID (looks "
                     "like a placeholder) — fix it in the team settings (o) "
                     "or clear the cached config (c) to fall back to your "
                     "personal setup"
-                )
+                ))
             if s.team_config_broken:
-                problems.append(
+                problems.append(tr(
                     "the team config's project id is invalid and is being "
                     "ignored — fix it in the team settings (o), or it will "
                     "keep re-appearing on refresh"
-                )
+                ))
             if s.bws_path is None:
-                problems.append("bws is not installed (i)")
+                problems.append(tr("bws is not installed (i)"))
             if not s.bws_token_set:
-                problems.append("the token env var is not set")
+                problems.append(tr("the token env var is not set"))
             # If the active bitwarden config is itself usable (only the team
             # config is broken and it was skipped), we are NOT falling back to
             # ~/.ssh — the personal config still resolves secrets.
@@ -478,30 +502,37 @@ class SecretsScreen(WorkspaceScreen):
                 and s.bws_path is not None
                 and s.bws_token_set
             )
-            lead = (
-                "Using your personal config — attention: " if usable
-                else "The CLI is falling back to ~/.ssh discovery: "
-            )
+            listed = trc("between list items that hold commas", "; ").join(problems)
+            if usable:
+                attention = tr(
+                    "[$text-warning]Using your personal config — attention: {problems}.[/$text-warning]",
+                    problems=listed,
+                )
+            else:
+                attention = tr(
+                    "[$text-warning]The CLI is falling back to {path} discovery: {problems}.[/$text-warning]",
+                    path="~/.ssh", problems=listed,
+                )
             self._mount_card(body, self._card(
-                "Needs attention",
-                Static("[$text-warning]" + lead + "; ".join(problems) + ".[/$text-warning]"),
+                tr("Needs attention"),
+                Static(attention),
                 warning=True,
             ))
         bw_actions = [
-            ("g", "Guided Bitwarden setup"),
-            ("v", "DB-vault coverage"),
+            ("g", tr("Guided Bitwarden setup")),
+            ("v", tr("DB-vault coverage")),
         ]
         if is_nav_route_visible(self.app, "nav_bw_vault"):
-            bw_actions.append(("b", "Bitwarden SSH vault"))
+            bw_actions.append(("b", tr("Bitwarden SSH vault")))
         bw_actions.extend([
-            ("r", "Refresh from server"),
-            ("l", "List stored secrets"),
-            ("o", "Open team settings"),
-            ("i", "Install bws"),
-            ("c", "Clear cached config"),
+            ("r", tr("Refresh from server")),
+            ("l", tr("List stored secrets")),
+            ("o", tr("Open team settings")),
+            ("i", tr("Install bws")),
+            ("c", tr("Clear cached config")),
         ])
         self._mount_card(body, self._card(
-            "Actions",
+            tr("Actions"),
             self._actions(*bw_actions),
         ))
 
@@ -511,63 +542,73 @@ class SecretsScreen(WorkspaceScreen):
         if s.project_id_invalid:
             # A broken Bitwarden config forced this fallback — signal it in the
             # pill rather than reading as a clean, healthy Local setup.
-            pill.update(
+            pill.update(tr(
                 "[bold $text-warning]⚠ Local (fallback) — Bitwarden config needs "
                 "attention[/bold $text-warning]"
-            )
+            ))
         else:
-            pill.update(
-                f"[bold $text-success]● Local{self._scope_suffix(s)} — active[/bold $text-success]"
-            )
+            pill.update(self._by_scope(
+                s,
+                tr("[bold $text-success]● Local (team) — active[/bold $text-success]"),
+                tr("[bold $text-success]● Local (personal) — active[/bold $text-success]"),
+                tr("[bold $text-success]● Local — active[/bold $text-success]"),
+            ))
         from servonaut.services.ssh_host_keys import home_relative
 
         path = escape(home_relative(s.local_secrets_path or "~/.servonaut/secrets.json"))
         children = [
             self._kv_grid(
-                ("Active provider", f"Local{self._scope_suffix(s)}"),
-                ("Store", f"[dim]{path}[/dim] (mode 0600)"),
+                (tr("Active provider"), self._by_scope(
+                    s, tr("Local (team)"), tr("Local (personal)"), tr("Local"),
+                )),
+                (trc("where secrets are kept", "Store"), tr("[dim]{path}[/dim] (mode 0600)", path=path)),
             ),
         ]
         if not s.entitled_secrets_team_shared:
             children.append(Static(
-                "[dim]Team-shared secrets (Bitwarden / future Vault) "
-                "require a Teams plan.[/dim]",
+                tr(
+                    "[dim]Team-shared secrets (Bitwarden / future Vault) "
+                    "require a Teams plan.[/dim]"
+                ),
                 classes="secrets_card_note",
             ))
-        self._mount_card(body, self._card("Provider", *children, primary=True))
+        self._mount_card(body, self._card(tr("Provider"), *children, primary=True))
         if s.project_id_invalid:
             # The cached config wanted Bitwarden but its project id is
             # unusable (placeholder / malformed) — the resolver fell back
             # to the local store. Say so instead of a clean bill of health.
-            invalid_id = escape(s.bitwarden_project_id or "(empty)")
+            invalid_id = escape(s.bitwarden_project_id) if s.bitwarden_project_id else tr("(empty)")
             self._mount_card(body, self._card(
-                "Needs attention",
+                tr("Needs attention"),
                 Static(
-                    f"[$text-warning]A Bitwarden config exists but its project id "
-                    f"([$text-error]{invalid_id}[/$text-error]) is not a valid project UUID — "
-                    "using the local store until it's fixed. Repair it via the "
-                    "guided setup (g) or the team settings, or clear the "
-                    "cached config (c).[/$text-warning]",
+                    tr(
+                        "[$text-warning]A Bitwarden config exists but its project id "
+                        "([$text-error]{project}[/$text-error]) is not a valid project UUID — "
+                        "using the local store until it's fixed. Repair it via the "
+                        "guided setup (g) or the team settings, or clear the "
+                        "cached config (c).[/$text-warning]",
+                        project=invalid_id,
+                    ),
                 ),
                 warning=True,
             ))
         actions = [
-            ("g", "Set up Bitwarden"),
-            ("v", "DB-vault coverage"),
+            ("g", tr("Set up Bitwarden")),
+            ("v", tr("DB-vault coverage")),
         ]
         if is_nav_route_visible(self.app, "nav_bw_vault"):
-            actions.append(("b", "Bitwarden SSH vault"))
+            actions.append(("b", tr("Bitwarden SSH vault")))
         actions.extend([
-            ("l", "List stored secrets"),
-            ("u", "Upgrade for team secrets"),
-            ("d", "Open docs"),
+            ("l", tr("List stored secrets")),
+            ("u", tr("Upgrade for team secrets"), tr("Upgrade")),
+            ("d", tr("Open docs")),
         ])
         # If a server-supplied config is cached (e.g. a broken team config that
         # forced this local fallback), offer Clear here too — otherwise the
         # only way to drop the poisoned cache is an undiscoverable key press.
         if s.project_id_invalid or s.config_source is not None:
-            actions.append(("c", "Clear cached config"))
-        self._mount_card(body, self._card("Actions", self._actions(*actions)))
+            actions.append(("c", tr("Clear cached config")))
+        self._mount_card(body, self._card(tr("Actions"), self._actions(*actions)))
 
     # ------------------------------------------------------------------
     # Actions
@@ -596,7 +637,7 @@ class SecretsScreen(WorkspaceScreen):
         api_client = getattr(self.app, "api_client", None)
         if auth is None or api_client is None:
             self.notify(
-                "Refresh unavailable — log in first.",
+                tr("Refresh unavailable — log in first."),
                 severity="warning",
             )
             return
@@ -606,11 +647,11 @@ class SecretsScreen(WorkspaceScreen):
             )
             slug = await auth.active_team_slug()
             await refresh_all_secrets_configs(auth, api_client, slug=slug)
-            self.notify("Secrets config refreshed.", severity="information")
+            self.notify(tr("Secrets config refreshed."), severity="information")
         except Exception as exc:  # noqa: BLE001
             logger.exception("Secrets refresh failed: %s", exc)
             self.notify(
-                f"Refresh failed: {exc}",
+                tr("Refresh failed: {error}", error=exc),
                 severity="error", markup=False,
             )
         finally:
@@ -693,7 +734,7 @@ class SecretsScreen(WorkspaceScreen):
         if auth is None:
             return
         auth.clear_secrets_cache()
-        self.notify("Secrets cache cleared.", severity="information")
+        self.notify(tr("Secrets cache cleared."), severity="information")
         self._refresh_secret_provider_binding()
         self._render_state()
 
@@ -710,7 +751,7 @@ class SecretsScreen(WorkspaceScreen):
         slug = await auth.active_team_slug()
         if not slug:
             self.notify(
-                "No active team — nothing to open.",
+                tr("No active team — nothing to open."),
                 severity="warning",
             )
             return
@@ -718,7 +759,7 @@ class SecretsScreen(WorkspaceScreen):
         open_browser_url(
             self.notify,
             url,
-            opened_text=f"Opened {url} in your browser.",
+            opened_text=tr("Opened {url} in your browser.", url=url),
         )
 
     def action_open_docs(self) -> None:
@@ -759,26 +800,27 @@ class SecretsScreen(WorkspaceScreen):
             stdout, _ = await proc.communicate()
             if proc.returncode == 0:
                 self.notify(
-                    "bws installed. Refresh (r) to re-evaluate state.",
+                    tr("bws installed. Refresh (r) to re-evaluate state."),
                     severity="information",
                 )
             else:
                 tail = stdout.decode("utf-8", errors="replace")[-300:]
                 self.notify(
-                    f"bws install failed (exit {proc.returncode}). "
-                    f"Tail: {tail}",
+                    tr("bws install failed (exit {code}). Tail: {tail}", code=proc.returncode, tail=tail),
                     severity="error", markup=False,
                 )
         except (FileNotFoundError, RuntimeCapabilityError):
             self.notify(
-                "Servonaut's command helper could not be launched. "
-                "Repair or update the installation and retry.",
+                tr(
+                    "Servonaut's command helper could not be launched. "
+                    "Repair or update the installation and retry."
+                ),
                 severity="error",
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("bws install worker failed: %s", exc)
             self.notify(
-                f"Install error: {exc}",
+                tr("Install error: {error}", error=exc),
                 severity="error", markup=False,
             )
         finally:

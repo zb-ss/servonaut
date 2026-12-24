@@ -15,6 +15,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Button, Input, Select, Static, Switch, TextArea
 
+from servonaut.i18n import tr, trc
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 from servonaut.utils.markup import escape_markup as escape, literal
@@ -23,19 +24,19 @@ logger = logging.getLogger(__name__)
 
 # Guard-level options — readonly < standard < dangerous.
 _GUARD_OPTIONS = [
-    ("Read-only", "readonly"),
-    ("Standard", "standard"),
-    ("Dangerous", "dangerous"),
+    (trc("guard level", "Read-only"), "readonly"),
+    (trc("guard level", "Standard"), "standard"),
+    (trc("guard level", "Dangerous"), "dangerous"),
 ]
 
 # Shown under the auto-approve select when it lets tools run unasked.
 _AUTO_APPROVE_WARNINGS = {
-    "standard": (
+    "standard": tr(
         "Warning: tools that change servers or memory then run without asking "
         "(dangerous ones still need RUN). Server data and teammates' notes in "
         "the prompt could trigger them with nobody checking."
     ),
-    "dangerous": (
+    "dangerous": tr(
         "Warning: every tool the guard level allows then runs without asking, "
         "dangerous ones included. Server data and teammates' notes in the "
         "prompt could trigger them with nobody checking."
@@ -43,7 +44,7 @@ _AUTO_APPROVE_WARNINGS = {
 }
 
 # Human-readable summary shown near the dangerous guard warning.
-_DANGEROUS_WARNING = (
+_DANGEROUS_WARNING = tr(
     "Warning: 'dangerous' allows destructive tool calls from the chat panel."
 )
 
@@ -67,8 +68,8 @@ class AiChatPanel(SettingsPanel):
     """
 
     PANEL_ID = "ai_chat"
-    TITLE = "AI chat"
-    DESCRIPTION = "Prompts, tool limits and context shared with your AI sessions."
+    TITLE = tr("AI chat")
+    DESCRIPTION = tr("Prompts, tool limits and context shared with your AI sessions.")
 
     DEFAULT_CSS = """
     AiChatPanel .ai-chat-section-header {
@@ -101,41 +102,41 @@ class AiChatPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield all AI chat form rows."""
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Log analysis", classes="ai-chat-section-header")
+            yield Static(tr("Log analysis"), classes="ai-chat-section-header")
             yield setting_row(
-                "Log chunk size (chars)",
+                tr("Log chunk size (chars)"),
                 Input(placeholder="100000", id="ai_chat_chunk_size"),
             )
             yield Static(
-                "System prompt for log analysis mode:",
+                tr("System prompt for log analysis mode:"),
                 classes="ai-chat-help",
             )
             yield TextArea(id="ai_chat_system_prompt", language=None)
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Chat behaviour", classes="ai-chat-section-header")
+            yield Static(tr("Chat behaviour"), classes="ai-chat-section-header")
             yield setting_row(
-                "Max history messages",
+                tr("Max history messages"),
                 Input(placeholder="20", id="ai_chat_max_history_messages"),
             )
             yield Static(
-                "System prompt prepended to each chat turn (leave blank for default):",
+                tr("System prompt prepended to each chat turn (leave blank for default):"),
                 classes="ai-chat-help",
             )
             yield TextArea(id="ai_chat_chat_system_prompt", language=None)
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Agentic loop limits", classes="ai-chat-section-header")
+            yield Static(tr("Agentic loop limits"), classes="ai-chat-section-header")
             yield setting_row(
-                "Max tool iterations (local AI)",
+                tr("Max tool iterations (local AI)"),
                 Input(placeholder="10", id="ai_chat_max_tool_iterations"),
             )
             yield setting_row(
-                "Max tool rounds (hosted AI, blank=server default)",
+                tr("Max tool rounds (hosted AI, blank=server default)"),
                 Input(placeholder="", id="ai_chat_max_tool_rounds"),
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Tool guard level", classes="ai-chat-section-header")
+            yield Static(tr("Tool guard level"), classes="ai-chat-section-header")
             yield setting_row(
-                "Chat tool guard level",
+                tr("Chat tool guard level"),
                 Select(
                     _GUARD_OPTIONS,
                     value="standard",
@@ -145,17 +146,19 @@ class AiChatPanel(SettingsPanel):
             )
             yield Static("", id="ai_chat_guard_warning", classes="ai-chat-warning")
             yield Static(
-                "Which tools the model is offered with your own provider keys. "
-                "Read-only tools run at once; anything that changes a server or "
-                "memory asks you first (yes/no, or typing RUN for a dangerous "
-                "tool), as with Servonaut AI, unless the setting below allows it. "
-                "\"Allow all for this chat\" in a yes/no dialog covers the rest of "
-                "that chat, except starting, stopping, rebooting or powering servers "
-                "on or off, which ask every time.",
+                tr(
+                    "Which tools the model is offered with your own provider keys. "
+                    "Read-only tools run at once; anything that changes a server or "
+                    "memory asks you first (yes/no, or typing RUN for a dangerous "
+                    "tool), as with Servonaut AI, unless the setting below allows it. "
+                    "\"Allow all for this chat\" in a yes/no dialog covers the rest of "
+                    "that chat, except starting, stopping, rebooting or powering servers "
+                    "on or off, which ask every time."
+                ),
                 classes="ai-chat-help",
             )
             yield setting_row(
-                "Run without asking up to",
+                tr("Run without asking up to"),
                 Select(
                     _GUARD_OPTIONS,
                     value="readonly",
@@ -165,38 +168,42 @@ class AiChatPanel(SettingsPanel):
             )
             yield Static("", id="ai_chat_auto_approve_warning", classes="ai-chat-warning")
             yield Static(
-                "Read-only asks before anything that changes state. Never allows "
-                "a tool the guard level above does not; blocked commands stay blocked.",
+                tr(
+                    "Read-only asks before anything that changes state. Never allows "
+                    "a tool the guard level above does not; blocked commands stay blocked."
+                ),
                 classes="ai-chat-help",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Context & history", classes="ai-chat-section-header")
+            yield Static(tr("Context & history"), classes="ai-chat-section-header")
             yield setting_row(
-                "Keep tool results in chat history",
+                tr("Keep tool results in chat history"),
                 Switch(value=True, id="ai_chat_keep_tool_results"),
             )
             yield Static(
-                "When off, tool results are dropped on save and won't appear on reload.",
+                tr("When off, tool results are dropped on save and won't appear on reload."),
                 classes="ai-chat-help",
             )
             yield setting_row(
-                "Inject server memory into chats",
+                tr("Inject server memory into chats"),
                 Switch(value=False, id="ai_chat_inject_server_memory"),
             )
             yield Static(
-                "Pre-flights a <CONTEXT> block of local server memory on each turn "
-                "(probed facts, your notes and agent findings), including what your "
-                "teams share of that server. "
-                "Disable for compliance scenarios where memory must not leave the local store. "
-                "Toggling this also sets the memory-inject consent decision; "
-                "switching it on here accepts sending what this text describes to "
-                "whichever AI the chat uses (Servonaut AI or your own provider).",
+                tr(
+                    "Pre-flights a <CONTEXT> block of local server memory on each turn "
+                    "(probed facts, your notes and agent findings), including what your "
+                    "teams share of that server. "
+                    "Disable for compliance scenarios where memory must not leave the local store. "
+                    "Toggling this also sets the memory-inject consent decision; "
+                    "switching it on here accepts sending what this text describes to "
+                    "whichever AI the chat uses (Servonaut AI or your own provider)."
+                ),
                 classes="ai-chat-help",
             )
             with Vertical(id="ai_chat_memory_scope_row"):
                 yield Static("", id="ai_chat_memory_scope_note", classes="ai-chat-help")
                 yield Button(
-                    "Include notes and teammates' memory",
+                    tr("Include notes and teammates' memory"),
                     id="btn_ai_chat_include_team_memory", variant="default",
                 )
 
@@ -294,11 +301,11 @@ class AiChatPanel(SettingsPanel):
             ai_chunk_size = int(chunk_raw)
         except ValueError as exc:
             raise ValidationError(
-                "ai_chat_chunk_size", "Chunk size must be a whole number"
+                "ai_chat_chunk_size", tr("Chunk size must be a whole number")
             ) from exc
         if ai_chunk_size <= 0:
             raise ValidationError(
-                "ai_chat_chunk_size", "Chunk size must be greater than zero"
+                "ai_chat_chunk_size", tr("Chunk size must be greater than zero")
             )
 
         ai_system_prompt = self.query_one("#ai_chat_system_prompt", TextArea).text
@@ -312,12 +319,12 @@ class AiChatPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "ai_chat_max_history_messages",
-                "Max history messages must be a whole number",
+                tr("Max history messages must be a whole number"),
             ) from exc
         if chat_max_history_messages < 0:
             raise ValidationError(
                 "ai_chat_max_history_messages",
-                "Max history messages must be zero or greater",
+                tr("Max history messages must be zero or greater"),
             )
 
         chat_system_prompt = self.query_one(
@@ -333,12 +340,12 @@ class AiChatPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "ai_chat_max_tool_iterations",
-                "Max tool iterations must be a whole number",
+                tr("Max tool iterations must be a whole number"),
             ) from exc
         if chat_max_tool_iterations < 1:
             raise ValidationError(
                 "ai_chat_max_tool_iterations",
-                "Max tool iterations must be at least 1",
+                tr("Max tool iterations must be at least 1"),
             )
 
         # chat_max_tool_rounds — Optional[int]; blank means None
@@ -350,12 +357,12 @@ class AiChatPanel(SettingsPanel):
             except ValueError as exc:
                 raise ValidationError(
                     "ai_chat_max_tool_rounds",
-                    "Max tool rounds must be a whole number or blank",
+                    tr("Max tool rounds must be a whole number or blank"),
                 ) from exc
             if chat_max_tool_rounds < 1:
                 raise ValidationError(
                     "ai_chat_max_tool_rounds",
-                    "Max tool rounds must be at least 1",
+                    tr("Max tool rounds must be at least 1"),
                 )
 
         # chat_tool_guard_level
@@ -443,7 +450,7 @@ class AiChatPanel(SettingsPanel):
             return
         if getattr(self, "_accept_current_wording", False):
             note.update(literal(
-                "Your notes and teammates' memory will be included in every chat once you save."
+                tr("Your notes and teammates' memory will be included in every chat once you save.")
             ))
             button.disabled = True
         else:

@@ -23,6 +23,7 @@ from textual.containers import Container, Horizontal, VerticalGroup
 from textual.css.query import NoMatches
 from textual.widgets import Button, Input, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.screens.bw_unlock_modal import BW_UNLOCK_SCOPE_NOTE
 from servonaut.services.plan_labels import PRICING_URL
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
@@ -59,7 +60,7 @@ class BwSshPanel(SettingsPanel):
     """
 
     PANEL_ID = "bw_ssh"
-    TITLE = "Bitwarden SSH vault"
+    TITLE = tr("Bitwarden SSH vault")
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -100,9 +101,9 @@ class BwSshPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield the vault-wiring status, action button, and inline edit form."""
         with VerticalGroup(classes="settings-access-context"):
+            intro = tr("Set up vault wiring to resolve per-instance SSH keys from your Bitwarden vault.")
             yield Static(
-                "[dim]Set up vault wiring to resolve per-instance SSH keys "
-                "from your Bitwarden vault.[/dim]",
+                f"[dim]{intro}[/dim]",
                 classes="note",
             )
             yield Static(
@@ -112,47 +113,47 @@ class BwSshPanel(SettingsPanel):
             )
         with VerticalGroup(classes="settings-access-status"):
             yield Static(
-                "[dim]Not configured.[/dim]",
+                f"[dim]{tr('Not configured.')}[/dim]",
                 id="bw_ssh_status",
                 classes="bw-status-row",
             )
             yield Static(
-                "[dim]Bitwarden CLI: checking…[/dim]",
+                f"[dim]{tr('Bitwarden CLI: checking…')}[/dim]",
                 id="bw_session_status",
                 classes="bw-status-row",
             )
             yield Horizontal(
-                Button("Edit", id="btn_bw_ssh_edit", variant="default"),
-                Button("Unlock now", id="btn_bw_unlock", variant="default"),
-                Button("Open SSH vault", id="btn_bw_open_vault", variant="default"),
+                Button(tr("Edit"), id="btn_bw_ssh_edit", variant="default"),
+                Button(tr("Unlock now"), id="btn_bw_unlock", variant="default"),
+                Button(tr("Open SSH vault"), id="btn_bw_open_vault", variant="default"),
                 classes="bw-actions-row",
             )
         yield Container(
-            Static("[bold]Edit vault wiring[/bold]", classes="section_header"),
+            Static(f"[bold]{tr('Edit vault wiring')}[/bold]", classes="section_header"),
             setting_row(
-                "Vault URL",
+                tr("Vault URL"),
                 Input(
                     id="bw_ssh_vault_url",
-                    placeholder="https://vault.bitwarden.com",
+                    placeholder="https://vault.bitwarden.com",  # not-ui: example address
                 ),
             ),
             setting_row(
-                "Default Collection ID (optional)",
+                tr("Default Collection ID (optional)"),
                 Input(
                     id="bw_ssh_default_collection_id",
                     placeholder="",
                 ),
             ),
             setting_row(
-                "Vault folder",
+                tr("Vault folder"),
                 Input(
                     id="bw_ssh_vault_folder",
-                    placeholder="Servonaut",
+                    placeholder="Servonaut",  # not-ui: default folder name
                 ),
             ),
             _VaultFormActions(
-                Button("Save", id="btn_bw_ssh_save", variant="primary"),
-                Button("Cancel", id="btn_bw_ssh_cancel", variant="default"),
+                Button(tr("Save"), id="btn_bw_ssh_save", variant="primary"),
+                Button(tr("Cancel"), id="btn_bw_ssh_cancel", variant="default"),
                 classes="bw-form-actions",
             ),
             id="bw_ssh_vault_form",
@@ -215,11 +216,11 @@ class BwSshPanel(SettingsPanel):
         """
         vault_url = self._field_value("bw_ssh_vault_url").strip()
         if not vault_url:
-            raise ValidationError("bw_ssh_vault_url", "Vault URL is required.")
+            raise ValidationError("bw_ssh_vault_url", tr("Vault URL is required."))
         if not (vault_url.startswith("http://") or vault_url.startswith("https://")):
             raise ValidationError(
                 "bw_ssh_vault_url",
-                "Vault URL must start with http:// or https://",
+                tr("Vault URL must start with http:// or https://"),
             )
         collection_id = (
             self._field_value("bw_ssh_default_collection_id").strip() or None
@@ -249,7 +250,7 @@ class BwSshPanel(SettingsPanel):
     def _persist_vault_folder(self) -> None:
         """Write the vault folder name to the local config (no API call)."""
         try:
-            folder = self._field_value("bw_ssh_vault_folder").strip() or "Servonaut"
+            folder = self._field_value("bw_ssh_vault_folder").strip() or "Servonaut"  # not-ui: stored folder name
         except Exception:
             return
         try:
@@ -303,7 +304,7 @@ class BwSshPanel(SettingsPanel):
         svc = getattr(self.app, "bw_session_service", None)
         if svc is None:
             self.app.notify(
-                "Bitwarden session service unavailable.",
+                tr("Bitwarden session service unavailable."),
                 severity="warning",
                 markup=False,
             )
@@ -335,25 +336,25 @@ class BwSshPanel(SettingsPanel):
 
         svc = getattr(self.app, "bw_session_service", None)
         if svc is None:
-            status_widget.update("[dim]Bitwarden CLI: unavailable.[/dim]")
+            status_widget.update(f"[dim]{tr('Bitwarden CLI: unavailable.')}[/dim]")
             return
 
         try:
             state = await svc.status()
         except Exception as exc:  # noqa: BLE001
             logger.debug("bw session status refresh failed: %s", exc)
-            status_widget.update("[dim]Bitwarden CLI: unknown.[/dim]")
+            status_widget.update(f"[dim]{tr('Bitwarden CLI: unknown.')}[/dim]")
             return
 
         messages = {
-            BwAuthState.NOT_INSTALLED: "[$text-warning]Bitwarden CLI not installed.[/$text-warning]",
-            BwAuthState.UNAUTHENTICATED: (
+            BwAuthState.NOT_INSTALLED: tr("[$text-warning]Bitwarden CLI not installed.[/$text-warning]"),
+            BwAuthState.UNAUTHENTICATED: tr(
                 "[$text-warning]Not logged in.[/$text-warning] Run `bw login` in your terminal."
             ),
-            BwAuthState.LOCKED: "[$text-warning]Vault locked.[/$text-warning] Use “Unlock now”.",
-            BwAuthState.UNLOCKED: "[$text-success]Vault unlocked for this session.[/$text-success]",
+            BwAuthState.LOCKED: tr("[$text-warning]Vault locked.[/$text-warning] Use “Unlock now”."),
+            BwAuthState.UNLOCKED: tr("[$text-success]Vault unlocked for this session.[/$text-success]"),
         }
-        status_widget.update(messages.get(state, "[dim]Bitwarden CLI: unknown.[/dim]"))
+        status_widget.update(messages.get(state, f"[dim]{tr('Bitwarden CLI: unknown.')}[/dim]"))
 
     # ------------------------------------------------------------------
     # Async load
@@ -365,7 +366,7 @@ class BwSshPanel(SettingsPanel):
         if svc is None:
             return
         self.query_one("#bw_ssh_status", Static).update(
-            "[dim]Loading vault configuration…[/dim]"
+            f"[dim]{tr('Loading vault configuration…')}[/dim]"
         )
         self.run_worker(
             self._do_load_bw_ssh_config(),
@@ -400,7 +401,7 @@ class BwSshPanel(SettingsPanel):
             status = self.query_one("#bw_ssh_status", Static)
         except NoMatches:
             return
-        message = f"Could not load vault configuration: {exc}"
+        message = tr("Could not load vault configuration: {error}", error=exc)
         redact = getattr(self.app, "redact_display_text", None)
         if callable(redact):
             message = redact(message)
@@ -422,7 +423,7 @@ class BwSshPanel(SettingsPanel):
         svc = getattr(self.app, "bw_ssh_config_service", None)
         if svc is None:
             self.app.notify(
-                "Bitwarden SSH config service unavailable.",
+                tr("Bitwarden SSH config service unavailable."),
                 severity="error",
                 markup=False,
             )
@@ -436,8 +437,10 @@ class BwSshPanel(SettingsPanel):
         except APIError as exc:
             if exc.status == 402:
                 self.app.notify(
-                    "Personal SSH vault config requires a paid plan. "
-                    f"Upgrade at {PRICING_URL}",
+                    tr(
+                        "Personal SSH vault config requires a paid plan. Upgrade at {url}",
+                        url=PRICING_URL,
+                    ),
                     severity="warning",
                     markup=False,
                 )
@@ -454,7 +457,7 @@ class BwSshPanel(SettingsPanel):
         self._bw_ssh_config = result
         self._hide_form()
         self._refresh_bw_ssh_status()
-        self._finish_save("Bitwarden SSH vault config saved.")
+        self._finish_save(tr("Bitwarden SSH vault config saved."))
 
     # ------------------------------------------------------------------
     # Form show / hide
@@ -515,10 +518,8 @@ class BwSshPanel(SettingsPanel):
 
         cfg = self._bw_ssh_config
         if cfg is None:
-            status.update(
-                "[dim]Not configured. Set up vault wiring to resolve "
-                "per-instance SSH keys.[/dim]"
-            )
+            hint = tr("Not configured. Set up vault wiring to resolve per-instance SSH keys.")
+            status.update(f"[dim]{hint}[/dim]")
             return
 
         inner: Dict[str, Any] = cfg.get("config") or {}
@@ -531,14 +532,20 @@ class BwSshPanel(SettingsPanel):
         ):
             vault_url = "[redacted]"
 
-        url_display = escape(vault_url) if vault_url else "[dim]unknown[/dim]"
+        url_display = escape(vault_url) if vault_url else f"[dim]{trc('vault URL', 'unknown')}[/dim]"
         if updated_at:
             ts_display = escape(str(updated_at))
             status.update(
-                f"[$text-success]Configured.[/$text-success] Vault: {url_display} · Updated {ts_display}"
+                tr(
+                    "[$text-success]Configured.[/$text-success] Vault: {url} · Updated {time}",
+                    url=url_display,
+                    time=ts_display,
+                )
             )
         else:
-            status.update(f"[$text-success]Configured.[/$text-success] Vault: {url_display}")
+            status.update(
+                tr("[$text-success]Configured.[/$text-success] Vault: {url}", url=url_display)
+            )
 
     # ------------------------------------------------------------------
     # Dirty tracking (override: snapshot after form toggles)

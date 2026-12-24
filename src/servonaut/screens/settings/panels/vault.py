@@ -8,6 +8,7 @@ from textual.app import ComposeResult
 from textual.containers import VerticalGroup
 from textual.widgets import Input, Static, Switch
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 
@@ -16,7 +17,7 @@ class VaultPanel(SettingsPanel):
     """Expose the local vault policy without weakening server-side controls."""
 
     PANEL_ID = "vault"
-    TITLE = "Vault"
+    TITLE = tr("Vault")
 
     DEFAULT_CSS = """
     VaultPanel .settings-help {
@@ -34,29 +35,29 @@ class VaultPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         with VerticalGroup(classes="settings-access-context"):
             yield Static(
-                "These settings control this device only. Team membership, grants, and server policy remain verified by the service.",
+                tr("These settings control this device only. Team membership, grants, and server policy remain verified by the service."),
                 classes="settings-help",
             )
         with VerticalGroup(classes="settings-access-section"):
-            yield Static("Verification and custody", classes="settings-access-heading")
+            yield Static(tr("Verification and custody"), classes="settings-access-heading")
             for label, field_id in (
-                ("Require strict verification", "vault_strict_verification"),
-                ("Process eligible grants automatically", "vault_auto_grant"),
-                ("Allow encrypted file key storage", "vault_allow_file_key_store"),
+                (tr("Require strict verification"), "vault_strict_verification"),
+                (tr("Process eligible grants automatically"), "vault_auto_grant"),
+                (tr("Allow encrypted file key storage"), "vault_allow_file_key_store"),
             ):
                 yield setting_row(label, Switch(id=field_id))
             yield Static(
-                "File key storage is off by default. Enable it only where the local filesystem is an approved custody mechanism.",
+                tr("File key storage is off by default. Enable it only where the local filesystem is an approved custody mechanism."),
                 classes="settings-help",
             )
         with VerticalGroup(classes="settings-access-section"):
-            yield Static("Lifetime and polling", classes="settings-access-heading")
+            yield Static(tr("Lifetime and polling"), classes="settings-access-heading")
             for label, field_id, placeholder in (
-                ("Private SSH agent key lifetime (seconds)", "vault_agent_key_ttl_seconds", "3600"),
-                ("Background vault poll interval (seconds)", "vault_poll_after_seconds", "300"),
-                ("Approval poll initial delay (seconds)", "vault_approval_poll_initial_seconds", "2"),
-                ("Approval poll maximum delay (seconds)", "vault_approval_poll_max_seconds", "10"),
-                ("Vault request timeout (seconds)", "vault_request_timeout_seconds", "30"),
+                (tr("Private SSH agent key lifetime (seconds)"), "vault_agent_key_ttl_seconds", "3600"),
+                (tr("Background vault poll interval (seconds)"), "vault_poll_after_seconds", "300"),
+                (tr("Approval poll initial delay (seconds)"), "vault_approval_poll_initial_seconds", "2"),
+                (tr("Approval poll maximum delay (seconds)"), "vault_approval_poll_max_seconds", "10"),
+                (tr("Vault request timeout (seconds)"), "vault_request_timeout_seconds", "30"),
             ):
                 yield setting_row(label, Input(placeholder=placeholder, id=field_id))
 
@@ -101,21 +102,23 @@ class VaultPanel(SettingsPanel):
             try:
                 value = int(self.query_one(f"#{field_id}", Input).value.strip())
             except ValueError as exc:
-                raise ValidationError(field_id, "Enter a whole number.") from exc
+                raise ValidationError(field_id, tr("Enter a whole number.")) from exc
             if value < 1:
-                raise ValidationError(field_id, "Enter a value of at least 1.")
+                raise ValidationError(field_id, tr("Enter a value of at least 1."))
             values[key] = value
         for key in ("approval_poll_initial_seconds", "approval_poll_max_seconds", "request_timeout_seconds"):
             field_id = f"vault_{key}"
             try:
                 value = float(self.query_one(f"#{field_id}", Input).value.strip())
             except ValueError as exc:
-                raise ValidationError(field_id, "Enter a positive number.") from exc
+                raise ValidationError(field_id, tr("Enter a positive number.")) from exc
             if value <= 0:
-                raise ValidationError(field_id, "Enter a positive number.")
+                raise ValidationError(field_id, tr("Enter a positive number."))
             values[key] = value
         if values["approval_poll_initial_seconds"] > values["approval_poll_max_seconds"]:
-            raise ValidationError("vault_approval_poll_max_seconds", "Maximum delay must be at least the initial delay.")
+            raise ValidationError(
+                "vault_approval_poll_max_seconds", tr("Maximum delay must be at least the initial delay.")
+            )
         return values
 
     def persist(self) -> None:

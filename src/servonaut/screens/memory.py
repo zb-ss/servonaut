@@ -21,7 +21,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from servonaut.utils.formatting import format_utc_timestamp, value_text
 from servonaut.utils.text_fit import cut
-from servonaut.utils.markup import cell, inert_text, literal as literal_text
+from servonaut.i18n import tr, trc, trn
+from servonaut.utils.markup import cell, inert_text, literal as literal_text, message_content
 from servonaut.utils.theme_text import themed_text
 from servonaut.styles import CSS_FILES as _APP_CSS_FILES
 
@@ -98,22 +99,74 @@ logger = logging.getLogger(__name__)
 def _sync_status_label(sync_service: Any) -> str:
     """Return a compact Rich markup string describing the sync status."""
     if sync_service is None:
-        return "[dim]Cloud sync: unavailable[/dim]"
+        return tr("[dim]Cloud sync: unavailable[/dim]")
     try:
         status = sync_service.status
         state = status.state
         pending = status.pending_envelopes
-        last = (status.last_sync_at or "never")[:19].replace("T", " ")
+        last = (status.last_sync_at or "")[:19].replace("T", " ")
         if state == "running":
-            return f"[$text-accent]Cloud sync: running[/$text-accent] · {pending} pending"
+            return tr(
+                "[$text-accent]Cloud sync: running[/$text-accent] · {pending} pending",
+                pending=pending,
+            )
         if state == "halted":
-            reason = status.halted_reason or "unknown"
-            return f"[$text-error]Cloud sync: halted ({reason})[/$text-error] · {pending} pending"
+            return _halted_sync_label(status.halted_reason, pending)
         if state == "error":
-            return f"[$text-error]Cloud sync: error[/$text-error] · last: {last}"
-        return f"[$text-success]Cloud sync: {state}[/$text-success] · last: {last} · {pending} pending"
+            if not last:
+                return tr("[$text-error]Cloud sync: error[/$text-error] · last: never")
+            return tr(
+                "[$text-error]Cloud sync: error[/$text-error] · last: {last}", last=last
+            )
+        return _settled_sync_label(state, last, pending)
     except Exception:
-        return "[dim]Cloud sync: unknown[/dim]"
+        return tr("[dim]Cloud sync: unknown[/dim]")
+
+
+def _halted_sync_label(reason: Optional[str], pending: Any) -> str:
+    """The label of a halted sync; *reason* is the service's code, if any."""
+    if not reason:
+        return tr(
+            "[$text-error]Cloud sync: halted (unknown)[/$text-error] · {pending} pending",
+            pending=pending,
+        )
+    return tr(
+        "[$text-error]Cloud sync: halted ({reason})[/$text-error] · {pending} pending",
+        reason=reason,
+        pending=pending,
+    )
+
+
+def _settled_sync_label(state: str, last: str, pending: Any) -> str:
+    """The label of a sync that is neither running, halted nor failed."""
+    if state == "idle":
+        if not last:
+            return tr(
+                "[$text-success]Cloud sync: idle[/$text-success] · last: never · "
+                "{pending} pending",
+                pending=pending,
+            )
+        return tr(
+            "[$text-success]Cloud sync: idle[/$text-success] · last: {last} · "
+            "{pending} pending",
+            last=last,
+            pending=pending,
+        )
+    # A state with no words of its own is shown as the service names it.
+    if not last:
+        return tr(
+            "[$text-success]Cloud sync: {state}[/$text-success] · last: never · "
+            "{pending} pending",
+            state=state,
+            pending=pending,
+        )
+    return tr(
+        "[$text-success]Cloud sync: {state}[/$text-success] · last: {last} · "
+        "{pending} pending",
+        state=state,
+        last=last,
+        pending=pending,
+    )
 
 
 def _enhancement_error_detail(exc: Exception) -> str:
@@ -140,40 +193,76 @@ def _human_age(probed_at_str: str) -> str:
     Returns:
         Age string, e.g. "5m ago", "2h ago", "3d ago", or "?" on error.
     """
-    if not probed_at_str:
+    age = _age_of(probed_at_str)
+    if age is None:
         return "?"
+    unit, number = age
+    return _AGE_TEXT[unit](number)
+
+
+def _age_of(probed_at_str: str) -> Optional[Tuple[str, int]]:
+    """How long ago *probed_at_str* was, as ``(unit, number)``; None on error."""
+    if not probed_at_str:
+        return None
     try:
         probed_at = datetime.fromisoformat(probed_at_str.rstrip("Z"))
         if not probed_at.tzinfo:
             probed_at = probed_at.replace(tzinfo=timezone.utc)
         age_seconds = (datetime.now(tz=timezone.utc) - probed_at).total_seconds()
         if age_seconds < 60:
-            return f"{int(age_seconds)}s ago"
+            return "s", int(age_seconds)
         if age_seconds < 3600:
-            return f"{int(age_seconds // 60)}m ago"
+            return "m", int(age_seconds // 60)
         if age_seconds < 86400:
-            return f"{int(age_seconds // 3600)}h ago"
-        return f"{int(age_seconds // 86400)}d ago"
+            return "h", int(age_seconds // 3600)
+        return "d", int(age_seconds // 86400)
     except (ValueError, TypeError):
-        return "?"
+        return None
+
+
+_AGE_TEXT = {
+    "s": lambda number: tr("{seconds}s ago", seconds=number),
+    "m": lambda number: tr("{minutes}m ago", minutes=number),
+    "h": lambda number: tr("{hours}h ago", hours=number),
+    "d": lambda number: tr("{days}d ago", days=number),
+}
+
+_LAST_PROBE_TEXT = {
+    "s": lambda number: tr("last probe {number}s ago", number=number),
+    "m": lambda number: tr("last probe {number}m ago", number=number),
+    "h": lambda number: tr("last probe {number}h ago", number=number),
+    "d": lambda number: tr("last probe {number}d ago", number=number),
+}
+
+
+def _last_probe_text(probed_at_str: str) -> str:
+    """When the server was last probed, as one whole phrase."""
+    age = _age_of(probed_at_str)
+    if age is None:
+        return tr("last probe ?")
+    unit, number = age
+    return _LAST_PROBE_TEXT[unit](number)
 
 
 _MEMORY_STATUS_LABELS = {
-    STATUS_FRESH: "[$text-success]● Fresh[/$text-success]",
-    STATUS_STALE: "[$text-warning]● Stale[/$text-warning]",
-    STATUS_NONE: "[dim]○ Not probed[/dim]",
-    STATUS_OPT_OUT: "[$text-error]⛔ Opted-out[/$text-error]",
+    STATUS_FRESH: tr("[bold]Memory scan:[/bold] [$text-success]● Fresh[/$text-success]"),
+    STATUS_STALE: tr("[bold]Memory scan:[/bold] [$text-warning]● Stale[/$text-warning]"),
+    STATUS_NONE: tr("[bold]Memory scan:[/bold] [dim]○ Not probed[/dim]"),
+    STATUS_OPT_OUT: tr(
+        "[bold]Memory scan:[/bold] [$text-error]⛔ Opted-out[/$text-error]"
+    ),
 }
 
 
 def _memory_scan_status_label(instance: Dict[str, Any], memory_service: Any) -> str:
     """Return the current local scan status using the fleet-wide classifier."""
     if memory_service is None:
-        return "[dim]Memory scan: unavailable[/dim]"
+        return tr("[dim]Memory scan: unavailable[/dim]")
 
     status = compute_memory_status(instance, memory_service)
-    status_label = _MEMORY_STATUS_LABELS.get(status, "[dim]unknown[/dim]")
-    label = f"[bold]Memory scan:[/bold] {status_label}"
+    label = _MEMORY_STATUS_LABELS.get(status) or tr(
+        "[bold]Memory scan:[/bold] [dim]unknown[/dim]"
+    )
     if status not in (STATUS_FRESH, STATUS_STALE):
         return label
 
@@ -190,7 +279,7 @@ def _memory_scan_status_label(instance: Dict[str, Any], memory_service: Any) -> 
         return label
 
     module_count = len(modules)
-    details = [f"{module_count} module{'s' if module_count != 1 else ''}"]
+    details = [trn("{count} module", "{count} modules", count=module_count)]
     latest_probed_at = max(
         (
             module.get("probed_at", "")
@@ -200,8 +289,90 @@ def _memory_scan_status_label(instance: Dict[str, Any], memory_service: Any) -> 
         default="",
     )
     if latest_probed_at:
-        details.append(f"last probe {_human_age(latest_probed_at)}")
+        details.append(_last_probe_text(latest_probed_at))
     return f"{label} · {' · '.join(details)}"
+
+
+def _hosted_waiting_text(status: str) -> str:
+    """The status line while a queued hosted summary is being made."""
+    waiting = {
+        "queued": tr("[$text-accent]● Hosted summary · Queued — waiting[/$text-accent]"),
+        "pending": tr("[$text-accent]● Hosted summary · Pending — waiting[/$text-accent]"),
+        "processing": tr(
+            "[$text-accent]● Hosted summary · Processing — waiting[/$text-accent]"
+        ),
+    }
+    return waiting.get(status) or tr(
+        "[$text-accent]● Hosted summary · {status} — waiting[/$text-accent]",
+        status=status.title(),
+    )
+
+
+# What a finished manual sync says, by what else it refreshed.
+_SYNCED_TEXT = {
+    (): lambda number, server: tr(
+        "Synced {number} envelope(s) for {server}.", number=number, server=server
+    ),
+    ("annotations",): lambda number, server: tr(
+        "Synced {number} envelope(s) for {server} · annotations refreshed.",
+        number=number, server=server,
+    ),
+    ("findings",): lambda number, server: tr(
+        "Synced {number} envelope(s) for {server} · findings refreshed.",
+        number=number, server=server,
+    ),
+    ("annotations", "findings"): lambda number, server: tr(
+        "Synced {number} envelope(s) for {server} · annotations and findings refreshed.",
+        number=number, server=server,
+    ),
+}
+
+_SYNCED_REJECTED_TEXT = {
+    (): lambda number, server, rejected: tr(
+        "Synced {number} envelope(s) for {server}; {rejected} rejected.",
+        number=number, server=server, rejected=rejected,
+    ),
+    ("annotations",): lambda number, server, rejected: tr(
+        "Synced {number} envelope(s) for {server}; {rejected} rejected · "
+        "annotations refreshed.",
+        number=number, server=server, rejected=rejected,
+    ),
+    ("findings",): lambda number, server, rejected: tr(
+        "Synced {number} envelope(s) for {server}; {rejected} rejected · "
+        "findings refreshed.",
+        number=number, server=server, rejected=rejected,
+    ),
+    ("annotations", "findings"): lambda number, server, rejected: tr(
+        "Synced {number} envelope(s) for {server}; {rejected} rejected · "
+        "annotations and findings refreshed.",
+        number=number, server=server, rejected=rejected,
+    ),
+}
+
+_UP_TO_DATE_TEXT = {
+    ("annotations",): lambda server: tr(
+        "{server} is up to date · annotations refreshed.", server=server
+    ),
+    ("findings",): lambda server: tr(
+        "{server} is up to date · findings refreshed.", server=server
+    ),
+    ("annotations", "findings"): lambda server: tr(
+        "{server} is up to date · annotations and findings refreshed.", server=server
+    ),
+}
+
+
+def _still_queued_text(number: int, server: str, reason: Optional[str]) -> str:
+    """What to say when envelopes are left in the queue."""
+    if not reason:
+        return tr(
+            "{number} envelope(s) for {server} remain queued — see logs.",
+            number=number, server=server,
+        )
+    return tr(
+        "{number} envelope(s) for {server} remain queued — {reason}.",
+        number=number, server=server, reason=reason,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -250,9 +421,9 @@ class PinKeyModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
         # ctrl+s: the value field has focus, so a printable key would be typed.
-        Binding("ctrl+s", "press_button('pin_btn_confirm')", "Pin", show=False),
+        Binding("ctrl+s", "press_button('pin_btn_confirm')", tr("Pin"), show=False),
     ]
 
     def __init__(self, module: str, key: str, current_value: str = "") -> None:
@@ -266,34 +437,39 @@ class PinKeyModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         yield DialogNotificationSpace()
         current_display = (
             literal_text(str(self._current_value))
-            if self._current_value else Content.styled("(none)", "dim")
+            if self._current_value else Content.styled(tr("(none)"), "dim")
         )
         yield DialogFrame(
             heading=Static(
-                Content.assemble(
-                    literal_text("Pin value for ", "bold $text-accent"),
-                    literal_text(str(self._module), "bold $text-warning"),
-                    literal_text(".", "bold $text-accent"),
-                    literal_text(str(self._key), "bold $text-warning"),
+                message_content(
+                    tr(
+                        "[bold $text-accent]Pin value for [/]"
+                        "[bold $text-warning]{module}[/][bold $text-accent].[/]"
+                        "[bold $text-warning]{key}[/]",
+                        module="${module}",
+                        key="${key}",
+                    ),
+                    module=self._module,
+                    key=self._key,
                 ),
                 id="pin_modal_title",
             ),
             body=DialogBody(
                 Static(
                     Content.assemble(
-                        Content.styled("Current observed value:", "dim"), " ", current_display,
+                        Content.styled(tr("Current observed value:"), "dim"), " ", current_display,
                     ),
                     id="pin_modal_field",
                 ),
             ),
             status=Input(
-                placeholder="Enter pinned value…",
+                placeholder=tr("Enter pinned value…"),
                 value="",
                 id="pin_value_input",
             ),
             actions=DialogActions(
-                Button("Cancel", variant="default", id="pin_btn_cancel"),
-                Button(action_label("Pin", "ctrl+s"), variant="primary", id="pin_btn_confirm"),
+                Button(tr("Cancel"), variant="default", id="pin_btn_cancel"),
+                Button(action_label(tr("Pin"), "ctrl+s"), variant="primary", id="pin_btn_confirm"),
                 id="pin_btn_row",
             ),
             id="pin_modal_container",
@@ -348,9 +524,9 @@ class SimpleConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
         # No stays first and focused: Enter on arrival never confirms.
-        Binding("y", "press_button('confirm_yes_btn')", "Yes", show=False),
+        Binding("y", "press_button('confirm_yes_btn')", tr("Yes"), show=False),
     ]
 
     def __init__(self, message: str | Text | Content) -> None:
@@ -364,8 +540,8 @@ class SimpleConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
             heading=Static("", id="confirm_heading"),
             body=DialogBody(Static(self._message, id="confirm_message")),
             actions=DialogActions(
-                Button("No", variant="default", id="confirm_no_btn"),
-                Button(action_label("Yes", "y"), variant="warning", id="confirm_yes_btn"),
+                Button(tr("No"), variant="default", id="confirm_no_btn"),
+                Button(action_label(tr("Yes"), "y"), variant="warning", id="confirm_yes_btn"),
                 id="confirm_btn_row",
             ),
             id="confirm_container",
@@ -402,11 +578,14 @@ async def _keep_busy_draft(
             memory_service.write_annotation_draft, instance_id, text, provider
         )
     except Exception as exc:
-        return f"Could not save annotations: {exc}", "error"
+        return tr("Could not save annotations: {error}", error=exc), "error"
     return (
-        "Another Servonaut window is saving this server's notes, so nothing was "
-        f"overwritten. Your text is kept in {draft.name} next to the notes: open the "
-        "notes again and copy in what you need from it.",
+        tr(
+            "Another Servonaut window is saving this server's notes, so nothing was "
+            "overwritten. Your text is kept in {file} next to the notes: open the "
+            "notes again and copy in what you need from it.",
+            file=draft.name,
+        ),
         "warning",
     )
 
@@ -437,21 +616,21 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     AUTO_FOCUS = ""
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh_all", "Refresh all", show=True),
-        Binding("m", "refresh_module", "Refresh module", show=True),
-        Binding("p", "pin_key", "Pin", show=True),
-        Binding("c", "clear_module", "Clear", show=True),
-        Binding("a", "annotate", "Annotate", show=True),
-        Binding("e", "export", "Export", show=True),
-        Binding("v", "view_summary", "View summary", show=True),
-        Binding("S", "sync_now", "Sync server", show=True),
-        Binding("A", "enhance_with_ai", "Enhance local", show=True),
-        Binding("H", "build_ai_summary", "Generate hosted", show=True),
-        Binding("f", "toggle_superseded", "Superseded", show=False),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh_all", tr("Refresh all"), show=True),
+        Binding("m", "refresh_module", tr("Refresh module"), show=True),
+        Binding("p", "pin_key", tr("Pin"), show=True),
+        Binding("c", "clear_module", trc("verb", "Clear"), show=True),
+        Binding("a", "annotate", tr("Annotate"), show=True),
+        Binding("e", "export", tr("Export"), show=True),
+        Binding("v", "view_summary", tr("View summary"), show=True),
+        Binding("S", "sync_now", tr("Sync server"), show=True),
+        Binding("A", "enhance_with_ai", tr("Enhance local"), show=True),
+        Binding("H", "build_ai_summary", tr("Generate hosted"), show=True),
+        Binding("f", "toggle_superseded", tr("Superseded"), show=False),
         # The banner is hidden unless Memory Sync needs setting up; the key follows it.
         # Not in the footer: it already lists a dozen keys.
-        Binding("u", "press_button('btn_open_memory_sync_setup')", "Set up sync", show=False),
+        Binding("u", "press_button('btn_open_memory_sync_setup')", tr("Set up sync"), show=False),
     ]
 
     # Actions that reach the server itself or change its stored memory.
@@ -547,10 +726,12 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         """Compose the memory screen layout."""
-        instance_id = self._instance.get("id") or self._instance.get("name", "unknown")
+        instance_id = self._instance.get("id") or self._instance.get(
+            "name", trc("unnamed server", "unknown")
+        )
         instance_name = display_name(self._instance) or instance_id
         yield SafeHeader()
-        yield WorkspaceControls("Server memory")
+        yield WorkspaceControls(tr("Server memory"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield Container(
@@ -560,7 +741,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                         id="memory-title",
                     ),
                     Static(
-                        "[dim]Memory scan: checking…[/dim]",
+                        tr("[dim]Memory scan: checking…[/dim]"),
                         id="memory-local-status",
                     ),
                     Static("", id="memory-shared-source", classes="hidden"),
@@ -568,7 +749,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     id="memory-context",
                 ),
                 Static(
-                    "[$text-warning]Memory disabled for this server.[/$text-warning]",
+                    tr("[$text-warning]Memory disabled for this server.[/$text-warning]"),
                     id="memory-opt-out-banner",
                     classes="hidden",
                 ),
@@ -577,38 +758,44 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 # users couldn't tell they needed to press [r] to probe first.
                 Container(
                     Static(
-                        "[bold $text-warning]No memory captured yet.[/bold $text-warning]\n\n"
-                        "[dim]Press [b]r[/b] or click below to probe this server.[/dim]",
+                        tr(
+                            "[bold $text-warning]No memory captured yet.[/bold $text-warning]\n\n"
+                            "[dim]Press [b]{key}[/b] or click below to probe this server.[/dim]",
+                            key="r",
+                        ),
                         id="memory-empty-state-label",
                     ),
                     ActionButton(
-                        "Probe server now", "r", role="primary", id="btn_empty_probe"
+                        tr("Probe server now"), "r", role="primary", id="btn_empty_probe"
                     ),
                     id="memory-empty-state",
                     classes="hidden",
                 ),
                 Container(
-                    Static("Manage memory", classes="memory-panel-heading"),
+                    Static(tr("Manage memory"), classes="memory-panel-heading"),
                     ActionRow(
-                        ActionButton("Refresh all", "r", id="btn_refresh_all"),
-                        ActionButton("Refresh module", "m", id="btn_refresh_module"),
-                        ActionButton("Pin key", "p", id="btn_pin_key"),
-                        ActionButton("Clear module", "c", short="Clear", id="btn_clear_module"),
-                        ActionButton("Annotate", "a", id="btn_annotate"),
+                        ActionButton(tr("Refresh all"), "r", id="btn_refresh_all"),
+                        ActionButton(tr("Refresh module"), "m", id="btn_refresh_module"),
+                        ActionButton(tr("Pin key"), "p", id="btn_pin_key"),
+                        ActionButton(
+                            tr("Clear module"), "c", short=trc("verb", "Clear"),
+                            id="btn_clear_module",
+                        ),
+                        ActionButton(tr("Annotate"), "a", id="btn_annotate"),
                         id="memory-actions",
                     ),
                     id="memory-manage-panel",
                 ),
                 Horizontal(
                     Container(
-                        Static("Observed and declared memory", classes="memory-panel-heading"),
+                        Static(tr("Observed and declared memory"), classes="memory-panel-heading"),
                         RedrawnTable(id="memory-table"),
                         id="memory-records",
                     ),
                     Container(
-                        Static("Selected record", classes="memory-panel-heading"),
+                        Static(tr("Selected record"), classes="memory-panel-heading"),
                         TextArea(
-                            "Select a memory record to read its full values.",
+                            tr("Select a memory record to read its full values."),
                             read_only=True,
                             show_line_numbers=False,
                             soft_wrap=True,
@@ -621,7 +808,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 SameServerNotices(),
                 # Authored text: the operator's notes and agents' findings.
                 Container(
-                    Static(Text("Notes", style="bold"), id="memory-notes-heading",
+                    Static(Text(tr("Notes"), style="bold"), id="memory-notes-heading",
                            classes="memory-section-heading"),
                     Static("", id="memory-notes"),
                     Static("", id="memory-findings-heading", classes="memory-section-heading"),
@@ -633,30 +820,37 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 Container(
                     Horizontal(
                         Static(
-                            "[bold]Local summary[/bold]  [dim]Built on this device; "
-                            "available without an AI plan.[/dim]",
+                            tr(
+                                "[bold]Local summary[/bold]  [dim]Built on this device; "
+                                "available without an AI plan.[/dim]"
+                            ),
                             id="memory-summary-status",
                         ),
                         ActionRow(
-                            ActionButton("View summary", "v", role="primary", id="btn_view_summary"),
-                            ActionButton("Export", "e", id="btn_export"),
+                            ActionButton(
+                                tr("View summary"), "v", role="primary", id="btn_view_summary"
+                            ),
+                            ActionButton(tr("Export"), "e", id="btn_export"),
                             classes="memory-row-buttons",
                         ),
                         id="memory-summary-row",
                     ),
                     Horizontal(
                         Static(
-                            "[dim]Cloud sync: unavailable[/dim]", id="memory-sync-status"
+                            tr("[dim]Cloud sync: unavailable[/dim]"), id="memory-sync-status"
                         ),
                         ActionRow(
-                            ActionButton("Sync this server", "S", short="Sync", id="btn_sync_now"),
+                            ActionButton(
+                                tr("Sync this server"), "S",
+                                short=trc("short button label", "Sync"), id="btn_sync_now",
+                            ),
                             classes="memory-row-buttons",
                         ),
                         # Kept beside sync tools; setup preserves its tier-aware copy.
                         Container(
                             Static("", id="memory-cloud-banner-text"),
                             ActionButton(
-                                "Set up", "u", role="primary", id="btn_open_memory_sync_setup"
+                                tr("Set up"), "u", role="primary", id="btn_open_memory_sync_setup"
                             ),
                             id="memory-cloud-banner",
                             classes="hidden",
@@ -665,14 +859,16 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     Horizontal(
                         Static(
-                            "[dim]AI enhancement: optional[/dim]", id="memory-ai-status"
+                            tr("[dim]AI enhancement: optional[/dim]"), id="memory-ai-status"
                         ),
                         ActionRow(
                             ActionButton(
-                                "Enhance local summary", "A", short="Enhance", id="btn_enhance_ai"
+                                tr("Enhance local summary"), "A",
+                                short=trc("short button label", "Enhance"), id="btn_enhance_ai",
                             ),
                             ActionButton(
-                                "Generate from Memory Sync", "H", short="Generate", id="btn_build_ai"
+                                tr("Generate from Memory Sync"), "H",
+                                short=trc("short button label", "Generate"), id="btn_build_ai",
                             ),
                             classes="memory-row-buttons",
                         ),
@@ -681,7 +877,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     id="memory-tools",
                 ),
                 Static(
-                    "[dim]● Hosted summary · Idle[/dim]",
+                    tr("[dim]● Hosted summary · Idle[/dim]"),
                     id="memory-hosted-status",
                 ),
                 id="memory-container",
@@ -702,18 +898,19 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         self.app.theme_changed_signal.subscribe(self, self._restyle_rows)
         table = self.query_one("#memory-table", DataTable)
         table.cursor_type = "row"
-        table.add_column("Module", key="module")
-        table.add_column("Key", key="key")
-        table.add_column("Observed", key="observed")
-        table.add_column("Declared", key="declared")
-        table.add_column("ProbedAt", key="probed_at")
-        table.add_column("Age", key="age")
+        table.add_column(tr("Module"), key="module")
+        table.add_column(trc("name of a recorded fact", "Key"), key="key")
+        table.add_column(tr("Observed"), key="observed")
+        table.add_column(tr("Declared"), key="declared")
+        # TRANSLATORS: column title: when the server was last probed.
+        table.add_column(tr("ProbedAt"), key="probed_at")
+        table.add_column(tr("Age"), key="age")
         findings = self.query_one("#memory-findings-table", DataTable)
         findings.cursor_type = "row"
-        findings.add_column("Title", key="title")
-        findings.add_column("Source", key="source")
-        findings.add_column("Confidence", key="confidence")
-        findings.add_column("Created", key="created")
+        findings.add_column(tr("Title"), key="title")
+        findings.add_column(trc("who recorded a finding", "Source"), key="source")
+        findings.add_column(tr("Confidence"), key="confidence")
+        findings.add_column(tr("Created"), key="created")
         self._render_table()
         self._apply_read_only()
         self._request_shared()
@@ -767,13 +964,16 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     @staticmethod
     def _title_content(name: object) -> Content:
         """The heading; the server name is outside text and stays literal."""
-        return Content.assemble(
-            literal_text("Server memory: ", "bold $text-accent"),
-            literal_text(str(name), "bold $text-accent"),
+        return literal_text(
+            tr("Server memory: {name}", name=str(name)), "bold $text-accent"
         )
 
     def _render_title(self) -> None:
-        name = display_name(self._instance) or self._instance.get("id") or "unknown"
+        name = (
+            display_name(self._instance)
+            or self._instance.get("id")
+            or trc("unnamed server", "unknown")
+        )
         self.query_one("#memory-title", Static).update(self._title_content(name))
 
     # ------------------------------------------------------------------
@@ -889,11 +1089,12 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             if not observed:
                 # Show a placeholder row for modules with no observed keys
                 self._record_details[f"{module_name}::__empty__"] = (
-                    f"{module_name}\n\nNo observed keys in this module.\n\n"
-                    f"Last probed\n{probed_at_detail}"
+                    f"{module_name}\n\n"
+                    f"{tr('No observed keys in this module.')}\n\n"
+                    f"{tr('Last probed')}\n{probed_at_detail}"
                 )
                 table.add_row(
-                    module_name,
+                    cell(module_name),
                     "",
                     "",
                     "",
@@ -920,15 +1121,18 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     decl_str = self.app.redaction_service.scrub_stream(decl_str)
 
                 literal = module_name in shared_names
-                source = "Team-shared memory" if literal else "This device"
-                if literal and key in merge.pinned.get(module_name, {}):
-                    source += " (the declared value is your own pin)"
+                if not literal:
+                    source = tr("This device")
+                elif key in merge.pinned.get(module_name, {}):
+                    source = tr("Team-shared memory (the declared value is your own pin)")
+                else:
+                    source = tr("Team-shared memory")
                 self._record_details[f"{module_name}::{key}"] = (
                     f"{module_name} / {key}\n\n"
-                    f"Observed\n{inert_text(obs_str)}\n\n"
-                    f"Declared\n{inert_text(decl_str)}\n\n"
-                    f"Last probed\n{probed_at_detail}\n\n"
-                    f"Source\n{source}"
+                    f"{tr('Observed')}\n{inert_text(obs_str)}\n\n"
+                    f"{tr('Declared')}\n{inert_text(decl_str)}\n\n"
+                    f"{tr('Last probed')}\n{probed_at_detail}\n\n"
+                    f"{trc('memory source', 'Source')}\n{source}"
                 )
                 # The table shows one line of each value, ended with an ellipsis
                 # when cut; the detail pane below has the whole value.
@@ -963,7 +1167,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         module, key = self._get_cursor_module_key()
         document = self._record_details.get(
             f"{module}::{key}",
-            "Select a memory record to read its full values.",
+            tr("Select a memory record to read its full values."),
         )
         if detail.text != document:
             detail.load_text(document)
@@ -1052,8 +1256,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         empty.set_class(has_rows, "hidden")
         if not has_rows:
             empty.update(Text(
-                "No findings recorded yet. AI agents save what they learn about "
-                "this server here.",
+                tr(
+                    "No findings recorded yet. AI agents save what they learn about "
+                    "this server here."
+                ),
                 style="dim",
             ))
 
@@ -1200,7 +1406,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             save_answer(self.app.config_manager, subject, None if undo else answer == SAME)
         except Exception as exc:  # noqa: BLE001 — say it, keep the screen
             logger.warning("Same-server answer not saved: %s", type(exc).__name__)
-            self.notify("Could not save your answer.", severity="error", markup=False)
+            self.notify(tr("Could not save your answer."), severity="error", markup=False)
             return
         # Read again with the new answer: the teams that count may change.
         self.workers.cancel_group(self, "memory_shared_read")
@@ -1271,9 +1477,8 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         if not text:
             label.add_class("hidden")
             return
-        label.update(Text.assemble(
-            (text, ""), ("\nTo change it, select the server in Fleet memory and press S.", "dim"),
-        ))
+        hint = tr("To change it, select the server in Fleet memory and press {key}.", key="S")
+        label.update(Text.assemble((text, ""), (f"\n{hint}", "dim")))
         label.remove_class("hidden")
 
     def _apply_read_only(self) -> None:
@@ -1300,8 +1505,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             lines.append(shared_source_text(shared, shared.team_name, redact, shown))
         if self._read_only:
             lines.append(
-                "Read-only: this server has no connection of its own, so it "
-                "cannot be probed, refreshed or cleared."
+                tr(
+                    "Read-only: this server has no connection of its own, so it "
+                    "cannot be probed, refreshed or cleared."
+                )
             )
         if not lines:
             label.add_class("hidden")
@@ -1347,13 +1554,17 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             enhance_button.disabled = not (self._has_local_memory and provider_names)
             if provider_names:
                 status.update(
-                    "[dim]AI summaries · Enhance the local view or generate "
-                    "from synced memory[/dim]"
+                    tr(
+                        "[dim]AI summaries · Enhance the local view or generate "
+                        "from synced memory[/dim]"
+                    )
                 )
             else:
                 status.update(
-                    "[dim]AI enhancement: optional · configure a provider in "
-                    "Settings to enable[/dim]"
+                    tr(
+                        "[dim]AI enhancement: optional · configure a provider in "
+                        "Settings to enable[/dim]"
+                    )
                 )
         except Exception:  # noqa: BLE001 - screen may not have mounted yet
             pass
@@ -1450,10 +1661,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         instance_id = self._target.get("id") or self._target.get("name", "")
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory service not available.", severity="error")
+            self.app.notify(tr("Memory service not available."), severity="error")
             return
         if self._is_opted_out(instance_id, memory_service):
-            self.app.notify("Memory disabled for this server.", severity="warning")
+            self.app.notify(tr("Memory disabled for this server."), severity="warning")
             return
         self.run_worker(
             self._do_refresh_all(),
@@ -1467,17 +1678,17 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
             return
-        self.app.notify("Probing all modules…")
+        self.app.notify(tr("Probing all modules…"))
         try:
             notice = await self._refresh_notice(memory_service)
             self._render_table()
             if notice:
                 self._notify_refresh_problem(*notice)
             else:
-                self.app.notify("Memory refreshed.")
+                self.app.notify(tr("Memory refreshed."))
         except Exception as exc:
             logger.error("Memory refresh failed: %s", exc, exc_info=True)
-            self.app.notify(f"Refresh failed: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Refresh failed: {error}", error=exc), severity="error", markup=False)
 
     async def _refresh_notice(
         self, memory_service: Any, modules: Optional[list] = None,
@@ -1517,14 +1728,14 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         instance_id = self._target.get("id") or self._target.get("name", "")
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory service not available.", severity="error")
+            self.app.notify(tr("Memory service not available."), severity="error")
             return
         if self._is_opted_out(instance_id, memory_service):
-            self.app.notify("Memory disabled for this server.", severity="warning")
+            self.app.notify(tr("Memory disabled for this server."), severity="warning")
             return
         module_name, _ = self._get_cursor_module_key()
         if not module_name:
-            self.app.notify("Select a row first.", severity="warning")
+            self.app.notify(tr("Select a row first."), severity="warning")
             return
         self.run_worker(
             self._do_refresh_module(module_name),
@@ -1538,7 +1749,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
             return
-        self.app.notify(f"Probing {module_name}…", markup=False)
+        self.app.notify(tr("Probing {module}…", module=module_name), markup=False)
         try:
             notice = await self._refresh_notice(
                 memory_service, modules=[module_name],
@@ -1547,24 +1758,26 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             if notice:
                 self._notify_refresh_problem(*notice)
             else:
-                self.app.notify(f"Module '{module_name}' refreshed.", markup=False)
+                self.app.notify(
+                    tr("Module '{module}' refreshed.", module=module_name), markup=False
+                )
         except Exception as exc:
             logger.error("Module refresh failed: %s", exc, exc_info=True)
-            self.app.notify(f"Refresh failed: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Refresh failed: {error}", error=exc), severity="error", markup=False)
 
     def action_pin_key(self) -> None:
         """Push PinKeyModal to pin a declared value for the cursor key."""
         instance_id = self._target.get("id") or self._target.get("name", "")
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory service not available.", severity="error")
+            self.app.notify(tr("Memory service not available."), severity="error")
             return
         if self._is_opted_out(instance_id, memory_service):
-            self.app.notify("Memory disabled for this server.", severity="warning")
+            self.app.notify(tr("Memory disabled for this server."), severity="warning")
             return
         module_name, key = self._get_cursor_module_key()
         if not module_name or not key or key == "__empty__":
-            self.app.notify("Select a key row first.", severity="warning")
+            self.app.notify(tr("Select a key row first."), severity="warning")
             return
 
         # Look up the current observed value for the placeholder text
@@ -1612,24 +1825,27 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 provider=provider,
             )
             self._render_table()
-            self.app.notify(f"Pinned {module_name}.{key} = {value!r}", markup=False)
+            self.app.notify(
+                tr("Pinned {module}.{key} = {value}", module=module_name, key=key, value=repr(value)),
+                markup=False,
+            )
         except Exception as exc:
             logger.error("Pin failed: %s", exc, exc_info=True)
-            self.app.notify(f"Pin failed: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Pin failed: {error}", error=exc), severity="error", markup=False)
 
     def action_clear_module(self) -> None:
         """Clear the module at the cursor row after confirmation."""
         instance_id = self._target.get("id") or self._target.get("name", "")
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory service not available.", severity="error")
+            self.app.notify(tr("Memory service not available."), severity="error")
             return
         if self._is_opted_out(instance_id, memory_service):
-            self.app.notify("Memory disabled for this server.", severity="warning")
+            self.app.notify(tr("Memory disabled for this server."), severity="warning")
             return
         module_name, _ = self._get_cursor_module_key()
         if not module_name:
-            self.app.notify("Select a row first.", severity="warning")
+            self.app.notify(tr("Select a row first."), severity="warning")
             return
 
         def _on_confirmed(confirmed: bool) -> None:
@@ -1637,7 +1853,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
             # Re-check opt-out at action time
             if self._is_opted_out(instance_id, memory_service):
-                self.app.notify("Memory disabled for this server.", severity="warning")
+                self.app.notify(tr("Memory disabled for this server."), severity="warning")
                 return
             provider = instance_provider(self._target)
             try:
@@ -1645,15 +1861,19 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     instance_id, modules=[module_name], provider=provider
                 )
                 self._render_table()
-                self.app.notify(f"Module '{module_name}' cleared.", markup=False)
+                self.app.notify(
+                    tr("Module '{module}' cleared.", module=module_name), markup=False
+                )
             except Exception as exc:
                 logger.error("Clear failed: %s", exc, exc_info=True)
-                self.app.notify(f"Clear failed: {exc}", severity="error", markup=False)
+                self.app.notify(
+                    tr("Clear failed: {error}", error=exc), severity="error", markup=False
+                )
 
-        self.app.push_screen(
-            SimpleConfirmModal(Text.assemble("Clear module ", (module_name, "bold"), "?")),
-            _on_confirmed,
+        question = message_content(
+            tr("Clear module [bold]{module}[/bold]?", module="${module}"), module=module_name
         )
+        self.app.push_screen(SimpleConfirmModal(question), _on_confirmed)
 
     def _annotation_template(self, instance_id: str) -> str:
         """Return the seed content for a fresh ``annotations.md`` file.
@@ -1677,10 +1897,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         instance_id = self._target.get("id") or self._target.get("name", "")
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory service not available.", severity="error")
+            self.app.notify(tr("Memory service not available."), severity="error")
             return
         if self._is_opted_out(instance_id, memory_service):
-            self.app.notify("Memory disabled for this server.", severity="warning")
+            self.app.notify(tr("Memory disabled for this server."), severity="warning")
             return
 
         provider = instance_provider(self._target)
@@ -1698,13 +1918,21 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         except FileNotFoundError:
             self.app.notify(
-                f"Editor not found: {argv[0]}. Set $EDITOR or $VISUAL to an "
-                "installed command (e.g. 'vi', 'nano').",
+                tr(
+                    "Editor not found: {editor}. Set $EDITOR or $VISUAL to an "
+                    "installed command (e.g. 'vi', 'nano').",
+                    editor=argv[0],
+                ),
                 severity="error",
+                markup=False,
             )
             return
         except OSError as exc:
-            self.app.notify(f"Could not launch editor: {exc}", severity="error", markup=False)
+            self.app.notify(
+                tr("Could not launch editor: {error}", error=exc),
+                severity="error",
+                markup=False,
+            )
             return
 
         self._report_editor_problems(argv, proc)
@@ -1728,7 +1956,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             path = memory_service.get_annotations_path(instance_id, provider)
         except Exception as exc:
             self.app.notify(
-                f"Could not resolve annotations path: {exc}", severity="error",
+                tr("Could not resolve annotations path: {error}", error=exc), severity="error",
                 markup=False,
             )
             return None
@@ -1752,7 +1980,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._seeded_notes = template
             except OSError as exc:
                 self.app.notify(
-                    f"Could not create annotations file: {exc}", severity="error",
+                    tr("Could not create annotations file: {error}", error=exc), severity="error",
                     markup=False,
                 )
                 return None
@@ -1796,10 +2024,12 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             flag in argv[1:-1] for flag in ("-c", "-a", "--alternate-editor")
         ):
             self.app.notify(
-                "Your $EDITOR is 'emacs' but uses emacsclient flags (-c / -a). "
-                "Plain emacs treats those as filenames, so the wrong buffer "
-                "is focused. Set $EDITOR='emacsclient -c -a emacs' or "
-                "just 'emacs', not both.",
+                tr(
+                    "Your $EDITOR is 'emacs' but uses emacsclient flags (-c / -a). "
+                    "Plain emacs treats those as filenames, so the wrong buffer "
+                    "is focused. Set $EDITOR='emacsclient -c -a emacs' or "
+                    "just 'emacs', not both."
+                ),
                 severity="warning",
                 timeout=10,
             )
@@ -1818,17 +2048,30 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         # an emacs daemon is running, and "emacsclient -c -a emacs"
         # falls back to GUI emacs which needs DISPLAY.  Hint at the fix
         # rather than just showing a bare exit code.
-        hint = ""
-        if "emacsclient" in argv[0]:
-            hint = (
-                " — try 'emacsclient -t' (terminal frame) or start an "
-                "emacs daemon with 'emacs --daemon'."
-            )
-        msg = (
-            f"Editor exited with code {proc.returncode}"
-            f"{': ' + last_err if last_err else ''}{hint}"
+        msg = self._editor_exit_message(
+            proc.returncode, last_err, "emacsclient" in argv[0]
         )
         self.app.notify(msg, severity="warning", markup=False)
+
+    @staticmethod
+    def _editor_exit_message(code: int, last_err: str, is_emacsclient: bool) -> str:
+        """What to say when the editor exited with an error."""
+        if is_emacsclient and last_err:
+            return tr(
+                "Editor exited with code {code}: {error} — try 'emacsclient -t' "
+                "(terminal frame) or start an emacs daemon with 'emacs --daemon'.",
+                code=code,
+                error=last_err,
+            )
+        if is_emacsclient:
+            return tr(
+                "Editor exited with code {code} — try 'emacsclient -t' "
+                "(terminal frame) or start an emacs daemon with 'emacs --daemon'.",
+                code=code,
+            )
+        if last_err:
+            return tr("Editor exited with code {code}: {error}", code=code, error=last_err)
+        return tr("Editor exited with code {code}", code=code)
 
     def _open_in_app_annotation_editor(
         self, instance_id: str, provider: str, memory_service: Any
@@ -1839,7 +2082,11 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             content = memory_service.read_annotations(instance_id, provider)
         except Exception as exc:
-            self.app.notify(f"Could not read annotations: {exc}", severity="error", markup=False)
+            self.app.notify(
+                tr("Could not read annotations: {error}", error=exc),
+                severity="error",
+                markup=False,
+            )
             return
 
         def _on_close(result: Optional[str]) -> None:
@@ -1858,8 +2105,8 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         self.app.push_screen(
             TextEditorModal(
                 content,
-                title=f"Notes — {name}",
-                hint="Free-form notes for this server (Markdown)",
+                title=tr("Notes — {name}", name=name),
+                hint=tr("Free-form notes for this server (Markdown)"),
                 check=self._secret_warning,
             ),
             _on_close,
@@ -1919,20 +2166,26 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         except Exception as exc:
             self.app.notify(
-                f"Could not save annotations: {exc}", severity="error", markup=False
+                tr("Could not save annotations: {error}", error=exc),
+                severity="error",
+                markup=False,
             )
             return
         if draft is not None:
             # Only the file name: its folder names the server, which demo mode hides.
             self.app.notify(
-                "The notes changed while you were editing (a team merge or another "
-                f"edit), so nothing was overwritten. Your text is kept in {draft.name} "
-                "next to the notes: open the notes again and copy in what you need from it.",
+                tr(
+                    "The notes changed while you were editing (a team merge or another "
+                    "edit), so nothing was overwritten. Your text is kept in {file} "
+                    "next to the notes: open the notes again and copy in what you need "
+                    "from it.",
+                    file=draft.name,
+                ),
                 severity="warning",
                 markup=False,
             )
             return
-        self.app.notify("Annotations saved.", severity="information")
+        self.app.notify(tr("Annotations saved."), severity="information")
         self._enqueue_saved_notes(text, modified_at)
         self._render_table()
 
@@ -1960,9 +2213,11 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         )
         warning = self._secret_warning(content) if content is not None else None
         if warning:
+            kept = tr(
+                "They were saved as written; remove them if that was not intended."
+            )
             self.app.notify(
-                f"{warning} They were saved as written; remove them if that "
-                "was not intended.",
+                f"{warning} {kept}",
                 severity="warning",
                 timeout=10,
                 markup=False,
@@ -2041,10 +2296,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         categories = scan_for_secrets(content)
         if not categories:
             return None
-        return (
-            "These notes appear to contain secrets ("
-            + ", ".join(dict.fromkeys(categories))
-            + ")."
+        separator = trc("between items of a list", ", ")
+        return tr(
+            "These notes appear to contain secrets ({categories}).",
+            categories=separator.join(dict.fromkeys(categories)),
         )
 
     def action_view_summary(self) -> None:
@@ -2052,14 +2307,14 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         instance_id = self._target.get("id") or self._target.get("name", "")
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory service not available.", severity="error")
+            self.app.notify(tr("Memory service not available."), severity="error")
             return
         if self._is_opted_out(instance_id, memory_service):
-            self.app.notify("Memory disabled for this server.", severity="warning")
+            self.app.notify(tr("Memory disabled for this server."), severity="warning")
             return
         if not self._has_local_memory:
             self.app.notify(
-                "No local memory exists yet. Probe this server first.",
+                tr("No local memory exists yet. Probe this server first."),
                 severity="warning",
             )
             return
@@ -2081,13 +2336,15 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             from servonaut.screens.memory_summary import MemorySummaryScreen
 
             instance_name = (
-                self._instance.get("name") or self._instance.get("id") or "Server"
+                self._instance.get("name")
+                or self._instance.get("id")
+                or trc("unnamed server", "Server")
             )
             self.app.push_screen(
                 MemorySummaryScreen(
-                    title=f"Memory summary: {instance_name}",
+                    title=tr("Memory summary: {name}", name=instance_name),
                     summary=summary,
-                    source_label=(
+                    source_label=tr(
                         "Local · deterministic · built on this device · "
                         "no AI entitlement required"
                     ),
@@ -2096,7 +2353,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Local summary failed: %s", exc, exc_info=True)
             self.app.notify(
-                f"Could not build local summary: {exc}",
+                tr("Could not build local summary: {error}", error=exc),
                 severity="error",
                 markup=False,
             )
@@ -2105,27 +2362,27 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         """Ask the user to select and consent to one configured provider."""
         if not self._has_local_memory:
             self.app.notify(
-                "No local memory exists yet. Probe this server first.",
+                tr("No local memory exists yet. Probe this server first."),
                 severity="warning",
             )
             return
         ai_service = getattr(self.app, "ai_analysis_service", None)
         if ai_service is None:
-            self.app.notify("AI analysis service not available.", severity="warning")
+            self.app.notify(tr("AI analysis service not available."), severity="warning")
             return
         try:
             providers = ai_service.available_memory_summary_providers()
         except Exception as exc:  # noqa: BLE001
             logger.error("Could not list AI providers: %s", exc)
             self.app.notify(
-                f"Could not list configured AI providers: {exc}",
+                tr("Could not list configured AI providers: {error}", error=exc),
                 severity="error",
                 markup=False,
             )
             return
         if not providers:
             self.app.notify(
-                "Configure an AI provider in Settings before enhancing a summary.",
+                tr("Configure an AI provider in Settings before enhancing a summary."),
                 severity="warning",
             )
             return
@@ -2154,7 +2411,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         config_manager = getattr(self.app, "config_manager", None)
         if memory_service is None or ai_service is None or config_manager is None:
             self.app.notify(
-                "AI enhancement services are not available.",
+                tr("AI enhancement services are not available."),
                 severity="error",
             )
             return
@@ -2168,7 +2425,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
 
             label = provider_label(provider_name)
             self.app.notify(
-                f"Sending the local summary to {label} with tools disabled…",
+                tr("Sending the local summary to {provider} with tools disabled…", provider=label),
                 markup=False,
             )
             result = await ai_service.enhance_memory_summary(
@@ -2178,22 +2435,25 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             )
             enhanced_summary = self._scrub_summary_for_demo(result["content"])
             instance_name = (
-                self._instance.get("name") or self._instance.get("id") or "Server"
+                self._instance.get("name")
+                or self._instance.get("id")
+                or trc("unnamed server", "Server")
             )
             self.app.push_screen(
                 MemorySummaryScreen(
-                    title=f"AI-enhanced Summary: {instance_name}",
+                    title=tr("AI-enhanced Summary: {name}", name=instance_name),
                     summary=enhanced_summary,
-                    source_label=(
-                        f"AI-enhanced with {label} · summary-only request · "
-                        "tools disabled · no fallback"
+                    source_label=tr(
+                        "AI-enhanced with {provider} · summary-only request · "
+                        "tools disabled · no fallback",
+                        provider=label,
                     ),
                 )
             )
         except Exception as exc:
             logger.error("AI summary enhancement failed: %s", exc, exc_info=True)
             self.app.notify(
-                f"AI enhancement failed: {_enhancement_error_detail(exc)}",
+                tr("AI enhancement failed: {error}", error=_enhancement_error_detail(exc)),
                 severity="error",
                 markup=False,
             )
@@ -2203,10 +2463,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         instance_id = self._target.get("id") or self._target.get("name", "")
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory service not available.", severity="error")
+            self.app.notify(tr("Memory service not available."), severity="error")
             return
         if self._is_opted_out(instance_id, memory_service):
-            self.app.notify("Memory disabled for this server.", severity="warning")
+            self.app.notify(tr("Memory disabled for this server."), severity="warning")
             return
         self.run_worker(
             self._do_export(),
@@ -2222,10 +2482,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             path = await memory_service.write_summary(self._target)
-            self.app.notify(f"Exported to {path}", markup=False)
+            self.app.notify(tr("Exported to {path}", path=path), markup=False)
         except Exception as exc:
             logger.error("Export failed: %s", exc, exc_info=True)
-            self.app.notify(f"Export failed: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Export failed: {error}", error=exc), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Cloud sync actions (S binding)
@@ -2290,15 +2550,19 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 auth = getattr(self.app, "auth_service", None)
                 if auth and auth.has_feature("memory_sync"):
                     text.update(
-                        "[bold]🔒 Memory Sync is off[/bold]  "
-                        "[dim]— local data stays on this machine. "
-                        "Set up to back up encrypted snapshots to your account.[/dim]"
+                        tr(
+                            "[bold]🔒 Memory Sync is off[/bold]  "
+                            "[dim]— local data stays on this machine. "
+                            "Set up to back up encrypted snapshots to your account.[/dim]"
+                        )
                     )
                 else:
                     text.update(
-                        "[bold]🔒 Memory Sync is off[/bold]  "
-                        "[dim]— available with the Solo plan. "
-                        "Encrypted backup, drift detection, and AI-queryable history.[/dim]"
+                        tr(
+                            "[bold]🔒 Memory Sync is off[/bold]  "
+                            "[dim]— available with the Solo plan. "
+                            "Encrypted backup, drift detection, and AI-queryable history.[/dim]"
+                        )
                     )
         except Exception:
             pass
@@ -2316,23 +2580,22 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         """Queue this server's local memory and sync it in the background."""
         sync_service = getattr(self.app, "memory_sync_service", None)
         if sync_service is None:
-            self.app.notify("Memory sync service not available.", severity="warning")
+            self.app.notify(tr("Memory sync service not available."), severity="warning")
             return
         if not getattr(sync_service, "is_configured", False):
             self.app.notify(
-                "Memory Sync is locked — open Memory Sync to unlock it first.",
+                tr("Memory Sync is locked — open Memory Sync to unlock it first."),
                 severity="warning",
             )
             return
         if getattr(self.app, "_memory_manual_sync_in_progress", False):
             self.app.notify(
-                "Memory Sync is already running in the background.",
+                tr("Memory Sync is already running in the background."),
                 severity="information",
             )
             return
-        self._publish_manual_sync_progress(
-            f"Preparing {self._instance.get('name') or 'this server'}…"
-        )
+        server = self._instance.get("name") or trc("unnamed server", "this server")
+        self._publish_manual_sync_progress(tr("Preparing {server}…", server=server))
         self.app.run_worker(
             self._run_sync_now_background(sync_service),
             group="memory_sync_manual",
@@ -2353,7 +2616,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             message = redaction.scrub_stream(message)
         try:
             self.query_one("#memory-sync-status", Static).update(
-                literal_text(f"Cloud sync: {message}", "$text-accent")
+                literal_text(tr("Cloud sync: {message}", message=message), "$text-accent")
             )
         except Exception:
             pass
@@ -2403,17 +2666,23 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         name = target.get("name", "")
         shown = self._instance
         provider = instance_provider(target)
-        display_name = shown.get("name") or shown.get("id") or "this server"
+        display_name = (
+            shown.get("name") or shown.get("id") or trc("unnamed server", "this server")
+        )
         try:
             queued = sync_service.backfill_from_local_store(instance_id=iid)
             pending_before = self._pending_for_instance(sync_service, iid)
             if pending_before:
                 self._publish_manual_sync_progress(
-                    f"{display_name} · uploading {pending_before} envelope(s)…"
+                    tr(
+                        "{server} · uploading {number} envelope(s)…",
+                        server=display_name,
+                        number=pending_before,
+                    )
                 )
             else:
                 self._publish_manual_sync_progress(
-                    f"{display_name} · checking remote changes…"
+                    tr("{server} · checking remote changes…", server=display_name)
                 )
 
             total_accepted = 0
@@ -2427,8 +2696,12 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     total_rejected += batch_rejected
                     pending_now = self._pending_for_instance(sync_service, iid)
                     self._publish_manual_sync_progress(
-                        f"{display_name} · {total_accepted} uploaded · "
-                        f"{pending_now} pending"
+                        tr(
+                            "{server} · {uploaded} uploaded · {pending} pending",
+                            server=display_name,
+                            uploaded=total_accepted,
+                            pending=pending_now,
+                        )
                     )
                     if batch_accepted == 0 and batch_rejected == 0:
                         break
@@ -2440,7 +2713,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             last_error = getattr(status_after, "last_error", None)
             halted_reason = getattr(status_after, "halted_reason", None)
             self._publish_manual_sync_progress(
-                f"{display_name} · checking remote annotations and findings…"
+                tr("{server} · checking remote annotations and findings…", server=display_name)
             )
 
             pulled = []
@@ -2457,56 +2730,64 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             except Exception:
                 pass
 
-            pulled_suffix = f" · {' and '.join(pulled)} refreshed" if pulled else ""
+            refreshed = tuple(pulled)
             if total_accepted > 0 and total_rejected == 0:
                 self.app.notify(
-                    f"Synced {total_accepted} envelope(s) for "
-                    f"{display_name}{pulled_suffix}.",
+                    _SYNCED_TEXT[refreshed](total_accepted, display_name),
                     markup=False,
                 )
             elif total_accepted > 0:
                 self.app.notify(
-                    f"Synced {total_accepted} envelope(s) for {display_name}; "
-                    f"{total_rejected} rejected{pulled_suffix}.",
+                    _SYNCED_REJECTED_TEXT[refreshed](
+                        total_accepted, display_name, total_rejected
+                    ),
                     severity="warning",
                     markup=False,
                 )
             elif pending_after > 0:
-                reason = halted_reason or last_error or "see logs"
                 self.app.notify(
-                    f"{pending_after} envelope(s) for {display_name} remain "
-                    f"queued — {reason}.",
+                    _still_queued_text(
+                        pending_after, display_name, halted_reason or last_error
+                    ),
                     severity="error",
                     markup=False,
                 )
             elif total_rejected > 0:
                 self.app.notify(
-                    f"Memory Sync checked {display_name}; "
-                    f"{total_rejected} envelope(s) were skipped.",
+                    tr(
+                        "Memory Sync checked {server}; {number} envelope(s) were skipped.",
+                        server=display_name,
+                        number=total_rejected,
+                    ),
                     severity="warning",
                     markup=False,
                 )
             elif pulled:
                 self.app.notify(
-                    f"{display_name} is up to date · {' and '.join(pulled)} refreshed.",
+                    _UP_TO_DATE_TEXT[refreshed](display_name),
                     markup=False,
                 )
             elif queued:
                 self.app.notify(
-                    f"Memory Sync checked {display_name}; no envelope was "
-                    "accepted. See logs for details.",
+                    tr(
+                        "Memory Sync checked {server}; no envelope was accepted. "
+                        "See logs for details.",
+                        server=display_name,
+                    ),
                     severity="warning",
                     markup=False,
                 )
             else:
                 self.app.notify(
-                    f"{display_name} is already up to date — "
-                    "no local changes were queued.",
+                    tr(
+                        "{server} is already up to date — no local changes were queued.",
+                        server=display_name,
+                    ),
                     markup=False,
                 )
         except Exception as exc:
             logger.error("Sync now failed: %s", exc)
-            self.app.notify(f"Sync failed: {exc}", severity="error", markup=False)
+            self.app.notify(tr("Sync failed: {error}", error=exc), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # AI summary action (A binding)
@@ -2516,7 +2797,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         """Refresh entitlement, then start disclosure → consent → dispatch."""
         ai_service = getattr(self.app, "ai_summary_service", None)
         if ai_service is None:
-            self.app.notify("AI summary service not available.", severity="warning")
+            self.app.notify(tr("AI summary service not available."), severity="warning")
             return
         self.run_worker(
             self._start_ai_summary_flow(),
@@ -2530,7 +2811,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         if auth:
             if not getattr(auth, "is_authenticated", False):
                 self.app.notify(
-                    "Sign in to verify AI summary access.",
+                    tr("Sign in to verify AI summary access."),
                     severity="warning",
                 )
                 return
@@ -2545,8 +2826,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
 
             if refreshed_entitlements is None:
                 self.app.notify(
-                    "Could not verify AI summary access. "
-                    "Check your connection and retry.",
+                    tr(
+                        "Could not verify AI summary access. "
+                        "Check your connection and retry."
+                    ),
                     severity="warning",
                 )
                 return
@@ -2574,15 +2857,17 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             if isinstance(exc, UpsellRequired):
                 logger.error("AI summary API denied the verified entitlement")
                 self.app.notify(
-                    "AI summary access was accepted locally, but the server denied it. "
-                    "Your account entitlement has not reached the summary API yet.",
+                    tr(
+                        "AI summary access was accepted locally, but the server denied it. "
+                        "Your account entitlement has not reached the summary API yet."
+                    ),
                     severity="error",
                     markup=False,
                 )
                 return
             logger.error("AI provider info failed: %s", exc)
             self.app.notify(
-                f"Could not fetch AI provider info: {exc}",
+                tr("Could not fetch AI provider info: {error}", error=exc),
                 severity="error",
                 markup=False,
             )
@@ -2593,12 +2878,15 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         from servonaut.screens.memory import SimpleConfirmModal
 
         disclosure_text = Content.assemble(
-            Content.styled("AI Provider:", "bold"), " ",
+            Content.styled(tr("AI Provider:"), "bold"), " ",
             literal_text(provider_info.provider_name), "\n\n",
             literal_text(provider_info.retention_text), "\n\n",
-            "Servonaut sends the keys for the memory being summarised, not your "
-            "Memory Sync key or passphrase.", "\n\n",
-            "Do you consent to submitting server memory data to this provider?",
+            tr(
+                "Servonaut sends the keys for the memory being summarised, not your "
+                "Memory Sync key or passphrase."
+            ),
+            "\n\n",
+            tr("Do you consent to submitting server memory data to this provider?"),
         )
 
         async def _after_consent(confirmed: bool) -> None:
@@ -2616,12 +2904,12 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     previous_id = str(previous.get("id", "") or "")
                     if not previous_id:
                         raise RuntimeError(
-                            "Latest summary response has no stable envelope id"
+                            tr("Latest summary response has no stable envelope id")
                         )
             except Exception as exc:
                 logger.error("Hosted summary baseline failed: %s", exc)
                 self.app.notify(
-                    f"Could not establish the hosted-summary baseline: {exc}",
+                    tr("Could not establish the hosted-summary baseline: {error}", error=exc),
                     severity="error",
                     markup=False,
                 )
@@ -2637,7 +2925,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     raise _SummaryCancelled() from exc
 
             try:
-                self.app.notify("Dispatching hosted AI summary…")
+                self.app.notify(tr("Dispatching hosted AI summary…"))
                 result = await ai_service.run_summary(
                     instance_id,
                     retrieval=self.app.memory_retrieval_service,
@@ -2651,10 +2939,10 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     # requests cannot be mistaken for this result.
                     previous_id = result.previous_summary_id
                 self.query_one("#memory-hosted-status", Static).update(
-                    f"[$text-accent]● Hosted summary · {result.status.title()} — waiting[/$text-accent]"
+                    _hosted_waiting_text(result.status)
                 )
                 self.app.notify(
-                    "Hosted summary queued. Waiting for the encrypted result…"
+                    tr("Hosted summary queued. Waiting for the encrypted result…")
                 )
                 envelope = await ai_service.wait_for_new_summary(
                     instance_id,
@@ -2669,11 +2957,13 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
                 if envelope is None:
                     self.query_one("#memory-hosted-status", Static).update(
-                        "[$text-warning]● Hosted summary · Still processing[/$text-warning]"
+                        tr("[$text-warning]● Hosted summary · Still processing[/$text-warning]")
                     )
                     self.app.notify(
-                        "The hosted summary is still processing. Retry after a "
-                        "short wait; no older result was displayed.",
+                        tr(
+                            "The hosted summary is still processing. Retry after a "
+                            "short wait; no older result was displayed."
+                        ),
                         severity="warning",
                     )
                     return
@@ -2682,14 +2972,15 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     provider_name=provider_info.provider_name,
                 )
             except _SummaryCancelled:
-                self.app.notify("Hosted summary cancelled.", severity="information")
+                self.app.notify(tr("Hosted summary cancelled."), severity="information")
             except Exception as exc:
                 logger.error("Hosted AI summary failed: %s", type(exc).__name__)
                 self.query_one("#memory-hosted-status", Static).update(
-                    "[$text-error]● Hosted summary · Failed[/$text-error]"
+                    tr("[$text-error]● Hosted summary · Failed[/$text-error]")
                 )
                 self.app.notify(
-                    summary_error_message(exc) or f"Hosted summary failed: {exc}",
+                    summary_error_message(exc)
+                    or tr("Hosted summary failed: {error}", error=exc),
                     severity="error",
                     markup=False,
                 )
@@ -2709,7 +3000,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         retrieval_service = getattr(self.app, "memory_retrieval_service", None)
         if retrieval_service is None:
             raise RuntimeError(
-                "Memory retrieval is unavailable; unlock Memory Sync and retry"
+                tr("Memory retrieval is unavailable; unlock Memory Sync and retry")
             )
         instance_id = self._target.get("id") or self._target.get("name", "")
         decrypted = await retrieval_service.decrypt_envelope(
@@ -2723,18 +3014,20 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         from servonaut.screens.memory_summary import MemorySummaryScreen
 
         instance_name = (
-            self._instance.get("name") or self._instance.get("id") or "Server"
+            self._instance.get("name")
+            or self._instance.get("id")
+            or trc("unnamed server", "Server")
         )
         self.query_one("#memory-hosted-status", Static).update(
-            "[$text-success]● Hosted summary · Ready[/$text-success]"
+            tr("[$text-success]● Hosted summary · Ready[/$text-success]")
         )
         self.app.push_screen(
             MemorySummaryScreen(
-                title=f"Hosted AI Summary: {instance_name}",
+                title=tr("Hosted AI Summary: {name}", name=instance_name),
                 summary=summary,
-                source_label=(
-                    f"Hosted provider: {provider_name} · encrypted retrieval · "
-                    "explicit consent"
+                source_label=tr(
+                    "Hosted provider: {provider} · encrypted retrieval · explicit consent",
+                    provider=provider_name,
                 ),
             )
         )
@@ -2745,7 +3038,7 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         if isinstance(plaintext, str) and plaintext.strip():
             return plaintext
         if not isinstance(plaintext, dict):
-            raise RuntimeError("Hosted summary plaintext is not a Markdown payload")
+            raise RuntimeError(tr("Hosted summary plaintext is not a Markdown payload"))
 
         for key in ("summary", "markdown", "content"):
             value = plaintext.get(key)
@@ -2761,4 +3054,4 @@ class MemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 if isinstance(value, str) and value.strip():
                     return value
 
-        raise RuntimeError("Hosted summary plaintext contains no Markdown content")
+        raise RuntimeError(tr("Hosted summary plaintext contains no Markdown content"))

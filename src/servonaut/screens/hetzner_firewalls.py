@@ -17,6 +17,7 @@ from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Input, Select, Static
 
 from servonaut.config.accounts import HETZNER
+from servonaut.i18n import tr, trc
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._hetzner_firewall_dialogs import (
     ACTIONS,
@@ -50,12 +51,21 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-_UNAVAILABLE = "Hetzner project unavailable. Check Settings → Hetzner."
+_UNAVAILABLE = tr("Hetzner project unavailable. Check Settings → Hetzner.")
+_LOADING_DETAIL = tr("Loading firewall details…")
 _CHECKABLE = {"pending", "unknown", "partial"}
 _STATUS_LABEL = {
-    "submitting": "Submitting…", "unchanged": "Already in the reviewed state",
-    "pending": "Pending", "unknown": "Outcome unknown", "partial": "Partially applied",
-    "failed": "Failed", "success": "Verified",
+    "submitting": tr("Submitting…"), "unchanged": tr("Already in the reviewed state"),
+    "pending": tr("Pending"), "unknown": tr("Outcome unknown"), "partial": tr("Partially applied"),
+    "failed": tr("Failed"), "success": tr("Verified"),
+}
+_STALE_INVENTORY = {
+    "unchanged": tr("Already in the reviewed state. Could not refresh the inventory."),
+    "pending": tr("Pending. Could not refresh the inventory."),
+    "unknown": tr("Outcome unknown. Could not refresh the inventory."),
+    "partial": tr("Partially applied. Could not refresh the inventory."),
+    "failed": tr("Failed. Could not refresh the inventory."),
+    "success": tr("Verified. Could not refresh the inventory."),
 }
 
 
@@ -100,32 +110,33 @@ def _result_lines(app: Any, change: _Change) -> list[str]:
     if receipt is None:
         return lines
     if receipt.get("firewall_id") is not None:
-        lines.append(f"Firewall ID · {shown(app, receipt['firewall_id'], identifier=True)}")
+        lines.append(tr("Firewall ID · {id}", id=shown(app, receipt["firewall_id"], identifier=True)))
     marker = receipt.get("request_marker", receipt.get("delete_claim"))
     if marker and not getattr(app, "demo_mode", False):
-        lines.append(f"Recovery marker · {shown(app, marker, identifier=True)}")
+        lines.append(tr("Recovery marker · {marker}", marker=shown(app, marker, identifier=True)))
     actions = receipt["actions"]
-    lines.append(f"Provider actions returned · {len(actions)}")
+    lines.append(tr("Provider actions returned · {total}", total=len(actions)))
     lines.extend(action_lines(app, actions))
     if receipt.get("complete_actions") is False and change.status in _CHECKABLE:
-        lines.append("Hetzner did not verify the full action list.")
+        lines.append(tr("Hetzner did not verify the full action list."))
     if change.status == "partial":
-        lines.append("Review each action and compare the latest observed firewall before making further changes.")
+        lines.append(tr("Review each action and compare the latest observed firewall before making further changes."))
     if receipt.get("operator_disposition"):
-        lines.append("Locally acknowledged. This leaves the original provider outcome unchanged.")
+        lines.append(tr("Locally acknowledged. This leaves the original provider outcome unchanged."))
     elif change.operation == "delete" and receipt.get("resolution") == "provider_state":
-        lines.append("The firewall is absent in the original project. Hetzner did not acknowledge the deletion request.")
+        lines.append(tr("The firewall is absent in the original project. Hetzner did not acknowledge the deletion request."))
     elif receipt.get("resolution") == "provider_state":
-        lines.append("The current firewall matches the reviewed change. Hetzner did not confirm the original action.")
+        lines.append(tr("The current firewall matches the reviewed change. Hetzner did not confirm the original action."))
     elif change.recovered and change.status == "unknown":
-        lines.append("Hetzner has not acknowledged this deletion.")
+        lines.append(tr("Hetzner has not acknowledged this deletion."))
         if "observed" not in receipt:
-            lines.append("The current firewall state is unavailable.")
+            lines.append(tr("The current firewall state is unavailable."))
     if "observed" in receipt:
-        title = "Candidate firewall" if receipt.get("firewall_id") is None and receipt["observed"] else "Last observed firewall"
+        candidate = receipt.get("firewall_id") is None and receipt["observed"]
+        title = tr("Candidate firewall") if candidate else tr("Last observed firewall")
         lines.extend(("", title))
         if receipt.get("matches_review") is False:
-            lines.append("The observed configuration differs from the reviewed result.")
+            lines.append(tr("The observed configuration differs from the reviewed result."))
         lines.extend(firewall_lines(app, receipt["observed"]))
     return lines
 
@@ -134,7 +145,7 @@ class _FirewallChoices(ModalScreen[str | int | tuple[str, int] | None]):
     """Pick a mutation to review, or a submitted mutation to inspect."""
 
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
-    BINDINGS = [Binding("escape", "cancel", "Cancel"),
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel")),
                 Binding("ctrl+e,ctrl+shift+d", "demo", show=False, priority=True)]
     DEFAULT_CSS = """
     _FirewallChoices Select { width: 1fr; }
@@ -152,22 +163,23 @@ class _FirewallChoices(ModalScreen[str | int | tuple[str, int] | None]):
         yield DialogNotificationSpace()
         pending = self._pending is not None
         yield DialogFrame(
-            heading=Static("Pending operations" if pending else "Manage firewall"),
+            heading=Static(tr("Pending operations") if pending else tr("Manage firewall")),
             body=DialogBody(Static(self._scope(), id="hetzner_firewall_choices_scope"), *self._items()),
             actions=DialogActions(
-                Button("Back", id="btn_hetzner_firewall_choices_cancel"),
-                *([Button("Acknowledge", id="btn_hetzner_firewall_acknowledge", disabled=self.app.demo_mode),
-                   Button("Check status", id="btn_hetzner_firewall_check_status", variant="primary")]
+                Button(tr("Back"), id="btn_hetzner_firewall_choices_cancel"),
+                *([Button(tr("Acknowledge"), id="btn_hetzner_firewall_acknowledge", disabled=self.app.demo_mode),
+                   Button(tr("Check status"), id="btn_hetzner_firewall_check_status", variant="primary")]
                   if self._pending else ()),
             ),
         )
         yield Footer()
 
     def _scope(self) -> Content:
-        label = shown_label(self.app, self._account) if self._account else "Default"
+        label = shown_label(self.app, self._account) if self._account else tr("Default")
         firewall = self._firewall
-        target = f" · {shown(self.app, firewall['name'])}" if firewall else ""
-        return literal(f"Project · {label}{target}")
+        if firewall:
+            return literal(tr("Project · {project} · {name}", project=label, name=shown(self.app, firewall["name"])))
+        return literal(tr("Project · {project}", project=label))
 
     def _items(self) -> tuple[Widget, ...]:
         if self._pending is not None:
@@ -176,23 +188,23 @@ class _FirewallChoices(ModalScreen[str | int | tuple[str, int] | None]):
             ) if self._pending else ()
             return (
                 *saved,
-                Static("If a deletion receipt is missing, enter its firewall ID from this project."),
+                Static(tr("If a deletion receipt is missing, enter its firewall ID from this project.")),
                 Input(
-                    placeholder="Firewall ID", restrict=r"[0-9]*", max_length=19,
+                    placeholder=tr("Firewall ID"), restrict=r"[0-9]*", max_length=19,
                     id="hetzner_firewall_recovery_id", password=self.app.demo_mode,
                 ),
-                Button("Check deletion by ID", id="btn_hetzner_firewall_recover_delete", disabled=True),
+                Button(tr("Check deletion by ID"), id="btn_hetzner_firewall_recover_delete", disabled=True),
             )
         firewall = self._firewall
         assert firewall is not None
         assigned = bool(firewall["assignments"])
         in_use = assigned or bool(firewall["effective_server_ids"])
         return (
-            Button("Replace rules", id="btn_hetzner_firewall_set_rules"),
-            Button("Apply", id="btn_hetzner_firewall_apply"),
-            Button("Remove", id="btn_hetzner_firewall_remove", disabled=not assigned),
-            Button("Delete", id="btn_hetzner_firewall_delete", variant="error", disabled=in_use),
-            Static("Remove all assignments before deleting." if in_use else ""),
+            Button(tr("Replace rules"), id="btn_hetzner_firewall_set_rules"),
+            Button(tr("Apply"), id="btn_hetzner_firewall_apply"),
+            Button(tr("Remove"), id="btn_hetzner_firewall_remove", disabled=not assigned),
+            Button(tr("Delete"), id="btn_hetzner_firewall_delete", variant="error", disabled=in_use),
+            Static(tr("Remove all assignments before deleting.") if in_use else ""),
         )
 
     def _pending_options(self) -> list[tuple[Content, int]]:
@@ -249,7 +261,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 104
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("f5", "refresh", "Refresh")]
+    BINDINGS = [Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh"))]
 
     def __init__(self, account: str = "") -> None:
         super().__init__()
@@ -258,7 +270,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         self._firewalls: list[dict] = []
         self._selected_id: int | None = None
         self._detail: dict | None = None
-        self._detail_status = "Select a firewall to inspect."
+        self._detail_status = tr("Select a firewall to inspect.")
         self._result: _Change | None = None
         self._working = False
         self._status_sensitive = False
@@ -266,36 +278,37 @@ class HetznerFirewallsScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner firewalls")
+        yield WorkspaceControls(tr("Hetzner firewalls"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_firewalls_workspace", classes="workspace-content provider-inspect"):
-                yield Static("Hetzner firewalls", classes="screen-title")
-                yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label="Project",
+                yield Static(tr("Hetzner firewalls"), classes="screen-title")
+                yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label=tr("Project"),
                                     id="hetzner_firewalls_project", always_show=True)
                 yield ActionRow(
-                    ActionButton("Create", role="primary", id="btn_hetzner_firewalls_create", disabled=True),
-                    ActionButton("Inspect", "enter", id="btn_hetzner_firewalls_inspect", disabled=True),
-                    ActionButton("Manage", id="btn_hetzner_firewalls_manage", disabled=True),
-                    ActionButton("Pending operations", short="Pending", id="btn_hetzner_firewalls_pending", disabled=True),
-                    ActionButton("Refresh", "f5", id="btn_hetzner_firewalls_refresh"),
-                    ActionButton("Back", "esc", id="btn_hetzner_firewalls_back"),
+                    ActionButton(tr("Create"), role="primary", id="btn_hetzner_firewalls_create", disabled=True),
+                    ActionButton(tr("Inspect"), "enter", id="btn_hetzner_firewalls_inspect", disabled=True),
+                    ActionButton(tr("Manage"), id="btn_hetzner_firewalls_manage", disabled=True),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"),
+                                 id="btn_hetzner_firewalls_pending", disabled=True),
+                    ActionButton(tr("Refresh"), "f5", id="btn_hetzner_firewalls_refresh"),
+                    ActionButton(tr("Back"), "esc", id="btn_hetzner_firewalls_back"),
                     id="hetzner_firewalls_actions", classes="provider-inspect-copy",
                 )
-                yield Static("Loading firewalls…", id="hetzner_firewalls_status", classes="provider-inspect-copy")
+                yield Static(tr("Loading firewalls…"), id="hetzner_firewalls_status", classes="provider-inspect-copy")
                 with Horizontal(id="hetzner_firewalls_body", classes="provider-inspect-body"):
                     table = RedrawnTable(id="hetzner_firewalls_table", classes="provider-inspect-list", zebra_stripes=True, cursor_type="row")
-                    table.border_title = "Project firewalls"
+                    table.border_title = tr("Project firewalls")
                     yield table
                     details = VerticalScroll(Static(id="hetzner_firewalls_detail", classes="provider-inspect-copy"), id="hetzner_firewalls_detail_panel", classes="provider-inspect-panel")
-                    details.border_title = "Firewall details and actions"
+                    details.border_title = tr("Firewall details and actions")
                     yield details
         yield Footer()
 
     def on_mount(self) -> None:
         if self.is_being_dismantled():
             return
-        self.query_one(DataTable).add_columns("ID", "Name", "Rules", "Servers")
+        self.query_one(DataTable).add_columns(tr("ID"), tr("Name"), tr("Rules"), tr("Servers"))
         picker = self.query_one(AccountPicker)
         if not self._account:
             self._account = picker.account
@@ -381,7 +394,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         if service is None:
             self._set_status(_UNAVAILABLE, error=True)
             return
-        self._set_status("Loading firewalls…")
+        self._set_status(tr("Loading firewalls…"))
         self.run_worker(self._load(service, self._request), group="firewall inventory", exclusive=True)
 
     async def _load(self, service: HetznerService, request: int) -> None:
@@ -391,13 +404,13 @@ class HetznerFirewallsScreen(WorkspaceScreen):
             logger.debug("Loading firewalls failed (%s)", type(exc).__name__)
             if self._current(request, service):
                 self._loading = False
-                self._set_status("Could not load firewalls. Refresh to retry.", error=True)
+                self._set_status(tr("Could not load firewalls. Refresh to retry."), error=True)
             return
         if self._current(request, service):
             self._loading = False
             self._firewalls = rows
             self._render_table()
-            self._set_status(f"Firewalls · {len(rows)}" if rows else "No firewalls in this project.")
+            self._set_status(tr("Firewalls · {total}", total=len(rows)) if rows else tr("No firewalls in this project."))
 
     def _selected(self) -> int | None:
         idx = self.query_one(DataTable).cursor_row
@@ -407,7 +420,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         self._selected_id = None
         self._detail = None
         self._result = None
-        self._detail_status = "Select a firewall to inspect."
+        self._detail_status = tr("Select a firewall to inspect.")
         self._render_detail()
 
     def _render_table(self) -> None:
@@ -436,7 +449,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         if not self.is_attached or self.is_being_dismantled():
             return
         if self.app.demo_mode and self._status_sensitive:
-            self._set_status("Firewall review unavailable.", error=True)
+            self._set_status(tr("Firewall review unavailable."), error=True)
         show_account_labels(self.query_one(AccountPicker))
         self._render_table()
         self._render_detail()
@@ -491,10 +504,10 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         except Exception as exc:  # noqa: BLE001 — scope, SDK and transport errors
             logger.debug("Firewall %s unavailable (%s)", action, type(exc).__name__)
             if self._current(request, service):
-                if self._detail_status == "Loading firewall details…":
-                    self._detail_status = "Could not load firewall details. Inspect to retry."
+                if self._detail_status == _LOADING_DETAIL:
+                    self._detail_status = tr("Could not load firewall details. Inspect to retry.")
                     self._render_detail()
-                self._set_status("Firewall operation unavailable. Refresh and review the latest project state.", error=True)
+                self._set_status(tr("Firewall operation unavailable. Refresh and review the latest project state."), error=True)
         finally:
             if self._current(request, service):
                 self._working = False
@@ -503,29 +516,29 @@ class HetznerFirewallsScreen(WorkspaceScreen):
     async def _open_firewall(self, action: str, service: HetznerService, request: int, target: int) -> None:
         self._selected_id = target
         self._detail = self._result = None
-        self._detail_status = "Loading firewall details…"
+        self._detail_status = _LOADING_DETAIL
         self._render_detail()
         firewall = await service.get_firewall(target)
         if not self._current(request, service) or self._selected() != target:
             return
         if firewall["id"] != target:
-            raise ValueError("Hetzner returned a different firewall.")
+            raise ValueError("Hetzner returned a different firewall.")  # not-ui: caught, only the type is logged
         self._detail = firewall
         self._detail_status = ""
         self._render_detail()
         self.query_one("#hetzner_firewalls_detail_panel", VerticalScroll).scroll_home(animate=False)
         if action == "manage":
             if self._blocked(service, target):
-                self._set_status("This firewall has an unresolved operation. Check Pending operations.", error=True)
+                self._set_status(tr("This firewall has an unresolved operation. Check Pending operations."), error=True)
                 return
             operation = await self.app.push_screen_wait(_FirewallChoices(self._account, firewall=firewall))
             if operation and self._current(request, service):
                 await self._configure(operation, service, request, firewall)
 
     async def _configure(self, operation: str, service: HetznerService, request: int, firewall: dict | None = None) -> None:
-        self._set_status("Loading the firewall review…")
+        self._set_status(tr("Loading the firewall review…"))
         if operation == "apply":
-            self._set_status("Loading eligible project servers…")
+            self._set_status(tr("Loading eligible project servers…"))
         servers = await service.list_firewall_servers() if operation == "apply" else None
         if not self._current(request, service):
             return
@@ -536,13 +549,13 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         if not self._current(request, service):
             return
         if arguments is None:
-            self._set_status("Change cancelled.")
+            self._set_status(tr("Change cancelled."))
             return
         target = arguments.get("firewall_id", arguments.get("name"))
         if not isinstance(target, (str, int)):
-            raise ValueError("The review requires an exact firewall target.")
+            raise ValueError("The review requires an exact firewall target.")  # not-ui: caught, only the type is logged
         if self._blocked(service, target):
-            self._set_status("This firewall has an unresolved operation. Check Pending operations.", error=True)
+            self._set_status(tr("This firewall has an unresolved operation. Check Pending operations."), error=True)
             return
         await self._review(service, request, operation, arguments, target)
 
@@ -557,9 +570,9 @@ class HetznerFirewallsScreen(WorkspaceScreen):
             if not self._current(request, service):
                 return
             if not confirmed:
-                self._set_status("Change cancelled.")
+                self._set_status(tr("Change cancelled."))
                 return
-            self._set_status("Verifying current rules and assignments…")
+            self._set_status(tr("Verifying current rules and assignments…"))
             fresh = await self._prepare(service, operation, arguments)
             if fresh is None or not self._current(request, service):
                 return
@@ -574,19 +587,19 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         except ValueError as exc:
             if self.is_attached and not self.is_being_dismantled() and self._project() is service:
                 sensitive = not self.app.demo_mode
-                message = single_line_text(str(exc)) if sensitive else "Firewall review unavailable."
+                message = single_line_text(str(exc)) if sensitive else tr("Firewall review unavailable.")
                 self._set_status(message, error=True, sensitive=sensitive)
             return None
 
     async def _submit(self, service: HetznerService, request: int, operation: str, arguments: dict,
                       target: int | str, reviewed: dict) -> None:
         if self._blocked(service, target):
-            self._set_status("This firewall has an unresolved operation. Check Pending operations.", error=True)
+            self._set_status(tr("This firewall has an unresolved operation. Check Pending operations."), error=True)
             return
         change = _Change(self._account, service, operation, target)
         changes = _CHANGES.setdefault(self.app, [])
         changes.append(change)
-        self._set_status("Submitting the reviewed firewall change…")
+        self._set_status(tr("Submitting the reviewed firewall change…"))
         result = asyncio.create_task(self._apply(change, changes, reviewed, arguments))
         result.add_done_callback(_observe_submission)
         await asyncio.shield(result)
@@ -612,7 +625,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         except Exception as exc:  # noqa: BLE001 — receipt remains independent of list read
             logger.debug("Reloading firewall inventory failed (%s)", type(exc).__name__)
             if self._current(request, service):
-                self._set_status(f"{_STATUS_LABEL[change.status]}. Could not refresh the inventory.", error=True)
+                self._set_status(_STALE_INVENTORY[change.status], error=True)
             return
         if self._current(request, service):
             self._firewalls = rows
@@ -626,7 +639,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         if isinstance(choice, tuple):
             await self._acknowledge_pending(service, request, pending[choice[1]])
             return
-        self._set_status("Checking provider status…")
+        self._set_status(tr("Checking provider status…"))
         if isinstance(choice, str):
             await self._recover_delete(service, request, int(choice))
             return
@@ -653,7 +666,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
         except ValueError as exc:
             if self._current(request, service):
                 sensitive = not self.app.demo_mode
-                message = single_line_text(str(exc)) if sensitive else "Receipt acknowledgement unavailable."
+                message = single_line_text(str(exc)) if sensitive else tr("Receipt acknowledgement unavailable.")
                 self._set_status(message, error=True, sensitive=sensitive)
             return
         change.receipt = {**receipt, **result}
@@ -665,7 +678,7 @@ class HetznerFirewallsScreen(WorkspaceScreen):
             receipt = await service.get_firewall_delete_status(firewall_id)
         except ValueError:
             if self._current(request, service):
-                self._set_status("No pending deletion receipt for this firewall and project connection.", error=True)
+                self._set_status(tr("No pending deletion receipt for this firewall and project connection."), error=True)
             return
         if not self._current(request, service):
             return

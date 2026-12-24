@@ -19,6 +19,7 @@ from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.widgets.secret_input import SecretInput
 
 
@@ -131,10 +132,11 @@ class EnvVarInput(Vertical):
             return
         name = value[1:].strip()
         is_set = bool(name) and name in os.environ
-        state = "set" if is_set else "MISSING"
         self._hint.remove_class("envvar-missing", "envvar-set")
         self._hint.add_class("envvar-set" if is_set else "envvar-missing")
-        self._hint.update(escape(f"↳ ${name} → {state}"))
+        self._hint.update(escape(
+            tr("↳ ${name} → set", name=name) if is_set else tr("↳ ${name} → MISSING", name=name)
+        ))
 
 
 class PreviewBanner(Static):
@@ -157,10 +159,11 @@ class PreviewBanner(Static):
     """
 
     def __init__(self, feature: str, **kwargs) -> None:
-        message = (
-            f"[b]Preview[/b] — {escape(feature)} isn't live yet. You can save "
+        message = tr(
+            "[b]Preview[/b] — {feature} isn't live yet. You can save "
             "settings here so they're ready, but instances aren't fetched into "
-            "the fleet yet."
+            "the fleet yet.",
+            feature=escape(feature),
         )
         super().__init__(message, **kwargs)
 
@@ -203,7 +206,7 @@ class StringListEditor(Vertical):
     StringListEditor .list-add { width: auto; min-width: 9; }
     """
 
-    def __init__(self, *, placeholder: str = "value", **kwargs) -> None:
+    def __init__(self, *, placeholder: str = tr("value"), **kwargs) -> None:
         super().__init__(**kwargs)
         self._placeholder = placeholder
         self._rows = Vertical(classes="list-rows")
@@ -220,7 +223,7 @@ class StringListEditor(Vertical):
         yield self._rows
         yield Horizontal(
             self._new,
-            Button("+ Add", classes="list-add"),
+            Button(tr("+ Add"), classes="list-add"),
             classes="list-add-row",
         )
 
@@ -347,7 +350,7 @@ class KeyValueEditor(Vertical):
         self,
         *,
         key_placeholder: str = "key",
-        value_placeholder: str = "value",
+        value_placeholder: str = tr("value"),
         value_is_int: bool = False,
         **kwargs,
     ) -> None:
@@ -369,7 +372,7 @@ class KeyValueEditor(Vertical):
             self._new_key,
             Static("→", classes="kv-sep"),
             self._new_value,
-            Button("+ Add", classes="kv-add"),
+            Button(tr("+ Add"), classes="kv-add"),
             classes="kv-add-row",
         )
 
@@ -416,7 +419,7 @@ class KeyValueEditor(Vertical):
                     out[key] = int(raw_value)
                 except ValueError as exc:
                     raise ValueError(
-                        f"Value for '{key}' must be an integer (got '{raw_value}')"
+                        tr("Value for '{key}' must be an integer (got '{value}')", key=key, value=raw_value)
                     ) from exc
             else:
                 out[key] = raw_value
@@ -435,7 +438,7 @@ class KeyValueEditor(Vertical):
                     out[key] = int(value)
                 except ValueError as exc:
                     raise ValueError(
-                        f"Value for '{key}' must be an integer (got '{value}')"
+                        tr("Value for '{key}' must be an integer (got '{value}')", key=key, value=value)
                     ) from exc
             else:
                 out[key] = value

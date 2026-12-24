@@ -22,6 +22,7 @@ import signal
 
 from typing import List, Optional
 
+from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -76,8 +77,8 @@ class BwsInstallConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Confirm running the external package manager command to install ``bws``."""
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("y", "press_button('bws_install_confirm')", "Install", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("y", "press_button('bws_install_confirm')", tr("Install"), show=False),
     ]
     AUTO_FOCUS = "#bws_install_cancel"
 
@@ -89,16 +90,21 @@ class BwsInstallConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Install Bitwarden Secrets CLI (bws)?[/bold]", id="bws_install_title"),
+            heading=Static(tr("[bold]Install Bitwarden Secrets CLI (bws)?[/bold]"), id="bws_install_title"),
             body=DialogBody(
                 Static(
-                    f"Servonaut will download and install bws by running:\n  {self._command}\n\nProceed?",
+                    "\n".join((
+                        tr("Servonaut will download and install bws by running:"),
+                        f"  {self._command}",
+                        "",
+                        tr("Proceed?"),
+                    )),
                     markup=False,
                 ),
             ),
             actions=DialogActions(
-                Button("Cancel", id="bws_install_cancel"),
-                Button(action_label("Install bws", "y"), id="bws_install_confirm", variant="warning"),
+                Button(tr("Cancel"), id="bws_install_cancel"),
+                Button(action_label(tr("Install bws"), "y"), id="bws_install_confirm", variant="warning"),
             ),
             id="bws_install_modal",
             size="compact",
@@ -135,13 +141,13 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 92
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
         # An Input has focus here, so the keys are ctrl+ keys.
-        Binding("ctrl+n", "press_button('setup_install_bws')", "Install bws", show=True),
-        Binding("ctrl+l", "press_button('list_projects')", "List projects", show=True),
-        Binding("ctrl+t", "press_button('test_conn')", "Test connection", show=True),
-        Binding("ctrl+s", "press_button('save')", "Save", show=True),
-        Binding("ctrl+o", "press_button('setup_open_login')", "Open login", show=False),
+        Binding("ctrl+n", "press_button('setup_install_bws')", tr("Install bws"), show=True),
+        Binding("ctrl+l", "press_button('list_projects')", tr("List projects"), show=True),
+        Binding("ctrl+t", "press_button('test_conn')", tr("Test connection"), show=True),
+        Binding("ctrl+s", "press_button('save')", tr("Save"), show=True),
+        Binding("ctrl+o", "press_button('setup_open_login')", tr("Open login"), show=False),
     ]
 
     def __init__(self) -> None:
@@ -156,48 +162,50 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Secrets setup")
+        yield WorkspaceControls(tr("Secrets setup"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="secrets_setup_container", classes="workspace-content"):
                 yield BusyIndicator(id="read_loading", classes="read-loading")
                 with Vertical(classes="secrets_setup_heading"):
-                    yield Static("Connect Bitwarden", id="secrets_setup_title", classes="screen-title")
+                    yield Static(tr("Connect Bitwarden"), id="secrets_setup_title", classes="screen-title")
                     yield Static(
-                        "Choose a project, verify access, then save your personal store. "
-                        "Your access token stays in your environment.",
+                        tr(
+                            "Choose a project, verify access, then save your personal store. "
+                            "Your access token stays in your environment."
+                        ),
                         id="secrets_setup_subtitle",
                         classes="screen-description",
                     )
                 with VerticalScroll(id="secrets_setup_body"):
                     with Horizontal(id="secrets_setup_workspace"):
                         with Vertical(id="secrets_setup_readiness"):
-                            yield Static("Before you connect", classes="secrets_section_title")
+                            yield Static(tr("Before you connect"), classes="secrets_section_title")
                             yield Static("", id="setup_preflight")
-                            yield Button(action_label("Install bws", "ctrl+n"), id="setup_install_bws")
+                            yield Button(action_label(tr("Install bws"), "ctrl+n"), id="setup_install_bws")
                         with Vertical(id="secrets_setup_project"):
-                            yield Static("Personal secret store", classes="secrets_section_title")
-                            yield Static("Token environment variable name", classes="setup_label")
+                            yield Static(tr("Personal secret store"), classes="secrets_section_title")
+                            yield Static(tr("Token environment variable name"), classes="setup_label")
                             yield Input(
                                 value=bws.DEFAULT_TOKEN_ENV_VAR,
                                 id="token_env",
                                 placeholder=bws.DEFAULT_TOKEN_ENV_VAR,
                             )
                             yield Static(
-                                "Enter the variable name, not the token value.",
+                                tr("Enter the variable name, not the token value."),
                                 classes="secrets_setup_note",
                             )
-                            yield Static("Choose a project", classes="secrets_section_title")
+                            yield Static(tr("Choose a project"), classes="secrets_section_title")
                             yield OptionList(id="project_list")
                 with Vertical(id="secrets_setup_actions"):
                     with VerticalScroll(id="secrets_setup_feedback"):
                         yield Static("", id="setup_status")
                     with Horizontal(id="setup_buttons"):
-                        yield Button(action_label("List projects", "ctrl+l"), id="list_projects", variant="primary")
-                        yield Button(action_label("Test connection", "ctrl+t"), id="test_conn")
-                        yield Button(action_label("Save", "ctrl+s"), id="save", variant="success")
-                        yield Button(action_label("Open login", "ctrl+o"), id="setup_open_login")
-                        yield Button("Back", id="setup_back")
+                        yield Button(action_label(tr("List projects"), "ctrl+l"), id="list_projects", variant="primary")
+                        yield Button(action_label(tr("Test connection"), "ctrl+t"), id="test_conn")
+                        yield Button(action_label(tr("Save"), "ctrl+s"), id="save", variant="success")
+                        yield Button(action_label(tr("Open login"), "ctrl+o"), id="setup_open_login")
+                        yield Button(tr("Back"), id="setup_back")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -295,20 +303,23 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         if self.app.demo_mode and self.app.redaction_service:
             shown_env = self.app.redaction_service.scrub_stream(token_env)
         lines.append(
-            f"{'✓' if entitled else '✗'} Entitled to secrets management"
+            tr("✓ Entitled to secrets management")
             if entitled
-            else "✗ Secrets management requires a Solo or Teams plan"
+            else tr("✗ Secrets management requires a Solo or Teams plan")
         )
         if installed:
-            bws_line = "✓ bws CLI installed"
+            bws_line = tr("✓ bws CLI installed")
         elif can_auto_install:
-            bws_line = "✗ bws CLI installed — click Install bws or run `servonaut secrets install bws`"
+            bws_line = tr(
+                "✗ bws CLI installed — click Install bws or run `{command}`",
+                command="servonaut secrets install bws",  # not-ui: a command to type
+            )
         else:
-            bws_line = "✗ bws CLI installed — install bws manually and add it to PATH"
+            bws_line = tr("✗ bws CLI installed — install bws manually and add it to PATH")
         lines.append(bws_line)
         lines.append(
-            f"{'✓' if token_ok else '✗'} {escape(shown_env)} set in environment"
-            + ("" if token_ok else " — export it, then List projects")
+            tr("✓ {name} set in environment", name=escape(shown_env)) if token_ok
+            else tr("✗ {name} set in environment — export it, then List projects", name=escape(shown_env))
         )
         text = "\n".join(lines)
         try:
@@ -340,7 +351,7 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         if event.option_list.id == "project_list":
             self._selected_project_id = str(event.option.id or "")
-            self._set_status(f"Selected project {self._selected_project_id}.")
+            self._set_status(tr("Selected project {project}.", project=self._selected_project_id))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "list_projects":
@@ -380,7 +391,7 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             install_cmd, command = self._bws_install_plan()
             if not install_cmd or not command:
-                msg = "Automatic bws install is unavailable on this platform."
+                msg = tr("Automatic bws install is unavailable on this platform.")
                 self._set_status(msg, error=True)
                 self.notify(msg, severity="warning", markup=False)
                 self._render_preflight()
@@ -392,7 +403,7 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
             proc: asyncio.subprocess.Process | None = None
             extra_kwargs = {"start_new_session": True} if os.name == "posix" else {}
-            with self._read_loading.running("Installing bws…", hold=("#setup_install_bws",)):
+            with self._read_loading.running(tr("Installing bws…"), hold=("#setup_install_bws",)):
                 try:
                     proc = await asyncio.create_subprocess_exec(
                         *command,
@@ -418,17 +429,21 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                             raise
                     raise
                 except OSError as exc:
-                    self._set_status(f"Failed to install bws: {exc}", error=True)
-                    self.notify(f"Failed to install bws: {exc}", severity="error", markup=False)
+                    failed = tr("Failed to install bws: {error}", error=exc)
+                    self._set_status(failed, error=True)
+                    self.notify(failed, severity="error", markup=False)
                     return
                 if proc.returncode != 0:
                     detail = (stderr or stdout or b"").decode("utf-8", errors="replace").strip()
-                    msg = detail.splitlines()[-1] if detail else f"exit code {proc.returncode}"
-                    self._set_status(f"bws install failed: {msg}", error=True)
-                    self.notify(f"bws install failed: {msg}", severity="error", markup=False)
+                    if detail:
+                        msg = tr("bws install failed: {reason}", reason=detail.splitlines()[-1])
+                    else:
+                        msg = tr("bws install failed: exit code {code}", code=proc.returncode)
+                    self._set_status(msg, error=True)
+                    self.notify(msg, severity="error", markup=False)
                 else:
-                    self._set_status("bws CLI installed.", error=False)
-                    self.notify("bws CLI installed.", severity="information")
+                    self._set_status(tr("bws CLI installed."), error=False)
+                    self.notify(tr("bws CLI installed."), severity="information")
             self._render_preflight()
         finally:
             self._installing_bws = False
@@ -443,14 +458,14 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _list_projects_worker(self) -> None:
         if not self._entitled():
             self._set_status(
-                "Secrets management requires a Solo or Teams plan.", error=True,
+                tr("Secrets management requires a Solo or Teams plan."), error=True,
             )
             return
         token_env = self._token_env()
         option_list = self.query_one("#project_list", OptionList)
         option_list.clear_options()
         self._selected_project_id = ""
-        with self._read_loading.running('Loading projects…'):
+        with self._read_loading.running(tr('Loading projects…')):
             try:
                 projects = await bws.list_bws_projects(token_env)
             except bws.BwsOnboardingError as exc:
@@ -458,21 +473,25 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
             if not projects:
                 self._set_status(
-                    "No projects visible to this token — create one and grant "
-                    "the machine account access.",
+                    tr(
+                        "No projects visible to this token — create one and grant "
+                        "the machine account access."
+                    ),
                     error=True,
                 )
                 return
             for p in projects:
-                label = f"{p.name or '(unnamed)'}  [{p.id}]"
+                label = f"{p.name or tr('(unnamed)')}  [{p.id}]"
                 option_list.add_option(Option(escape(label), id=p.id))
-            self._set_status(
-                f"Found {len(projects)} project(s). Select one, then Test connection."
-            )
+            self._set_status(trn(
+                "Found {count} project. Select one, then Test connection.",
+                "Found {count} projects. Select one, then Test connection.",
+                count=len(projects),
+            ))
 
     async def _test_connection_worker(self) -> None:
         if not self._selected_project_id:
-            self._set_status("Select a project first.", error=True)
+            self._set_status(tr("Select a project first."), error=True)
             return
         token_env = self._token_env()
         try:
@@ -482,27 +501,29 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         except bws.BwsOnboardingError as exc:
             self._set_status(str(exc), error=True)
             return
-        self._set_status(
-            f"Connection OK — resolved {count} secret(s). Ready to Save."
-        )
+        self._set_status(trn(
+            "Connection OK — resolved {count} secret. Ready to Save.",
+            "Connection OK — resolved {count} secrets. Ready to Save.",
+            count=count,
+        ))
 
     async def _save_worker(self) -> None:
         self._sync_bridge_buttons()
         if not self._selected_project_id:
-            self._set_status("Select a project first.", error=True)
+            self._set_status(tr("Select a project first."), error=True)
             return
         auth = getattr(self.app, "auth_service", None)
         api = getattr(self.app, "api_client", None)
         if auth is None or api is None:
             self._sync_bridge_buttons()
-            self._set_status("Sign in first.", error=True)
+            self._set_status(tr("Sign in first."), error=True)
             return
         token_env = self._token_env()
         # Re-validate before persisting — never save an unverified config.
         try:
             await bws.bws_test_connection(self._selected_project_id, token_env)
         except bws.BwsOnboardingError as exc:
-            self._set_status(f"Not saved — {exc}", error=True)
+            self._set_status(tr("Not saved — {reason}", reason=exc), error=True)
             return
         config = {
             "project_id": self._selected_project_id,
@@ -511,7 +532,7 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             body = await api.put_user_secrets_config("bitwarden", config)
         except Exception as exc:  # noqa: BLE001 - APIError et al.
-            self._set_status(f"Failed to save: {exc}", error=True)
+            self._set_status(tr("Failed to save: {error}", error=exc), error=True)
             return
         if isinstance(body, dict) and body.get("provider"):
             auth.apply_user_secrets_config(body)
@@ -520,11 +541,11 @@ class SecretsSetupScreen(ButtonKeysMixin, WorkspaceScreen):
                 {"provider": "bitwarden", "config": config, "updated_at": ""}
             )
         self._rebind_provider()
-        self._set_status(
+        self._set_status(tr(
             "Saved. Bitwarden is now your personal secret store. "
             "The token stays in your environment."
-        )
-        self.notify("Personal secret store configured.", severity="information")
+        ))
+        self.notify(tr("Personal secret store configured."), severity="information")
 
     def _rebind_provider(self) -> None:
         """Re-resolve + bind the provider so it's active without a restart."""

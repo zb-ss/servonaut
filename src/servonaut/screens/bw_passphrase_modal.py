@@ -18,7 +18,9 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
-from servonaut.services.vault.display import markup_literal, terminal_safe
+from servonaut.i18n import tr
+from servonaut.services.vault.display import terminal_safe
+from servonaut.utils.markup import message_content
 from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogFrame, DialogNotificationSpace,
 )
@@ -32,7 +34,7 @@ class BwPassphraseModal(ModalScreen[Optional[str]]):
     """
 
     BINDINGS = [
-        Binding("escape", "skip", "Skip"),
+        Binding("escape", "skip", tr("Skip")),
     ]
 
     DEFAULT_CSS = ""  # Presentation comes from the shared DialogFrame rules.
@@ -45,20 +47,26 @@ class BwPassphraseModal(ModalScreen[Optional[str]]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "[bold $text-accent]Encrypted SSH key[/bold $text-accent]",
+                tr("[bold $text-accent]Encrypted SSH key[/bold $text-accent]"),
                 id="bw_passphrase_title",
             ),
             body=DialogBody(
                 Static(
-                    f"Enter the passphrase for [bold]{markup_literal(terminal_safe(self._filename))} [/bold]"
-                    "to decrypt it for import. Skip to leave this key out.",
+                    message_content(
+                        tr(
+                            "Enter the passphrase for [bold]{file}[/bold] to decrypt it for import. "
+                            "Skip to leave this key out.",
+                            file="${file}",
+                        ),
+                        file=terminal_safe(self._filename),
+                    ),
                     id="bw_passphrase_prompt",
                 ),
             ),
-            status=SecretInput(placeholder="Passphrase", id="bw_passphrase_input"),
+            status=SecretInput(placeholder=tr("Passphrase"), id="bw_passphrase_input"),
             actions=DialogActions(
-                Button("Skip", variant="default", id="bw_passphrase_skip_btn"),
-                Button("Unlock", variant="primary", id="bw_passphrase_unlock_btn"),
+                Button(tr("Skip"), variant="default", id="bw_passphrase_skip_btn"),
+                Button(tr("Unlock"), variant="primary", id="bw_passphrase_unlock_btn"),
                 classes="bw_passphrase_actions",
             ),
             size="compact",
@@ -85,7 +93,7 @@ class BwPassphraseModal(ModalScreen[Optional[str]]):
         passphrase = self.query_one("#bw_passphrase_input", Input).value
         if not passphrase:
             self.app.notify(
-                "Passphrase is required — or Skip this key.",
+                tr("Passphrase is required — or Skip this key."),
                 severity="warning",
                 markup=False,
             )

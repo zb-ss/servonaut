@@ -28,6 +28,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Select, Static
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 from servonaut.screens.settings.widgets import EnvVarInput
@@ -47,7 +48,7 @@ _KNOWN_PROVIDERS = {p for _, p in _PROVIDER_OPTIONS}
 # Chat provider preference options. "" means "no preference — ask on first
 # chat", which maps to ``provider_preference = None``.
 _PREF_OPTIONS = [
-    ("Ask on first chat (no preference)", ""),
+    (tr("Ask on first chat (no preference)"), ""),
     ("servonaut", "servonaut"),
     ("openai", "openai"),
     ("anthropic", "anthropic"),
@@ -60,8 +61,8 @@ class AiProviderPanel(SettingsPanel):
     """AI provider configuration: keys, model, limits, preference."""
 
     PANEL_ID = "ai_provider"
-    TITLE = "AI provider"
-    DESCRIPTION = "Provider access, analysis defaults and chat preference."
+    TITLE = tr("AI provider")
+    DESCRIPTION = tr("Provider access, analysis defaults and chat preference.")
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -95,30 +96,30 @@ class AiProviderPanel(SettingsPanel):
         """Yield the AI provider form rows."""
         with Vertical(classes="settings-form-section settings-analysis-section settings-analysis-context"):
             yield Static(
-                "[dim]Configure the AI provider used for log analysis and chat.[/dim]",
+                f"[dim]{tr('Configure the AI provider used for log analysis and chat.')}[/dim]",
                 classes="ai-note",
             )
             yield Horizontal(
                 Static(
-                    "Servonaut AI: [dim]loading…[/dim]",
+                    tr("Servonaut AI: [dim]loading…[/dim]"),
                     id="ai_provider_servonaut_status",
                     classes="label",
                 ),
                 Button(
-                    "Upgrade",
+                    tr("Upgrade"),
                     id="ai_provider_upgrade",
                     variant="primary",
                 ),
                 classes="setting_row ai-status-row",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Analysis provider", classes="settings-group-title")
+            yield Static(tr("Analysis provider"), classes="settings-group-title")
             yield Static(
-                "[dim]Provider used for AI log analysis (the Analyze screen).[/dim]",
+                f"[dim]{tr('Provider used for AI log analysis (the Analyze screen).')}[/dim]",
                 classes="ai-note",
             )
             yield setting_row(
-                "Analysis provider",
+                tr("Analysis provider"),
                 Select(
                     _PROVIDER_OPTIONS,
                     value="openai",
@@ -127,76 +128,79 @@ class AiProviderPanel(SettingsPanel):
                 ),
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Provider credentials", classes="settings-group-title")
+            yield Static(tr("Provider credentials"), classes="settings-group-title")
             yield setting_row(
-                "OpenAI key",
+                tr("OpenAI key"),
                 EnvVarInput(
-                    placeholder="sk-... or $OPENAI_API_KEY",
+                    placeholder=tr("sk-... or $OPENAI_API_KEY"),
                     password=True,
                     id="ai_provider_openai_key",
                 ),
             )
             yield setting_row(
-                "Anthropic key",
+                tr("Anthropic key"),
                 EnvVarInput(
-                    placeholder="sk-ant-... or $ANTHROPIC_API_KEY",
+                    placeholder=tr("sk-ant-... or $ANTHROPIC_API_KEY"),
                     password=True,
                     id="ai_provider_anthropic_key",
                 ),
             )
             yield setting_row(
-                "Gemini key",
+                tr("Gemini key"),
                 EnvVarInput(
-                    placeholder="AIza... or $GEMINI_API_KEY",
+                    placeholder=tr("AIza... or $GEMINI_API_KEY"),
                     password=True,
                     id="ai_provider_gemini_key",
                 ),
             )
             yield setting_row(
-                "Ollama key",
+                tr("Ollama key"),
                 EnvVarInput(
-                    placeholder="ollama.com key (blank = local) or $OLLAMA_API_KEY",
+                    placeholder=tr("ollama.com key (blank = local) or $OLLAMA_API_KEY"),
                     password=True,
                     id="ai_provider_ollama_key",
                 ),
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Model and endpoint", classes="settings-group-title")
+            yield Static(tr("Model and endpoint"), classes="settings-group-title")
             yield setting_row(
-                "Model",
+                tr("Model"),
                 Input(
-                    placeholder="leave blank for provider default",
+                    placeholder=tr("leave blank for provider default"),
                     id="ai_provider_model",
                 ),
             )
             yield setting_row(
-                "Base URL",
+                tr("Base URL"),
                 Input(
-                    placeholder="http://localhost:11434 (Ollama local) or https://ollama.com",
+                    placeholder=tr("http://localhost:11434 (Ollama local) or https://ollama.com"),
                     id="ai_provider_base_url",
                 ),
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Response limits", classes="settings-group-title")
+            yield Static(tr("Response limits"), classes="settings-group-title")
             yield setting_row(
-                "Max tokens",
+                tr("Max tokens"),
                 Input(placeholder="4096", id="ai_provider_max_tokens"),
             )
             yield setting_row(
-                "Temperature",
+                tr("Temperature"),
                 Input(placeholder="0.3", id="ai_provider_temperature"),
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Chat provider choice", classes="settings-group-title")
-            yield Static(
-                "[dim]Which provider the chat panel uses. Independent of the "
+            yield Static(tr("Chat provider choice"), classes="settings-group-title")
+            chat_note = tr(
+                "Which provider the chat panel uses. Independent of the "
                 "analysis provider above; only matters when more than one "
                 "provider is set up. “Ask on first chat” lets the chat prompt "
-                "you once.[/dim]",
+                "you once."
+            )
+            yield Static(
+                f"[dim]{chat_note}[/dim]",
                 classes="ai-note",
             )
             yield setting_row(
-                "Chat provider",
+                tr("Chat provider"),
                 Select(
                     _PREF_OPTIONS,
                     value="",
@@ -205,12 +209,11 @@ class AiProviderPanel(SettingsPanel):
                 ),
             )
             yield Static(
-                "[dim]Reset re-enables the first-run prompt and any dismissed "
-                "banners.[/dim]",
+                f"[dim]{tr('Reset re-enables the first-run prompt and any dismissed banners.')}[/dim]",
                 classes="ai-note",
             )
             yield Horizontal(
-                Button("Reset", id="ai_provider_reset", variant="default"),
+                Button(tr("Reset"),id="ai_provider_reset", variant="default"),
                 classes="setting_row pref-row",
             )
 
@@ -288,11 +291,11 @@ class AiProviderPanel(SettingsPanel):
             max_tokens = int(max_tokens_raw)
         except ValueError as exc:
             raise ValidationError(
-                "ai_provider_max_tokens", "Max tokens must be a whole number"
+                "ai_provider_max_tokens", tr("Max tokens must be a whole number")
             ) from exc
         if max_tokens <= 0:
             raise ValidationError(
-                "ai_provider_max_tokens", "Max tokens must be greater than zero"
+                "ai_provider_max_tokens", tr("Max tokens must be greater than zero")
             )
 
         temperature_raw = self.query_one("#ai_provider_temperature", Input).value.strip() or "0.3"
@@ -300,11 +303,11 @@ class AiProviderPanel(SettingsPanel):
             temperature = float(temperature_raw)
         except ValueError as exc:
             raise ValidationError(
-                "ai_provider_temperature", "Temperature must be a number (e.g. 0.3)"
+                "ai_provider_temperature", tr("Temperature must be a number (e.g. 0.3)")
             ) from exc
         if temperature < 0.0 or temperature > 2.0:
             raise ValidationError(
-                "ai_provider_temperature", "Temperature must be between 0.0 and 2.0"
+                "ai_provider_temperature", tr("Temperature must be between 0.0 and 2.0")
             )
 
         pref_raw = str(self.query_one("#ai_provider_pref_select", Select).value).strip()
@@ -401,7 +404,7 @@ class AiProviderPanel(SettingsPanel):
             return
 
         if auth is None or not getattr(auth, "is_authenticated", False):
-            status.update("Servonaut AI: [$text-warning]locked[/$text-warning] [dim]Login required[/dim]")
+            status.update(tr("Servonaut AI: [$text-warning]locked[/$text-warning] [dim]Login required[/dim]"))
             upgrade_btn.display = True
             return
 
@@ -411,12 +414,12 @@ class AiProviderPanel(SettingsPanel):
             has_premium = False
 
         if not has_premium:
-            status.update("Servonaut AI: [$text-warning]locked[/$text-warning] [dim]Solo or Teams required[/dim]")
+            status.update(tr("Servonaut AI: [$text-warning]locked[/$text-warning] [dim]Solo or Teams required[/dim]"))
             upgrade_btn.display = True
             return
 
         upgrade_btn.display = False
-        status.update("Servonaut AI: [$text-success]ready[/$text-success]")
+        status.update(tr("Servonaut AI: [$text-success]ready[/$text-success]"))
 
     # ------------------------------------------------------------------
     # Action handlers
@@ -431,7 +434,7 @@ class AiProviderPanel(SettingsPanel):
         auth = getattr(self.app, "auth_service", None)
         if auth is None:
             self.app.notify(
-                "Auth service unavailable; preference not reset.",
+                tr("Auth service unavailable; preference not reset."),
                 severity="warning",
                 markup=False,
             )
@@ -442,7 +445,7 @@ class AiProviderPanel(SettingsPanel):
         except Exception as exc:
             logger.error("Provider preference reset failed: %s", exc)
             self.app.notify(
-                f"Reset failed: {exc}",
+                tr("Reset failed: {error}", error=exc),
                 severity="error",
                 markup=False,
             )
@@ -458,7 +461,7 @@ class AiProviderPanel(SettingsPanel):
         self._refresh_dirty_marker()
         self._refresh_servonaut_status()
         self.app.notify(
-            "Cleared AI provider preference and dismissed banners.",
+            tr("Cleared AI provider preference and dismissed banners."),
             severity="information",
             markup=False,
         )
@@ -470,7 +473,7 @@ class AiProviderPanel(SettingsPanel):
             self.app.push_screen(LoginScreen())
         except Exception:
             self.app.notify(
-                "Open https://servonaut.dev to upgrade.",
+                tr("Open https://servonaut.dev to upgrade."),
                 severity="information",
                 markup=False,
             )

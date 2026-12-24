@@ -37,7 +37,8 @@ from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Static
 
 
-from servonaut.utils.markup import inert_text, literal, with_bold_values
+from servonaut.i18n import tr, trc, trn
+from servonaut.utils.markup import inert_text, literal, message_content
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.screens._binding_guard import check_action_passthrough
@@ -64,7 +65,7 @@ from servonaut.screens._provider_accounts import (
     row_service,
     with_account,
 )
-from servonaut.screens._ovh_columns import COLUMNS, cut, plan_columns
+from servonaut.screens._ovh_columns import COLUMNS, HEADERS, cut, plan_columns
 from servonaut.screens._table_cursor import keep_selected_row
 from servonaut.screens.power_confirm import PowerActionText, confirm_and_run_power_action
 from servonaut.services.accounts import AccountFleet
@@ -91,37 +92,62 @@ _SUPPORTS_DELETE = {"cloud"}
 _SUPPORTS_CREATE_HERE = "cloud"
 
 _PRODUCT_LABELS = {
-    "vps": "OVHcloud VPS",
-    "cloud": "OVHcloud Public Cloud",
-    "dedicated": "OVHcloud dedicated server",
+    "vps": "OVHcloud VPS",  # not-ui: product name
+    "cloud": "OVHcloud Public Cloud",  # not-ui: product name
+    "dedicated": tr("OVHcloud dedicated server"),
+}
+
+# The word shown in the Kind column for each provider type.
+_KIND_WORD = {
+    "vps": trc("server kind", "vps"),
+    "cloud": trc("server kind", "cloud"),
+    "dedicated": trc("server kind", "dedicated"),
 }
 
 # Power actions that interrupt a running server ask first (yes/no); starting
 # a stopped one does not. Values: (verb shown to the user, consequence).
 _CONFIRM_POWER = {
     "stop_instance": (
-        "Stop",
-        "The server shuts down and its services stay unavailable until it "
-        "is started again.",
+        "Stop",  # not-ui: action id for the confirm dialog
+        tr(
+            "The server shuts down and its services stay unavailable until it "
+            "is started again."
+        ),
     ),
     "reboot_instance": (
-        "Reboot",
-        "The server restarts and its services are unavailable until it is "
-        "back up.",
+        "Reboot",  # not-ui: action id for the confirm dialog
+        tr(
+            "The server restarts and its services are unavailable until it is "
+            "back up."
+        ),
     ),
 }
 
 # What each power action tells the user, naming the server as its row does.
+# The server name is filled in later, so ``{server}`` stays in the message.
 _POWER_TEXT = {
     "start_instance": PowerActionText(
-        "Starting", "Start sent to {server}.", "Could not start {server}",
+        "Starting",  # not-ui: action id for the progress line
+        tr("Start sent to {server}.", server="{server}"),
+        tr("Could not start {server}", server="{server}"),
     ),
     "stop_instance": PowerActionText(
-        "Stopping", "Stop sent to {server}.", "Could not stop {server}",
+        "Stopping",  # not-ui: action id for the progress line
+        tr("Stop sent to {server}.", server="{server}"),
+        tr("Could not stop {server}", server="{server}"),
     ),
     "reboot_instance": PowerActionText(
-        "Rebooting", "Reboot sent to {server}.", "Could not reboot {server}",
+        "Rebooting",  # not-ui: action id for the progress line
+        tr("Reboot sent to {server}.", server="{server}"),
+        tr("Could not reboot {server}", server="{server}"),
     ),
+}
+
+# Why a power action cannot run on a product type.
+_UNSUPPORTED_POWER = {
+    "start_instance": lambda kind: tr("start is not supported for OVH {kind}.", kind=kind),
+    "stop_instance": lambda kind: tr("stop is not supported for OVH {kind}.", kind=kind),
+    "reboot_instance": lambda kind: tr("reboot is not supported for OVH {kind}.", kind=kind),
 }
 
 
@@ -140,14 +166,14 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     VERTICAL_BREAKPOINTS = [(0, "-short"), (40, "-tall")]
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("f5", "refresh", "Refresh", show=True),
-        Binding("n", "new", "New", show=True),
-        Binding("o", "open", "Open", show=True),
-        Binding("s", "start", "Start", show=True),
-        Binding("t", "stop", "Stop", show=True),
-        Binding("b", "reboot", "Reboot", show=True),
-        Binding("d", "delete", "Delete", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("f5", "refresh", tr("Refresh"), show=True),
+        Binding("n", "new", tr("New"), show=True),
+        Binding("o", "open", trc("verb", "Open"), show=True),
+        Binding("s", "start", tr("Start"), show=True),
+        Binding("t", "stop", tr("Stop"), show=True),
+        Binding("b", "reboot", tr("Reboot"), show=True),
+        Binding("d", "delete", tr("Delete"), show=True),
     ]
 
     @property
@@ -172,7 +198,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("OVH servers")
+        yield WorkspaceControls(tr("OVH servers"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
@@ -184,15 +210,15 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
                 ),
                 classes="provider-manager-inventory",
             )
-            inventory_panel.border_title = "VPS, Public Cloud and dedicated inventory"
+            inventory_panel.border_title = tr("VPS, Public Cloud and dedicated inventory")
             selection = Vertical(
-                Static("Selected resource", classes="provider-manager-selection-label"),
+                Static(tr("Selected resource"), classes="provider-manager-selection-label"),
                 Static(
-                    "No server selected", id="ovh_mgr_selection",
+                    tr("No server selected"), id="ovh_mgr_selection",
                     classes="provider-manager-selection-name", markup=False,
                 ),
                 Static(
-                    "Choose a row to see its full ID and address.",
+                    tr("Choose a row to see its full ID and address."),
                     id="ovh_mgr_identity",
                     classes="provider-manager-selection-identity", markup=False,
                 ),
@@ -201,39 +227,44 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             actions = action_rail(
                 "ovh_mgr_actions",
                 inventory=(
-                    ActionSpec("btn_ovh_mgr_refresh", "Refresh", "f5", disabled=False),
-                    ActionSpec("btn_ovh_mgr_new", "+ New cloud", "n", role="primary", short="+ New", disabled=False),
+                    ActionSpec("btn_ovh_mgr_refresh", tr("Refresh"), "f5", disabled=False),
+                    ActionSpec(
+                        "btn_ovh_mgr_new", tr("+ New cloud"), "n", role="primary",
+                        short=tr("+ New"), disabled=False,
+                    ),
                 ),
                 selection=selection,
                 inspect=(
-                    ActionSpec("btn_ovh_mgr_open", "Open server", "o", short="Open"),
+                    ActionSpec("btn_ovh_mgr_open", tr("Open server"), "o", short=trc("verb", "Open")),
                 ),
                 power=(
-                    ActionSpec("btn_ovh_mgr_start", "Start", "s", role="primary"),
-                    ActionSpec("btn_ovh_mgr_stop", "Stop", "t"),
-                    ActionSpec("btn_ovh_mgr_reboot", "Reboot", "b"),
+                    ActionSpec("btn_ovh_mgr_start", tr("Start"), "s", role="primary"),
+                    ActionSpec("btn_ovh_mgr_stop", tr("Stop"), "t"),
+                    ActionSpec("btn_ovh_mgr_reboot", tr("Reboot"), "b"),
                 ),
                 danger=(
-                    ActionSpec("btn_ovh_mgr_delete", "Delete", "d", role="error"),
+                    ActionSpec("btn_ovh_mgr_delete", tr("Delete"), "d", role="error"),
                 ),
             )
-            actions.border_title = "Resource actions"
+            actions.border_title = tr("Resource actions")
             rail = Vertical(actions, classes="provider-manager-rail")
-            rail.border_title = "Resource workspace"
+            rail.border_title = tr("Resource workspace")
             yield ScrollableContainer(
                 Vertical(
                     Horizontal(
-                        Static("OVHcloud servers", id="ovh_mgr_header", classes="screen-title"),
+                        Static(tr("OVHcloud servers"), id="ovh_mgr_header", classes="screen-title"),
                         Static(
-                            "Inventory", id="ovh_mgr_overview",
+                            tr("Inventory"), id="ovh_mgr_overview",
                             classes="provider-manager-overview", markup=False,
                         ),
                         classes="provider-manager-heading-row",
                     ),
                     Static(
-                        "Select a VPS or Public Cloud server for power actions; "
-                        "dedicated servers support Reboot. New and Delete apply "
-                        "to Public Cloud only. Creating a server starts billing immediately.",
+                        tr(
+                            "Select a VPS or Public Cloud server for power actions; "
+                            "dedicated servers support Reboot. New and Delete apply "
+                            "to Public Cloud only. Creating a server starts billing immediately."
+                        ),
                         id="ovh_mgr_hint",
                     ),
                     classes="provider-manager-heading",
@@ -263,13 +294,13 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         if self._loading:
             return
         if inventory(self.app, "ovh") is None:
-            self._set_status(
+            self._set_status(tr(
                 "[$text-error]OVHcloud is not configured. "
                 "Visit Settings → OVHcloud to set up credentials.[/$text-error]"
-            )
+            ))
             return
         self._loading = True
-        self._set_status("[dim]Loading instances…[/dim]")
+        self._set_status(tr("[dim]Loading instances…[/dim]"))
         self.run_worker(
             self._load_instances(update_fleet=update_fleet),
             exclusive=True,
@@ -304,13 +335,14 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
                         )
                     self._set_status(literal(f"⚠ {cred_error}", "$text-error"))
                 else:
-                    self._set_status(
-                        "[dim]No OVH instances. Press [b]n[/b] to create a "
-                        "Public Cloud instance.[/dim]"
-                    )
+                    self._set_status(tr(
+                        "[dim]No OVH instances. Press [b]{key}[/b] to create a "
+                        "Public Cloud instance.[/dim]",
+                        key="n",
+                    ))
             else:
                 self._set_status(Content.assemble(
-                    literal(f"{n} instance{'s' if n != 1 else ''}.", "dim"),
+                    literal(trn("{count} instance.", "{count} instances.", count=n), "dim"),
                     self._account_errors(svc),
                 ))
             # An empty answer from refused credentials is not an empty fleet.
@@ -320,7 +352,8 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Failed to load OVH instances: %s", exc)
             self._set_status(literal(
-                f"Failed to load instances: {self._provider_error(exc)}", "$text-error",
+                tr("Failed to load instances: {error}", error=self._provider_error(exc)),
+                "$text-error",
             ))
         finally:
             self._loading = False
@@ -338,7 +371,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             error = await binding.service.check_credentials()
             if error:
                 errors.append(f"{binding.ref.label}: {error}" if svc.multi else error)
-        return "; ".join(errors) or None
+        return trc("between list items that hold commas", "; ").join(errors) or None
 
     def _account_errors(self, svc) -> Content:
         """Status suffix naming accounts whose instances could not be refreshed.
@@ -361,7 +394,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
                 str(idx),
                 display_name(inst),
                 str(inst.get("type", "")),
-                str(inst.get("provider_type", "—")),
+                self._kind_word(str(inst.get("provider_type", "—"))),
                 str(inst.get("state", "")),
                 str(inst.get("public_ip", "") or "—"),
                 str(inst.get("region", "")),
@@ -375,13 +408,13 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         with keep_selected_row(table):
             table.clear(columns=True)
             for label, width in widths.items():
-                table.add_column(label, width=width)
+                table.add_column(HEADERS.get(label, label), width=width)
             for inst, row in zip(self._instances, cells):
                 shown = dict(zip(COLUMNS, row))
                 table.add_row(
                     *(
                         self._colorize_state(shown[label])
-                        if label == "State"
+                        if label == "State"  # not-ui: column id
                         else Text(inert_text(cut(shown[label], width)))
                         for label, width in widths.items()
                     ),
@@ -389,6 +422,10 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
                 )
         self._sync_action_buttons()
         self._update_resource_context()
+
+    @staticmethod
+    def _kind_word(kind: str) -> str:
+        return _KIND_WORD.get(kind, kind)
 
     def _colorize_state(self, state: str) -> Text:
         s = state.lower()
@@ -416,23 +453,29 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             return
         count = len(self._instances)
         accounts = {str(row.get("account") or "") for row in self._instances}
-        summary = f"{count} instance{'s' if count != 1 else ''}"
         if len(accounts) > 1:
-            summary += f" across {len(accounts)} accounts"
+            summary = trn(
+                "{count} instance across {accounts} accounts",
+                "{count} instances across {accounts} accounts",
+                count=count,
+                accounts=len(accounts),
+            )
+        else:
+            summary = trn("{count} instance", "{count} instances", count=count)
         overview.update(summary)
         instance = self._selected_instance()
         if instance is None:
-            selection.update("No server selected")
-            identity.update("Choose a row to see its full ID and address.")
+            selection.update(tr("No server selected"))
+            identity.update(tr("Choose a row to see its full ID and address."))
             return
         selection.update(Text(self._row_label(instance), style="bold"))
         details = Text()
         for index, (label, key) in enumerate((
-            ("State", "state"), ("ID", "id"), ("Address", "public_ip"),
+            (tr("State:"), "state"), (tr("ID:"), "id"), (tr("Address:"), "public_ip"),
         )):
             if index:
                 details.append("\n")
-            details.append(f"{label}: ", style="dim")
+            details.append(f"{label} ", style="dim")
             details.append(str(instance.get(key) or "—"))
         identity.update(details)
 
@@ -492,18 +535,18 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         has_row = inst is not None
         start_stop = ptype in _SUPPORTS_START_STOP
         if ptype in _SUPPORTS_REBOOT:
-            reboot_reason = "Reboot needs a running server."
+            reboot_reason = tr("Reboot needs a running server.")
         else:
-            reboot_reason = "Reboot is not available for this server type."
+            reboot_reason = tr("Reboot is not available for this server type.")
         return {
             "btn_ovh_mgr_open": action_unavailable(has_row, True, ""),
             "btn_ovh_mgr_start": action_unavailable(
                 has_row, start_stop and state in _STOPPED,
-                "Start needs a stopped VPS or cloud instance.",
+                tr("Start needs a stopped VPS or cloud instance."),
             ),
             "btn_ovh_mgr_stop": action_unavailable(
                 has_row, start_stop and state in _RUNNING,
-                "Stop needs a running VPS or cloud instance.",
+                tr("Stop needs a running VPS or cloud instance."),
             ),
             "btn_ovh_mgr_reboot": action_unavailable(
                 has_row,
@@ -512,7 +555,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             ),
             "btn_ovh_mgr_delete": action_unavailable(
                 has_row, ptype in _SUPPORTS_DELETE,
-                "Only cloud instances can be deleted here.",
+                tr("Only cloud instances can be deleted here."),
             ),
         }
 
@@ -558,7 +601,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             return
         if cloud is None:
             self.notify(
-                "OVH Cloud service is not available.",
+                tr("OVH Cloud service is not available."),
                 severity="warning", markup=False,
             )
             return
@@ -603,8 +646,12 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         ptype = (inst.get("provider_type", "") or "").lower()
         if ptype not in _SUPPORTS_DELETE:
             self.notify(
-                f"Delete is not supported for OVH {ptype or 'unknown'} "
-                "instances from this screen.",
+                tr(
+                    "Delete is not supported for OVH {kind} instances from this screen.",
+                    kind=ptype,
+                )
+                if ptype
+                else tr("Delete is not supported for OVH unknown instances from this screen."),
                 severity="warning", markup=False,
             )
             return
@@ -627,7 +674,7 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         identifier = self._api_id(inst)
         if not identifier or not ptype:
             self.notify(
-                "Selected row is missing id/provider_type to act on.",
+                tr("Selected row is missing id/provider_type to act on."),
                 severity="warning", markup=False,
             )
             return
@@ -636,13 +683,13 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         # reject anyway, but surface them with a clearer message here.
         if method in {"start_instance", "stop_instance"} and ptype not in _SUPPORTS_START_STOP:
             self.notify(
-                f"{method[:-9]} is not supported for OVH {ptype}.",
+                _UNSUPPORTED_POWER[method](ptype),
                 severity="warning", markup=False,
             )
             return
         if method == "reboot_instance" and ptype not in _SUPPORTS_REBOOT:
             self.notify(
-                f"reboot is not supported for OVH {ptype}.",
+                _UNSUPPORTED_POWER[method](ptype),
                 severity="warning", markup=False,
             )
             return
@@ -705,11 +752,11 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         # Cloud composite id is "<project_id>/<inst_id>" — split for the
         # OVHCloudService call which takes them separately.
         project_id, _, inst_id = composite_id.partition("/")
-        project_label = "Hidden" if self.app.demo_mode else project_id
+        project_label = tr("Hidden") if self.app.demo_mode else project_id
         label = self._row_label(inst)
         if not project_id or not inst_id:
             self.notify(
-                f"Cannot parse OVH cloud id {self._display_id(composite_id)!r}.",
+                tr("Cannot parse OVH cloud id {identifier}.", identifier=repr(self._display_id(composite_id))),
                 severity="error", markup=False,
             )
             return
@@ -721,19 +768,28 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         from servonaut.screens.confirm_action import ConfirmActionScreen
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Delete OVH Public Cloud instance",
-                description=with_bold_values(
-                    "Delete {} ({}) in project {}?",
-                    label, inst.get('type', ''), project_label,
+                title=tr("Delete OVH Public Cloud instance"),
+                description=message_content(
+                    tr(
+                        "Delete [bold]{server}[/bold] ([bold]{type}[/bold]) in project [bold]{project}[/bold]?",
+                        server="${server}",
+                        type="${type}",
+                        project="${project}",
+                    ),
+                    server=label,
+                    type=inst.get('type', ''),
+                    project=project_label,
                 ),
                 consequences=[
-                    "All data on the instance will be permanently destroyed",
-                    "Any attached IPs may be released and re-billed if not "
-                    "previously reserved",
-                    "Billing for this instance stops immediately",
+                    tr("All data on the instance will be permanently destroyed"),
+                    tr(
+                        "Any attached IPs may be released and re-billed if not "
+                        "previously reserved"
+                    ),
+                    tr("Billing for this instance stops immediately"),
                 ],
                 confirm_text="delete",
-                action_label="Delete instance",
+                action_label=tr("Delete instance"),
                 severity="danger",
             )
         )
@@ -742,11 +798,11 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         if not confirmed:
             return
 
-        self._set_status(literal(f"Deleting {label}…", "dim"))
+        self._set_status(literal(tr("Deleting {server}…", server=label), "dim"))
         cloud_svc = services.cloud
         if cloud_svc is None:
             self.notify(
-                "OVH Cloud service is not available.",
+                tr("OVH Cloud service is not available."),
                 severity="error", markup=False,
             )
             return
@@ -757,16 +813,20 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             self._audit_action("cloud_delete", composite_id, ptype,
                                success=False, confirmed=True,
                                error=str(exc)[:200], account=account)
-            self._set_status(literal(f"Delete failed: {self._provider_error(exc)}", "$text-error"))
+            self._set_status(literal(
+                tr("Delete failed: {error}", error=self._provider_error(exc)), "$text-error",
+            ))
             self.notify(
-                f"Delete failed: {self._provider_error(exc)}",
+                tr("Delete failed: {error}", error=self._provider_error(exc)),
                 severity="error", markup=False,
             )
             return
 
         self._audit_action("cloud_delete", composite_id, ptype,
                            success=True, confirmed=True, account=account)
-        self.notify(f"OVH instance {label} deleted.", severity="information", markup=False)
+        self.notify(
+            tr("OVH instance {server} deleted.", server=label), severity="information", markup=False,
+        )
         await self._load_instances(update_fleet=True)
 
     # ------------------------------------------------------------------
@@ -819,11 +879,11 @@ class OVHManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         if not self.app.demo_mode:
             return value
         redactor = self.app.redaction_service
-        return redactor.redact_instance_id(value) if redactor else "Hidden"
+        return redactor.redact_instance_id(value) if redactor else tr("Hidden")
 
     def _provider_error(self, error: Exception) -> str:
         if self.app.demo_mode:
-            return "Provider request failed. See logs for details."
+            return tr("Provider request failed. See logs for details.")
         return self._short_err(error)
 
     def _set_status(self, text: Union[str, Content]) -> None:

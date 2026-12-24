@@ -22,16 +22,22 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Static
 
 from servonaut.config.manager import MAX_BACKUPS, MAX_UPGRADE_BACKUPS
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel
 
 logger = logging.getLogger(__name__)
 
-_BACKUP_INFO = (
-    "Every config save is automatically snapshotted locally. "
-    f"The {MAX_BACKUPS} most recent are kept, plus the copies taken before "
-    f"the last {MAX_UPGRADE_BACKUPS} config format upgrades — use this to "
-    "recover from a bad sync pull, a misconfiguration, or an upgrade."
-)
+
+def _backup_info() -> str:
+    return tr(
+        "Every config save is automatically snapshotted locally. "
+        "The {recent} most recent are kept, plus the copies taken before "
+        "the last {upgrades} config format upgrades — use this to "
+        "recover from a bad sync pull, a misconfiguration, or an upgrade.",
+        recent=MAX_BACKUPS,
+        upgrades=MAX_UPGRADE_BACKUPS,
+    )
+
 
 
 class BackupsPanel(SettingsPanel):
@@ -43,8 +49,8 @@ class BackupsPanel(SettingsPanel):
     """
 
     PANEL_ID = "backups"
-    TITLE = "Backups"
-    DESCRIPTION = "Recover a local configuration backup saved on this machine."
+    TITLE = tr("Backups")
+    DESCRIPTION = tr("Recover a local configuration backup saved on this machine.")
 
     DEFAULT_CSS = """
     BackupsPanel .backups-section-label {
@@ -71,11 +77,11 @@ class BackupsPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield the local-backup launcher row."""
         with Vertical(classes="settings-form-section settings-operations-section"):
-            yield Static("Local backups", classes="backups-section-label settings-group-title")
-            yield Static(_BACKUP_INFO, classes="backups-note")
+            yield Static(tr("Local backups"), classes="backups-section-label settings-group-title")
+            yield Static(_backup_info(), classes="backups-note")
             yield Horizontal(
                 Button(
-                    "Restore local backup",
+                    tr("Restore local backup"),
                     id="backups_open_restore",
                     variant="default",
                 ),

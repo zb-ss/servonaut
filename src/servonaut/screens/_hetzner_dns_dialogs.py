@@ -10,6 +10,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static
 
+from servonaut.i18n import tr
 from servonaut.services.hetzner_dns_rules import DNS_RECORD_TYPES, dns_arguments
 from servonaut.utils.hetzner_dns import DNS_ACTION_LABELS
 from servonaut.utils.markup import literal, single_line_text
@@ -17,13 +18,34 @@ from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame
 from servonaut.widgets.dialogs.frame import DIALOG_VERTICAL_BREAKPOINTS
 
 
+_ACTION_NAMES = {
+    "create_zone": tr("Create primary zone"),
+    "set_zone_ttl": tr("Change zone TTL"),
+    "protect_zone": tr("Change zone deletion protection"),
+    "delete_zone": tr("Delete zone"),
+    "create_rrset": tr("Create record set"),
+    "set_records": tr("Replace all values"),
+    "add_record": tr("Add value"),
+    "edit_record": tr("Edit one value"),
+    "remove_record": tr("Remove one value"),
+    "set_rrset_ttl": tr("Change record-set TTL"),
+    "protect_rrset": tr("Change record-set protection"),
+    "delete_rrset": tr("Delete record set"),
+}
+
+
+def action_name(operation: str) -> str:
+    """The words on screen for one DNS operation."""
+    return _ACTION_NAMES.get(operation) or DNS_ACTION_LABELS.get(operation) or tr("DNS change")
+
+
 def redact_dns(app: Any, value: object, *, identifier: bool = False) -> str:
     if value is None:
-        return "Unknown"
+        return tr("Unknown")
     redaction = getattr(app, "redaction_service", None)
     if getattr(app, "demo_mode", False):
         if redaction is None:
-            return "Hidden"
+            return tr("Hidden")
         text = str(value)
         return redaction.redact_identifier(text) if identifier else redaction.redact_name(text)
     return single_line_text(str(value))
@@ -32,8 +54,8 @@ def redact_dns(app: Any, value: object, *, identifier: bool = False) -> str:
 def ttl_description(row: dict) -> str:
     if row["ttl"] is None and "effective_ttl" in row:
         effective = row["effective_ttl"]
-        return "Inherits zone TTL" if effective is None else f"Inherits zone TTL ({effective}s)"
-    return "Provider default" if row["ttl"] is None else f"{row['ttl']}s"
+        return tr("Inherits zone TTL") if effective is None else tr("Inherits zone TTL ({seconds}s)", seconds=effective)
+    return tr("Provider default") if row["ttl"] is None else tr("{seconds}s", seconds=row["ttl"])
 
 
 def values_description(app: Any, records: list[dict]) -> list[str]:
@@ -48,9 +70,9 @@ def values_description(app: Any, records: list[dict]) -> list[str]:
 class _DNSDialog(ModalScreen):
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
     BINDINGS = [
-        Binding("escape", "back", "Cancel"),
-        Binding("ctrl+e", "app.toggle_demo", "Demo mode", priority=True),
-        Binding("ctrl+shift+d", "app.toggle_demo", "Demo mode", show=False, priority=True),
+        Binding("escape", "back", tr("Cancel")),
+        Binding("ctrl+e", "app.toggle_demo", tr("Demo mode"), priority=True),
+        Binding("ctrl+shift+d", "app.toggle_demo", tr("Demo mode"), show=False, priority=True),
     ]
 
     def __init__(self) -> None:
@@ -70,12 +92,13 @@ class DNSChoiceDialog(_DNSDialog):
     def compose(self) -> ComposeResult:
         yield DialogFrame(
             heading=Static(self._title), body=DialogBody(Select(
-                [(literal(label), value) for label, value in self._labels()], id="hetzner_dns_choice", prompt="Select an option",
+                [(literal(label), value) for label, value in self._labels()], id="hetzner_dns_choice",
+                prompt=tr("Select an option"),
             )), actions=DialogActions(
-                Button("Cancel", id="btn_hetzner_dns_cancel"),
-                *([Button("Acknowledge…", id="btn_hetzner_dns_acknowledge", disabled=True)]
+                Button(tr("Cancel"), id="btn_hetzner_dns_cancel"),
+                *([Button(tr("Acknowledge…"), id="btn_hetzner_dns_acknowledge", disabled=True)]
                   if self._allow_acknowledgement else []),
-                Button("Check status" if self._allow_acknowledgement else "Continue",
+                Button(tr("Check status") if self._allow_acknowledgement else tr("Continue"),
                        id="btn_hetzner_dns_continue", variant="primary", disabled=True),
             ),
         )
@@ -118,11 +141,11 @@ class DNSActionForm(_DNSDialog):
 
     def compose(self) -> ComposeResult:
         yield DialogFrame(
-            heading=Static(DNS_ACTION_LABELS[self.operation]), body=DialogBody(
+            heading=Static(action_name(self.operation)), body=DialogBody(
                 *self._fields(), Static(id="hetzner_dns_form_error"),
             ), actions=DialogActions(
-                Button("Cancel", id="btn_hetzner_dns_cancel"),
-                Button("Review", id="btn_hetzner_dns_form_review", variant="warning"),
+                Button(tr("Cancel"), id="btn_hetzner_dns_cancel"),
+                Button(tr("Review"), id="btn_hetzner_dns_form_review", variant="warning"),
             ),
         )
 
@@ -130,25 +153,28 @@ class DNSActionForm(_DNSDialog):
         operation = self.operation
         form = []
         if operation == "create_zone":
-            form.extend((Label("Zone name"), Input(placeholder="example.net", id="hetzner_dns_form_name")))
+            form.extend((Label(tr("Zone name")),
+                         Input(placeholder="example.net", id="hetzner_dns_form_name")))  # not-ui: example domain
         if operation == "create_rrset":
             form.extend((
-                Label("Relative name (@ for the apex)"), Input(value="@", id="hetzner_dns_form_name"),
-                Label("Record type"), Select([(kind, kind) for kind in sorted(DNS_RECORD_TYPES)],
+                Label(tr("Relative name (@ for the apex)")), Input(value="@", id="hetzner_dns_form_name"),
+                Label(tr("Record type")), Select([(kind, kind) for kind in sorted(DNS_RECORD_TYPES)],
                                              value="A", allow_blank=False, id="hetzner_dns_form_type"),
             ))
         if operation in {"create_zone", "set_zone_ttl", "create_rrset", "set_rrset_ttl"}:
             target = self.rrset if operation == "set_rrset_ttl" else self.zone if operation == "set_zone_ttl" else None
             ttl = str(target["ttl"]) if target and target["ttl"] is not None else ""
-            label = "TTL in seconds" if operation == "set_zone_ttl" else "TTL in seconds (blank uses the default)"
+            label = tr("TTL in seconds") if operation == "set_zone_ttl" else tr("TTL in seconds (blank uses the default)")
             form.extend((Label(label), Input(value=ttl, type="integer", id="hetzner_dns_form_ttl")))
         if operation in {"create_rrset", "set_records"}:
             records = json.dumps(self.rrset["records"]) if self.rrset else '[{"value":""}]'
-            form.extend((Label("JSON array of values and optional comments"), Input(value=records, id="hetzner_dns_form_records")))
+            form.extend((Label(tr("JSON array of values and optional comments")),
+                         Input(value=records, id="hetzner_dns_form_records")))
         if operation in {"add_record", "edit_record"}:
             record = self.record or {}
-            form.extend((Label("Value"), Input(value=record.get("value", ""), id="hetzner_dns_form_value"),
-                         Label("Comment (optional)"), Input(value=record.get("comment") or "", id="hetzner_dns_form_comment")))
+            form.extend((Label(tr("Value")), Input(value=record.get("value", ""), id="hetzner_dns_form_value"),
+                         Label(tr("Comment (optional)")),
+                         Input(value=record.get("comment") or "", id="hetzner_dns_form_comment")))
         return form
 
     def on_mount(self) -> None:
@@ -176,7 +202,7 @@ class DNSActionForm(_DNSDialog):
             try:
                 args["ttl"] = int(ttl) if ttl.strip() else None
             except ValueError:
-                raise ValueError("Enter the DNS TTL as a whole number of seconds.") from None
+                raise ValueError(tr("Enter the DNS TTL as a whole number of seconds.")) from None
         if operation in {"create_rrset", "set_records"}:
             args["records"] = json.loads(self._text("records"))
         if operation in {"add_record", "edit_record"}:
@@ -191,9 +217,9 @@ class DNSActionForm(_DNSDialog):
                 arguments = self._arguments()
             except ValueError as exc:
                 if getattr(self.app, "demo_mode", False):
-                    message = "Enter valid DNS record fields."
+                    message = tr("Enter valid DNS record fields.")
                 elif isinstance(exc, json.JSONDecodeError):
-                    message = f"Enter a valid JSON array. Check character {exc.pos + 1}."
+                    message = tr("Enter a valid JSON array. Check character {position}.", position=exc.pos + 1)
                 else:
                     message = single_line_text(str(exc))
                 self.query_one("#hetzner_dns_form_error", Static).update(
@@ -226,12 +252,12 @@ class DNSReviewDialog(_DNSDialog):
 
     def compose(self) -> ComposeResult:
         yield DialogFrame(
-            heading=Static(DNS_ACTION_LABELS[self.preview["operation"]]), body=DialogBody(
+            heading=Static(action_name(self.preview["operation"])), body=DialogBody(
                 Static(id="hetzner_dns_review_content"),
-                Label(f"Type {self.phrase} to confirm"), Input(id="hetzner_dns_confirmation"),
+                Label(tr("Type {word} to confirm", word=self.phrase)), Input(id="hetzner_dns_confirmation"),
             ), actions=DialogActions(
-                Button("Cancel", id="btn_hetzner_dns_cancel"),
-                Button("Confirm", id="btn_hetzner_dns_confirm", variant="error", disabled=True),
+                Button(tr("Cancel"), id="btn_hetzner_dns_cancel"),
+                Button(tr("Confirm"), id="btn_hetzner_dns_confirm", variant="error", disabled=True),
             ),
         )
 
@@ -256,8 +282,8 @@ def dns_review_text(app: Any, account: str, preview: dict) -> str:
     from servonaut.screens._provider_accounts import shown_label
 
     zone = preview["zone"] or preview["after"]
-    target = f"{shown_label(app, account) or 'Default'}/dns/zone/"
-    target += f"{redact_dns(app, zone['id'], identifier=True)}/" if zone.get("id") is not None else "new/"
+    target = f"{shown_label(app, account) or tr('Default')}/dns/zone/"
+    target += f"{redact_dns(app, zone['id'], identifier=True)}/" if zone.get("id") is not None else "new/"  # not-ui: resource path
     target += redact_dns(app, zone["name"])
     if "record_type" in preview["arguments"]:
         args = preview["arguments"]
@@ -265,23 +291,23 @@ def dns_review_text(app: Any, account: str, preview: dict) -> str:
     lines = [target]
     if warning := preview.get("repeat_warning"):
         lines.append(warning)
-    for label, row in (("Before", preview["before"]), ("After", preview["after"])):
+    for label, row in ((tr("Before"), preview["before"]), (tr("After"), preview["after"])):
         lines.append(label)
         if row is None:
-            lines.append("  Absent")
+            lines.append(f"  {tr('Absent')}")
             continue
-        lines.append(f"  TTL {ttl_description(row)}")
+        lines.append(f"  {tr('TTL {ttl}', ttl=ttl_description(row))}")
         if protected := row.get("change_protected", row.get("delete_protected")):
-            lines.append("  Protected")
+            lines.append(f"  {tr('Protected')}")
         elif protected is False:
-            lines.append("  Protection off")
+            lines.append(f"  {tr('Protection off')}")
         lines.extend(f"  {line}" for line in values_description(app, row.get("records", [])))
-    for label, changes in (("Removed", "removed"), ("Added", "added")):
+    for label, changes in ((tr("Removed"), "removed"), (tr("Added"), "added")):
         if preview["changes"][changes]:
             lines.append(label)
             lines.extend(f"  {line}" for line in values_description(app, preview["changes"][changes]))
     if "affected_rrsets" in preview:
-        lines.append("Deleting this zone removes its record sets and stops this zone serving DNS.")
+        lines.append(tr("Deleting this zone removes its record sets and stops this zone serving DNS."))
         for row in preview["affected_rrsets"]:
             lines.append(f"  {redact_dns(app, row['name'])} {row['record_type']}")
             lines.extend(f"    {line}" for line in values_description(app, row["records"]))

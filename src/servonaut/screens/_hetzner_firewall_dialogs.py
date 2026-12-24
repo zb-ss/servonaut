@@ -12,10 +12,11 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, Select, Static, TextArea
 
+from servonaut.i18n import tr, trc
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.hetzner_firewall_rules import firewall_arguments
-from servonaut.utils.hetzner_firewall_actions import FIREWALL_EXPOSURE_WARNING, servers_losing_firewall
+from servonaut.utils.hetzner_firewall_actions import servers_losing_firewall
 from servonaut.utils.markup import literal, single_line_text
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
 from servonaut.widgets.dialogs.frame import DIALOG_VERTICAL_BREAKPOINTS
@@ -23,18 +24,23 @@ from servonaut.widgets.safe_header import SafeHeader
 
 
 ACTIONS = {
-    "create": ("Create firewall", "create"),
-    "set_rules": ("Replace rules", "replace"),
-    "apply": ("Apply firewall", "apply"),
-    "remove": ("Remove assignment", "remove"),
-    "delete": ("Delete firewall", "delete"),
+    "create": (tr("Create firewall"), "create"),
+    "set_rules": (tr("Replace rules"), "replace"),
+    "apply": (tr("Apply firewall"), "apply"),
+    "remove": (tr("Remove assignment"), "remove"),
+    "delete": (tr("Delete firewall"), "delete"),
+}
+_ACTION_STATUS = {
+    "running": trc("provider action status", "running"),
+    "success": trc("provider action status", "success"),
+    "error": trc("provider action status", "error"),
 }
 
 _DEMO_BINDINGS = [
     Binding("ctrl+e,ctrl+shift+d", "demo", show=False, priority=True),
 ]
 
-_EMPTY_INBOUND = (
+_EMPTY_INBOUND = tr(
     "No inbound rules. This firewall will allow no new inbound connections. "
     "Other assigned firewalls can still allow traffic."
 )
@@ -48,51 +54,69 @@ def shown(app: Any, value: object, *, identifier: bool = False) -> str:
         return text
     redact = app.redaction_service
     if redact is None:
-        return "Hidden"
+        return tr("Hidden")
     return redact.redact_identifier(text) if identifier else redact.redact_name(text)
 
 
 def server_label(app: Any, server: dict) -> str:
-    return f"{shown(app, server.get('name'))} (ID {shown(app, server['id'], identifier=True)})"
+    return tr("{name} (ID {id})", name=shown(app, server.get("name")), id=shown(app, server["id"], identifier=True))
 
 
 def assignment_label(app: Any, assignment: dict) -> str:
     if assignment["type"] == "server":
-        return f"Direct server ID {shown(app, assignment['server_id'], identifier=True)}"
-    return f"Label selector {shown(app, assignment['selector'])}"
+        return tr("Direct server ID {id}", id=shown(app, assignment["server_id"], identifier=True))
+    return tr("Label selector {selector}", selector=shown(app, assignment["selector"]))
+
+
+def _rule_heading(rule: dict) -> str:
+    protocol, port = rule["protocol"], rule.get("port")
+    if rule["direction"] == "in":
+        if port:
+            return tr("Inbound · {protocol} · port {port}", protocol=protocol, port=port)
+        return tr("Inbound · {protocol}", protocol=protocol)
+    if port:
+        return tr("Outbound · {protocol} · port {port}", protocol=protocol, port=port)
+    return tr("Outbound · {protocol}", protocol=protocol)
 
 
 def _rule_lines(app: Any, rule: dict) -> list[str]:
-    direction = "Inbound" if rule["direction"] == "in" else "Outbound"
-    ports = f" · port {rule['port']}" if rule.get("port") else ""
-    lines = [f"{direction} · {rule['protocol']}{ports}"]
-    for field, label in (("source_ips", "Sources"), ("destination_ips", "Destinations")):
-        cidrs = ", ".join(shown(app, value) for value in rule[field])
-        lines.append(f"  {label} · {cidrs or '—'}")
+    lines = [_rule_heading(rule)]
+    separator = trc("between items of a list", ", ")
+    sources, destinations = (
+        separator.join(shown(app, value) for value in rule[field]) or "—"
+        for field in ("source_ips", "destination_ips")
+    )
+    lines.append(f"  {tr('Sources · {addresses}', addresses=sources)}")
+    lines.append(f"  {tr('Destinations · {addresses}', addresses=destinations)}")
     if rule.get("description"):
-        lines.append(f"  Description · {shown(app, rule['description'])}")
+        lines.append(f"  {tr('Description · {description}', description=shown(app, rule['description']))}")
     return lines
 
 
 def firewall_lines(app: Any, firewall: dict | None) -> list[str]:
     if firewall is None:
-        return ["Firewall absent"]
-    identity = f"{shown(app, firewall.get('name'))} · ID {shown(app, firewall.get('id'), identifier=True)}"
+        return [tr("Firewall absent")]
+    identity = tr("{name} · ID {id}", name=shown(app, firewall.get("name")),
+                  id=shown(app, firewall.get("id"), identifier=True))
     rules = firewall["rules"]
     assignments = firewall["assignments"]
-    lines = [identity, f"Rules · {len(rules)}"]
+    separator = trc("between items of a list", ", ")
+    lines = [identity, tr("Rules · {total}", total=len(rules))]
     for rule in rules:
         lines.extend(_rule_lines(app, rule))
-    lines.append(f"Assignments · {len(assignments)}")
+    lines.append(tr("Assignments · {total}", total=len(assignments)))
     for assignment in assignments:
-        members = ", ".join(shown(app, member, identifier=True) for member in assignment["effective_server_ids"])
-        lines.extend((assignment_label(app, assignment), f"  Matching server IDs · {members or 'None'}"))
+        members = separator.join(shown(app, member, identifier=True) for member in assignment["effective_server_ids"])
+        matching = tr("Matching server IDs · {ids}", ids=members) if members else tr("Matching server IDs · None")
+        lines.extend((assignment_label(app, assignment), f"  {matching}"))
     servers = firewall.get("effective_servers")
     if servers is not None:
-        effective = ", ".join(server_label(app, server) for server in servers)
+        effective = separator.join(server_label(app, server) for server in servers)
     else:
-        effective = ", ".join(shown(app, member, identifier=True) for member in firewall["effective_server_ids"])
-    lines.append(f"Effective servers · {effective or 'None'}")
+        effective = separator.join(shown(app, member, identifier=True) for member in firewall["effective_server_ids"])
+    lines.append(
+        tr("Effective servers · {servers}", servers=effective) if effective else tr("Effective servers · None")
+    )
     if firewall.get("no_inbound_rules"):
         lines.append(_EMPTY_INBOUND)
     return lines
@@ -102,37 +126,43 @@ def action_lines(app: Any, actions: list[dict]) -> list[str]:
     priorities = {"error": 0, "success": 1}
     lines = []
     for action in sorted(actions, key=lambda action: priorities.get(action["status"], 2)):
-        lines.append(f"  ID {shown(app, action['id'], identifier=True)} · {action['command']} · {action['status']}")
-        servers = ", ".join(shown(app, item, identifier=True) for item in action.get("server_ids", []))
+        line = tr("ID {id} · {command} · {status}", id=shown(app, action["id"], identifier=True),
+                  command=action["command"], status=_ACTION_STATUS.get(action["status"], action["status"]))
+        lines.append(f"  {line}")
+        servers = trc("between items of a list", ", ").join(
+            shown(app, item, identifier=True) for item in action.get("server_ids", [])
+        )
         if servers:
-            lines.append(f"  Affected server IDs · {servers}")
+            lines.append(f"  {tr('Affected server IDs · {ids}', ids=servers)}")
     return lines
 
 
 def _preview_text(app: Any, account: str, preview: dict, previous_actions: list[dict]) -> str:
-    lines = [f"Project · {shown_label(app, account) if account else 'Default'}"]
+    project = shown_label(app, account) if account else tr("Default")
+    lines = [tr("Project · {project}", project=project)]
     if previous_actions:
-        lines.append("Previous partial result")
+        lines.append(tr("Previous partial result"))
         lines.extend(action_lines(app, previous_actions))
-        lines.extend(("", "New review of the current firewall"))
+        lines.extend(("", tr("New review of the current firewall")))
     resource = preview["arguments"].get("resource")
     if resource is not None:
-        lines.append(f"Selected assignment · {assignment_label(app, resource)}")
+        lines.append(tr("Selected assignment · {assignment}", assignment=assignment_label(app, resource)))
     changes = preview["changes"]
     affected = preview["affected_servers"]
-    lines.append(f"Affected servers · {len(affected)}")
-    lines.append(f"Rules added · {len(changes['added'])}  Rules removed · {len(changes['removed'])}")
+    lines.append(tr("Affected servers · {total}", total=len(affected)))
+    lines.append(tr("Rules added · {added}  Rules removed · {removed}",
+                    added=len(changes["added"]), removed=len(changes["removed"])))
     if preview["after"] is not None and preview["after"]["no_inbound_rules"]:
         lines.append(_EMPTY_INBOUND)
     if losing_firewall := servers_losing_firewall(preview):
-        lines.extend(("", FIREWALL_EXPOSURE_WARNING))
+        lines.extend(("", tr("Removing this firewall may expose new ports if no other firewall protects these servers.")))
         lines.extend(server_label(app, server) for server in losing_firewall)
-    lines.extend(("", "Before"))
+    lines.extend(("", tr("Before")))
     lines.extend(firewall_lines(app, preview["before"]))
-    lines.extend(("", "After"))
+    lines.extend(("", tr("After")))
     lines.extend(firewall_lines(app, preview["after"]))
     if affected:
-        lines.extend(("", "Affected server details"))
+        lines.extend(("", tr("Affected server details")))
         lines.extend(server_label(app, server) for server in affected)
     return "\n".join(lines)
 
@@ -149,8 +179,8 @@ class HetznerFirewallConfirmation(ConfirmActionScreen):
         self._previous_actions = previous_actions or []
         title, word = ACTIONS[preview["operation"]]
         super().__init__(
-            "Firewall changed · review again" if changed else title, "",
-            ["Apply the reviewed configuration in the displayed project."],
+            tr("Firewall changed · review again") if changed else title, "",
+            [tr("Apply the reviewed configuration in the displayed project.")],
             word, title, severity="danger" if preview["operation"] == "delete" else "warning",
         )
 
@@ -173,7 +203,7 @@ class HetznerFirewallForm(ModalScreen[dict | None]):
     """Collect the desired configuration and let the service validate the review."""
 
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
-    BINDINGS = [Binding("escape", "cancel", "Cancel"), *_DEMO_BINDINGS]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel")), *_DEMO_BINDINGS]
     DEFAULT_CSS = """
     HetznerFirewallForm TextArea { height: 1fr; min-height: 6; }
     HetznerFirewallForm Select { width: 1fr; }
@@ -201,46 +231,48 @@ class HetznerFirewallForm(ModalScreen[dict | None]):
             body=DialogBody(Static(self._scope_text(), id="hetzner_firewall_form_scope"), self._fields()),
             status=Static(id="hetzner_firewall_form_status"),
             actions=DialogActions(
-                Button("Cancel", id="btn_hetzner_firewall_cancel"),
-                Button("Review", id="btn_hetzner_firewall_review", variant="primary"),
+                Button(tr("Cancel"), id="btn_hetzner_firewall_cancel"),
+                Button(tr("Review"), id="btn_hetzner_firewall_review", variant="primary"),
             ),
             size="large",
         )
         yield Footer()
 
     def _scope_text(self) -> Content:
-        account = shown_label(self.app, self._account) if self._account else "Default"
-        target = ""
-        if self._firewall is not None:
-            target = f" · {shown(self.app, self._firewall['name'])} · ID {shown(self.app, self._firewall['id'], identifier=True)}"
-        return literal(f"Project · {account}{target}")
+        account = shown_label(self.app, self._account) if self._account else tr("Default")
+        if self._firewall is None:
+            return literal(tr("Project · {project}", project=account))
+        return literal(tr("Project · {project} · {name} · ID {id}", project=account,
+                          name=shown(self.app, self._firewall["name"]),
+                          id=shown(self.app, self._firewall["id"], identifier=True)))
 
     def _fields(self) -> Vertical:
         if self._operation in {"create", "set_rules"}:
             self._hide_rules = self.app.demo_mode
             name = (
-                Label("Name"), Input(id="hetzner_firewall_name", password=self.app.demo_mode),
+                Label(tr("Name")), Input(id="hetzner_firewall_name", password=self.app.demo_mode),
             ) if self._operation == "create" else ()
             return Vertical(
-                *name, Label("Full rule list (JSON)"),
-                Static("Use [] for no rules. Rule fields include direction, protocol, port, source_ips and destination_ips."),
+                *name, Label(tr("Full rule list (JSON)")),
+                # TRANSLATORS: direction, protocol, port, source_ips and destination_ips are JSON field names.
+                Static(tr("Use [] for no rules. Rule fields include direction, protocol, port, source_ips and destination_ips.")),
                 TextArea(self._visible_rules(), id="hetzner_firewall_rules", read_only=self._hide_rules),
                 classes="firewall-rules-fields",
             )
         if self._operation == "apply":
             return Vertical(
-                Label("Assignment type"),
-                Select([("Direct server", "server"), ("Label selector", "label_selector")],
+                Label(tr("Assignment type")),
+                Select([(tr("Direct server"), "server"), (tr("Label selector"), "label_selector")],
                        value="server", allow_blank=False, id="hetzner_firewall_resource_type"),
-                Label("Server", id="hetzner_firewall_server_label"),
-                Select(self._server_options(), id="hetzner_firewall_server", prompt="Pick a server"),
-                Label("Label selector", id="hetzner_firewall_selector_label"),
+                Label(tr("Server"), id="hetzner_firewall_server_label"),
+                Select(self._server_options(), id="hetzner_firewall_server", prompt=tr("Pick a server")),
+                Label(tr("Label selector"), id="hetzner_firewall_selector_label"),
                 Input(id="hetzner_firewall_selector", password=self.app.demo_mode),
                 classes="firewall-form-fields",
             )
         return Vertical(
-            Label("Exact assignment"),
-            Select(self._assignment_options(), id="hetzner_firewall_assignment", prompt="Pick an assignment"),
+            Label(tr("Exact assignment")),
+            Select(self._assignment_options(), id="hetzner_firewall_assignment", prompt=tr("Pick an assignment")),
             classes="firewall-form-fields",
         )
 
@@ -254,7 +286,7 @@ class HetznerFirewallForm(ModalScreen[dict | None]):
                 for index, assignment in enumerate(self._firewall["assignments"])]
 
     def _visible_rules(self) -> str:
-        return "Rule editor hidden in demo mode. Turn off demo mode to edit." if self._hide_rules else self._rule_draft
+        return tr("Rule editor hidden in demo mode. Turn off demo mode to edit.") if self._hide_rules else self._rule_draft
 
     def on_mount(self) -> None:
         self._render_assignment_fields()
@@ -303,7 +335,7 @@ class HetznerFirewallForm(ModalScreen[dict | None]):
             if self._operation == "create":
                 name = self.query_one("#hetzner_firewall_name", Input).value.strip()
                 if not name:
-                    raise ValueError("Enter a firewall name.")
+                    raise ValueError(tr("Enter a firewall name."))
                 arguments["name"] = name
         else:
             arguments["resource"] = self._resource()
@@ -314,27 +346,27 @@ class HetznerFirewallForm(ModalScreen[dict | None]):
         try:
             rules = json.loads(text)
         except (ValueError, RecursionError) as exc:
-            raise ValueError("Enter a valid JSON array of firewall rules.") from exc
+            raise ValueError(tr("Enter a valid JSON array of firewall rules.")) from exc
         if not isinstance(rules, list) or any(not isinstance(rule, dict) for rule in rules):
-            raise ValueError("Enter a JSON array containing rule objects.")
+            raise ValueError(tr("Enter a JSON array containing rule objects."))
         return rules
 
     def _resource(self) -> dict:
         if self._operation == "remove" and self._firewall is not None:
             index = self.query_one("#hetzner_firewall_assignment", Select).value
             if index is Select.NULL:
-                raise ValueError("Choose an existing assignment to remove.")
+                raise ValueError(tr("Choose an existing assignment to remove."))
             assignment = self._firewall["assignments"][index]
             keys = ("type", "server_id") if assignment["type"] == "server" else ("type", "selector")
             return {key: assignment[key] for key in keys}
         if self.query_one("#hetzner_firewall_resource_type", Select).value == "label_selector":
             selector = self.query_one("#hetzner_firewall_selector", Input).value.strip()
             if not selector:
-                raise ValueError("Enter a label selector.")
+                raise ValueError(tr("Enter a label selector."))
             return {"type": "label_selector", "selector": selector}
         server_id = self.query_one("#hetzner_firewall_server", Select).value
         if server_id is Select.NULL:
-            raise ValueError("Choose a server in this project.")
+            raise ValueError(tr("Choose a server in this project."))
         return {"type": "server", "server_id": server_id}
 
     def refresh_after_demo_toggle(self) -> None:

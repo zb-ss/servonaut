@@ -238,7 +238,7 @@ async def test_cloudtrail_reads_the_trail_again_for_the_picked_account(tui, seed
         await t.nav("nav_cloudtrail")
         await t.wait_for_screen("CloudTrailBrowserScreen")
         await t.click("#ct_btn_fetch")
-        await t.wait_for_toast(r"^Loaded 1 CloudTrail events\.$")
+        await t.wait_for_toast(r"^Loaded 1 CloudTrail event\.$")
         assert _column(t, "#cloudtrail_table", 1) == ["StopInstances"]
         assert {lookup["account"] for lookup in cloudtrail.lookups()} == {aws.DEFAULT_ACCOUNT}
         before = len(cloudtrail.lookups())

@@ -42,7 +42,8 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Footer, Static
 
-from servonaut.utils.markup import escape_markup as markup_escape, inert_text, with_bold_values
+from servonaut.i18n import tr, trc, trn
+from servonaut.utils.markup import escape_markup as markup_escape, inert_text, message_content
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.screens._aws_columns import COLUMNS, plan_columns
 from servonaut.screens._binding_guard import check_action_passthrough
@@ -99,27 +100,37 @@ _TERMINAL = {"terminated", "shutting-down"}
 # starting a stopped one does not. Values: (verb shown, consequence).
 _CONFIRM_POWER = {
     "stop_instance": (
-        "Stop",
-        "The instance shuts down and its services stay unavailable until it "
-        "is started again. Data on instance-store volumes is lost.",
+        "Stop",  # not-ui: action id for the confirm dialog
+        tr(
+            "The instance shuts down and its services stay unavailable until it "
+            "is started again. Data on instance-store volumes is lost."
+        ),
     ),
     "reboot_instance": (
-        "Reboot",
-        "The instance restarts and its services are unavailable until it is "
-        "back up.",
+        "Reboot",  # not-ui: action id for the confirm dialog
+        tr(
+            "The instance restarts and its services are unavailable until it is "
+            "back up."
+        ),
     ),
 }
 
 # What each power action tells the user, naming the instance as its row does.
 _POWER_TEXT = {
     "start_instance": PowerActionText(
-        "Starting", "Start sent to {server}.", "Could not start {server}",
+        "Starting",  # not-ui: action id for the progress line
+        tr("Start sent to {server}.", server="{server}"),
+        tr("Could not start {server}", server="{server}"),
     ),
     "stop_instance": PowerActionText(
-        "Stopping", "Stop sent to {server}.", "Could not stop {server}",
+        "Stopping",  # not-ui: action id for the progress line
+        tr("Stop sent to {server}.", server="{server}"),
+        tr("Could not stop {server}", server="{server}"),
     ),
     "reboot_instance": PowerActionText(
-        "Rebooting", "Reboot sent to {server}.", "Could not reboot {server}",
+        "Rebooting",  # not-ui: action id for the progress line
+        tr("Reboot sent to {server}.", server="{server}"),
+        tr("Could not reboot {server}", server="{server}"),
     ),
 }
 
@@ -136,14 +147,14 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     VERTICAL_BREAKPOINTS = [(0, "-short"), (40, "-tall")]
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("f5", "refresh", "Refresh", show=True),
-        Binding("n", "new", "New", show=True),
-        Binding("o", "open", "Open", show=True),
-        Binding("s", "start", "Start", show=True),
-        Binding("t", "stop", "Stop", show=True),
-        Binding("b", "reboot", "Reboot", show=True),
-        Binding("d", "terminate", "Terminate", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("f5", "refresh", tr("Refresh"), show=True),
+        Binding("n", "new", tr("New"), show=True),
+        Binding("o", "open", trc("verb", "Open"), show=True),
+        Binding("s", "start", tr("Start"), show=True),
+        Binding("t", "stop", tr("Stop"), show=True),
+        Binding("b", "reboot", tr("Reboot"), show=True),
+        Binding("d", "terminate", tr("Terminate"), show=True),
     ]
 
     @property
@@ -170,7 +181,7 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("AWS servers")
+        yield WorkspaceControls(tr("AWS servers"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             inventory_panel = Vertical(
@@ -182,15 +193,15 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
                 ),
                 classes="provider-manager-inventory",
             )
-            inventory_panel.border_title = "EC2 inventory"
+            inventory_panel.border_title = tr("EC2 inventory")
             selection = Vertical(
-                Static("Selected resource", classes="provider-manager-selection-label"),
+                Static(tr("Selected resource"), classes="provider-manager-selection-label"),
                 Static(
-                    "No server selected", id="aws_mgr_selection",
+                    tr("No server selected"), id="aws_mgr_selection",
                     classes="provider-manager-selection-name", markup=False,
                 ),
                 Static(
-                    "Choose a row to see its full ID and address.",
+                    tr("Choose a row to see its full ID and address."),
                     id="aws_mgr_identity",
                     classes="provider-manager-selection-identity", markup=False,
                 ),
@@ -199,39 +210,41 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             actions = action_rail(
                 "aws_mgr_actions",
                 inventory=(
-                    ActionSpec("btn_aws_mgr_refresh", "Refresh", "f5", disabled=False),
-                    ActionSpec("btn_aws_mgr_new", "+ Launch", "n", role="primary", disabled=False),
+                    ActionSpec("btn_aws_mgr_refresh", tr("Refresh"), "f5", disabled=False),
+                    ActionSpec("btn_aws_mgr_new", tr("+ Launch"), "n", role="primary", disabled=False),
                 ),
                 selection=selection,
                 inspect=(
-                    ActionSpec("btn_aws_mgr_open", "Open server", "o", short="Open"),
+                    ActionSpec("btn_aws_mgr_open", tr("Open server"), "o", short=trc("verb", "Open")),
                 ),
                 power=(
-                    ActionSpec("btn_aws_mgr_start", "Start", "s", role="primary"),
-                    ActionSpec("btn_aws_mgr_stop", "Stop", "t"),
-                    ActionSpec("btn_aws_mgr_reboot", "Reboot", "b"),
+                    ActionSpec("btn_aws_mgr_start", tr("Start"), "s", role="primary"),
+                    ActionSpec("btn_aws_mgr_stop", tr("Stop"), "t"),
+                    ActionSpec("btn_aws_mgr_reboot", tr("Reboot"), "b"),
                 ),
                 danger=(
-                    ActionSpec("btn_aws_mgr_terminate", "Terminate", "d", role="error"),
+                    ActionSpec("btn_aws_mgr_terminate", tr("Terminate"), "d", role="error"),
                 ),
             )
-            actions.border_title = "Resource actions"
+            actions.border_title = tr("Resource actions")
             rail = Vertical(actions, classes="provider-manager-rail")
-            rail.border_title = "Resource workspace"
+            rail.border_title = tr("Resource workspace")
             yield ScrollableContainer(
                 Vertical(
                     Horizontal(
-                        Static("AWS EC2 instances", id="aws_mgr_header", classes="screen-title"),
+                        Static(tr("AWS EC2 instances"), id="aws_mgr_header", classes="screen-title"),
                         Static(
-                            "Inventory", id="aws_mgr_overview",
+                            tr("Inventory"), id="aws_mgr_overview",
                             classes="provider-manager-overview", markup=False,
                         ),
                         classes="provider-manager-heading-row",
                     ),
                     Static(
-                        "Select an instance to manage its power. Start requires a "
-                        "stopped instance; Stop and Reboot require a running one. "
-                        "Terminated rows have no actions.",
+                        tr(
+                            "Select an instance to manage its power. Start requires a "
+                            "stopped instance; Stop and Reboot require a running one. "
+                            "Terminated rows have no actions."
+                        ),
                         id="aws_mgr_hint",
                     ),
                     classes="provider-manager-heading",
@@ -260,14 +273,15 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         if self._loading:
             return
         if inventory(self.app, "aws") is None:
-            self._set_status(
+            self._set_status(tr(
                 "[$text-error]AWS is not configured. "
-                "Ensure boto3 credentials are available (env vars, ~/.aws/, "
-                "or an IAM role).[/$text-error]"
-            )
+                "Ensure boto3 credentials are available (env vars, {path}, "
+                "or an IAM role).[/$text-error]",
+                path="~/.aws/",
+            ))
             return
         self._loading = True
-        self._set_status("[dim]Loading EC2 instances…[/dim]")
+        self._set_status(tr("[dim]Loading EC2 instances…[/dim]"))
         self.run_worker(
             self._load_instances(update_fleet=update_fleet),
             exclusive=True,
@@ -295,19 +309,22 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             self._render_table()
             n = len(instances)
             if n == 0:
-                status = (
-                    "[dim]No EC2 instances found. Press [b]n[/b] to "
-                    "launch one.[/dim]"
+                status = tr(
+                    "[dim]No EC2 instances found. Press [b]{key}[/b] to "
+                    "launch one.[/dim]",
+                    key="n",
                 )
             else:
-                status = f"[dim]{n} instance{'s' if n != 1 else ''}.[/dim]"
+                status = trn(
+                    "[dim]{count} instance.[/dim]", "[dim]{count} instances.[/dim]", count=n,
+                )
             self._set_status(status + self._incomplete_refresh_note(fleet))
         except Exception as exc:
             logger.error("Failed to load EC2 instances: %s", exc)
             err_msg = self._short_err(exc)
             err_msg = markup_escape(display_text(self.app, err_msg))
             self._set_status(
-                f"[$text-error]Failed to load instances: {err_msg}[/$text-error]"
+                tr("[$text-error]Failed to load instances: {error}[/$text-error]", error=err_msg)
             )
         finally:
             self._loading = False
@@ -326,7 +343,8 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         if not error:
             return ""
         shown = markup_escape(display_text(self.app, error))
-        return f" [$text-warning]Refresh incomplete: {shown}[/$text-warning]"
+        note = tr("Refresh incomplete: {error}", error=shown)
+        return f" [$text-warning]{note}[/$text-warning]"
 
     def _render_table(self) -> None:
         table = self.query_one("#aws_mgr_table", DataTable)
@@ -374,24 +392,30 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             return
         count = len(self._instances)
         accounts = {str(row.get("account") or "") for row in self._instances}
-        summary = f"{count} instance{'s' if count != 1 else ''}"
         if len(accounts) > 1:
-            summary += f" across {len(accounts)} accounts"
+            summary = trn(
+                "{count} instance across {accounts} accounts",
+                "{count} instances across {accounts} accounts",
+                count=count,
+                accounts=len(accounts),
+            )
+        else:
+            summary = trn("{count} instance", "{count} instances", count=count)
         overview.update(summary)
         instance = self._selected_instance()
         if instance is None:
-            selection.update("No server selected")
-            identity.update("Choose a row to see its full ID and address.")
+            selection.update(tr("No server selected"))
+            identity.update(tr("Choose a row to see its full ID and address."))
             return
         selection.update(Text(self._row_label(instance), style="bold"))
-        fields = [("State", "state"), ("ID", "id"), ("Address", "public_ip")]
-        if self._shown_columns and "Region" not in self._shown_columns:
-            fields.append(("Region", "region"))
+        fields = [(tr("State:"), "state"), (tr("ID:"), "id"), (tr("Address:"), "public_ip")]
+        if self._shown_columns and "Region" not in self._shown_columns:  # not-ui: column id
+            fields.append((tr("Region:"), "region"))
         details = Text()
         for index, (label, key) in enumerate(fields):
             if index:
                 details.append("\n")
-            details.append(f"{label}: ", style="dim")
+            details.append(f"{label} ", style="dim")
             details.append(str(instance.get(key) or "—"))
         identity.update(details)
 
@@ -437,11 +461,18 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         except UnknownAccountError as exc:
             # The message names the real account; demo mode keeps it off
             # the screen (a removed account has no stand-in to swap in).
-            reason = "its AWS account is not available" if self.app.demo_mode else str(exc)
-            self.notify(
-                f"{self._row_label(inst)}: {reason}. Refresh the list and try again.",
-                severity="error", markup=False,
-            )
+            if self.app.demo_mode:
+                message = tr(
+                    "{server}: its AWS account is not available. Refresh the list and try again.",
+                    server=self._row_label(inst),
+                )
+            else:
+                message = tr(
+                    "{server}: {reason}. Refresh the list and try again.",
+                    server=self._row_label(inst),
+                    reason=str(exc),
+                )
+            self.notify(message, severity="error", markup=False)
             return None
         return ref.label if ref is not None else account
 
@@ -461,11 +492,11 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         has_row = inst is not None
         live = has_row and state not in _TERMINAL
         return {
-            "btn_aws_mgr_open": action_unavailable(has_row, live, "This instance is already terminated."),
-            "btn_aws_mgr_start": action_unavailable(has_row, live and state in _STOPPED, "Start needs a stopped instance."),
-            "btn_aws_mgr_stop": action_unavailable(has_row, live and state in _RUNNING, "Stop needs a running instance."),
-            "btn_aws_mgr_reboot": action_unavailable(has_row, live and state in _RUNNING, "Reboot needs a running instance."),
-            "btn_aws_mgr_terminate": action_unavailable(has_row, live, "This instance is already terminated."),
+            "btn_aws_mgr_open": action_unavailable(has_row, live, tr("This instance is already terminated.")),
+            "btn_aws_mgr_start": action_unavailable(has_row, live and state in _STOPPED, tr("Start needs a stopped instance.")),
+            "btn_aws_mgr_stop": action_unavailable(has_row, live and state in _RUNNING, tr("Stop needs a running instance.")),
+            "btn_aws_mgr_reboot": action_unavailable(has_row, live and state in _RUNNING, tr("Reboot needs a running instance.")),
+            "btn_aws_mgr_terminate": action_unavailable(has_row, live, tr("This instance is already terminated.")),
         }
 
     # ------------------------------------------------------------------
@@ -501,7 +532,7 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
     def action_new(self) -> None:
         if getattr(self.app, "aws_service", None) is None:
             self.notify(
-                "AWS is not configured. Ensure credentials are available.",
+                tr("AWS is not configured. Ensure credentials are available."),
                 severity="warning", markup=False,
             )
             return
@@ -559,7 +590,7 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         region = str(inst.get("region") or "")
         if not instance_id or not region:
             self.notify(
-                "Selected row is missing instance ID or region.",
+                tr("Selected row is missing instance ID or region."),
                 severity="warning", markup=False,
             )
             return
@@ -572,7 +603,7 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
                 self.app,
                 prompt=_CONFIRM_POWER.get(method),
                 server_name=label,
-                provider=f"AWS EC2, {region}",
+                provider=f"AWS EC2, {region}",  # not-ui: product name and region
                 in_progress_verb=_POWER_TEXT[method].in_progress,
                 set_status=self._set_status,
                 run=lambda: self._do_lifecycle(
@@ -647,18 +678,26 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Terminate EC2 instance",
-                description=with_bold_values(
-                    "Terminate {} ({}) in {}?", name, inst.get('type', ''), region,
+                title=tr("Terminate EC2 instance"),
+                description=message_content(
+                    tr(
+                        "Terminate [bold]{server}[/bold] ([bold]{type}[/bold]) in [bold]{region}[/bold]?",
+                        server="${server}",
+                        type="${type}",
+                        region="${region}",
+                    ),
+                    server=name,
+                    type=inst.get('type', ''),
+                    region=region,
                 ),
                 consequences=[
-                    "All data on instance-store volumes will be permanently destroyed",
-                    "EBS root volume will be deleted (unless configured otherwise)",
-                    "Billing for this instance stops immediately",
-                    "The instance ID will become invalid after ~1 hour",
+                    tr("All data on instance-store volumes will be permanently destroyed"),
+                    tr("EBS root volume will be deleted (unless configured otherwise)"),
+                    tr("Billing for this instance stops immediately"),
+                    tr("The instance ID will become invalid after ~1 hour"),
                 ],
                 confirm_text="terminate",
-                action_label="Terminate instance",
+                action_label=tr("Terminate instance"),
                 severity="danger",
             )
         )
@@ -680,7 +719,9 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
         if not confirmed:
             return
 
-        self._set_status(f"[dim]Terminating {markup_escape(display_text(self.app, name))}…[/dim]")
+        self._set_status(
+            tr("[dim]Terminating {server}…[/dim]", server=markup_escape(display_text(self.app, name)))
+        )
         try:
             svc = account_service(self.app, "aws", account)
             await svc.terminate_instance(instance_id, region)
@@ -693,14 +734,19 @@ class AWSManagerScreen(ProviderActionsMixin, DemoRowsMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 err_msg = self.app.redaction_service.scrub_stream(err_msg)
             shown = markup_escape(display_text(self.app, err_msg))
-            self._set_status(f"[$text-error]Terminate failed: {shown}[/$text-error]")
+            self._set_status(
+                tr("[$text-error]Terminate failed: {error}[/$text-error]", error=shown)
+            )
             self.notify(
-                f"Terminate failed: {err_msg}",
+                tr("Terminate failed: {error}", error=err_msg),
                 severity="error", markup=False,
             )
             return
 
-        self.notify(f"EC2 instance {name} terminating.", severity="information", markup=False)
+        self.notify(
+            tr("EC2 instance {server} terminating.", server=name),
+            severity="information", markup=False,
+        )
         await self._load_instances(update_fleet=True)
 
     # ------------------------------------------------------------------

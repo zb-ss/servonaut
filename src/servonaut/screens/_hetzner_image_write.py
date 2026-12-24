@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 
+from servonaut.i18n import tr, trc
 from servonaut.screens._provider_accounts import shown_label
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.hetzner_image_actions import prepare_image_action
@@ -121,7 +122,7 @@ def image_writes(app: App) -> dict[tuple[str, str, int], ImageWrite]:
 
 
 def redact_resource(app: App, value: object, *, identifier: bool = False) -> str:
-    text = "Unknown" if value is None or value == "" else str(value)
+    text = tr("Unknown") if value is None or value == "" else str(value)
     service = getattr(app, "redaction_service", None)
     if value not in (None, "") and getattr(app, "demo_mode", False) and service is not None:
         text = service.redact_identifier(text) if identifier else service.redact_name(text)
@@ -131,9 +132,9 @@ def redact_resource(app: App, value: object, *, identifier: bool = False) -> str
 def _price_text(preview: dict[str, Any]) -> str:
     price = preview.get("price")
     if not price:
-        return "Price unavailable. Check the Hetzner Console before accepting charges."
+        return tr("Price unavailable. Check the Hetzner Console before accepting charges.")
     currency = price["currency"]
-    return f"{price['monthly_price_per_gb_gross']} {currency}/GB per month gross"
+    return tr("{price} {currency}/GB per month gross", price=price["monthly_price_per_gb_gross"], currency=currency)
 
 
 def _review_text(app: App, operation: str, preview: dict[str, Any]) -> str:
@@ -147,64 +148,96 @@ def _review_text(app: App, operation: str, preview: dict[str, Any]) -> str:
 
 
 def redact_recovery_reference(app: App, marker: str) -> str:
-    return f"Recovery reference: {redact_resource(app, marker, identifier=True)}"
+    return tr("Recovery reference: {reference}", reference=redact_resource(app, marker, identifier=True))
 
 
 def _review_target(app: App, operation: str, preview: dict[str, Any]) -> str:
     image = preview.get("image", {})
-    project = shown_label(app, preview["account"]) or "Default"
+    project = shown_label(app, preview["account"]) or tr("Default")
     if operation == "create":
         server_id = preview["target"].rsplit("/", 1)[1]
         name = redact_resource(app, preview.get("server_name"))
         identifier = redact_resource(app, server_id, identifier=True)
         description = redact_resource(app, preview["description"])
-        return f"Project {project} · server {name} (ID {identifier})\nDescription: {description}"
+        return tr(
+            "Project {project} · server {server} (ID {id})\nDescription: {description}",
+            project=project, server=name, id=identifier, description=description,
+        )
     image_id = redact_resource(app, image.get("id"), identifier=True)
     description = redact_resource(app, image.get("description"))
-    target = f"Project {project} · {image.get('type') or 'image'} {image_id}\n{description}"
+    heading = (
+        tr("Project {project} · {type} {image}", project=project, type=image["type"], image=image_id)
+        if image.get("type") else tr("Project {project} · image {image}", project=project, image=image_id)
+    )
+    target = f"{heading}\n{description}"
+    separator = trc("between items of a list", ", ")
     if operation == "rebuild":
         server = preview["server"]
         name = redact_resource(app, server["name"])
         server_id = redact_resource(app, server["id"], identifier=True)
-        volumes = ", ".join(redact_resource(app, value, identifier=True) for value in server["volume_ids"])
-        return (
-            f"Replace primary disk of {project}/server/{server_id} · {name}.\n"
-            f"Source {project}/image/{image_id} · {image['type']} · {description}\n"
-            f"Attached volumes outside the restore: {volumes or 'None'}."
-        )
+        volumes = separator.join(redact_resource(app, value, identifier=True) for value in server["volume_ids"])
+        return "\n".join((
+            tr("Replace primary disk of {target} · {name}.", target=f"{project}/server/{server_id}", name=name),
+            tr(
+                "Source {source} · {type} · {description}",
+                source=f"{project}/image/{image_id}", type=image["type"], description=description,
+            ),
+            tr("Attached volumes outside the restore: {volumes}.", volumes=volumes)
+            if volumes else tr("Attached volumes outside the restore: None."),
+        ))
     if operation == "clone":
         name = redact_resource(app, preview["server_name"])
-        keys = ", ".join(redact_resource(app, key) for key in preview.get("ssh_keys") or [])
-        return (
-            f"{target}\nNew server: {name}\n"
-            f"Type: {preview['server_type']} · location: {preview['location']}\n"
-            f"SSH key: {keys or 'No key'}"
-        )
+        keys = separator.join(redact_resource(app, key) for key in preview.get("ssh_keys") or [])
+        return "\n".join((
+            target,
+            tr("New server: {name}", name=name),
+            tr("Type: {type} · location: {location}", type=preview["server_type"], location=preview["location"]),
+            tr("SSH key: {key}", key=keys) if keys else tr("SSH key: No key"),
+        ))
     if operation == "protect":
-        change = "Enable" if preview["changes"]["delete"] else "Disable"
-        return f"{target}\n{change} deletion protection."
+        change = (
+            tr("Enable deletion protection.") if preview["changes"]["delete"] else tr("Disable deletion protection.")
+        )
+        return f"{target}\n{change}"
     if operation == "update":
         changes = preview["changes"]
         if "description" in changes:
             description = changes["description"]
-            target += f"\nNew description: {redact_resource(app, description) if description else '(clear)'}"
+            line = (
+                tr("New description: {description}", description=redact_resource(app, description))
+                if description else tr("New description: (clear)")
+            )
+            target = "\n".join((target, line))
         if "labels" in changes:
-            labels = ", ".join(
+            labels = separator.join(
                 f"{redact_resource(app, key)}={redact_resource(app, value) if value else ''}"
                 for key, value in sorted(changes["labels"].items())
             )
-            target += f"\nReplace user labels: {labels or '(clear)'}"
+            line = tr("Replace user labels: {labels}", labels=labels) if labels else tr("Replace user labels: (clear)")
+            target = "\n".join((target, line))
     return target
 
 
+# Title, typed confirmation word, button label and severity.
 _DIALOGS = {
-    "create": ("Create snapshot", "snapshot", "Create snapshot", "warning"),
-    "clone": ("Launch from snapshot", "launch", "Launch server", "warning"),
-    "rebuild": ("Rebuild server", "rebuild", "Rebuild server", "danger"),
-    "update": ("Save image metadata", "save", "Save changes", "warning"),
-    "protect": ("Change deletion protection", "protect", "Change protection", "warning"),
-    "delete": ("Delete image", "delete", "Delete image", "danger"),
-    "convert": ("Convert backup to snapshot", "convert", "Convert backup", "warning"),
+    "create": (tr("Create snapshot"), "snapshot", tr("Create snapshot"), "warning"),
+    "clone": (tr("Launch from snapshot"), "launch", tr("Launch server"), "warning"),
+    "rebuild": (tr("Rebuild server"), "rebuild", tr("Rebuild server"), "danger"),
+    "update": (tr("Save image metadata"), "save", tr("Save changes"), "warning"),
+    "protect": (tr("Change deletion protection"), "protect", tr("Change protection"), "warning"),
+    "delete": (tr("Delete image"), "delete", tr("Delete image"), "danger"),
+    "convert": (tr("Convert backup to snapshot"), "convert", tr("Convert backup"), "warning"),
+}
+# Keyed like IMAGE_RECOVERY_OBSERVATIONS, whose labels are also used outside the interface.
+_OBSERVATION_SENTENCES: dict[str, Callable[[str], str]] = {
+    "observed_image_id": lambda value: tr("Observed image ID: {value}.", value=value),
+    "observed_server_id": lambda value: tr("Observed server ID: {value}.", value=value),
+    "observed_name": lambda value: tr("Observed server name: {value}.", value=value),
+}
+_RESOURCE_SENTENCES: dict[str, Callable[[str], str]] = {
+    "action_id": lambda value: tr("Action: {id}.", id=value),
+    "image_id": lambda value: tr("Image: {id}.", id=value),
+    "server_id": lambda value: tr("Server: {id}.", id=value),
 }
 
 
@@ -219,15 +252,15 @@ async def confirm_image_write(
     preview = prepared.preview
     if operation != "create":
         if preview["image"].get("id") != arguments["image_id"]:
-            raise HetznerError("The provider returned a different image ID. Select the image again.")
+            raise HetznerError(tr("The provider returned a different image ID. Select the image again."))
         if preview["image"].get("status") != "available":
-            raise HetznerError("The image is temporarily unavailable.")
+            raise HetznerError(tr("The image is temporarily unavailable."))
     title, phrase, button, severity = _DIALOGS[operation]
     if operation == "clone" and preview["image"].get("type") == "backup":
-        title = "Launch from backup"
+        title = tr("Launch from backup")
     if operation == "rebuild":
         if preview["server"]["id"] != arguments["server_id"]:
-            raise HetznerError("The provider returned a different server ID. Select the server again.")
+            raise HetznerError(tr("The provider returned a different server ID. Select the server again."))
         consequences = preview["impact"]
     elif operation == "clone":
         consequences = [preview["billing"], *preview["pricing_summary"]]
@@ -236,9 +269,12 @@ async def confirm_image_write(
         if operation == "convert":
             estimate = preview.get("estimated_monthly_price_gross")
             if estimate is None:
-                consequences.append("Estimated monthly storage charge unknown.")
+                consequences.append(tr("Estimated monthly storage charge unknown."))
             else:
-                consequences.append(f"Estimated storage: {estimate} {preview['price']['currency']}/month gross")
+                consequences.append(tr(
+                    "Estimated storage: {estimate} {currency}/month gross",
+                    estimate=estimate, currency=preview["price"]["currency"],
+                ))
     else:
         consequences = [preview["operation"]]
 
@@ -259,7 +295,7 @@ async def confirm_image_write(
         service, account, operation, arguments, marker=preview.get("marker"),
     )
     if current.preview != preview or not is_current():
-        raise HetznerError("The target or price changed. Review the operation again.")
+        raise HetznerError(tr("The target or price changed. Review the operation again."))
     kind = {"create": "server", "clone": "clone", "rebuild": "rebuild"}.get(operation, "image")
     resource_id = arguments["server_id"] if operation in {"create", "rebuild"} else arguments["image_id"]
     return await _submit_once(screen.app, (account, kind, resource_id), operation, arguments, service, current.submit)
@@ -271,7 +307,7 @@ async def _submit_once(
 ) -> ImageWrite:
     session = _SESSIONS.setdefault(app, _SessionWrites())
     if key in session.submitting or key in session.receipts:
-        raise HetznerError("An operation is already in progress or awaiting a status check.")
+        raise HetznerError(tr("An operation is already in progress or awaiting a status check."))
     session.submitting.add(key)
 
     async def submit_and_record() -> ImageWrite:
@@ -365,39 +401,41 @@ async def _check_existing_image(write: ImageWrite) -> dict[str, Any]:
 def redact_write_result(app: App, write: ImageWrite) -> str:
     receipt = write.result
     message = {
-        "success": "Operation completed.",
-        "pending": "Operation pending. Use Check status before submitting again.",
-        "failed": "Hetzner reported a failure.",
-        "unknown": "Outcome unknown. Use Check status before submitting again.",
-    }.get(receipt.get("status"), "Outcome unknown. Check status.")
+        "success": tr("Operation completed."),
+        "pending": tr("Operation pending. Use Check status before submitting again."),
+        "failed": tr("Hetzner reported a failure."),
+        "unknown": tr("Outcome unknown. Use Check status before submitting again."),
+    }.get(receipt.get("status"), tr("Outcome unknown. Check status."))
     disposition = receipt.get("operator_disposition") or {}
     if disposition.get("fence_active") is False:
-        message = "Outcome unknown. Local hold acknowledged. Review any new operation separately."
+        message = tr("Outcome unknown. Local hold acknowledged. Review any new operation separately.")
         if disposition.get("disposition") == RELEASE_DISPOSITION:
-            message = (
+            message = tr(
                 "Outcome unknown. Hold released without provider evidence. "
                 "Review any new operation separately."
             )
+    sentences = [message]
     if receipt.get("status") == "failed" and write.unresolved:
         if receipt.get("requires_reconciliation"):
-            message += " A resource may still exist. Check status before submitting again."
+            sentences.append(tr("A resource may still exist. Check status before submitting again."))
         else:
-            message += " A resource ID was returned. Check status before submitting again."
+            sentences.append(tr("A resource ID was returned. Check status before submitting again."))
     elif write.failure_reconciled:
-        message += " No matching resource was found. You can review a new operation."
-    for key, label in (("action_id", "Action"), ("image_id", "Image"), ("server_id", "Server")):
+        sentences.append(tr("No matching resource was found. You can review a new operation."))
+    for key, sentence in _RESOURCE_SENTENCES.items():
         if (value := receipt.get(key)) is not None:
-            message += f" {label}: {redact_resource(app, value, identifier=True)}."
-    for key, label in IMAGE_RECOVERY_OBSERVATIONS:
+            sentences.append(sentence(redact_resource(app, value, identifier=True)))
+    for key, _label in IMAGE_RECOVERY_OBSERVATIONS:
         if (value := receipt.get(key)) is not None:
-            message += f" {label}: {redact_resource(app, value, identifier=True)}."
+            sentences.append(_OBSERVATION_SENTENCES[key](redact_resource(app, value, identifier=True)))
     if marker := receipt.get("marker"):
-        message += f" {redact_recovery_reference(app, marker)}."
+        reference = redact_resource(app, marker, identifier=True)
+        sentences.append(tr("Recovery reference: {reference}.", reference=reference))
     if receipt.get("error") and not getattr(app, "demo_mode", False):
-        message += f" {single_line_text(str(receipt['error']))}"
+        sentences.append(single_line_text(str(receipt["error"])))
     if write.operation == "rebuild" and receipt.get("next_step"):
-        message += f" {receipt['next_step']}"
-    return message
+        sentences.append(str(receipt["next_step"]))
+    return " ".join(sentences)
 
 
 def _demo_safe_hold_label(app: App, error: Exception, message: str) -> str:
@@ -409,14 +447,14 @@ def _demo_safe_hold_label(app: App, error: Exception, message: str) -> str:
     hold = error.__context__
     if not isinstance(hold, ImageRecoveryHoldUnverified) or not hold.project:
         return message
-    return message.replace(f"project {hold.project}", f"project {shown_label(app, hold.project)}")
+    return message.replace(f"project {hold.project}", f"project {shown_label(app, hold.project)}")  # not-ui: service text
 
 
 def scrub_image_error(app: App, error: Exception) -> str:
     if isinstance(error, HetznerImageRecoveryPendingError):
-        return "An earlier operation still needs a status check. Open Pending operations in Hetzner images."
+        return tr("An earlier operation still needs a status check. Open Pending operations in Hetzner images.")
     if not isinstance(error, (HetznerError, ValueError)):
-        return "Hetzner could not complete this request."
+        return tr("Hetzner could not complete this request.")
     message = _demo_safe_hold_label(app, error, str(error))
     service = getattr(app, "redaction_service", None)
     if getattr(app, "demo_mode", False) and service is not None:

@@ -11,8 +11,8 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, Select, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.screens._provider_accounts import shown_label
-from servonaut.utils.hetzner_floating_ip_actions import ALLOCATION_BILLING_WARNING, EARLIER_ALLOCATION_WARNING
 from servonaut.utils.markup import literal, single_line_text
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
@@ -24,26 +24,39 @@ from servonaut.widgets.dialogs import (
 from servonaut.widgets.safe_header import SafeHeader
 
 
-GUEST_SETUP = "Configure the Floating IP separately inside the destination server's operating system."
+GUEST_SETUP = tr("Configure the Floating IP separately inside the destination server's operating system.")
 OPERATIONS = {
-    "allocate": "Allocate",
-    "assign": "Assign",
-    "unassign": "Unassign",
-    "move": "Move",
-    "protect": "Change deletion protection",
-    "release": "Release",
+    "allocate": tr("Allocate"),
+    "assign": tr("Assign"),
+    "unassign": tr("Unassign"),
+    "move": trc("verb", "Move"),
+    "protect": tr("Change deletion protection"),
+    "release": trc("verb", "Release"),
+}
+_FORM_TITLES = {
+    "allocate": tr("Allocate Floating IP"),
+    "assign": tr("Assign Floating IP"),
+    "move": tr("Move Floating IP"),
+}
+_REVIEW_TITLES = {
+    "allocate": tr("Review allocate"),
+    "assign": tr("Review assign"),
+    "unassign": tr("Review unassign"),
+    "move": tr("Review move"),
+    "protect": tr("Review change deletion protection"),
+    "release": tr("Review release"),
 }
 
 
 def shown(app: Any, value: object, kind: str = "name") -> str:
     if value is None or value == "":
-        return "Unknown"
+        return tr("Unknown")
     text = single_line_text(str(value))
     if not app.demo_mode:
         return text
     redact = app.redaction_service
     if redact is None:
-        return "Hidden"
+        return tr("Hidden")
     if kind == "address":
         return redact.redact_ipv6_address(text) if ":" in text else redact.redact_ip(text)
     if kind == "id":
@@ -52,61 +65,66 @@ def shown(app: Any, value: object, kind: str = "name") -> str:
 
 
 def family_label(family: str) -> str:
-    return {"ipv4": "IPv4", "ipv6": "IPv6"}.get(family, "Unknown")
+    return {"ipv4": "IPv4", "ipv6": "IPv6"}.get(family, tr("Unknown"))
 
 
 def project_line(app: Any, account: str) -> str:
-    return f"Project · {shown_label(app, account) if account else 'Default'}"
+    project = shown_label(app, account) if account else tr("Default")
+    return tr("Project · {project}", project=project)
 
 
 def server_label(app: Any, server: dict | None, server_id: int | None = None) -> str:
     if server is not None:
-        return f"{shown(app, server['name'])} (ID {shown(app, server['id'], 'id')})"
+        return tr("{name} (ID {id})", name=shown(app, server["name"]), id=shown(app, server["id"], "id"))
     if server_id is not None:
-        return f"Server ID {shown(app, server_id, 'id')}"
-    return "Unassigned"
+        return tr("Server ID {id}", id=shown(app, server_id, "id"))
+    return tr("Unassigned")
 
 
 def address_lines(app: Any, address: dict, servers: dict[int, dict] | None = None) -> list[str]:
     server_id = address["server_id"]
     assignment = (
         server_label(app, (servers or {}).get(server_id), server_id)
-        if address["assignment_known"] else "Unknown"
+        if address["assignment_known"] else tr("Unknown")
     )
-    protection = {True: "Enabled", False: "Disabled"}.get(address["delete_protected"], "Unknown")
+    protection = {True: tr("Enabled"), False: tr("Disabled")}.get(address["delete_protected"], tr("Unknown"))
     return [
-        f"Name · {shown(app, address['name'])}",
-        f"ID · {shown(app, address['id'], 'id')}",
-        f"Address · {shown(app, address['address'], 'address')}",
-        f"Family · {family_label(address['family'])}",
-        f"Home location · {shown(app, address['home_location'])}",
-        f"Network zone · {shown(app, address['network_zone'])}",
-        f"Current assignment · {assignment}",
-        f"Deletion protection · {protection}",
-        *(["Hetzner has blocked this address."] if address.get("blocked") else []),
+        tr("Name · {name}", name=shown(app, address["name"])),
+        tr("ID · {id}", id=shown(app, address["id"], "id")),
+        tr("Address · {address}", address=shown(app, address["address"], "address")),
+        tr("Family · {family}", family=family_label(address["family"])),
+        tr("Home location · {location}", location=shown(app, address["home_location"])),
+        tr("Network zone · {zone}", zone=shown(app, address["network_zone"])),
+        tr("Current assignment · {assignment}", assignment=assignment),
+        tr("Deletion protection · {state}", state=protection),
+        *([tr("Hetzner has blocked this address.")] if address.get("blocked") else []),
     ]
 
 
 def target_problem(address: dict, target: dict) -> str:
     if target["id"] == address["server_id"]:
-        return "This is the current server."
+        return tr("This is the current server.")
     zone = address["network_zone"]
     if not zone or target["network_zone"] != zone:
-        return "The server must be in the Floating IP's network zone."
+        return tr("The server must be in the Floating IP's network zone.")
     family = address["family"]
     primary = {"ipv4": "has_primary_ipv4", "ipv6": "has_primary_ipv6"}.get(family)
     if primary is None or target[primary] is not True:
-        return f"The server needs a matching Primary {family_label(family)} address."
+        return tr("The server needs a matching Primary {family} address.", family=family_label(family))
     return ""
 
 
 def _target_lines(app: Any, target: dict, family: str) -> list[str]:
     key = {"ipv4": "has_primary_ipv4", "ipv6": "has_primary_ipv6"}.get(family, "")
-    primary = "Present" if target.get(key) is True else "Unavailable"
+    label = family_label(family)
+    primary = (
+        tr("Matching Primary {family} · Present", family=label) if target.get(key) is True
+        else tr("Matching Primary {family} · Unavailable", family=label)
+    )
     return [
-        f"Target · {server_label(app, target)}",
-        f"Target network zone · {shown(app, target['network_zone'])}",
-        f"Matching Primary {family_label(family)} · {primary}",
+        tr("Target · {server}", server=server_label(app, target)),
+        tr("Target network zone · {zone}", zone=shown(app, target["network_zone"])),
+        primary,
     ]
 
 
@@ -123,51 +141,56 @@ def review_lines(app: Any, account: str, preview: dict, *, move_step: int = 0) -
     if operation == "allocate":
         lines.extend(_allocation_lines(app, arguments, preview.get("network_zone"), preview.get("pricing")))
         if preview.get("earlier_allocation_uncertain"):
-            lines.append(EARLIER_ALLOCATION_WARNING)
+            lines.append(tr(
+                "An earlier allocation may already be billed under a different name. "
+                "Check it in Hetzner before allocating again, since a new allocation may add a second recurring charge."
+            ))
         else:
-            lines.append(ALLOCATION_BILLING_WARNING)
+            lines.append(tr("Check for earlier allocations that may still be billed. A second address can add a recurring charge."))
     elif operation == "move" or move_step == 1:
-        lines.append("Step 1 of 2. Unassign the address and interrupt traffic to its current server.")
-        lines.append("Review the new assignment separately after Hetzner confirms the address is unassigned.")
+        lines.append(tr("Step 1 of 2. Unassign the address and interrupt traffic to its current server."))
+        lines.append(tr("Review the new assignment separately after Hetzner confirms the address is unassigned."))
     elif operation == "assign":
         if move_step == 2:
-            lines.append("Step 2 of 2. Assign the confirmed unassigned address to this destination.")
+            lines.append(tr("Step 2 of 2. Assign the confirmed unassigned address to this destination."))
         lines.append(GUEST_SETUP)
     elif operation == "unassign":
-        lines.append("Unassigning interrupts traffic to the current server. The address stays allocated and billed.")
+        lines.append(tr("Unassigning interrupts traffic to the current server. The address stays allocated and billed."))
     elif operation == "protect":
-        state = "Enable" if arguments["delete"] else "Disable"
-        lines.append(f"{state} deletion protection.")
+        lines.append(tr("Enable deletion protection.") if arguments["delete"] else tr("Disable deletion protection."))
     elif operation == "release":
-        lines.append("Release this unassigned address permanently. Hetzner may reuse it.")
+        lines.append(tr("Release this unassigned address permanently. Hetzner may reuse it."))
     if preview.get("marker") and not app.demo_mode:
-        lines.extend(("", f"Recovery marker · {shown(app, preview['marker'], 'id')}"))
+        lines.extend(("", tr("Recovery marker · {marker}", marker=shown(app, preview["marker"], "id"))))
     return lines
 
 
 def _allocation_lines(app: Any, arguments: dict, network_zone: str | None, pricing: dict | None) -> list[str]:
     lines = [
-        "Provider · Hetzner Cloud",
-        f"Name · {shown(app, arguments['name'])}",
-        f"Family · {family_label(arguments['family'])}",
-        f"Home location · {shown(app, arguments['home_location'])}",
-        f"Network zone · {shown(app, network_zone)}",
-        "The address starts unassigned. Hetzner bills it while allocated.",
+        tr("Provider · Hetzner Cloud"),
+        tr("Name · {name}", name=shown(app, arguments["name"])),
+        tr("Family · {family}", family=family_label(arguments["family"])),
+        tr("Home location · {location}", location=shown(app, arguments["home_location"])),
+        tr("Network zone · {zone}", zone=shown(app, network_zone)),
+        tr("The address starts unassigned. Hetzner bills it while allocated."),
     ]
     if pricing and pricing.get("currency") and pricing.get("monthly_net") is not None:
         currency = shown(app, pricing["currency"])
         net = shown(app, pricing["monthly_net"])
-        gross = f"{shown(app, pricing['monthly_gross'])} {currency} gross" if pricing.get("monthly_gross") else "Gross unavailable"
-        lines.append(f"Monthly estimate · {net} {currency} net · {gross}")
+        if pricing.get("monthly_gross"):
+            lines.append(tr("Monthly estimate · {net} {currency} net · {gross} {currency} gross",
+                            net=net, currency=currency, gross=shown(app, pricing["monthly_gross"])))
+        else:
+            lines.append(tr("Monthly estimate · {net} {currency} net · Gross unavailable", net=net, currency=currency))
     else:
-        lines.append("Monthly estimate unavailable.")
+        lines.append(tr("Monthly estimate unavailable."))
     return lines
 
 
 class _FloatingIPDialog(ModalScreen):
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
+        Binding("escape", "cancel", tr("Cancel")),
         Binding("ctrl+e,ctrl+shift+d", "demo", show=False, priority=True),
     ]
 
@@ -204,27 +227,27 @@ class FloatingIPChoices(_FloatingIPDialog):
         assignable = known and address.get("blocked") is False
         release_help = ""
         if protected is True:
-            release_help = "Disable deletion protection before releasing this address."
+            release_help = tr("Disable deletion protection before releasing this address.")
         elif assigned:
-            release_help = "Unassign this address before releasing it."
+            release_help = tr("Unassign this address before releasing it.")
         elif not known or protected is not False:
-            release_help = "Refresh until assignment and deletion protection are known."
+            release_help = tr("Refresh until assignment and deletion protection are known.")
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("Manage Floating IP"),
+            heading=Static(tr("Manage Floating IP")),
             body=DialogBody(
                 Static(literal("\n".join([project_line(self.app, self._account), *address_lines(self.app, address)]))),
-                Button("Assign", id="floating-ip-assign", disabled=not assignable or assigned),
-                Button("Unassign", id="floating-ip-unassign", disabled=not known or not assigned),
-                Button("Move", id="floating-ip-move", disabled=not assignable or not assigned),
-                Button("Disable protection" if protected else "Enable protection",
+                Button(tr("Assign"), id="floating-ip-assign", disabled=not assignable or assigned),
+                Button(tr("Unassign"), id="floating-ip-unassign", disabled=not known or not assigned),
+                Button(trc("verb", "Move"), id="floating-ip-move", disabled=not assignable or not assigned),
+                Button(tr("Disable protection") if protected else tr("Enable protection"),
                        id="floating-ip-protect", disabled=protected is None),
-                Button("Release", id="floating-ip-release", variant="error",
+                Button(trc("verb", "Release"), id="floating-ip-release", variant="error",
                        disabled=not known or assigned or protected is not False),
                 Static(release_help),
             ),
-            actions=DialogActions(Button("Cancel", id="floating-ip-cancel")),
+            actions=DialogActions(Button(tr("Cancel"), id="floating-ip-cancel")),
         )
         yield Footer()
 
@@ -254,15 +277,15 @@ class FloatingIPForm(_FloatingIPDialog):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(f"{OPERATIONS[self._operation]} Floating IP"),
+            heading=Static(_FORM_TITLES[self._operation]),
             body=DialogBody(
                 Static(literal(project_line(self.app, self._account))),
                 *self._fields(),
                 Static("", id="floating-ip-form-detail"),
             ),
             actions=DialogActions(
-                Button("Cancel", id="floating-ip-cancel"),
-                Button("Review", id="floating-ip-review", variant="primary", disabled=True),
+                Button(tr("Cancel"), id="floating-ip-cancel"),
+                Button(tr("Review"), id="floating-ip-review", variant="primary", disabled=True),
             ),
         )
         yield Footer()
@@ -272,17 +295,18 @@ class FloatingIPForm(_FloatingIPDialog):
             options = [(literal(server_label(self.app, row)), identifier) for identifier, row in self._options.items()]
             return (
                 Static(literal("\n".join(address_lines(self.app, self._address)))),
-                Label("Destination server"),
-                Select(options, id="floating-ip-destination"),
+                Label(tr("Destination server")),
+                Select(options, prompt=tr("Select"), id="floating-ip-destination"),
             )
         locations = [
             (literal(f"{shown(self.app, row['name'])} ({shown(self.app, row['network_zone'])})"), identifier)
             for identifier, row in self._options.items()
         ]
         return (
-            Label("Name"), Input(id="floating-ip-name"),
-            Label("Address family"), Select([("IPv4", "ipv4"), ("IPv6", "ipv6")], id="floating-ip-family"),
-            Label("Home location"), Select(locations, id="floating-ip-location"),
+            Label(tr("Name")), Input(id="floating-ip-name"),
+            Label(tr("Address family")),
+            Select([("IPv4", "ipv4"), ("IPv6", "ipv6")], prompt=tr("Select"), id="floating-ip-family"),
+            Label(tr("Home location")), Select(locations, prompt=tr("Select"), id="floating-ip-location"),
         )
 
     def _arguments(self) -> dict | None:
@@ -339,18 +363,18 @@ class FloatingIPReview(_FloatingIPDialog):
         operation = OPERATIONS[self._verb]
         summary = review_lines(self.app, self._account, self._preview, move_step=self._move_step)
         if self._changed:
-            summary.insert(0, "Hetzner returned a change. Review the updated details before approving again.")
+            summary.insert(0, tr("Hetzner returned a change. Review the updated details before approving again."))
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(f"Review {operation.lower()}"),
+            heading=Static(_REVIEW_TITLES[self._verb]),
             body=DialogBody(Static(literal("\n".join(summary)), id="floating-ip-review-summary")),
             status=Vertical(
-                Label(f'Type "{self._verb}" to confirm.', id="floating-ip-review-instructions"),
+                Label(tr('Type "{word}" to confirm.', word=self._verb), id="floating-ip-review-instructions"),
                 Input(id="floating-ip-confirm-text"),
             ),
             actions=DialogActions(
-                Button("Cancel", id="floating-ip-cancel"),
+                Button(tr("Cancel"), id="floating-ip-cancel"),
                 Button(operation, variant="warning" if self._verb != "release" else "error",
                        id="floating-ip-confirm", disabled=True),
             ),
@@ -379,16 +403,16 @@ class FloatingIPPending(_FloatingIPDialog):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("Pending Floating IP operations"),
+            heading=Static(tr("Pending Floating IP operations")),
             body=DialogBody(
                 Static(literal(project_line(self.app, self._account))),
                 Select([(label, index) for index, label in enumerate(self._choices)], allow_blank=False,
                        id="floating-ip-pending-choice"),
             ),
             actions=DialogActions(
-                Button("Cancel", id="floating-ip-cancel"),
-                Button("Acknowledge", id="floating-ip-acknowledge", disabled=self.app.demo_mode),
-                Button("Check status", id="floating-ip-check-status", variant="primary"),
+                Button(tr("Cancel"), id="floating-ip-cancel"),
+                Button(tr("Acknowledge"), id="floating-ip-acknowledge", disabled=self.app.demo_mode),
+                Button(tr("Check status"), id="floating-ip-check-status", variant="primary"),
             ),
         )
         yield Footer()

@@ -6,7 +6,6 @@ import logging
 from typing import List
 
 from textual.app import ComposeResult
-from textual.content import Content
 from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.css.query import NoMatches
@@ -14,7 +13,8 @@ from textual.widgets import Button, DataTable, Footer, Static
 
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import cell, literal, with_bold_values
+from servonaut.i18n import tr, trc
+from servonaut.utils.markup import cell, literal, message_content
 from servonaut.screens._demo_resolve import connection_instance, real_instance_id
 from servonaut.screens._provider_accounts import ServerAccountMixin, ServerAuditMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
@@ -39,9 +39,9 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "press_button('btn_restore')", "Restore", show=True),
-        Binding("d", "press_button('btn_delete')", "Delete", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "press_button('btn_restore')", tr("Restore"), show=True),
+        Binding("d", "press_button('btn_delete')", tr("Delete"), show=True),
     ]
 
     def __init__(self, instance: dict) -> None:
@@ -62,11 +62,11 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
 
     def compose(self) -> ComposeResult:
         """Compose the snapshots management UI."""
-        instance_name = self._instance.get("name") or self._instance.get("id", "Unknown")
+        instance_name = self._instance.get("name") or self._instance.get("id", tr("Unknown"))
         is_vps = self._provider_type == "vps"
 
         yield SafeHeader()
-        yield WorkspaceControls("Snapshots")
+        yield WorkspaceControls(tr("Snapshots"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with ScrollableContainer(
@@ -76,62 +76,62 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
                 yield BusyIndicator(id="read_loading", classes="read-loading")
                 with Vertical(classes="provider-lifecycle-heading"):
                     yield Static(
-                        literal(f"Snapshots: {instance_name}"),
+                        literal(tr("Snapshots: {server}", server=instance_name)),
                         id="snapshots_title",
                         classes="screen-title",
                     )
                     yield Static(
-                        "OVH recovery points: select a snapshot to restore or delete it.",
+                        tr("OVH recovery points: select a snapshot to restore or delete it."),
                         classes="resource-context",
                     )
                 with Horizontal(classes="provider-lifecycle-body"):
                     with Vertical(classes="resource-panel provider-lifecycle-inventory"):
-                        yield Static("Snapshots", classes="resource-section-title")
+                        yield Static(tr("Snapshots"), classes="resource-section-title")
                         yield RedrawnTable(id="snapshots_table")
                         yield Static(
-                            "No snapshots found. Use Create snapshot to add a recovery point.",
+                            tr("No snapshots found. Use Create snapshot to add a recovery point."),
                             id="snapshot_empty_state",
                         )
                     with Vertical(classes="provider-lifecycle-operations"):
                         yield Static(
-                            "Selected recovery point", classes="provider-lifecycle-section-title",
+                            tr("Selected recovery point"), classes="provider-lifecycle-section-title",
                         )
                         yield Static(
-                            "Select a snapshot to review its identity.",
+                            tr("Select a snapshot to review its identity."),
                             id="snapshot_selected_context",
                             classes="provider-lifecycle-selection", markup=False,
                         )
                         yield Horizontal(
                             Button(
-                                "Create snapshot",
+                                tr("Create snapshot"),
                                 variant="primary",
                                 id="btn_create",
                             ),
                             Button(
-                                action_label("Restore selected", "r"),
+                                action_label(tr("Restore selected"), "r"),
                                 variant="error",
                                 id="btn_restore",
                             ),
                             Button(
-                                action_label("Delete selected", "d"),
+                                action_label(tr("Delete selected"), "d"),
                                 variant="error",
                                 id="btn_delete",
                             ),
-                            Button("Back", variant="default", id="btn_back"),
+                            Button(tr("Back"), variant="default", id="btn_back"),
                             id="snapshots_actions",
                         )
                         if is_vps:
                             with Vertical(classes="resource-panel provider-lifecycle-backup"):
                                 yield Static(
-                                    "[bold]Automated backups[/bold]",
+                                    tr("[bold]Automated backups[/bold]"),
                                     id="backup_section_title",
                                 )
                                 yield Static(
-                                    "[dim]Loading backup status...[/dim]",
+                                    tr("[dim]Loading backup status...[/dim]"),
                                     id="backup_status",
                                 )
                                 yield Button(
-                                    "Configure backup",
+                                    tr("Configure backup"),
                                     variant="default",
                                     id="btn_configure_backup",
                                 )
@@ -144,7 +144,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
     def on_mount(self) -> None:
         """Set up table columns and load snapshots."""
         table = self.query_one("#snapshots_table", DataTable)
-        table.add_columns("Name / ID", "Date", "Description / status")
+        table.add_columns(tr("Name / ID"), tr("Date"), tr("Description / status"))
         table.cursor_type = "row"
 
         if self._provider_type == "vps":
@@ -154,8 +154,12 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
             self.run_worker(self._load_cloud_snapshots(), exclusive=True)
         else:
             self.notify(
-                f"Snapshots are not supported for provider_type: {self._provider_type!r}",
+                tr(
+                    "Snapshots are not supported for provider_type: {type}",
+                    type=repr(self._provider_type),
+                ),
                 severity="warning",
+                markup=False,
             )
 
     # ------------------------------------------------------------------
@@ -199,21 +203,24 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         """Fetch VPS snapshots and populate the table."""
         svc = self._ovh_service("snapshot")
         if svc is None:
-            self.notify("OVH snapshot service is not available.", severity="error")
+            self.notify(tr("OVH snapshot service is not available."), severity="error")
             return
 
         vps_name = real_instance_id(self.app, self._instance.get("id", ""))
         if not vps_name:
-            self.notify("No VPS ID found in instance data.", severity="error")
+            self.notify(tr("No VPS ID found in instance data."), severity="error")
             return
 
         try:
             self._set_empty_inventory(False)
-            with self._read_loading.running("Loading snapshots…"):
+            with self._read_loading.running(tr("Loading snapshots…")):
                 self._snapshots = await svc.list_vps_snapshots(vps_name)
         except Exception as e:
             logger.error("Error loading VPS snapshots: %s", e)
-            self.notify(f"Failed to load snapshots: {self._display_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Failed to load snapshots: {error}", error=self._display_error(e)),
+                severity="error", markup=False,
+            )
             return
 
         self._populate_table()
@@ -222,14 +229,17 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         """Fetch Public Cloud snapshots and populate the table."""
         svc = self._ovh_service("snapshot")
         if svc is None:
-            self.notify("OVH snapshot service is not available.", severity="error")
+            self.notify(tr("OVH snapshot service is not available."), severity="error")
             return
 
         # Cloud instance IDs are encoded as "{project_id}/{instance_id}"
         raw_id: str = real_instance_id(self.app, self._instance.get("id", ""))
         if "/" not in raw_id:
             self.notify(
-                "Cloud instance ID must be 'project_id/instance_id'.",
+                tr(
+                    "Cloud instance ID must be '{format}'.",
+                    format="project_id/instance_id",  # not-ui: an id format
+                ),
                 severity="error",
             )
             return
@@ -237,11 +247,14 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         project_id, _ = raw_id.split("/", 1)
         try:
             self._set_empty_inventory(False)
-            with self._read_loading.running("Loading snapshots…"):
+            with self._read_loading.running(tr("Loading snapshots…")):
                 self._snapshots = await svc.list_cloud_snapshots(project_id)
         except Exception as e:
             logger.error("Error loading cloud snapshots: %s", e)
-            self.notify(f"Failed to load snapshots: {self._display_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Failed to load snapshots: {error}", error=self._display_error(e)),
+                severity="error", markup=False,
+            )
             return
 
         self._populate_table()
@@ -266,23 +279,30 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         except Exception as e:
             logger.error("Error fetching backup options: %s", e)
             backup_status_widget.update(
-                literal(f"Error loading backup status: {self._display_error(e)}", "$text-error")
+                literal(
+                    tr("Error loading backup status: {error}", error=self._display_error(e)),
+                    "$text-error",
+                )
             )
             return
 
         if not options:
-            backup_status_widget.update("[dim]No automated backup configured.[/dim]")
+            backup_status_widget.update(tr("[dim]No automated backup configured.[/dim]"))
             return
 
-        state = options.get("state") or options.get("status") or "unknown"
+        state = options.get("state") or options.get("status") or trc("backup state", "unknown")
         schedule = options.get("schedule") or options.get("cron") or ""
         if schedule:
-            backup_status_widget.update(Content.assemble(
-                ("Enabled", "$text-success"), " — Schedule: ", literal(str(schedule), "bold"),
-                " — State: ", literal(str(state)),
+            backup_status_widget.update(message_content(
+                tr(
+                    "[$text-success]Enabled[/$text-success] — Schedule: [bold]{schedule}[/bold]"
+                    " — State: {state}",
+                    schedule="${schedule}", state="${state}",
+                ),
+                schedule=schedule, state=state,
             ))
         else:
-            backup_status_widget.update(Content.assemble("State: ", literal(str(state))))
+            backup_status_widget.update(literal(tr("State: {state}", state=state)))
 
     def _populate_table(self) -> None:
         """Populate the DataTable with the current snapshot list."""
@@ -292,7 +312,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         self._update_selected_context()
 
         if not self._snapshots:
-            self.notify("No snapshots found.", severity="information")
+            self.notify(tr("No snapshots found."), severity="information")
             return
 
         for snap in self._snapshots:
@@ -333,7 +353,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         table = self.query_one("#snapshots_table", DataTable)
         row = table.cursor_row
         if table.row_count == 0 or not 0 <= row < len(self._snapshots):
-            context.update("Select a snapshot to review its identity.")
+            context.update(tr("Select a snapshot to review its identity."))
             return
         snapshot = self._snapshots[row]
         name = self._display_snapshot_name(snapshot)
@@ -361,7 +381,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
     def _display_error(self, error: Exception) -> str:
         """Keep arbitrary provider identifiers in logs while demonstrating errors."""
         if self.app.demo_mode:
-            return "Provider request failed. See logs for details."
+            return tr("Provider request failed. See logs for details.")
         return describe_provider_error(error)
 
     # ------------------------------------------------------------------
@@ -372,7 +392,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         """Prompt for description and create a snapshot."""
         svc = self._ovh_service("snapshot")
         if svc is None:
-            self.notify("OVH snapshot service is not available.", severity="error")
+            self.notify(tr("OVH snapshot service is not available."), severity="error")
             return
 
         # The row may carry demo-mode fakes; the snapshot is taken of, and
@@ -383,7 +403,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         if self._provider_type == "vps":
             vps_name = real.get("id", "")
             if not vps_name:
-                self.notify("No VPS ID found.", severity="error")
+                self.notify(tr("No VPS ID found."), severity="error")
                 return
             self.run_worker(
                 self._do_create_vps_snapshot(svc, vps_name),
@@ -393,7 +413,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         elif self._provider_type == "cloud":
             raw_id: str = real.get("id", "")
             if "/" not in raw_id:
-                self.notify("Invalid cloud instance ID.", severity="error")
+                self.notify(tr("Invalid cloud instance ID."), severity="error")
                 return
             project_id, instance_id = raw_id.split("/", 1)
             snapshot_name = f"{instance_name}-snapshot"
@@ -405,17 +425,20 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
                 exclusive=False,
             )
         else:
-            self.notify("Snapshot creation not supported for this provider type.", severity="warning")
+            self.notify(tr("Snapshot creation not supported for this provider type."), severity="warning")
 
     async def _do_create_vps_snapshot(self, svc, vps_name: str) -> None:
         """Worker: create a VPS snapshot."""
         try:
             await svc.create_vps_snapshot(vps_name, description="")
-            self.notify("Snapshot creation has been queued.", severity="information")
+            self.notify(tr("Snapshot creation has been queued."), severity="information")
             await self._load_vps_snapshots()
         except Exception as e:
             logger.error("VPS snapshot creation failed: %s", e)
-            self.notify(f"Snapshot creation failed: {self._display_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Snapshot creation failed: {error}", error=self._display_error(e)),
+                severity="error", markup=False,
+            )
 
     async def _do_create_cloud_snapshot(
         self,
@@ -433,14 +456,20 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         try:
             await svc.create_cloud_snapshot(project_id, instance_id, snapshot_name)
             self.notify(
-                f"Cloud snapshot '{shown_name or snapshot_name}' creation has been queued.",
+                tr(
+                    "Cloud snapshot '{name}' creation has been queued.",
+                    name=shown_name or snapshot_name,
+                ),
                 severity="information",
                 markup=False,
             )
             await self._load_cloud_snapshots()
         except Exception as e:
             logger.error("Cloud snapshot creation failed: %s", e)
-            self.notify(f"Snapshot creation failed: {self._display_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Snapshot creation failed: {error}", error=self._display_error(e)),
+                severity="error", markup=False,
+            )
 
     # ------------------------------------------------------------------
     # Restore snapshot
@@ -452,7 +481,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         row_index = table.cursor_row
 
         if row_index < 0 or row_index >= len(self._snapshots):
-            self.notify("Please select a snapshot to restore.", severity="warning")
+            self.notify(tr("Please select a snapshot to restore."), severity="warning")
             return
 
         snap = self._snapshots[row_index]
@@ -463,16 +492,20 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Restore snapshot",
-                description=with_bold_values(
-                    "Restore {} from snapshot {}.", instance_name, snap_name,
+                title=tr("Restore snapshot"),
+                description=message_content(
+                    tr(
+                        "Restore [bold]{server}[/bold] from snapshot [bold]{snapshot}[/bold].",
+                        server="${server}", snapshot="${snapshot}",
+                    ),
+                    server=instance_name, snapshot=snap_name,
                 ),
                 consequences=[
-                    "The instance will be reverted to the snapshot state",
-                    "All changes made after the snapshot was taken will be lost",
+                    tr("The instance will be reverted to the snapshot state"),
+                    tr("All changes made after the snapshot was taken will be lost"),
                 ],
                 confirm_text=instance_name,
-                action_label="Restore now",
+                action_label=tr("Restore now"),
                 severity="danger",
             )
         )
@@ -494,7 +527,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
 
         svc = self._ovh_service("snapshot")
         if svc is None:
-            self.notify("OVH snapshot service is not available.", severity="error")
+            self.notify(tr("OVH snapshot service is not available."), severity="error")
             return
 
         if self._provider_type == "vps":
@@ -504,17 +537,20 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
                 exclusive=False,
             )
         else:
-            self.notify("Snapshot restore not supported for this provider type.", severity="warning")
+            self.notify(tr("Snapshot restore not supported for this provider type."), severity="warning")
 
     async def _do_restore_vps_snapshot(self, svc, snapshot_id: str) -> None:
         """Worker: restore a VPS snapshot."""
         vps_name = real_instance_id(self.app, self._instance.get("id", ""))
         try:
             await svc.restore_vps_snapshot(vps_name, snapshot_id)
-            self.notify("Snapshot restore has been queued.", severity="information")
+            self.notify(tr("Snapshot restore has been queued."), severity="information")
         except Exception as e:
             logger.error("VPS snapshot restore failed: %s", e)
-            self.notify(f"Snapshot restore failed: {self._display_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Snapshot restore failed: {error}", error=self._display_error(e)),
+                severity="error", markup=False,
+            )
 
     # ------------------------------------------------------------------
     # Delete snapshot
@@ -526,7 +562,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         row_index = table.cursor_row
 
         if row_index < 0 or row_index >= len(self._snapshots):
-            self.notify("Please select a snapshot to delete.", severity="warning")
+            self.notify(tr("Please select a snapshot to delete."), severity="warning")
             return
 
         snap = self._snapshots[row_index]
@@ -536,14 +572,17 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
 
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Delete snapshot",
-                description=with_bold_values("Delete snapshot {}.", snap_name),
+                title=tr("Delete snapshot"),
+                description=message_content(
+                    tr("Delete snapshot [bold]{snapshot}[/bold].", snapshot="${snapshot}"),
+                    snapshot=snap_name,
+                ),
                 consequences=[
-                    "The snapshot will be permanently deleted",
-                    "This cannot be undone",
+                    tr("The snapshot will be permanently deleted"),
+                    tr("This cannot be undone"),
                 ],
                 confirm_text=str(snap_name),
-                action_label="Delete snapshot",
+                action_label=tr("Delete snapshot"),
                 severity="warning",
             )
         )
@@ -565,7 +604,7 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
 
         svc = self._ovh_service("snapshot")
         if svc is None:
-            self.notify("OVH snapshot service is not available.", severity="error")
+            self.notify(tr("OVH snapshot service is not available."), severity="error")
             return
 
         if self._provider_type == "vps":
@@ -579,28 +618,34 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
                 exclusive=False,
             )
         else:
-            self.notify("Snapshot deletion not supported for this provider type.", severity="warning")
+            self.notify(tr("Snapshot deletion not supported for this provider type."), severity="warning")
 
     async def _do_delete_vps_snapshot(self, svc) -> None:
         """Worker: delete the VPS snapshot."""
         vps_name = real_instance_id(self.app, self._instance.get("id", ""))
         try:
             await svc.delete_vps_snapshot(vps_name)
-            self.notify("Snapshot deleted successfully.", severity="information")
+            self.notify(tr("Snapshot deleted successfully."), severity="information")
             await self._load_vps_snapshots()
         except Exception as e:
             logger.error("VPS snapshot deletion failed: %s", e)
-            self.notify(f"Snapshot deletion failed: {self._display_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Snapshot deletion failed: {error}", error=self._display_error(e)),
+                severity="error", markup=False,
+            )
 
     async def _do_delete_cloud_snapshot(self, svc, project_id: str, snapshot_id: str) -> None:
         """Worker: delete a Public Cloud snapshot."""
         try:
             await svc.delete_cloud_snapshot(project_id, snapshot_id)
-            self.notify("Cloud snapshot deleted successfully.", severity="information")
+            self.notify(tr("Cloud snapshot deleted successfully."), severity="information")
             await self._load_cloud_snapshots()
         except Exception as e:
             logger.error("Cloud snapshot deletion failed: %s", e)
-            self.notify(f"Cloud snapshot deletion failed: {self._display_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Cloud snapshot deletion failed: {error}", error=self._display_error(e)),
+                severity="error", markup=False,
+            )
 
     # ------------------------------------------------------------------
     # Configure backup (VPS only)
@@ -610,12 +655,12 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         """Prompt and configure automated backup schedule (VPS only)."""
         svc = self._ovh_service("snapshot")
         if svc is None:
-            self.notify("OVH snapshot service is not available.", severity="error")
+            self.notify(tr("OVH snapshot service is not available."), severity="error")
             return
 
         vps_name = real_instance_id(self.app, self._instance.get("id", ""))
         if not vps_name:
-            self.notify("No VPS ID found.", severity="error")
+            self.notify(tr("No VPS ID found."), severity="error")
             return
 
         # Use a default daily schedule as a starting point
@@ -630,10 +675,13 @@ class OVHSnapshotsScreen(ButtonKeysMixin, ServerAuditMixin, ServerAccountMixin, 
         try:
             await svc.configure_vps_backup(vps_name, schedule)
             self.notify(
-                f"Automated backup configured with schedule: {schedule}",
+                tr("Automated backup configured with schedule: {schedule}", schedule=schedule),
                 severity="information",
             )
             await self._load_vps_backup_status()
         except Exception as e:
             logger.error("VPS backup configuration failed: %s", e)
-            self.notify(f"Backup configuration failed: {self._display_error(e)}", severity="error", markup=False)
+            self.notify(
+                tr("Backup configuration failed: {error}", error=self._display_error(e)),
+                severity="error", markup=False,
+            )

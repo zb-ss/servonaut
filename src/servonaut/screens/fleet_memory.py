@@ -21,16 +21,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, TYPE_CHECKING, Union
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._busy_work import BusyWork
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.styles import CSS_FILES as _APP_CSS_FILES
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
-from textual.content import Content
 from textual.coordinate import Coordinate
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
@@ -47,7 +48,7 @@ from servonaut.services.memory.fleet_scan_service import row_reason_text
 from servonaut.services.memory.provider import instance_provider
 from servonaut.services.memory.team_fold import folded_share_ids, memory_fleet_rows
 from servonaut.utils.instance_resolver import display_name
-from servonaut.utils.markup import escape_markup as escape, literal
+from servonaut.utils.markup import escape_markup as escape, message_content
 from servonaut.utils.text_fit import cut, cut_id
 from servonaut.utils.theme_text import follow_theme, themed_text
 
@@ -80,18 +81,18 @@ STATUS_SHARED = "shared"
 # Table cells as (text, theme colour); drawn by ``_styled_cell`` because a
 # table cell cannot resolve a theme token itself.
 _STATUS_CELL: Dict[str, tuple[str, str]] = {
-    STATUS_FRESH: ("● Fresh", "$text-success"),
-    STATUS_STALE: ("● Stale", "$text-warning"),
-    STATUS_NONE: ("○ Not probed", "dim"),
-    STATUS_OPT_OUT: ("⛔ Opted-out", "$text-error"),
+    STATUS_FRESH: (tr("● Fresh"), "$text-success"),
+    STATUS_STALE: (tr("● Stale"), "$text-warning"),
+    STATUS_NONE: (tr("○ Not probed"), "dim"),
+    STATUS_OPT_OUT: (tr("⛔ Opted-out"), "$text-error"),
     # A server a team shares, read from the team's copy (read-only).
-    STATUS_SHARED: ("● Shared", "$text-accent"),
+    STATUS_SHARED: (tr("● Shared"), "$text-accent"),
 }
 _SOURCE_CELL: Dict[str, tuple[str, str]] = {
-    "local": ("local", "dim"),
-    "remote": ("cloud", "$text-accent"),
-    "merged": ("synced", "$text-success"),
-    "team": ("team", "$text-accent"),
+    "local": (trc("memory source", "local"), "dim"),
+    "remote": (trc("memory source", "cloud"), "$text-accent"),
+    "merged": (trc("memory source", "synced"), "$text-success"),
+    "team": (trc("memory source", "team"), "$text-accent"),
 }
 
 
@@ -100,17 +101,17 @@ _SOURCE_CELL: Dict[str, tuple[str, str]] = {
 # semaphore (8) in MemoryService to avoid hammering shared bastions.
 _MAX_PARALLEL_FLEET_PROBES = 4
 
-_EMPTY_TEXT = (
+_EMPTY_TEXT = tr(
     "Fleet memory keeps a cached set of facts about each server (operating "
     "system, services, containers, web stack and log paths), so the chat "
     "panel and MCP clients can answer without a live SSH round-trip."
 )
-_NO_SERVERS_TEXT = "Add a server first; Fleet memory then scans it from here."
-_BANNER_TEXT = (
+_NO_SERVERS_TEXT = tr("Add a server first; Fleet memory then scans it from here.")
+_BANNER_TEXT = tr(
     "No server memory cached yet. Fleet memory keeps facts about each server "
     "so the chat panel and MCP clients can answer without a live SSH round-trip."
 )
-_BANNER_SHORT_TEXT = "No memory cached yet"
+_BANNER_SHORT_TEXT = tr("No memory cached yet")
 # Below this many columns the banner is one line, so the table keeps its rows.
 _BANNER_WIDE_COLUMNS = 140
 # Actions that act on the selected row; with no row there is nothing to act on.
@@ -125,6 +126,9 @@ _CARD_RECHECK_SECONDS = 2.0
 _ID_CAP = 20
 _SHARED_WIDTH = 14
 _REASON_WIDTH = 20
+# Columns of fixed words grow with a longer translation instead of cutting it.
+_SOURCE_WIDTH = max(8, *(cell_len(word) for word, _ in _SOURCE_CELL.values()))
+_STATUS_WIDTH = max(16, *(cell_len(word) for word, _ in _STATUS_CELL.values()))
 
 
 # ---------------------------------------------------------------------------
@@ -142,12 +146,12 @@ def _human_age(probed_at_str: str) -> str:
             probed_at = probed_at.replace(tzinfo=timezone.utc)
         age = (datetime.now(tz=timezone.utc) - probed_at).total_seconds()
         if age < 60:
-            return f"{int(age)}s ago"
+            return tr("{seconds}s ago", seconds=int(age))
         if age < 3600:
-            return f"{int(age // 60)}m ago"
+            return tr("{minutes}m ago", minutes=int(age // 60))
         if age < 86400:
-            return f"{int(age // 3600)}h ago"
-        return f"{int(age // 86400)}d ago"
+            return tr("{hours}h ago", hours=int(age // 3600))
+        return tr("{days}d ago", days=int(age // 86400))
     except (ValueError, TypeError):
         return "—"
 
@@ -192,7 +196,7 @@ class FleetScanSummaryModal(ModalScreen[None]):
     }
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Close", show=False)]
+    BINDINGS = [Binding("escape", "cancel", tr("Close"), show=False)]
 
     # Nothing skipped unless the summary says so: a modal built without the
     # argument (or by an older caller) still renders.
@@ -219,24 +223,35 @@ class FleetScanSummaryModal(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         total = len(self._succeeded) + len(self._failed) + len(self._skipped)
-        skipped_text = (
-            f", [dim]{len(self._skipped)} skipped: stopped[/dim]" if self._skipped else ""
-        )
+        if self._skipped:
+            title = tr(
+                "[bold $text-accent]Fleet scan complete[/bold $text-accent] — "
+                "[$text-success]{succeeded} succeeded[/$text-success], "
+                "[$text-error]{failed} failed[/$text-error], "
+                "[dim]{skipped} skipped: stopped[/dim] ({total} total)",
+                succeeded=len(self._succeeded),
+                failed=len(self._failed),
+                skipped=len(self._skipped),
+                total=total,
+            )
+        else:
+            title = tr(
+                "[bold $text-accent]Fleet scan complete[/bold $text-accent] — "
+                "[$text-success]{succeeded} succeeded[/$text-success], "
+                "[$text-error]{failed} failed[/$text-error] ({total} total)",
+                succeeded=len(self._succeeded),
+                failed=len(self._failed),
+                total=total,
+            )
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(
-                f"[bold $text-accent]Fleet scan complete[/bold $text-accent] — "
-                f"[$text-success]{len(self._succeeded)} succeeded[/$text-success], "
-                f"[$text-error]{len(self._failed)} failed[/$text-error]"
-                f"{skipped_text} ({total} total)",
-                id="fleet-scan-title",
-            ),
+            heading=Static(title, id="fleet-scan-title"),
             body=VerticalScroll(
                 Static(self._render_body(), id="fleet-scan-body"),
                 id="fleet-scan-failures",
             ),
             actions=DialogActions(
-                Button("OK", id="btn_close", variant="primary"),
+                Button(tr("OK"), id="btn_close", variant="primary"),
             ),
             id="fleet-scan-modal",
             size="standard",
@@ -257,18 +272,16 @@ class FleetScanSummaryModal(ModalScreen[None]):
 
         lines: List[str] = []
         if self._succeeded:
-            lines.append("[$text-success]Succeeded[/$text-success]:")
+            lines.append(tr("[$text-success]Succeeded[/$text-success]:"))
             for name in self._succeeded:
                 lines.append(f"  • {escape(name)}")
             lines.append("")
         if self._failed:
-            lines.append("[$text-error]Failed[/$text-error]:")
+            lines.append(tr("[$text-error]Failed[/$text-error]:"))
             for entry in self._failed:
                 reason = _s(entry.get("reason", "unknown"))
-                lines.append(
-                    f"  • {escape(entry['instance'])}  "
-                    f"[dim](reason: {escape(reason)})[/dim]"
-                )
+                note = tr("[dim](reason: {reason})[/dim]", reason=escape(reason))
+                lines.append(f"  • {escape(entry['instance'])}  {note}")
                 for failure in entry.get("failures", [])[:3]:
                     msg = _s(failure.get("message", ""))
                     lines.append(
@@ -277,14 +290,18 @@ class FleetScanSummaryModal(ModalScreen[None]):
                     )
                 extra = len(entry.get("failures", [])) - 3
                 if extra > 0:
-                    lines.append(f"      [dim]… and {extra} more[/dim]")
+                    more = trn(
+                        "[dim]… and {count} more[/dim]", "[dim]… and {count} more[/dim]",
+                        count=extra,
+                    )
+                    lines.append(f"      {more}")
         if self._skipped:
             lines.append("")
-            lines.append("[dim]Skipped: stopped[/dim]:")
+            lines.append(tr("[dim]Skipped: stopped[/dim]:"))
             for name in self._skipped:
                 lines.append(f"  • {escape(name)}")
         if not lines:
-            lines.append("[dim]No activity.[/dim]")
+            lines.append(tr("[dim]No activity.[/dim]"))
         return "\n".join(lines)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -399,30 +416,32 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     })
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh_view", "Refresh view", show=True),
-        Binding("s", "scan_all", "Scan all", show=True),
-        Binding("S", "share_selected", "Share", show=True),
-        Binding("space", "toggle_mark", "Mark", show=True),
-        Binding("m", "mark_all", "Mark all", show=True),
-        Binding("f", "refresh_stale", "Refresh stale", show=True),
-        Binding("enter", "open_selected", "Open", show=True),
-        Binding("x", "clear_selected", "Clear", show=True),
-        Binding("a", "toggle_auto_scan", "Toggle auto-scan", show=True),
-        Binding("a", "drift_ack", "Ack", show=True),
-        Binding("u", "drift_unack", "Unacknowledged only", show=True),
-        Binding("enter", "drift_view_diff", "Diff", show=True),
-        Binding("o", "drift_open_server", "Open server", show=True),
-        Binding("m", "drift_open_memory", "Open memory", show=True),
-        Binding("ctrl+s", "export_start", "Export", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh_view", tr("Refresh view"), show=True),
+        Binding("s", "scan_all", tr("Scan all"), show=True),
+        Binding("S", "share_selected", tr("Share"), show=True),
+        Binding("space", "toggle_mark", trc("verb", "Mark"), show=True),
+        Binding("m", "mark_all", tr("Mark all"), show=True),
+        Binding("f", "refresh_stale", tr("Refresh stale"), show=True),
+        Binding("enter", "open_selected", trc("verb", "Open"), show=True),
+        Binding("x", "clear_selected", trc("verb", "Clear"), show=True),
+        Binding("a", "toggle_auto_scan", tr("Toggle auto-scan"), show=True),
+        # TRANSLATORS: short for "acknowledge" a drift event.
+        Binding("a", "drift_ack", tr("Ack"), show=True),
+        Binding("u", "drift_unack", tr("Unacknowledged only"), show=True),
+        # TRANSLATORS: show the differences of a drift event.
+        Binding("enter", "drift_view_diff", tr("Diff"), show=True),
+        Binding("o", "drift_open_server", tr("Open server"), show=True),
+        Binding("m", "drift_open_memory", tr("Open memory"), show=True),
+        Binding("ctrl+s", "export_start", tr("Export"), show=True),
         # One key for the Open Memory Sync button of whichever tab is open: the
         # mixin skips the binding whose button is on the other tab.
-        Binding("y", "press_button('btn-drift-open-sync')", "Memory Sync", show=True),
-        Binding("y", "press_button('btn-export-open-sync')", "Memory Sync", show=True),
-        Binding("1", "press_button('btn-export-preset-7d')", "Last 7d", show=False),
-        Binding("2", "press_button('btn-export-preset-30d')", "Last 30d", show=False),
-        Binding("3", "press_button('btn-export-preset-90d')", "Last 90d", show=False),
-        Binding("4", "press_button('btn-export-preset-all')", "All time", show=False),
+        Binding("y", "press_button('btn-drift-open-sync')", tr("Memory Sync"), show=True),
+        Binding("y", "press_button('btn-export-open-sync')", tr("Memory Sync"), show=True),
+        Binding("1", "press_button('btn-export-preset-7d')", tr("Last 7d"), show=False),
+        Binding("2", "press_button('btn-export-preset-30d')", tr("Last 30d"), show=False),
+        Binding("3", "press_button('btn-export-preset-90d')", tr("Last 90d"), show=False),
+        Binding("4", "press_button('btn-export-preset-all')", tr("All time"), show=False),
     ]
 
     # Row keys (see _row_key) of the servers marked to share together. Kept
@@ -490,15 +509,15 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         )
 
         yield SafeHeader()
-        yield WorkspaceControls("Fleet memory")
+        yield WorkspaceControls(tr("Fleet memory"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="memory-container", classes="workspace-content"):
                 yield BusyIndicator(id="read_loading", classes="read-loading")
                 yield Container(
-                    Static("[bold]Fleet memory[/bold]", id="memory-title"),
+                    Static(tr("[bold]Fleet memory[/bold]"), id="memory-title"),
                     Static(
-                        "AI-queryable server memory across your fleet.",
+                        tr("AI-queryable server memory across your fleet."),
                         id="memory-subtitle",
                     ),
                     id="fleet-memory-context",
@@ -507,7 +526,8 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                     initial=self._TAB_IDS[self._initial_tab],
                     id="memory_tabs",
                 ):
-                    with TabPane("Fleet", id="mem_tab_fleet"):
+                    # TRANSLATORS: tab listing all servers.
+                    with TabPane(tr("Fleet"), id="mem_tab_fleet"):
                         yield Static("", id="fleet-memory-status")
                         yield Static("", id="fleet-auto-scan-status")
                         # Live progress line for bulk scans — hidden when idle so
@@ -522,9 +542,10 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                             self._empty_state(),
                             id="fleet-memory-table-card",
                         )
-                    with TabPane("Drift", id="mem_tab_drift"):
+                    # TRANSLATORS: tab listing changes found on servers.
+                    with TabPane(tr("Drift"), id="mem_tab_drift"):
                         yield MemoryDriftPane(busy=self._read_loading, id="memory_drift_pane")
-                    with TabPane("Export", id="mem_tab_export"):
+                    with TabPane(trc("tab title", "Export"), id="mem_tab_export"):
                         yield MemoryExportPane(id="memory_export_pane")
         yield Footer()
 
@@ -532,13 +553,18 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     def _toolbar() -> ActionRow:
         """Every fleet action in one row that shortens itself instead of clipping."""
         return _FleetActionRow(
-            ActionButton("Scan all servers", "s", short="Scan all", role="primary", id="btn_scan_all"),
-            ActionButton("Refresh stale", "f", short="Stale", id="btn_refresh_stale"),
-            ActionButton("Auto-scan: off", "a", short="Auto: off", id="btn_toggle_auto_scan"),
-            ActionButton("Refresh view", "r", short="Refresh", id="btn_refresh_view"),
-            ActionButton("Open", "enter", id="btn_open"),
-            ActionButton("Share", "S", id="btn_share"),
-            ActionButton("Clear", "x", role="error", id="btn_clear"),
+            ActionButton(
+                tr("Scan all servers"), "s", short=tr("Scan all"), role="primary", id="btn_scan_all",
+            ),
+            ActionButton(
+                tr("Refresh stale"), "f",
+                short=trc("short button label", "Stale"), id="btn_refresh_stale",
+            ),
+            ActionButton(tr("Auto-scan: off"), "a", short=tr("Auto: off"), id="btn_toggle_auto_scan"),
+            ActionButton(tr("Refresh view"), "r", short=tr("Refresh"), id="btn_refresh_view"),
+            ActionButton(trc("verb", "Open"), "enter", id="btn_open"),
+            ActionButton(tr("Share"), "S", id="btn_share"),
+            ActionButton(trc("verb", "Clear"), "x", role="error", id="btn_clear"),
             id="memory-actions",
         )
 
@@ -546,9 +572,9 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     def _empty_state() -> Vertical:
         """What Fleet Memory is, in place of a table with no rows (hidden until loaded)."""
         return Vertical(
-            Static("No server memory cached yet", id="fleet-empty-title"),
+            Static(tr("No server memory cached yet"), id="fleet-empty-title"),
             Static(_EMPTY_TEXT, id="fleet-empty-text"),
-            ActionButton("Scan all servers now", role="primary", id="btn_empty_scan"),
+            ActionButton(tr("Scan all servers now"), role="primary", id="btn_empty_scan"),
             id="fleet-memory-empty",
             classes="hidden",
         )
@@ -558,7 +584,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         """The same offer above a table whose servers have no memory yet (hidden until loaded)."""
         return Horizontal(
             Static(_BANNER_TEXT, id="fleet-banner-text"),
-            ActionButton("Scan all servers now", role="primary", id="btn_banner_scan"),
+            ActionButton(tr("Scan all servers now"), role="primary", id="btn_banner_scan"),
             id="fleet-memory-banner",
             classes="hidden",
         )
@@ -569,16 +595,18 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         follow_theme(self, "#fleet-memory-table", self._redraw_table)
         table = self.query_one("#fleet-memory-table", DataTable)
         table.cursor_type = "row"
-        table.add_column("Name", key="name")
-        table.add_column("ID", key="id")
-        table.add_column("Provider", key="provider", width=10)
-        table.add_column("Source", key="source", width=8)
-        table.add_column("Memory", key="status", width=16)
-        table.add_column("Shared with", key="shared_with", width=_SHARED_WIDTH)
-        table.add_column("Modules", key="modules", width=10)
-        table.add_column("Drift 7d", key="drift_7d", width=6)
-        table.add_column("Last probed", key="age", width=14)
-        table.add_column("Last scan", key="reason", width=_REASON_WIDTH)
+        table.add_column(tr("Name"), key="name")
+        table.add_column(tr("ID"), key="id")
+        table.add_column(tr("Provider"), key="provider", width=10)
+        table.add_column(
+            trc("memory source", "Source"), key="source", width=_SOURCE_WIDTH
+        )
+        table.add_column(tr("Memory"), key="status", width=_STATUS_WIDTH)
+        table.add_column(tr("Shared with"), key="shared_with", width=_SHARED_WIDTH)
+        table.add_column(tr("Modules"), key="modules", width=10)
+        table.add_column(tr("Drift 7d"), key="drift_7d", width=6)
+        table.add_column(tr("Last probed"), key="age", width=14)
+        table.add_column(tr("Last scan"), key="reason", width=_REASON_WIDTH)
         self._refresh_auto_scan_status()
         self._sync_compact_buttons()
         self.call_after_refresh(self._sync_compact_buttons)
@@ -613,8 +641,8 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         if getattr(self.app, "_fleet_manual_scan_in_progress", False):
             self._scanning = True
             self._set_progress(
-                "[$text-accent]Fleet scan in progress…[/$text-accent]",
-                note="Fleet scan in progress…",
+                tr("[$text-accent]Fleet scan in progress…[/$text-accent]"),
+                note=tr("Fleet scan in progress…"),
             )
         self.refresh_tab_gates()
         if self._initial_tab == "fleet":
@@ -1120,21 +1148,21 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             self._populate_table()
             return
 
-        with self._read_loading.running('Loading fleet memory…'):
+        with self._read_loading.running(tr('Loading fleet memory…')):
             try:
                 merged = await fleet_service.get_merged_fleet(
                     hidden_ids=folded_share_ids(self.app)
                 )
             except BackendMaintenance:
                 self.app.notify(
-                    "Memory cloud sync is in maintenance — showing local data only.",
+                    tr("Memory cloud sync is in maintenance — showing local data only."),
                     severity="warning",
                 )
                 self._populate_table()
                 return
             except UpsellRequired:
                 self.app.notify(
-                    "Memory cloud sync requires a paid plan — showing local data only.",
+                    tr("Memory cloud sync requires a paid plan — showing local data only."),
                     severity="information",
                 )
                 self._populate_table()
@@ -1363,7 +1391,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         With rows the table always has a selected one, so rows are all it takes.
         """
         enabled = bool(self._rows)
-        reason = None if enabled else "No servers have memory yet: scan the fleet first."
+        reason = None if enabled else tr("No servers have memory yet: scan the fleet first.")
         for button_id in _ROW_BUTTONS:
             button = self.query_one(f"#{button_id}", ActionButton)
             button.disabled = not enabled
@@ -1390,10 +1418,12 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _set_scan_labels(self, count: int) -> None:
         """Show how many servers a scan would probe, on the toolbar's scan button."""
-        suffix = f" ({count})" if count else ""
-        self.query_one("#btn_scan_all", ActionButton).set_text(
-            f"Scan all servers{suffix}", short=f"Scan all{suffix}"
-        )
+        if count:
+            words = trn("Scan all servers ({count})", "Scan all servers ({count})", count=count)
+            short = trn("Scan all ({count})", "Scan all ({count})", count=count)
+        else:
+            words, short = tr("Scan all servers"), tr("Scan all")
+        self.query_one("#btn_scan_all", ActionButton).set_text(words, short=short)
         # A longer label may need another layout of the row.
         self._refit_actions()
 
@@ -1507,16 +1537,34 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         total = len(rows)
         # Early in the line: a narrow terminal cuts its end.
         yours = sum(1 for row in rows if row.get("shared_with"))
-        return (
-            f"[dim]{total} instance{'s' if total != 1 else ''}  ·  "
-            + (f"[$text-accent]{yours} shared with a team[/$text-accent]  ·  " if yours else "")
-            + f"[$text-success]{fresh} fresh[/$text-success]  ·  "
-            f"[$text-warning]{stale} stale[/$text-warning]  ·  "
-            f"{none_count} not probed  ·  "
-            f"[$text-error]{opt_out} opted-out[/$text-error]"
-            + (f"  ·  {shared} shared by a team" if shared else "")
-            + "[/dim]"
-        )
+        parts = [trn("{count} instance", "{count} instances", count=total)]
+        if yours:
+            parts.append(trn(
+                "[$text-accent]{count} shared with a team[/$text-accent]",
+                "[$text-accent]{count} shared with a team[/$text-accent]",
+                count=yours,
+            ))
+        parts += [
+            trn(
+                "[$text-success]{count} fresh[/$text-success]",
+                "[$text-success]{count} fresh[/$text-success]",
+                count=fresh,
+            ),
+            trn(
+                "[$text-warning]{count} stale[/$text-warning]",
+                "[$text-warning]{count} stale[/$text-warning]",
+                count=stale,
+            ),
+            trn("{count} not probed", "{count} not probed", count=none_count),
+            trn(
+                "[$text-error]{count} opted-out[/$text-error]",
+                "[$text-error]{count} opted-out[/$text-error]",
+                count=opt_out,
+            ),
+        ]
+        if shared:
+            parts.append(trn("{count} shared by a team", "{count} shared by a team", count=shared))
+        return f"[dim]{'  ·  '.join(parts)}[/dim]"
 
     def _selected_row(self) -> Optional[Dict[str, Any]]:
         table = self.query_one("#fleet-memory-table", DataTable)
@@ -1637,20 +1685,23 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         count = len(self.marked_ids())
         if not count:
             return line
-        return (
-            f"[bold $text-accent]{count} marked[/bold $text-accent]"
-            f"[dim] (S shares them)  ·  [/dim]{line}"
+        marked = trn(
+            "[bold $text-accent]{count} marked[/bold $text-accent]",
+            "[bold $text-accent]{count} marked[/bold $text-accent]",
+            count=count,
         )
+        hint = tr("({key} shares them)", key="S")
+        return f"{marked}[dim] {hint}  ·  [/dim]{line}"
 
     def action_toggle_mark(self) -> None:
         """Mark or unmark the selected server, then move to the next row."""
         row = self._selected_row()
         if not row:
-            self.app.notify("Select a row first.", severity="warning")
+            self.app.notify(tr("Select a row first."), severity="warning")
             return
         if not self._is_markable(row):
             self.app.notify(
-                "This server is shared by a team and is read-only.", severity="warning"
+                tr("This server is shared by a team and is read-only."), severity="warning"
             )
             return
         key = self._row_key(row)
@@ -1666,7 +1717,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         """Mark every server of the user's own; when all are marked, clear the marks."""
         keys = {self._row_key(row) for row in self._rows if self._is_markable(row)}
         if not keys:
-            self.app.notify("There is no server of your own to mark.", severity="warning")
+            self.app.notify(tr("There is no server of your own to mark."), severity="warning")
             return
         self._marked = frozenset() if keys <= self._marked else self._marked | keys
         self._redraw_table()
@@ -1738,7 +1789,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         self._refresh_auto_scan_status()
         self._launch_populate()
-        self.app.notify("Fleet memory view refreshed.")
+        self.app.notify(tr("Fleet memory view refreshed."))
 
     def action_drift_ack(self) -> None:
         try:
@@ -1805,7 +1856,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     def action_open_selected(self) -> None:
         row = self._selected_row()
         if not row:
-            self.app.notify("Select a row first.", severity="warning")
+            self.app.notify(tr("Select a row first."), severity="warning")
             return
         from servonaut.screens.memory import MemoryScreen
         # The app's own record, so demo mode keeps redacting what the screen
@@ -1819,10 +1870,12 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         marked = [row for row in self._rows if self._row_key(row) in self._marked]
         row = self._selected_row()
         if not marked and not row:
-            self.app.notify("Select a row first.", severity="warning")
+            self.app.notify(tr("Select a row first."), severity="warning")
             return
         if not marked and (row.get("memory_only") or self._only_a_teams_copy(row)):
-            self.app.notify("This server is shared by a team and is read-only.", severity="warning")
+            self.app.notify(
+                tr("This server is shared by a team and is read-only."), severity="warning"
+            )
             return
         auth = getattr(self.app, "auth_service", None)
         if auth is None or not auth.has_feature("memory_team_share"):
@@ -1853,17 +1906,22 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     def action_clear_selected(self) -> None:
         row = self._selected_row()
         if not row:
-            self.app.notify("Select a row first.", severity="warning")
+            self.app.notify(tr("Select a row first."), severity="warning")
             return
         if row.get("memory_only"):
-            self.app.notify("This server is shared by a team and is read-only.", severity="warning")
+            self.app.notify(
+                tr("This server is shared by a team and is read-only."), severity="warning"
+            )
             return
         from servonaut.screens.memory import SimpleConfirmModal
 
-        question = Content.assemble(
-            "Clear the cached memory and notes for ",
-            literal(str(row["name"]), "bold"),
-            "? This cannot be undone.",
+        question = message_content(
+            tr(
+                "Clear the cached memory and notes for [bold]{server}[/bold]? "
+                "This cannot be undone.",
+                server="${server}",
+            ),
+            server=str(row["name"]),
         )
         self.app.push_screen(
             SimpleConfirmModal(question), lambda yes: self._clear_confirmed(yes, row)
@@ -1875,14 +1933,16 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory subsystem not wired.", severity="error")
+            self.app.notify(tr("Memory subsystem not wired."), severity="error")
             return
         try:
             memory_service.clear(row["id"], provider=row["provider"])
         except Exception as exc:  # noqa: BLE001 — UI helper, always recover
-            self.app.notify(f"Clear failed: {exc}", severity="error", markup=False)
+            self.app.notify(
+                tr("Clear failed: {error}", error=str(exc)), severity="error", markup=False,
+            )
             return
-        self.app.notify(f"Cleared memory for {row['name']}.", markup=False)
+        self.app.notify(tr("Cleared memory for {server}.", server=row["name"]), markup=False)
         self._populate_table()
 
     def action_scan_all(self) -> None:
@@ -1950,10 +2010,10 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
     def _launch_bulk_scan(self, stale_only: bool) -> None:
         memory_service = getattr(self.app, "memory_service", None)
         if memory_service is None:
-            self.app.notify("Memory subsystem not wired.", severity="error")
+            self.app.notify(tr("Memory subsystem not wired."), severity="error")
             return
         if getattr(self.app, "_fleet_manual_scan_in_progress", False):
-            self.app.notify("A fleet scan is already in progress.", severity="warning")
+            self.app.notify(tr("A fleet scan is already in progress."), severity="warning")
             return
 
         # Show a pre-scan count using eligible_instances so the user knows
@@ -1975,17 +2035,20 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if not instances:
             msg = (
-                "No stale memory to refresh."
+                tr("No stale memory to refresh.")
                 if stale_only
-                else "No instances available to scan."
+                else tr("No instances available to scan.")
             )
             self.app.notify(msg, markup=False)
             return
 
+        scanning = tr(
+            "[$text-accent]Scanning {done} / {total}[/$text-accent]", done=0, total=len(instances),
+        )
+        parallel = tr("[dim](parallel: {limit})[/dim]", limit=_MAX_PARALLEL_FLEET_PROBES)
         self._set_progress(
-            f"[$text-accent]Scanning 0 / {len(instances)}[/$text-accent]  "
-            f"[dim](parallel: {_MAX_PARALLEL_FLEET_PROBES})[/dim]",
-            note=f"Scanning 0 of {len(instances)}…",
+            f"{scanning}  {parallel}",
+            note=tr("Scanning {done} of {total}…", done=0, total=len(instances)),
         )
         logger.info("Fleet scan launched: %d instance(s), stale_only=%s",
                     len(instances), stale_only)
@@ -1998,15 +2061,18 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         )
         if not started:
             self._set_progress("")
-            self.app.notify("A fleet scan is already in progress.", severity="warning")
+            self.app.notify(tr("A fleet scan is already in progress."), severity="warning")
             return
         self._scanning = True
         if self._loaded:
             self._sync_chrome()
-        self.app.notify(
-            f"Scanning {len(instances)} instance(s) in the background — "
-            "you can leave this panel and it will finish."
-        )
+        self.app.notify(trn(
+            "Scanning {count} instance in the background — "
+            "you can leave this panel and it will finish.",
+            "Scanning {count} instances in the background — "
+            "you can leave this panel and it will finish.",
+            count=len(instances),
+        ))
 
     def _set_progress(self, markup: str, note: str = "") -> None:
         """Update the in-screen progress line; empty markup hides the row.
@@ -2044,12 +2110,18 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
                 name = self.app.redaction_service.redact_name(name)
             except Exception:
                 pass
-        colour = "$text-success" if progress.succeeded else "$text-error"
+        scanning = tr(
+            "[$text-accent]Scanning {done} / {total}[/$text-accent]",
+            done=progress.completed,
+            total=progress.total,
+        )
+        if progress.succeeded:
+            last = tr("[$text-success]last: {server} ✓[/$text-success]", server=escape(name))
+        else:
+            last = tr("[$text-error]last: {server} ✗[/$text-error]", server=escape(name))
         self._set_progress(
-            f"[$text-accent]Scanning {progress.completed} / {progress.total}[/$text-accent]  "
-            f"·  [{colour}]last: {escape(name)} "
-            f"{'✓' if progress.succeeded else '✗'}[/{colour}]",
-            note=f"Scanning {progress.completed} of {progress.total}…",
+            f"{scanning}  ·  {last}",
+            note=tr("Scanning {done} of {total}…", done=progress.completed, total=progress.total),
         )
         # Live row update — flip Memory/Modules/Age cells for the just-probed
         # instance without waiting for the full scan to complete.
@@ -2155,7 +2227,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         fleet_scan_service = getattr(self.app, "fleet_scan_service", None)
         if fleet_scan_service is None:
             self._scanning = False
-            self.app.notify("Fleet scan service not available.", severity="error")
+            self.app.notify(tr("Fleet scan service not available."), severity="error")
             return
 
         try:
@@ -2168,14 +2240,14 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.info("Fleet scan cancelled")
             self._set_progress("")
             self._scanning = False
-            self.app.notify("Fleet scan cancelled.", severity="warning")
+            self.app.notify(tr("Fleet scan cancelled."), severity="warning")
             return
         except Exception as exc:  # noqa: BLE001 — worker must not disappear
             logger.exception("Fleet scan crashed")
             self._set_progress("")
             self._scanning = False
             self.app.notify(
-                f"Fleet scan crashed: {exc}",
+                tr("Fleet scan crashed: {error}", error=str(exc)),
                 severity="error",
                 markup=False,
             )
@@ -2189,7 +2261,7 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         self._refresh_auto_scan_status()
         self._launch_populate()
         self.app.notify(
-            f"Fleet scan done: {result.summary_text()}.",
+            tr("Fleet scan done: {summary}.", summary=result.summary_text()),
             markup=False,
         )
         if result.failed:
@@ -2249,21 +2321,23 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         """
         config_manager = getattr(self.app, "config_manager", None)
         if config_manager is None:
-            return "[dim]○ Auto-scan off[/dim]"
+            return tr("[dim]○ Auto-scan off[/dim]")
         cfg = config_manager.get()
         memory_cfg = getattr(cfg, "memory", None)
         if memory_cfg is None or not memory_cfg.enabled or not memory_cfg.auto_scan_enabled:
-            return "[dim]○ Auto-scan off[/dim]"
+            return tr("[dim]○ Auto-scan off[/dim]")
 
         last_run = getattr(self.app, "_fleet_auto_scan_last_run", 0.0)
         interval = getattr(memory_cfg, "auto_scan_interval_seconds", 86400)
 
         if last_run == 0.0:
-            return "[$text-success]● Auto-scan on · scheduled[/$text-success]"
+            return tr("[$text-success]● Auto-scan on · scheduled[/$text-success]")
 
         seconds_until = max(0.0, (last_run + interval) - time.time())
         hours_until = int(seconds_until // 3600)
-        return f"[$text-success]● Auto-scan on · next in ~{hours_until}h[/$text-success]"
+        return tr(
+            "[$text-success]● Auto-scan on · next in ~{hours}h[/$text-success]", hours=hours_until,
+        )
 
     def _refresh_auto_scan_status(self) -> None:
         """Update the ``#fleet-auto-scan-status`` widget with current state."""
@@ -2272,10 +2346,11 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception:
             return
         widget.update(self._auto_scan_status_text())
-        state = "on" if self._auto_scan_enabled() else "off"
-        self.query_one("#btn_toggle_auto_scan", ActionButton).set_text(
-            f"Auto-scan: {state}", short=f"Auto: {state}"
-        )
+        if self._auto_scan_enabled():
+            words, short = tr("Auto-scan: on"), tr("Auto: on")
+        else:
+            words, short = tr("Auto-scan: off"), tr("Auto: off")
+        self.query_one("#btn_toggle_auto_scan", ActionButton).set_text(words, short=short)
         self._refit_actions()
 
     def _auto_scan_enabled(self) -> bool:
@@ -2296,13 +2371,13 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         """
         config_manager = getattr(self.app, "config_manager", None)
         if config_manager is None:
-            self.app.notify("Configuration not available.", severity="error")
+            self.app.notify(tr("Configuration not available."), severity="error")
             return
 
         cfg = config_manager.get()
         memory_cfg = getattr(cfg, "memory", None)
         if memory_cfg is None:
-            self.app.notify("Memory config not available.", severity="error")
+            self.app.notify(tr("Memory config not available."), severity="error")
             return
 
         new_enabled = not memory_cfg.auto_scan_enabled
@@ -2312,14 +2387,18 @@ class FleetMemoryScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             config_manager.update(memory=updated_memory)
         except Exception as exc:  # noqa: BLE001
-            self.app.notify(f"Failed to save config: {exc}", severity="error", markup=False)
+            self.app.notify(
+                tr("Failed to save config: {error}", error=str(exc)),
+                severity="error",
+                markup=False,
+            )
             return
 
         if new_enabled:
             interval_h = max(1, getattr(updated_memory, "auto_scan_interval_seconds", 86400) // 3600)
-            self.app.notify(f"Auto-scan enabled — runs every ~{interval_h}h.")
+            self.app.notify(tr("Auto-scan enabled — runs every ~{hours}h.", hours=interval_h))
         else:
-            self.app.notify("Auto-scan disabled.")
+            self.app.notify(tr("Auto-scan disabled."))
 
         # Start or cancel the loop promptly based on the new flag.
         refresh_loop = getattr(self.app, "_refresh_fleet_auto_scan_loop", None)

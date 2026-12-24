@@ -16,6 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Static
 
 from servonaut.config.accounts import HETZNER
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._hetzner_image_write import redact_resource
 from servonaut.screens._provider_accounts import (
@@ -36,37 +37,44 @@ if TYPE_CHECKING:
 
 _PLAN_ID = re.compile(r"[0-9a-f]{32}")
 _DEMO_KEYS = [Binding("ctrl+e,ctrl+shift+d", "demo", show=False, priority=True)]
-_START = "Preview a cleanup or open an existing plan by ID."
+_START = tr("Preview a cleanup or open an existing plan by ID.")
 _REASONS = {
-    "no_creation_receipt": "No verified opted-in creation receipt",
-    "previous_deletion_unverified": "Previous deletion still needs verification",
-    "already_missing": "Server already absent",
-    "server_unverified": "Could not verify the current server",
-    "marker_changed": "Creation marker changed",
-    "creation_time_changed": "Creation time changed",
-    "delete_protected": "Deletion is protected",
-    "deletion_unverified": "Provider deletion is unverified",
-    "confirmed_absent": "Absence verified",
-    "deletion_failed": "Provider reported deletion failure",
+    "no_creation_receipt": tr("No verified opted-in creation receipt"),
+    "previous_deletion_unverified": tr("Previous deletion still needs verification"),
+    "already_missing": tr("Server already absent"),
+    "server_unverified": tr("Could not verify the current server"),
+    "marker_changed": tr("Creation marker changed"),
+    "creation_time_changed": tr("Creation time changed"),
+    "delete_protected": tr("Deletion is protected"),
+    "deletion_unverified": tr("Provider deletion is unverified"),
+    "confirmed_absent": tr("Absence verified"),
+    "deletion_failed": tr("Provider reported deletion failure"),
+}
+_STATUS_WORDS = {
+    "ready": trc("cleanup result", "Ready"),
+    "deleted": trc("cleanup result", "Deleted"),
+    "failed": trc("cleanup result", "Failed"),
+    "skipped": trc("cleanup result", "Skipped"),
+    "unknown": trc("cleanup result", "Unknown"),
 }
 _LAST_PLAN: WeakKeyDictionary[ServonautApp, dict[tuple[str, HetznerService], str]] = WeakKeyDictionary()
 
 
 def _shown(app: Any, value: object, *, identifier: bool = False) -> str:
     if app.demo_mode and app.redaction_service is None:
-        return "Hidden"
+        return tr("Hidden")
     return single_line_text(str(redact_resource(app, value, identifier=identifier)))
 
 
 def _project_label(app: Any, account: str) -> str:
     if account and app.demo_mode and app.redaction_service is None:
-        return "Hidden"
-    return shown_label(app, account) if account else "Default"
+        return tr("Hidden")
+    return shown_label(app, account) if account else tr("Default")
 
 
 def _row_label(app: Any, row: dict) -> str:
-    name = _shown(app, row.get("name") or "Unnamed")
-    return f"{name} · ID {_shown(app, row['id'], identifier=True)}"
+    name = _shown(app, row.get("name") or tr("Unnamed"))
+    return tr("{name} · ID {id}", name=name, id=_shown(app, row["id"], identifier=True))
 
 
 def _reason(row: dict) -> str:
@@ -75,25 +83,31 @@ def _reason(row: dict) -> str:
 
 
 def _plan_lines(app: Any, account: str, plan: dict) -> list[str]:
-    lines = [f"Project · {_project_label(app, account)}", f"Plan ID · {_shown(app, plan['plan_id'], identifier=True)}"]
+    lines = [
+        tr("Project · {project}", project=_project_label(app, account)),
+        tr("Plan ID · {id}", id=_shown(app, plan["plan_id"], identifier=True)),
+    ]
     expires = plan.get("expires_at")
     if expires is not None:
-        expiry = datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-        lines.append(f"Review expires · {expiry}")
+        expiry = datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")  # not-ui: date format
+        lines.append(tr("Review expires · {time}", time=expiry))
     if "candidates" in plan:
         candidates = plan["candidates"]
-        lines.extend(("", f"Servers to delete · {len(candidates)}"))
+        heading = trn("Servers to delete · {count}", "Servers to delete · {count}", count=len(candidates))
+        lines.extend(("", heading))
         lines.extend(_row_label(app, row) for row in candidates)
     if "results" in plan:
-        lines.extend(("", "Per-server results"))
+        lines.extend(("", tr("Per-server results")))
         for row in plan["results"]:
             reason = _reason(row)
-            status = row["status"].capitalize()
-            lines.append(f"{_row_label(app, row)} · {status}" + (f" · {reason}" if reason else ""))
+            status = _STATUS_WORDS.get(row["status"], row["status"].capitalize())
+            lines.append(" · ".join([_row_label(app, row), status, *([reason] if reason else [])]))
             if row.get("action_id") is not None:
-                lines.append(f"  Action ID · {_shown(app, row['action_id'], identifier=True)}")
+                action = tr("Action ID · {id}", id=_shown(app, row["action_id"], identifier=True))
+                lines.append(f"  {action}")
     skipped = plan.get("skipped", [])
-    lines.extend(("", f"Skipped during preview · {len(skipped)}"))
+    heading = trn("Skipped during preview · {count}", "Skipped during preview · {count}", count=len(skipped))
+    lines.extend(("", heading))
     lines.extend(f"{_row_label(app, row)} · {_reason(row)}" for row in skipped)
     return lines
 
@@ -106,7 +120,7 @@ class HetznerCleanupReview(ModalScreen[bool]):
     """Type the exact saved confirmation for the displayed eligible IDs."""
 
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
-    BINDINGS = [Binding("escape", "cancel", "Cancel"), *_DEMO_KEYS]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel")), *_DEMO_KEYS]
 
     def __init__(self, account: str, plan: dict) -> None:
         super().__init__(classes="dialog-screen")
@@ -117,24 +131,25 @@ class HetznerCleanupReview(ModalScreen[bool]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Delete reviewed disposable servers[/bold]"),
+            heading=Static(tr("[bold]Delete reviewed disposable servers[/bold]")),
             body=DialogBody(Static(self._description(), id="hetzner_cleanup_review_detail")),
             status=Vertical(Static(self._confirmation_prompt(), id="hetzner_cleanup_confirmation"),
                             Input(id="confirm_input", password=self.app.demo_mode)),
-            actions=DialogActions(Button("Cancel", id="btn_cancel"),
-                                  Button("Delete reviewed servers", variant="error", id="btn_confirm", disabled=True)),
+            actions=DialogActions(Button(tr("Cancel"), id="btn_cancel"),
+                                  Button(tr("Delete reviewed servers"), variant="error", id="btn_confirm",
+                                         disabled=True)),
             severity="danger", size="large",
         )
         yield Footer()
 
     def _description(self) -> Content:
         lines = _plan_lines(self.app, self._account, self._plan)
-        lines.insert(1, "Delete the reviewed server IDs permanently. Each server is rechecked before deletion.")
+        lines.insert(1, tr("Delete the reviewed server IDs permanently. Each server is rechecked before deletion."))
         return literal("\n".join(lines))
 
     def _confirmation_prompt(self) -> Content:
-        prompt = ("Confirmation code hidden in demo mode." if self.app.demo_mode
-                  else f"Type the exact confirmation code below\n{self._plan['confirmation']}")
+        prompt = (tr("Confirmation code hidden in demo mode.") if self.app.demo_mode
+                  else tr("Type the exact confirmation code below\n{code}", code=self._plan["confirmation"]))
         return literal(prompt, "bold")
 
     def on_mount(self) -> None:
@@ -173,17 +188,18 @@ class HetznerCleanupReview(ModalScreen[bool]):
 
 class HetznerCleanupOpenPlan(ModalScreen[str | None]):
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
-    BINDINGS = [Binding("escape", "cancel", "Cancel"), *_DEMO_KEYS]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel")), *_DEMO_KEYS]
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("Open a cleanup plan"),
-            body=DialogBody(Static("Enter the saved plan ID from this project."),
+            heading=Static(tr("Open a cleanup plan")),
+            body=DialogBody(Static(tr("Enter the saved plan ID from this project.")),
                             Input(id="hetzner_cleanup_plan_id", password=self.app.demo_mode)),
-            actions=DialogActions(Button("Cancel", id="btn_hetzner_cleanup_open_cancel"),
-                                  Button("Open plan", id="btn_hetzner_cleanup_open_submit", variant="primary", disabled=True)),
+            actions=DialogActions(Button(tr("Cancel"), id="btn_hetzner_cleanup_open_cancel"),
+                                  Button(tr("Open plan"), id="btn_hetzner_cleanup_open_submit", variant="primary",
+                                         disabled=True)),
         )
         yield Footer()
 
@@ -219,7 +235,7 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 104
     AUTO_FOCUS = "#btn_hetzner_cleanup_preview"
-    BINDINGS = [Binding("escape", "back", "Back")]
+    BINDINGS = [Binding("escape", "back", tr("Back"))]
 
     def __init__(self, account: str | None = None) -> None:
         super().__init__()
@@ -233,25 +249,29 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner disposable cleanup")
+        yield WorkspaceControls(tr("Hetzner disposable cleanup"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_cleanup_workspace", classes="workspace-content"):
-                yield Static("Hetzner disposable cleanup", classes="screen-title")
-                yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label="Project",
+                yield Static(tr("Hetzner disposable cleanup"), classes="screen-title")
+                yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account, label=tr("Project"),
                                     id="hetzner_cleanup_project", always_show=True)
                 yield ActionRow(
-                    ActionButton("Preview cleanup", short="Preview", role="primary", id="btn_hetzner_cleanup_preview"),
-                    ActionButton("Apply reviewed", short="Apply", id="btn_hetzner_cleanup_apply", disabled=True),
-                    ActionButton("Open plan", id="btn_hetzner_cleanup_open"),
-                    ActionButton("Check status", short="Status", id="btn_hetzner_cleanup_status", disabled=True),
-                    ActionButton("Resume remaining", short="Resume", id="btn_hetzner_cleanup_resume", disabled=True),
-                    ActionButton("Back", "esc", id="btn_hetzner_cleanup_back"),
+                    ActionButton(tr("Preview cleanup"), short=trc("verb", "Preview"), role="primary",
+                                 id="btn_hetzner_cleanup_preview"),
+                    ActionButton(tr("Apply reviewed"), short=trc("verb", "Apply"), id="btn_hetzner_cleanup_apply",
+                                 disabled=True),
+                    ActionButton(tr("Open plan"), id="btn_hetzner_cleanup_open"),
+                    ActionButton(tr("Check status"), short=tr("Status"), id="btn_hetzner_cleanup_status",
+                                 disabled=True),
+                    ActionButton(tr("Resume remaining"), short=trc("verb", "Resume"),
+                                 id="btn_hetzner_cleanup_resume", disabled=True),
+                    ActionButton(tr("Back"), "esc", id="btn_hetzner_cleanup_back"),
                     id="hetzner_cleanup_actions",
                 )
                 yield Static(_START, id="hetzner_cleanup_status")
                 details = VerticalScroll(Static(id="hetzner_cleanup_detail"), id="hetzner_cleanup_detail_panel")
-                details.border_title = "Cleanup plan"
+                details.border_title = tr("Cleanup plan")
                 yield details
         yield Footer()
 
@@ -288,7 +308,7 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
         self._status = _START
         service = self._project()
         if service is None:
-            self._status = "Hetzner project unavailable. Check Settings → Hetzner."
+            self._status = tr("Hetzner project unavailable. Check Settings → Hetzner.")
         self._redraw()
         plan = _LAST_PLAN.get(self.app, {}).get((self._account, service)) if service is not None else None
         if plan:
@@ -314,7 +334,7 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
         if service is None or self._working or not self._current(service, self._generation):
             return
         self._working, self._error = True, None
-        self._status = "Preparing cleanup review…" if action == "preview" else "Loading cleanup plan…"
+        self._status = tr("Preparing cleanup review…") if action == "preview" else tr("Loading cleanup plan…")
         self._redraw()
         self.run_worker(self._operate(action, service, self._generation, plan_id))
 
@@ -325,11 +345,11 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
             if plan is not None and self._current(service, generation):
                 self._show_plan(service, plan)
             elif self._current(service, generation):
-                self._status = "No change submitted."
+                self._status = tr("No change submitted.")
         except Exception as exc:
             if self._current(service, generation):
                 self._error = single_line_text(str(exc))
-                self._status = "Could not complete the cleanup operation."
+                self._status = tr("Could not complete the cleanup operation.")
         finally:
             if self._current(service, generation):
                 self._working = False
@@ -355,7 +375,7 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
         if not approved or not self._current(service, generation):
             return None
         self._plan = {key: value for key, value in plan.items() if key != "confirmation"}
-        self._status = "Deleting the reviewed server IDs…"
+        self._status = tr("Deleting the reviewed server IDs…")
         self._redraw()
         task = asyncio.create_task(service.apply_disposable_cleanup(plan["plan_id"], confirmation=plan["confirmation"]))
         task.add_done_callback(_observe_submission)
@@ -366,15 +386,17 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
         _LAST_PLAN.setdefault(self.app, {})[(self._account, service)] = plan["plan_id"]
         self._deleted = self._deleted or any(row["status"] == "deleted" for row in plan.get("results", []))
         if plan.get("confirmation") and plan.get("candidates"):
-            self._status = "Review the exact server IDs before applying."
+            self._status = tr("Review the exact server IDs before applying.")
         elif any(row["status"] == "unknown" for row in plan.get("results", [])):
-            self._status = "Some deletions are unverified. Check their status for updates."
+            self._status = tr("Some deletions are unverified. Check their status for updates.")
         elif "results" in plan:
             states = [row["status"] for row in plan["results"]]
-            self._status = (f"Cleanup status · {states.count('deleted')} deleted · {states.count('ready')} ready · "
-                            f"{states.count('failed')} failed")
+            self._status = tr(
+                "Cleanup status · {deleted} deleted · {ready} ready · {failed} failed",
+                deleted=states.count("deleted"), ready=states.count("ready"), failed=states.count("failed"),
+            )
         else:
-            self._status = "No servers are eligible for disposable cleanup."
+            self._status = tr("No servers are eligible for disposable cleanup.")
         self.query_one("#hetzner_cleanup_detail_panel", VerticalScroll).scroll_home(animate=False)
 
     def _redraw(self) -> None:
@@ -383,7 +405,7 @@ class HetznerDisposableCleanupScreen(WorkspaceScreen):
             message = f"{message} {self._error}"
         self.query_one("#hetzner_cleanup_status", Static).update(literal(message, "$text-error" if self._error else "dim"))
         lines = _plan_lines(self.app, self._account, self._plan) if self._plan else [
-            "Only opted-in servers with a verified creation receipt are eligible.",
+            tr("Only opted-in servers with a verified creation receipt are eligible."),
         ]
         self.query_one("#hetzner_cleanup_detail", Static).update(literal("\n".join(lines)))
         self._sync_buttons()

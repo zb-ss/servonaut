@@ -290,7 +290,7 @@ async def test_project_listing_loading_clears_old_selection_and_restores_control
             else:
                 assert options.option_count == 1
                 assert options.get_option_at_index(0).id == "project-one"
-                assert status == "Found 1 project(s). Select one, then Test connection."
+                assert status == "Found 1 project. Select one, then Test connection."
             assert screen._selected_project_id == "" and app.screen is screen
         finally:
             held.release.set()

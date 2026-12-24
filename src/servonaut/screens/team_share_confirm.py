@@ -17,6 +17,7 @@ from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, SelectionList, Static
 from textual.widgets.selection_list import Selection
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.services.team_sharing import SHARE_ADDRESS, share_address
 from servonaut.services.vault.display import terminal_safe
@@ -33,10 +34,6 @@ def _server_name(server: dict) -> str:
     return str(server.get("name") or server.get("id") or "?")
 
 
-def _plural(count: int, word: str) -> str:
-    return f"{count} {word}" if count == 1 else f"{count} {word}s"
-
-
 class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]]):
     """Ask which of *servers* Share All may send to the team.
 
@@ -46,10 +43,10 @@ class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
-        Binding("ctrl+l", "press_button('share_confirm_all')", "Select all", show=False),
-        Binding("ctrl+n", "press_button('share_confirm_none')", "Select none", show=False),
-        Binding("ctrl+s", "press_button('share_confirm_share')", "Share", show=False),
+        Binding("escape", "cancel", tr("Cancel")),
+        Binding("ctrl+l", "press_button('share_confirm_all')", tr("Select all"), show=False),
+        Binding("ctrl+n", "press_button('share_confirm_none')", tr("Select none"), show=False),
+        Binding("ctrl+s", "press_button('share_confirm_share')", tr("Share"), show=False),
     ]
 
     # Shorter terminals get a shorter list, so Cancel and Share stay on screen.
@@ -106,24 +103,24 @@ class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]
             body=DialogBody(
                 Static("", id="share_confirm_intro"),
                 Horizontal(
-                    Button(action_label("Select all", "ctrl+l"), id="share_confirm_all"),
-                    Button(action_label("Select none", "ctrl+n"), id="share_confirm_none"),
+                    Button(action_label(tr("Select all"), "ctrl+l"), id="share_confirm_all"),
+                    Button(action_label(tr("Select none"), "ctrl+n"), id="share_confirm_none"),
                     id="share_confirm_pick",
                 ),
                 SelectionList(id="share_confirm_list"),
-                Static("Highlight a server to edit its name, SSH username and port:", id="share_confirm_editor_label"),
-                Input(placeholder="Server name", id="share_confirm_name"),
+                Static(tr("Highlight a server to edit its name, SSH username and port:"), id="share_confirm_editor_label"),
+                Input(placeholder=tr("Server name"), id="share_confirm_name"),
                 Horizontal(
-                    Input(placeholder="SSH username (cloud default if blank)", id="share_confirm_username"),
-                    Input(placeholder="SSH port", type="integer", id="share_confirm_port"),
+                    Input(placeholder=tr("SSH username (cloud default if blank)"), id="share_confirm_username"),
+                    Input(placeholder=tr("SSH port"), type="integer", id="share_confirm_port"),
                     id="share_confirm_connection",
                 ),
                 Static(self._skipped_text(), id="share_confirm_skipped", classes="dialog-muted"),
                 id="share_confirm_body",
             ),
             actions=DialogActions(
-                Button("Cancel", id="share_confirm_cancel"),
-                Button(action_label("Share", "ctrl+s"), variant="primary", id="share_confirm_share"),
+                Button(tr("Cancel"), id="share_confirm_cancel"),
+                Button(action_label(tr("Share"), "ctrl+s"), variant="primary", id="share_confirm_share"),
                 id="share_confirm_actions",
             ),
             id="share_confirm_modal",
@@ -160,12 +157,15 @@ class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]
         if getattr(self.app, "demo_mode", False) and redactor is not None:
             team_name = str(redactor.redact_name(team_name))
         team = terminal_safe(team_name)
-        self.query_one("#share_confirm_title", Static).update(Text(f"Share servers with {team}?"))
-        intro = (f"Every member of {team} will be able to see and connect to the ticked servers. "
-                 "Untick any server that should stay private.")
+        self.query_one("#share_confirm_title", Static).update(
+            Text(tr("Share servers with {team}?", team=team))
+        )
+        intro = tr("Every member of {team} will be able to see and connect to the ticked servers. "
+                   "Untick any server that should stay private.", team=team)
         if any(server.get(SHARE_ADDRESS) for server in self._servers):
-            intro += (" Servers your connection rules reach through a bastion are shared under their "
-                      "private address: members reach them the same way.")
+            bastion_note = tr("Servers your connection rules reach through a bastion are shared under their "
+                              "private address: members reach them the same way.")
+            intro = f"{intro} {bastion_note}"
         self.query_one("#share_confirm_intro", Static).update(Text(intro))
 
     def _render_rows(self, *, selected: set) -> None:
@@ -188,7 +188,7 @@ class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]
         name = self._display(_server_name(server), field="name").ljust(width)
         address = self._display(share_address(server), field="host")
         if server.get(SHARE_ADDRESS):
-            address += " (private address)"
+            address = tr("{address} (private address)", address=address)
         return Text.assemble(name, "  ", address)
 
     def _display(self, value: str, *, field: str) -> str:
@@ -235,13 +235,13 @@ class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]
                 if not 1 <= port <= 65535:
                     raise ValueError
             except ValueError:
-                self._editor_error(index, "port", "Port must be a number between 1 and 65535.")
+                self._editor_error(index, "port", tr("Port must be a number between 1 and 65535."))
                 return None
             if not name or terminal_safe(name) != name:
-                self._editor_error(index, "name", "Give each selected server a nonempty name without control characters.")
+                self._editor_error(index, "name", tr("Give each selected server a nonempty name without control characters."))
                 return None
             if username.startswith("-") or any(char.isspace() for char in username) or terminal_safe(username) != username:
-                self._editor_error(index, "username", "Enter an SSH username without spaces or control characters.")
+                self._editor_error(index, "username", tr("Enter an SSH username without spaces or control characters."))
                 return None
             chosen.append({**self._servers[index], "name": name, "username": username, "port": port})
         return chosen
@@ -255,15 +255,26 @@ class ShareServersConfirmModal(ButtonKeysMixin, ModalScreen[Optional[List[dict]]
     def _skipped_text(self) -> str:
         parts = []
         if self._skipped_existing:
-            parts.append(f"{_plural(self._skipped_existing, 'server')} already shared")
+            parts.append(trn(
+                "{count} server already shared", "{count} servers already shared",
+                count=self._skipped_existing,
+            ))
         if self._skipped_no_address:
-            parts.append(f"{_plural(self._skipped_no_address, 'server')} without an address")
-        return "Not listed: " + ", ".join(parts) + "." if parts else ""
+            parts.append(trn(
+                "{count} server without an address", "{count} servers without an address",
+                count=self._skipped_no_address,
+            ))
+        if not parts:
+            return ""
+        listed = trc("between items of a list", ", ").join(parts)
+        return tr("Not listed: {servers}.", servers=listed)
 
     def _render_confirm(self) -> None:
         count = len(self._list().selected)
         button = self.query_one("#share_confirm_share", Button)
-        button.label = action_label(f"Share {_plural(count, 'server')}", "ctrl+s")
+        button.label = action_label(
+            trn("Share {count} server", "Share {count} servers", count=count), "ctrl+s",
+        )
         button.disabled = count == 0
 
     # ------------------------------------------------------------------

@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
+from servonaut.i18n import tr
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -62,7 +63,7 @@ class BwDirPickerModal(ModalScreen[Optional[Path]]):
     DEFAULT_CLASSES = "dialog-screen"
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
+        Binding("escape", "cancel", tr("Cancel")),
     ]
 
     DEFAULT_CSS = ""  # styling lives in the styles bundle (secrets.tcss)
@@ -105,12 +106,14 @@ class BwDirPickerModal(ModalScreen[Optional[Path]]):
         yield DialogFrame(
             heading=Vertical(
                 Static(
-                    "[bold $text-accent]Import SSH keys — pick a directory[/bold $text-accent]",
+                    tr("[bold $text-accent]Import SSH keys — pick a directory[/bold $text-accent]"),
                     id="bw_dir_picker_title",
                 ),
                 Static(
-                    "[dim]Click a directory in the tree or edit the path below. "
-                    "Enter = Select.[/dim]",
+                    tr(
+                        "[dim]Click a directory in the tree or edit the path below. "
+                        "Enter = Select.[/dim]"
+                    ),
                     id="bw_dir_picker_hint",
                 ),
             ),
@@ -120,8 +123,8 @@ class BwDirPickerModal(ModalScreen[Optional[Path]]):
                 id="bw_dir_input",
             ),
             actions=DialogActions(
-                Button("Cancel", variant="default", id="bw_dir_cancel_btn"),
-                Button("Select", variant="primary", id="bw_dir_select_btn"),
+                Button(tr("Cancel"), variant="default", id="bw_dir_cancel_btn"),
+                Button(tr("Select"), variant="primary", id="bw_dir_select_btn"),
                 classes="bw_dir_actions",
             ),
             size="large",
@@ -160,7 +163,7 @@ class BwDirPickerModal(ModalScreen[Optional[Path]]):
             path = None
         if path is None or not path.is_dir():
             self.app.notify(
-                f"Not a directory: {raw or '(empty)'}",
+                tr("Not a directory: {path}", path=raw) if raw else tr("Not a directory: (empty)"),
                 severity="warning",
                 markup=False,
             )

@@ -30,6 +30,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._footer_fit import fit_footer
 from servonaut.screens.settings.base import SettingsPanel
@@ -55,8 +56,8 @@ class DiscardChangesModal(ButtonKeysMixin, ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("d", "press_button('discard-confirm')", "Discard", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("d", "press_button('discard-confirm')", tr("Discard"), show=False),
     ]
     AUTO_FOCUS = "#discard-cancel"
 
@@ -68,16 +69,17 @@ class DiscardChangesModal(ButtonKeysMixin, ModalScreen[bool]):
         """Compose the discard-changes prompt."""
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("Unsaved changes", id="discard-title"),
+            heading=Static(tr("Unsaved changes"), id="discard-title"),
             body=DialogBody(
                 Static(
-                    escape(f"Discard unsaved changes in {self._panel_title}?"),
+                    # TRANSLATORS: {panel} is the title of a settings page
+                    escape(tr("Discard unsaved changes in {panel}?", panel=self._panel_title)),
                     id="discard-message",
                 ),
             ),
             actions=DialogActions(
-                Button("Keep editing", variant="default", id="discard-cancel"),
-                Button(action_label("Discard", "d"), variant="warning", id="discard-confirm"),
+                Button(tr("Keep editing"), variant="default", id="discard-cancel"),
+                Button(action_label(tr("Discard"), "d"), variant="warning", id="discard-confirm"),
                 id="discard-buttons",
             ),
             id="discard-box",
@@ -120,9 +122,9 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
     VERTICAL_BREAKPOINTS = [(0, "-short"), (40, "-tall")]
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("ctrl+f", "focus_search", "Search", show=True),
-        Binding("ctrl+s", "save_panel", "Save", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("ctrl+f", "focus_search", tr("Search"), show=True),
+        Binding("ctrl+s", "save_panel", tr("Save"), show=True),
     ]
 
     # Footer shortcuts, most useful first; the rest go when the row is full.
@@ -178,23 +180,23 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
     def compose(self) -> ComposeResult:
         """Compose the nav rail + search + content switcher."""
         yield SafeHeader()
-        yield WorkspaceControls("Settings")
+        yield WorkspaceControls(tr("Settings"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Horizontal(id="settings-body", classes="workspace-content"):
                 with Vertical(id="settings-nav") as navigation:
-                    navigation.border_title = "Categories"
-                    yield Button("‹ Back", id="settings-back")
-                    yield Input(placeholder="Search settings…", id="settings-search")
+                    navigation.border_title = tr("Categories")
+                    yield Button(tr("‹ Back"), id="settings-back")
+                    yield Input(placeholder=tr("Search settings…"), id="settings-search")
                     yield Static(
-                        "No matching settings. Try another search.",
+                        tr("No matching settings. Try another search."),
                         id="settings-search-empty",
                         markup=False,
                     )
-                    yield Button("Clear search", id="settings-search-clear")
+                    yield Button(tr("Clear search"), id="settings-search-clear")
                     yield VerticalScroll(id="settings-nav-list", can_focus=False)
                     yield Static(
-                        "Save each category separately.",
+                        tr("Save each category separately."),
                         id="settings-nav-note",
                         markup=False,
                     )
@@ -253,13 +255,15 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
             # state is signalled before the user even opens the panel.
             label = escape(spec.title)
             if spec.preview:
-                label = f"{label} [dim]· preview[/dim]"
+                label = tr("{panel} [dim]· preview[/dim]", panel=label)
             buttons_by_group[spec.group].append(
                 Button(
                     label,
                     id=f"navbtn_{spec.id}",
                     classes="settings-nav-btn",
-                    tooltip=f"{spec.title} (preview)" if spec.preview else spec.title,
+                    tooltip=(
+                        tr("{panel} (preview)", panel=spec.title) if spec.preview else spec.title
+                    ),
                 )
             )
         open_group = self._group_of.get(self._active_id or "", ordered_groups[0])
@@ -328,7 +332,8 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             logger.error("Settings panel %s failed to build: %s", spec.id, exc)
             widget = Static(
-                escape(f"⚠ {spec.title}: unavailable"),
+                # TRANSLATORS: {panel} is the title of a settings page
+                escape(tr("⚠ {panel}: unavailable", panel=spec.title)),
                 id=f"placeholder_{spec.id}",
                 classes="settings-panel panel-unavailable",
             )
@@ -490,7 +495,7 @@ class SettingsScreen(ButtonKeysMixin, WorkspaceScreen):
         spec = self._spec_of.get(target_id)
         if spec is not None:
             for controls in self.query(WorkspaceControls):
-                controls.set_context(f"Settings › {spec.title}")
+                controls.set_context(tr("Settings › {panel}", panel=spec.title))
 
     def _search_query(self) -> str:
         """Current lowercased search text, or ``""`` if the box is empty/absent."""

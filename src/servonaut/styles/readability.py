@@ -8,6 +8,7 @@ from typing import Dict, Optional, Tuple
 from textual.color import Color
 from textual.theme import Theme
 
+from servonaut.i18n import tr
 from servonaut.styles.user_themes import parse_colour, resolved_colours
 
 # WCAG 2 level AA for normal-size text.
@@ -83,11 +84,11 @@ def readings_for(theme: Theme) -> Tuple[Reading, ...]:
     accent = token_colour(theme, "text-accent", surface) or colours["accent"]
     error = token_colour(theme, "text-error", surface) or colours["error"]
     return (
-        Reading("Text on background", contrast_ratio(text, background)),
-        Reading("Text on cards", contrast_ratio(text, surface)),
-        Reading("Muted text on cards", contrast_ratio(muted, surface)),
-        Reading("Accent text on cards", contrast_ratio(accent, surface)),
-        Reading("Error text on cards", contrast_ratio(error, surface)),
+        Reading(tr("Text on background"), contrast_ratio(text, background)),
+        Reading(tr("Text on cards"), contrast_ratio(text, surface)),
+        Reading(tr("Muted text on cards"), contrast_ratio(muted, surface)),
+        Reading(tr("Accent text on cards"), contrast_ratio(accent, surface)),
+        Reading(tr("Error text on cards"), contrast_ratio(error, surface)),
     )
 
 

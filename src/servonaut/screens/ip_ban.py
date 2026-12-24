@@ -17,7 +17,8 @@ from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.widgets.busy_indicator import BusyIndicator
-from servonaut.utils.markup import literal
+from servonaut.i18n import tr, trc
+from servonaut.utils.markup import cell, literal, message_content
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
@@ -39,6 +40,18 @@ from servonaut.screens._provider_accounts import (
 )
 from servonaut.widgets.redrawn_table import RedrawnTable
 
+# The words for the actions the audit log records.
+_AUDIT_ACTION_WORDS = {
+    "ban": trc("audit action", "BAN"),
+    "unban": trc("audit action", "UNBAN"),
+}
+# The words for the ways to ban an address, as the settings store them.
+_METHOD_WORDS = {
+    "waf": trc("ban method", "waf"),
+    "security_group": trc("ban method", "security_group"),
+    "nacl": trc("ban method", "nacl"),
+}
+
 
 class AmbiguousAddress(ValueError):
     """A shown stand-in address that stands for more than one real address."""
@@ -53,7 +66,7 @@ class BannedTable(RedrawnTable):
     binding runs the screen action instead of reacting to the selected event.
     """
 
-    BINDINGS = [Binding("enter", "use_selected_ip", "Use IP", show=False)]
+    BINDINGS = [Binding("enter", "use_selected_ip", tr("Use IP"), show=False)]
 
     def action_use_selected_ip(self) -> None:
         self.screen.action_use_selected_ip()
@@ -74,13 +87,13 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh_banned", "Refresh", show=True),
-        Binding("y", "copy_output", "Copy IP", show=True),
-        Binding("enter", "use_selected_ip", "Use IP", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh_banned", tr("Refresh"), show=True),
+        Binding("y", "copy_output", tr("Copy IP"), show=True),
+        Binding("enter", "use_selected_ip", tr("Use IP"), show=True),
         # Both change live traffic, so each key reaches the confirm first.
-        Binding("b", "press_button('btn_ban')", "Ban IP", show=True),
-        Binding("u", "press_button('btn_unban')", "Unban IP", show=True),
+        Binding("b", "press_button('btn_ban')", tr("Ban IP"), show=True),
+        Binding("u", "press_button('btn_unban')", tr("Unban IP"), show=True),
     ]
 
     def __init__(self, prefill_ip: str = "", prefill_real_ip: str = "") -> None:
@@ -110,66 +123,72 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("IP ban manager")
+        yield WorkspaceControls(tr("IP ban manager"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="ip_ban_container", classes="workspace-content"):
                 yield BusyIndicator(id="read_loading", classes="read-loading")
-                yield Static("IP access control", id="ip_ban_title")
+                yield Static(tr("IP access control"), id="ip_ban_title")
                 yield Static(
-                    "Choose a configuration and address before changing access.",
+                    tr("Choose a configuration and address before changing access."),
                     id="ip_ban_subtitle",
                 )
                 yield Static(
-                    "No IP ban method is set up yet. Add a WAF IP set, security "
-                    "group or network ACL in Settings → IP ban, then choose it here.",
+                    tr(
+                        "No IP ban method is set up yet. Add a WAF IP set, security "
+                        "group or network ACL in Settings → IP ban, then choose it here."
+                    ),
                     id="ip_ban_empty_hint",
                 )
                 with VerticalScroll(id="ip_ban_workflow"):
                     with Horizontal(id="ip_ban_main_content"):
                         with Vertical(id="ip_ban_target"):
-                            yield Static("Change access", classes="ip-ban-section-title")
+                            yield Static(tr("Change access"), classes="ip-ban-section-title")
                             with Horizontal(id="ip_ban_top_row"):
                                 with Vertical(id="ip_ban_config_col"):
-                                    yield Static("Ban configuration", classes="field_label")
+                                    yield Static(tr("Ban configuration"), classes="field_label")
                                     yield Select(
                                         options=self._get_config_options(),
-                                        prompt="Select a ban configuration",
+                                        prompt=tr("Select a ban configuration"),
                                         id="ban_config_selector",
                                     )
                                 with Vertical(id="ip_ban_input_col"):
-                                    yield Static("IP address to ban or unban", classes="field_label")
+                                    yield Static(tr("IP address to ban or unban"), classes="field_label")
                                     yield Input(
-                                        placeholder="e.g. 192.0.2.10", id="ip_input",
+                                        placeholder=tr("e.g. 192.0.2.10"), id="ip_input",
                                         value=self._prefill_ip,
                                     )
                             yield Static(
-                                "Ban and unban apply to this configuration and its AWS account. "
-                                "Check both before changing access.",
+                                tr(
+                                    "Ban and unban apply to this configuration and its AWS account. "
+                                    "Check both before changing access."
+                                ),
                                 id="ip_ban_scope_hint",
                             )
                         with Vertical(id="ip_ban_table_col"):
-                            yield Static("Banned addresses", classes="ip-ban-section-title")
+                            yield Static(tr("Banned addresses"), classes="ip-ban-section-title")
                             yield Static(
-                                "Enter uses the selected IP; y copies it.",
+                                tr("Enter uses the selected IP; {key} copies it.", key="y"),
                                 classes="ip-ban-help",
                             )
                             yield BannedTable(id="banned_table")
                             with ActionRow(id="ip_ban_selection_actions"):
                                 yield ActionButton(
-                                    "Use selected IP", "enter", short="Use IP", id="ip_ban_use_selected"
+                                    tr("Use selected IP"), "enter", short=tr("Use IP"),
+                                    id="ip_ban_use_selected",
                                 )
                                 yield ActionButton(
-                                    "Copy selected IP", "y", short="Copy IP", id="ip_ban_copy_selected"
+                                    tr("Copy selected IP"), "y", short=tr("Copy IP"),
+                                    id="ip_ban_copy_selected",
                                 )
                     with Vertical(id="ip_ban_audit_col"):
-                        yield Static("Recent audit log", classes="ip-ban-section-title")
+                        yield Static(tr("Recent audit log"), classes="ip-ban-section-title")
                         yield RichLog(id="audit_log", highlight=True, markup=True)
                 with ActionRow(id="ip_ban_actions"):
-                    yield ActionButton("Ban IP", "b", role="error", id="btn_ban")
-                    yield ActionButton("Unban IP", "u", role="warning", id="btn_unban")
-                    yield ActionButton("Refresh list", "r", short="Refresh", id="btn_refresh")
-                    yield ActionButton("Back", "esc", id="btn_back")
+                    yield ActionButton(tr("Ban IP"), "b", role="error", id="btn_ban")
+                    yield ActionButton(tr("Unban IP"), "u", role="warning", id="btn_unban")
+                    yield ActionButton(tr("Refresh list"), "r", short=tr("Refresh"), id="btn_refresh")
+                    yield ActionButton(tr("Back"), "esc", id="btn_back")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -197,15 +216,16 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         configs = self.app.ip_ban_service.get_configs()
         if not configs:
             return []
-        return [(self._config_label(c), c.name) for c in configs]
+        return [(literal(self._config_label(c)), c.name) for c in configs]
 
     def _config_label(self, config) -> str:  # noqa: ANN001
         """``name (method)``; ``name (method, account)`` with several AWS accounts."""
-        details = str(config.method)
+        details = _METHOD_WORDS.get(config.method, str(config.method))
         accounts = provider_accounts(self.app, "aws")
         if len(accounts) > 1:
             account = getattr(config, "account", "") or accounts[0].label
-            details = f"{details}, {shown_label(self.app, account)}"
+            separator = trc("between items of a list", ", ")
+            details = f"{details}{separator}{shown_label(self.app, account)}"
         return f"{self._demo_config_name(config.name)} ({details})"
 
     def _account_problem(self, config_name: str) -> Optional[str]:
@@ -225,10 +245,11 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             account_ref(self.app, "aws", account)
         except UnknownAccountError:
-            return (
-                f"'{self._demo_config_name(config_name)}' belongs to AWS account "
-                f"'{shown_label(self.app, account)}', which is not configured. "
-                "Choose its account in Settings → IP ban."
+            return tr(
+                "'{name}' belongs to AWS account '{account}', which is not configured. "
+                "Choose its account in Settings → IP ban.",
+                name=self._demo_config_name(config_name),
+                account=shown_label(self.app, account),
             )
         return None
 
@@ -242,7 +263,10 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _setup_table(self) -> None:
         table = self.query_one("#banned_table", DataTable)
-        table.add_columns("IP / CIDR", "Bans", "Config", "Method")
+        table.add_columns(
+            tr("IP / CIDR"), trc("column heading", "Bans"),
+            trc("column heading", "Config"), tr("Method"),
+        )
 
     def _get_ban_counts(self) -> dict:
         """Count how many times each IP was banned from the audit log."""
@@ -281,12 +305,13 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.app.config_manager.get().ip_ban_audit_path
             ).expanduser()
             if not audit_path.exists():
-                audit_log.write("[dim]No audit log entries yet.[/dim]")
+                audit_log.write(tr("[dim]No audit log entries yet.[/dim]"))
                 return
             entries = json.loads(audit_path.read_text())
             for entry in reversed(entries[-30:]):
                 ts = entry.get('timestamp', '')[:19].replace('T', ' ')
-                action = entry.get('action', '').upper()
+                recorded = entry.get('action', '')
+                action = _AUDIT_ACTION_WORDS.get(recorded, recorded.upper())
                 ip = entry.get('ip_address', '')
                 config = entry.get('config', '')
                 success = entry.get('success', False)
@@ -299,14 +324,17 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
                 audit_log.write(Content.assemble(
                     literal(f"{ts} {action}", "$text-success" if success else "$text-error"),
                     " ",
-                    literal(ip, "$text-accent"),
-                    " via ",
-                    literal(config, "$text-warning"),
-                    " — ",
-                    literal(msg),
+                    message_content(
+                        tr(
+                            "[$text-accent]{address}[/$text-accent] via "
+                            "[$text-warning]{config}[/$text-warning] — {reason}",
+                            address="${address}", config="${config}", reason="${reason}",
+                        ),
+                        address=ip, config=config, reason=msg,
+                    ),
                 ))
         except Exception as e:
-            audit_log.write(literal(f"Error loading audit log: {e}", "$text-error"))
+            audit_log.write(literal(tr("Error loading audit log: {error}", error=e), "$text-error"))
 
     def _get_selected_config(self) -> Optional[str]:
         selector = self.query_one("#ban_config_selector", Select)
@@ -330,12 +358,15 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one("#banned_table", DataTable)
         table.clear()
         configs = self.app.ip_ban_service.get_configs()
-        method = next((c.method for c in configs if c.name == config_name), "unknown")
+        method = next(
+            (_METHOD_WORDS.get(c.method, str(c.method)) for c in configs if c.name == config_name),
+            trc("ban method", "unknown"),
+        )
         ban_counts = self._get_ban_counts()
         self._banned_real = []
         if self._refuse_unknown_account(config_name):
             return
-        with self._read_loading.running('Loading banned IPs…'):
+        with self._read_loading.running(tr('Loading banned IPs…')):
             try:
                 banned = await self.app.ip_ban_service.list_banned(config_name)
                 # Rows are read back by position: stand-ins may repeat.
@@ -348,15 +379,20 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
                     display_ip = self.redact_display_ip(ip)
                     table.add_row(
                         display_ip, str(count) if count else "-",
-                        self._demo_config_name(config_name), method,
+                        cell(self._demo_config_name(config_name)), cell(method),
                     )
                 if not banned:
                     self.app.notify(
-                        f"No IPs currently banned in '{self._demo_config_name(config_name)}'",
+                        tr(
+                            "No IPs currently banned in '{name}'",
+                            name=self._demo_config_name(config_name),
+                        ),
                         markup=False,
                     )
             except Exception as e:
-                self.app.notify(f"Error loading banned IPs: {e}", severity="error", markup=False)
+                self.app.notify(
+                    tr("Error loading banned IPs: {error}", error=e), severity="error", markup=False
+                )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
@@ -421,9 +457,12 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
             return self._input_ip()
         except AmbiguousAddress:
             self.app.notify(
-                "That address stands for more than one banned address in demo "
-                "mode, so nothing was sent. Pick the row in the table, or press "
-                "ctrl+shift+d to turn demo mode off.",
+                tr(
+                    "That address stands for more than one banned address in demo "
+                    "mode, so nothing was sent. Pick the row in the table, or press "
+                    "{key} to turn demo mode off.",
+                    key="ctrl+shift+d",  # not-ui: key names
+                ),
                 severity="error",
                 markup=False,
             )
@@ -435,15 +474,15 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         if ip is None:
             return
         if not config_name:
-            self.app.notify("Select a ban configuration first.", severity="warning")
+            self.app.notify(tr("Select a ban configuration first."), severity="warning")
             return
         if not ip:
-            self.app.notify("Enter an IP address to ban.", severity="warning")
+            self.app.notify(tr("Enter an IP address to ban."), severity="warning")
             return
         if self._refuse_unknown_account(config_name):
             return
         self._confirm_change(
-            "Ban IP", "ban", ip, config_name,
+            tr("Ban IP"), "ban", ip, config_name,
             lambda: self.run_worker(self._ban_ip(ip, config_name), name="ban_ip", exclusive=True),
         )
 
@@ -453,32 +492,35 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         if ip is None:
             return
         if not config_name:
-            self.app.notify("Select a ban configuration first.", severity="warning")
+            self.app.notify(tr("Select a ban configuration first."), severity="warning")
             return
         if not ip:
-            self.app.notify("Enter an IP address to unban.", severity="warning")
+            self.app.notify(tr("Enter an IP address to unban."), severity="warning")
             return
         if self._refuse_unknown_account(config_name):
             return
         self._confirm_change(
-            "Unban IP", "unban", ip, config_name,
+            tr("Unban IP"), "unban", ip, config_name,
             lambda: self.run_worker(self._unban_ip(ip, config_name), name="unban_ip", exclusive=True),
         )
 
     def _confirm_change(self, title: str, verb: str, ip: str, config_name: str, run) -> None:
         """Ask before a ban or unban changes live traffic; Cancel is focused."""
-        from textual.content import Content
-
         from servonaut.screens.snapshot_manager import ConfirmModal
-        from servonaut.utils.markup import literal
 
-        message = Content.assemble(
-            f"{verb.capitalize()} ",
-            literal(self.redact_display_ip(ip)),
-            " using '",
-            literal(self._demo_config_name(config_name)),
-            "'? This changes live traffic at once.",
-        )
+        address = self.redact_display_ip(ip)
+        name = self._demo_config_name(config_name)
+        if verb == "ban":
+            question = tr(
+                "Ban {address} using '{config}'? This changes live traffic at once.",
+                address=address, config=name,
+            )
+        else:
+            question = tr(
+                "Unban {address} using '{config}'? This changes live traffic at once.",
+                address=address, config=name,
+            )
+        message = literal(question)
 
         def done(confirmed: Optional[bool]) -> None:
             if confirmed:
@@ -542,23 +584,23 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         """Copy the selected IP to the clipboard."""
         ip = self._get_selected_ip_from_table()
         if not ip:
-            self.notify("Select an IP from the table first", severity="warning")
+            self.notify(tr("Select an IP from the table first"), severity="warning")
             return
 
         from servonaut.utils.platform_utils import copy_to_clipboard
 
         if copy_to_clipboard(ip):
-            self.notify(f"Copied {ip} to clipboard")
+            self.notify(tr("Copied {address} to clipboard", address=ip), markup=False)
         else:
             self.app.copy_to_clipboard(ip)
-            self.notify(f"Copied {ip} to clipboard")
+            self.notify(tr("Copied {address} to clipboard", address=ip), markup=False)
 
     def action_use_selected_ip(self) -> None:
         """Copy the selected IP into the input field (bound to its real address)."""
         table = self.query_one("#banned_table", DataTable)
         row = table.cursor_row
         if table.row_count == 0 or not 0 <= row < len(self._banned_real):
-            self.notify("Select an IP from the table first", severity="warning")
+            self.notify(tr("Select an IP from the table first"), severity="warning")
             return
         # Strip CIDR suffix for the input field
         real = self._banned_real[row].split("/")[0]
@@ -567,7 +609,7 @@ class IPBanScreen(ButtonKeysMixin, WorkspaceScreen):
         field.value = shown
         self._field_binding = (shown, real)
         field.focus()
-        self.notify(f"Selected {shown}", markup=False)
+        self.notify(tr("Selected {address}", address=shown), markup=False)
 
     def action_back(self) -> None:
         self.app.pop_screen()

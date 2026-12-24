@@ -17,6 +17,9 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Static
 
 
+from rich.cells import cell_len
+
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.provider_errors import describe_provider_error
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -48,24 +51,29 @@ logger = logging.getLogger(__name__)
 def _format_current_usage(usage: dict, *, redact: bool = False) -> str:
     """Render current usage / forecast as a readable string."""
     if not usage:
-        return "  [dim]No data available.[/dim]"
+        return f"  [dim]{tr('No data available.')}[/dim]"
 
     current, forecast = usage_figures(usage)
     if redact:
         current, forecast = (
-            fig if fig in ("unavailable", "n/a") else "Hidden in demo mode"
+            fig if fig in ("unavailable", "n/a") else tr("Hidden in demo mode")
             for fig in (current, forecast)
         )
+    labels = (tr("Current spend"), tr("Forecast"))
+    width = max(cell_len(label) for label in labels)
+    current_label, forecast_label = (label + " " * (width - cell_len(label)) for label in labels)
     return (
-        f"  Current spend : [$text-accent]{current}[/$text-accent]\n"
-        f"  Forecast      : [$text-warning]{forecast}[/$text-warning]"
+        f"  {current_label} : [$text-accent]{current}[/$text-accent]\n"
+        f"  {forecast_label} : [$text-warning]{forecast}[/$text-warning]"
     )
 
 
 def _unreadable_note(count: int) -> str:
-    if count == 1:
-        return "1 bill could not be read and is not counted."
-    return f"{count} bills could not be read and are not counted."
+    return trn(
+        "{count} bill could not be read and is not counted.",
+        "{count} bills could not be read and are not counted.",
+        count=count,
+    )
 
 
 def _format_spend_history(history: List[dict], *, redact: bool = False, unreadable: int = 0) -> str:
@@ -75,17 +83,23 @@ def _format_spend_history(history: List[dict], *, redact: bool = False, unreadab
     """
     note = f"\n  [$text-warning]{_unreadable_note(unreadable)}[/$text-warning]" if unreadable > 0 else ""
     if not history:
-        return ("" if note else "  [dim]No history available.[/dim]") + note.lstrip("\n")
+        return ("" if note else f"  [dim]{tr('No history available.')}[/dim]") + note.lstrip("\n")
     if redact:
         # Bar lengths also disclose the relative amounts spent each month.
-        return "  [dim]Spend history hidden in demo mode.[/dim]"
+        return f"  [dim]{tr('Spend history hidden in demo mode.')}[/dim]"
 
     max_total = max((h.get("total", 0) for h in history), default=1) or 1
     bar_width = 20
 
     lines: List[str] = []
-    lines.append(f"  {'Month':<10}  {'Total':>10}  {'':^{bar_width}}")
-    lines.append("  " + "-" * (10 + 2 + 10 + 2 + bar_width))
+    month_title, total_title = tr("Month"), tr("Total")
+    month_width = max(10, cell_len(month_title))
+    total_width = max(10, cell_len(total_title))
+    lines.append(
+        f"  {month_title}{' ' * (month_width - cell_len(month_title))}"
+        f"  {' ' * (total_width - cell_len(total_title))}{total_title}  {'':^{bar_width}}"
+    )
+    lines.append("  " + "-" * (month_width + 2 + total_width + 2 + bar_width))
     for entry in history:
         month = entry.get("month", "")
         total = entry.get("total", 0.0)
@@ -93,7 +107,7 @@ def _format_spend_history(history: List[dict], *, redact: bool = False, unreadab
         ratio = total / max_total
         filled = max(0, min(bar_width, int(ratio * bar_width))) if math.isfinite(ratio) else 0
         bar = "#" * filled + "." * (bar_width - filled)
-        lines.append(f"  {month:<10}  {total:>8.2f} {currency:<3}  [{bar}]")
+        lines.append(f"  {month:<{month_width}}  {total:>{total_width - 2}.2f} {currency:<3}  [{bar}]")
 
     return "\n".join(lines) + note
 
@@ -107,6 +121,12 @@ _CARD_TIMEOUT_SECONDS = 45
 # the loads still running for the previous account.
 _LOAD_GROUP = "ovh_billing_load"
 
+_LOAD_ERRORS = {
+    "current_month": tr("Could not load the current month. Reopen this screen to retry; details are in the log."),
+    "history": tr("Could not load the monthly history. Reopen this screen to retry; details are in the log."),
+    "invoices": tr("Could not load the invoices. Reopen this screen to retry; details are in the log."),
+}
+
 
 class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
     """OVH billing dashboard — shows usage, history, invoices, and services."""
@@ -116,9 +136,9 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 96
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("left_square_bracket", "press_button('btn_prev_page')", "Previous page", show=True),
-        Binding("right_square_bracket", "press_button('btn_next_page')", "Next page", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("left_square_bracket", "press_button('btn_prev_page')", tr("Previous page"), show=True),
+        Binding("right_square_bracket", "press_button('btn_next_page')", tr("Next page"), show=True),
     ]
 
     _all_invoices: List[dict]
@@ -141,14 +161,14 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Billing")
+        yield WorkspaceControls(tr("Billing"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 Horizontal(
                     Vertical(
-                        Static("OVH billing dashboard", id="billing_title", classes="screen-title"),
-                        Static("Account usage, invoice history and billed services.", classes="resource-context"),
+                        Static(tr("OVH billing dashboard"), id="billing_title", classes="screen-title"),
+                        Static(tr("Account usage, invoice history and billed services."), classes="resource-context"),
                         classes="provider-account-heading",
                     ),
                     AccountPicker.for_provider(
@@ -158,38 +178,38 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
                 ),
                 Horizontal(
                     Vertical(
-                        Static("[bold]Current month[/bold]", classes="section_header"),
-                        Static("[dim]Loading...[/dim]", id="current_usage"),
+                        Static(f"[bold]{tr('Current month')}[/bold]", classes="section_header"),
+                        Static(f"[dim]{tr('Loading...')}[/dim]", id="current_usage"),
                         classes="resource-panel provider-billing-current",
                     ),
                     Vertical(
-                        Static("[bold]Monthly history[/bold]", classes="section_header"),
-                        Static("[dim]Loading...[/dim]", id="spend_history"),
+                        Static(f"[bold]{tr('Monthly history')}[/bold]", classes="section_header"),
+                        Static(f"[dim]{tr('Loading...')}[/dim]", id="spend_history"),
                         classes="resource-panel provider-billing-history",
                     ),
                     classes="resource-billing-summary provider-billing-summary",
                 ),
                 Horizontal(
                     Vertical(
-                        Static("[bold]Invoices[/bold]", classes="section_header"),
+                        Static(f"[bold]{tr('Invoices')}[/bold]", classes="section_header"),
                         RedrawnTable(id="invoices_table"),
                         Static("", id="invoices_page_info"),
                         Horizontal(
-                            Button(action_label("Previous", "["), id="btn_prev_page", variant="default"),
-                            Button(action_label("Next", "]"), id="btn_next_page", variant="default"),
+                            Button(action_label(tr("Previous"), "["), id="btn_prev_page", variant="default"),
+                            Button(action_label(tr("Next"), "]"), id="btn_next_page", variant="default"),
                             id="invoice_pagination",
                         ),
                         classes="resource-panel provider-billing-invoices",
                     ),
                     Vertical(
-                        Static("[bold]Services[/bold]", classes="section_header"),
+                        Static(f"[bold]{tr('Services')}[/bold]", classes="section_header"),
                         RedrawnTable(id="services_table"),
                         classes="resource-panel provider-billing-services",
                     ),
                     classes="provider-billing-ledgers",
                 ),
                 Horizontal(
-                    Button("Back", id="btn_back", variant="default"),
+                    Button(tr("Back"), id="btn_back", variant="default"),
                     classes="resource-back-actions",
                 ),
                 id="billing_container",
@@ -219,7 +239,7 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
         """Clear every panel and load it again for the chosen account."""
         self.workers.cancel_group(self, _LOAD_GROUP)
         for selector in ("#current_usage", "#spend_history"):
-            self.query_one(selector, Static).update("[dim]Loading...[/dim]")
+            self.query_one(selector, Static).update(f"[dim]{tr('Loading...')}[/dim]")
         self._all_invoices = []
         self._invoice_page = 0
         self._render_invoice_page()
@@ -266,7 +286,7 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
             message: Classified, user-facing error from ``check_credentials``.
         """
         if self.app.demo_mode:
-            message = "Unable to verify OVH credentials. See logs for details."
+            message = tr("Unable to verify OVH credentials. See logs for details.")
         self.query_one("#current_usage", Static).update(
             literal(f"⚠ {message}", "$text-error")
         )
@@ -275,7 +295,7 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
     def _display_error(self, error: Exception) -> str:
         """Keep arbitrary provider diagnostics out of public demo displays."""
         if self.app.demo_mode:
-            return "Unable to load billing data. See logs for details."
+            return tr("Unable to load billing data. See logs for details.")
         return describe_provider_error(error)
 
     # ------------------------------------------------------------------
@@ -287,10 +307,10 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
         # Enter selects a whole row: a cell cursor would post CellSelected, which
         # nothing here handles, so Enter would do nothing.
         invoices_tbl.cursor_type = "row"
-        invoices_tbl.add_columns("Date", "ID", "Amount", "Status")
+        invoices_tbl.add_columns(tr("Date"), tr("ID"), tr("Amount"), tr("Status"))
 
         services_tbl = self.query_one("#services_table", DataTable)
-        services_tbl.add_columns("Service", "Type", "State", "Expiry", "Auto-renew")
+        services_tbl.add_columns(tr("Service"), tr("Type"), tr("State"), tr("Expiry"), tr("Auto-renew"))
 
     # ------------------------------------------------------------------
     # Event handlers
@@ -317,7 +337,7 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
                 row_data = tbl.get_row(event.row_key)
                 bill_id = str(row_data[1]) if len(row_data) > 1 else ""
                 if bill_id:
-                    self.notify(f"Invoice selected: {bill_id}", title="Invoice", markup=False)
+                    self.notify(tr("Invoice selected: {invoice}", invoice=bill_id), title=tr("Invoice"), markup=False)
             except Exception:
                 pass
 
@@ -328,7 +348,7 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
         """Remove already-rendered private values before asynchronous reloads."""
         show_account_labels(self.query_one("#billing_account", AccountPicker))
         for selector in ("#current_usage", "#spend_history"):
-            self.query_one(selector, Static).update("[dim]Loading...[/dim]")
+            self.query_one(selector, Static).update(f"[dim]{tr('Loading...')}[/dim]")
         self._render_invoice_page()
         self.query_one("#services_table", DataTable).clear()
         self.run_worker(self._gate_then_load(), group=_LOAD_GROUP, exclusive=False)
@@ -337,14 +357,17 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
     # Workers
     # ------------------------------------------------------------------
 
-    def _show_card_error(self, widget: Static, what: str) -> None:
+    def _show_card_error(self, widget: Static, card: str) -> None:
         """End a card's loading state with a short, actionable line."""
-        message = f"Could not load {what}. Reopen this screen to retry; details are in the log."
+        message = _LOAD_ERRORS[card]
         widget.update(literal(f"  {message}", "$text-error"))
 
-    def _show_unreadable_bill(self, widget: Static, what: str) -> None:
-        """End a card's state when the bill data could not be read."""
-        message = f"Could not read the bill data for {what}. Reopen this screen to retry; details are in the log."
+    def _show_unreadable_bill(self, widget: Static) -> None:
+        """End the current month's card when the bill data could not be read."""
+        message = tr(
+            "Could not read the bill data for the current month. "
+            "Reopen this screen to retry; details are in the log."
+        )
         widget.update(literal(f"  {message}", "$text-error"))
 
     def _log_load_failure(self, what: str, exc: Exception) -> None:
@@ -357,21 +380,21 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
         svc = self._billing_service()
         widget = self.query_one("#current_usage", Static)
         if svc is None:
-            widget.update("[$text-error]OVH billing service not available.[/$text-error]")
+            widget.update(f"[$text-error]{tr('OVH billing service not available.')}[/$text-error]")
             return
         try:
             usage = await asyncio.wait_for(
                 svc.get_current_usage(), timeout=_CARD_TIMEOUT_SECONDS,
             )
         except Exception as exc:
-            self._log_load_failure("current usage", exc)
-            self._show_card_error(widget, "the current month")
+            self._log_load_failure("current usage", exc)  # not-ui: log label
+            self._show_card_error(widget, "current_month")
             return
         try:
             widget.update(_format_current_usage(usage, redact=self.app.demo_mode))
         except Exception as exc:
             logger.exception("Could not read the OVH usage: %s", exc)
-            self._show_unreadable_bill(widget, "the current month")
+            self._show_unreadable_bill(widget)
 
     async def _load_invoices(self) -> None:
         """Fetch each bill once and fill both the invoice list and the history."""
@@ -379,18 +402,18 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
         history = self.query_one("#spend_history", Static)
         page_info = self.query_one("#invoices_page_info", Static)
         if svc is None:
-            history.update("[$text-error]OVH billing service not available.[/$text-error]")
+            history.update(f"[$text-error]{tr('OVH billing service not available.')}[/$text-error]")
             page_info.update("")
             return
-        page_info.update("[dim]Loading...[/dim]")
+        page_info.update(f"[dim]{tr('Loading...')}[/dim]")
         try:
             self._all_invoices = await asyncio.wait_for(
                 svc.get_invoices(), timeout=_CARD_TIMEOUT_SECONDS,
             )
         except Exception as exc:
             self._log_load_failure("invoices", exc)
-            self._show_card_error(history, "the monthly history")
-            self._show_card_error(page_info, "the invoices")
+            self._show_card_error(history, "history")
+            self._show_card_error(page_info, "invoices")
             return
         self._invoice_page = 0
         try:
@@ -401,8 +424,8 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
             # toggle, account switch) must not run on it again.
             self._all_invoices = []
             self.query_one("#invoices_table", DataTable).clear()
-            self._show_card_error(page_info, "the invoices")
-            self._show_card_error(history, "the monthly history")
+            self._show_card_error(page_info, "invoices")
+            self._show_card_error(history, "history")
             self.query_one("#btn_prev_page", Button).disabled = True
             self.query_one("#btn_next_page", Button).disabled = True
             return
@@ -414,7 +437,7 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
             ))
         except Exception as exc:  # noqa: BLE001 - odd bill data must not end the app
             self._log_load_failure("invoices", exc)
-            self._show_card_error(history, "the monthly history")
+            self._show_card_error(history, "history")
 
     def _render_invoice_page(self) -> None:
         """Render the current page of invoices into the table."""
@@ -433,20 +456,23 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
             if isinstance(amount_raw, dict):
                 value = amount_raw.get("value", "")
                 currency = amount_raw.get("currencyCode", "")
-                amount = f"{value} {currency}".strip() if value != "" else "n/a"
+                amount = f"{value} {currency}".strip() if value != "" else tr("n/a")
             else:
-                amount = str(amount_raw) if amount_raw else "n/a"
+                amount = str(amount_raw) if amount_raw else tr("n/a")
             status = str(inv.get("status") or inv.get("pdfUrl") and "PDF" or "")
             if self.app.demo_mode:
                 bill_id = f"invoice-{index:03d}"
-                amount = "Hidden"
+                amount = tr("Hidden")
             # API text: a plain string cell is read as markup when the table paints.
             tbl.add_row(cell(date), cell(bill_id), cell(amount), cell(status))
 
         max_page = max(0, (total - 1) // _PAGE_SIZE) if total else 0
-        self.query_one("#invoices_page_info", Static).update(
-            f"[dim]Page {self._invoice_page + 1} of {max_page + 1} ({total} invoices)[/dim]"
+        page_line = trn(
+            "Page {page} of {pages} ({count} invoice)",
+            "Page {page} of {pages} ({count} invoices)",
+            page=self._invoice_page + 1, pages=max_page + 1, count=total,
         )
+        self.query_one("#invoices_page_info", Static).update(f"[dim]{page_line}[/dim]")
         self.query_one("#btn_prev_page", Button).disabled = self._invoice_page <= 0
         self.query_one("#btn_next_page", Button).disabled = self._invoice_page >= max_page
 
@@ -458,14 +484,14 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             services = await svc.get_service_list()
             if not services:
-                tbl.add_row(cell("No services found", "dim"), "", "", "", "")
+                tbl.add_row(cell(tr("No services found"), "dim"), "", "", "", "")
                 return
             def _h(x: str) -> str:
                 # Service names are domains or dashed-IP hostnames.
                 if self.app.demo_mode:
                     if self.app.redaction_service:
                         return self.app.redaction_service.redact_host(x)
-                    return "Hidden"
+                    return tr("Hidden")
                 return x
 
             for service in services:
@@ -482,10 +508,10 @@ class OVHBillingScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
                 expiry = str(service.get("expiration", ""))[:10]
                 auto_renew = (
-                    themed_text(self.app, "yes", "$text-success") if service.get("auto_renew")
-                    else themed_text(self.app, "no", "$text-muted")
+                    themed_text(self.app, trc("answer", "yes"), "$text-success") if service.get("auto_renew")
+                    else themed_text(self.app, trc("answer", "no"), "$text-muted")
                 )
                 tbl.add_row(cell(name), cell(svc_type), status_display, cell(expiry), auto_renew)
         except Exception as exc:
             logger.error("Failed to load OVH services: %s", exc)
-            self.notify(f"Error loading services: {self._display_error(exc)}", severity="error", markup=False)
+            self.notify(tr("Error loading services: {error}", error=self._display_error(exc)), severity="error", markup=False)

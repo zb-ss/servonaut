@@ -41,8 +41,9 @@ from textual.content import Content
 from textual.coordinate import Coordinate
 from textual.widgets import Button, Checkbox, DataTable, Footer, Input, Label, Select, Static
 
+from servonaut.i18n import tr
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import cell, literal, with_bold_values
+from servonaut.utils.markup import cell, literal, message_content
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._demo_resolve import replace_instances
@@ -104,7 +105,7 @@ class _PlacementCreateSession:
 
 
 _PLACEMENT_CREATES: WeakKeyDictionary[App, _PlacementCreateSession] = WeakKeyDictionary()
-_PLACEMENT_ACKNOWLEDGED = "Provider outcome unknown. Local hold acknowledged. Review any new launch separately."
+_PLACEMENT_ACKNOWLEDGED = tr("Provider outcome unknown. Local hold acknowledged. Review any new launch separately.")
 
 
 class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
@@ -122,9 +123,9 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 88
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("ctrl+s", "press_button('btn_hetzner_create_submit')", "Create", show=True),
-        Binding("ctrl+r", "press_button('btn_hetzner_register_key')", "Register key", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("ctrl+s", "press_button('btn_hetzner_create_submit')", tr("Create"), show=True),
+        Binding("ctrl+r", "press_button('btn_hetzner_register_key')", tr("Register key"), show=True),
     ]
 
     # Label of the chosen project; "" is the default project.
@@ -168,88 +169,94 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Create Hetzner server")
+        yield WorkspaceControls(tr("Create Hetzner server"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 BusyIndicator(id="read_loading", classes="read-loading"),
                 Vertical(
                     Static(
-                        "Launch from Hetzner image" if self._source_image else "Create Hetzner Cloud server",
+                        tr("Launch from Hetzner image") if self._source_image else tr("Create Hetzner Cloud server"),
                         id="hetzner_create_title",
                         classes="screen-title",
                     ),
                     Static(
-                        "Hetzner Cloud: match the image architecture to your server type.",
+                        tr("Hetzner Cloud: match the image architecture to your server type."),
                         classes="compute-form-context",
                     ),
                     classes="compute-workflow-heading",
                 ),
                 Horizontal(
                     Vertical(
-                        Static("Project and identity", classes="compute-section-title"),
+                        Static(tr("Project and identity"), classes="compute-section-title"),
                         self._account_picker(),
-                        Static("[bold]Server name[/bold]", classes="section_header"),
+                        Static(tr("[bold]Server name[/bold]"), classes="section_header"),
                         Static(
-                            "[dim]Display name for the server — appears in the "
-                            "Hetzner console and Servonaut's instance list. "
-                            "1-253 ASCII chars, must start with a letter or "
-                            "digit.[/dim]",
+                            tr(
+                                "[dim]Display name for the server — appears in the "
+                                "Hetzner console and Servonaut's instance list. "
+                                "1-253 ASCII chars, must start with a letter or "
+                                "digit.[/dim]"
+                            ),
                             classes="note",
                         ),
-                        Input(placeholder="e.g. demo-web-01", id="hetzner_input_name"),
+                        Input(placeholder=tr("e.g. demo-web-01"), id="hetzner_input_name"),
                         *(
-                            [Checkbox("Mark as disposable for reviewed cleanup", id="hetzner_create_disposable")]
+                            [Checkbox(tr("Mark as disposable for reviewed cleanup"), id="hetzner_create_disposable")]
                             if self._source_image is None else []
                         ),
                         classes="compute-form-section compute-identity-section",
                     ),
                     Vertical(
                         Vertical(
-                            Static("Compute and image", classes="compute-section-title"),
-                            Static("[bold]Select server type[/bold]",
+                            Static(tr("Compute and image"), classes="compute-section-title"),
+                            Static(tr("[bold]Select server type[/bold]"),
                                    classes="section_header"),
                             Static(
-                                "[dim]Hetzner server types vary by architecture (x86 vs "
-                                "arm) and price. Pick a row — its [b]Arch[/b] column "
-                                "must match the image you select below.[/dim]",
+                                tr(
+                                    "[dim]Hetzner server types vary by architecture (x86 vs "
+                                    "arm) and price. Pick a row — its [b]Arch[/b] column "
+                                    "must match the image you select below.[/dim]"
+                                ),
                                 classes="note",
                             ),
                             RedrawnTable(id="hetzner_types_table"),
-                            Static("[bold]Select image[/bold]", classes="section_header"),
+                            Static(tr("[bold]Select image[/bold]"), classes="section_header"),
                             Static(self._image_note(), classes="note"),
                             RedrawnTable(id="hetzner_images_table"),
                             classes="compute-form-section",
                         ),
                         Vertical(
-                            Static("Location and access", classes="compute-section-title"),
-                            Static("[bold]Select location[/bold]",
+                            Static(tr("Location and access"), classes="compute-section-title"),
+                            Static(tr("[bold]Select location[/bold]"),
                                    classes="section_header"),
                             RedrawnTable(id="hetzner_locations_table"),
                             Vertical(
-                                Label("Placement group (optional)"),
-                                Select([], prompt="No placement group", id="hetzner_create_placement_group"),
+                                Label(tr("Placement group (optional)")),
+                                Select([], prompt=tr("No placement group"), id="hetzner_create_placement_group"),
                                 Static("", id="hetzner_create_placement_status", classes="note", markup=False),
                                 Static("", id="hetzner_create_placement_receipt", classes="note", markup=False),
-                                Button("Check placement status", id="btn_hetzner_create_placement_check", classes="hidden"),
-                                Button("Acknowledge unknown", id="btn_hetzner_create_placement_ack", classes="hidden"),
+                                Button(tr("Check placement status"), id="btn_hetzner_create_placement_check", classes="hidden"),
+                                Button(tr("Acknowledge unknown"), id="btn_hetzner_create_placement_ack", classes="hidden"),
                                 classes="hidden" if self._source_image else "placement-create-controls",
                             ),
                             Static(
-                                "[bold]SSH key (optional)[/bold]",
+                                tr("[bold]SSH key (optional)[/bold]"),
                                 classes="section_header",
                             ),
                             Static(
-                                "[dim]Leave unselected to use your configured default key "
-                                "([b]config.hetzner.default_hetzner_ssh_key[/b]). "
-                                "Hetzner refuses to create a server without keys to "
-                                "avoid leaking root passwords on a billed but "
-                                "unreachable box.[/dim]",
+                                tr(
+                                    "[dim]Leave unselected to use your configured default key "
+                                    "([b]config.hetzner.default_hetzner_ssh_key[/b]). "
+                                    "Hetzner refuses to create a server without keys to "
+                                    "avoid leaking root passwords on a billed but "
+                                    "unreachable box.[/dim]"
+                                ),
                                 classes="note",
                             ),
                             RedrawnTable(id="hetzner_keys_table"),
                             Button(
-                                action_label("Register SSH key", "ctrl+r"),
+                                action_label(tr("Register SSH key"), "ctrl+r"),
                                 id="btn_hetzner_register_key",
                             ),
                             classes="compute-form-section",
@@ -261,14 +268,16 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 Vertical(
                     *([Static("", id="hetzner_clone_status")] if self._source_image else []),
                     Static(
-                        "Review the server configuration and quoted monthly price "
-                        "before confirming.",
+                        tr(
+                            "Review the server configuration and quoted monthly price "
+                            "before confirming."
+                        ),
                         classes="compute-review-note",
                     ),
                     Horizontal(
-                        Button(action_label("Launch" if self._source_image else "Create", "ctrl+s"), variant="primary",
-                               id="btn_hetzner_create_submit"),
-                        Button("Back", variant="default",
+                        Button(action_label(tr("Launch") if self._source_image else tr("Create"), "ctrl+s"),
+                               variant="primary", id="btn_hetzner_create_submit"),
+                        Button(tr("Back"), variant="default",
                                id="btn_hetzner_create_back"),
                         id="hetzner_create_actions",
                     ),
@@ -287,7 +296,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._source_image is not None:
             return AccountPicker(
                 [ref for ref in provider_accounts(self.app, "hetzner") if ref.label == self._account],
-                value=self._account, label="Source project", id="hetzner_create_account",
+                value=self._account, label=tr("Source project"), id="hetzner_create_account",
                 always_show=True,
             )
         return AccountPicker.for_provider(
@@ -297,11 +306,14 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _image_note(self) -> str:
         if self._source_image is not None:
-            note = "Image and project are fixed. Pick one of the compatible types to launch a new server."
             if (disk := self._source_image.get("disk_size")) is not None:
-                note += f" Minimum disk size is {disk} GB."
-            return note
-        return (
+                return tr(
+                    "Image and project are fixed. Pick one of the compatible types to launch a new server. "
+                    "Minimum disk size is {disk} GB.",
+                    disk=disk,
+                )
+            return tr("Image and project are fixed. Pick one of the compatible types to launch a new server.")
+        return tr(
             "[dim]Stock OS images only (snapshots and backups are managed elsewhere). "
             "[b]Arch[/b] must match the selected server type.[/dim]"
         )
@@ -316,8 +328,9 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
         configured = inventory(self.app, "hetzner") is not None
         if not configured or self._project_service() is None:
-            message = ("The selected Hetzner project is unavailable. Check Settings → Hetzner."
-                       if configured else "Hetzner Cloud is not enabled. Configure a token in Settings → Hetzner first.")
+            message = (tr("The selected Hetzner project is unavailable. Check Settings → Hetzner.")
+                       if configured
+                       else tr("Hetzner Cloud is not enabled. Configure a token in Settings → Hetzner first."))
             self.query_one(
                 "#hetzner_create_container", ScrollableContainer,
             ).mount(
@@ -377,7 +390,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             return account_service(self.app, "hetzner", self._account)
         except UnknownAccountError as exc:
-            message = "The selected Hetzner project is unavailable." if self.app.demo_mode else str(exc)
+            message = tr("The selected Hetzner project is unavailable.") if self.app.demo_mode else str(exc)
             self.notify(message, severity="error", markup=False)
             return None
 
@@ -420,35 +433,47 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#btn_hetzner_create_back", Button).disabled = self._sending
         if receipt is None:
             message = (
-                "Creating the server and checking its status…"
+                tr("Creating the server and checking its status…")
                 if self._sending or target in session.submitting else self._placement_lookup.get(target, "")
             )
             result.update(message)
             return
         if not matches:
-            result.update(self._placement_lookup.get(target, "Use Check placement status to verify the previous submission in this project."))
+            result.update(self._placement_lookup.get(
+                target, tr("Use Check placement status to verify the previous submission in this project."),
+            ))
             return
-        message = {
-            "success": "Hetzner verified the server in the requested placement group.",
-            "pending": "Hetzner is still processing server creation or placement.",
-            "partial": "Server created. Its selected placement was not verified.",
-            "unknown": "Hetzner has not confirmed server creation or placement.",
-        }[receipt.status]
-        message += f" Requested group ID {placement_display(self.app, receipt.group_id, 'id')}."
+        sentences = [{
+            "success": tr("Hetzner verified the server in the requested placement group."),
+            "pending": tr("Hetzner is still processing server creation or placement."),
+            "partial": tr("Server created. Its selected placement was not verified."),
+            "unknown": tr("Hetzner has not confirmed server creation or placement."),
+        }[receipt.status]]
+        sentences.append(tr("Requested group ID {id}.", id=placement_display(self.app, receipt.group_id, "id")))
         if receipt.server_id is not None:
-            message += f" Server ID {placement_display(self.app, receipt.server_id, 'id')}."
+            sentences.append(tr("Server ID {id}.", id=placement_display(self.app, receipt.server_id, "id")))
         if receipt.observed_server_id is not None and receipt.server_id is None:
-            message += f" Observed candidate server ID {placement_display(self.app, receipt.observed_server_id, 'id')}."
+            sentences.append(tr(
+                "Observed candidate server ID {id}.",
+                id=placement_display(self.app, receipt.observed_server_id, "id"),
+            ))
         if receipt.action_id is not None:
-            message += f" Action ID {placement_display(self.app, receipt.action_id, 'id')}."
+            sentences.append(tr("Action ID {id}.", id=placement_display(self.app, receipt.action_id, "id")))
         if receipt.marker is not None:
-            message += f" Recovery reference {placement_display(self.app, receipt.marker, 'id')}."
+            sentences.append(tr(
+                "Recovery reference {reference}.", reference=placement_display(self.app, receipt.marker, "id"),
+            ))
         if receipt.observed_name and (receipt.server_id is None or receipt.observed_name != receipt.name):
-            label = "Observed candidate name" if receipt.server_id is None else "Current server name"
-            message += f" {label} {placement_display(self.app, receipt.observed_name)}."
+            observed_name = placement_display(self.app, receipt.observed_name)
+            sentences.append(
+                tr("Observed candidate name {name}.", name=observed_name) if receipt.server_id is None
+                else tr("Current server name {name}.", name=observed_name)
+            )
         if receipt.observation:
-            message += f" {receipt.observation}"
-        result.update(message + (" Inspect the project before retrying." if receipt.status != "success" else ""))
+            sentences.append(receipt.observation)
+        if receipt.status != "success":
+            sentences.append(tr("Inspect the project before retrying."))
+        result.update(" ".join(sentences))
 
     def _placement_session(self) -> _PlacementCreateSession:
         return _PLACEMENT_CREATES.setdefault(self.app, _PlacementCreateSession())
@@ -464,8 +489,11 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     def _render_placement_groups(self, preferred: object) -> None:
         picker = self.query_one("#hetzner_create_placement_group", Select)
         options = [
-            (literal(f"{placement_display(self.app, group['name'], 'group')} "
-                     f"(ID {placement_display(self.app, group['id'], 'id')})"), group["id"])
+            (literal(tr(
+                "{group} (ID {id})",
+                group=placement_display(self.app, group["name"], "group"),
+                id=placement_display(self.app, group["id"], "id"),
+            )), group["id"])
             for group in self._placement_groups
         ]
         with picker.prevent(Select.Changed):
@@ -481,16 +509,18 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         revision = self._account_revision
         try:
-            with self._read_loading.running("Loading placement groups…"):
+            with self._read_loading.running(tr("Loading placement groups…")):
                 groups = await list_groups()
         except Exception:
             if self._is_current_project(service, revision):
-                self._placement_problem = "Could not load placement groups. You can still create a server without a group."
+                self._placement_problem = tr(
+                    "Could not load placement groups. You can still create a server without a group."
+                )
                 self._render_placement_groups(Select.NULL)
             return
         if self._is_current_project(service, revision):
             self._placement_groups = [group for group in groups if group["type"] == "spread"]
-            self._placement_problem = "" if self._placement_groups else "No placement groups in this project."
+            self._placement_problem = "" if self._placement_groups else tr("No placement groups in this project.")
             self._render_placement_groups(Select.NULL)
 
     def _defaults(self):
@@ -515,20 +545,20 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _setup_tables(self) -> None:
         types_tbl = self.query_one("#hetzner_types_table", DataTable)
-        types_tbl.add_columns("Name", "vCPUs", "RAM", "Disk", "Arch",
-                              "Monthly quote")
+        types_tbl.add_columns(tr("Name"), tr("vCPUs"), tr("RAM"), tr("Disk"), tr("Arch"),
+                              tr("Monthly quote"))
         types_tbl.cursor_type = "row"
 
         images_tbl = self.query_one("#hetzner_images_table", DataTable)
-        images_tbl.add_columns("Name", "Description", "Arch")
+        images_tbl.add_columns(tr("Name"), tr("Description"), tr("Arch"))
         images_tbl.cursor_type = "row"
 
         loc_tbl = self.query_one("#hetzner_locations_table", DataTable)
-        loc_tbl.add_columns("Name", "City", "Country", "Description")
+        loc_tbl.add_columns(tr("Name"), tr("City"), tr("Country"), tr("Description"))
         loc_tbl.cursor_type = "row"
 
         keys_tbl = self.query_one("#hetzner_keys_table", DataTable)
-        keys_tbl.add_columns("Name", "ID", "Fingerprint")
+        keys_tbl.add_columns(tr("Name"), tr("ID"), tr("Fingerprint"))
         keys_tbl.cursor_type = "row"
 
     # ------------------------------------------------------------------
@@ -542,7 +572,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         revision = self._account_revision
         tbl = self.query_one("#hetzner_types_table", DataTable)
         try:
-            with self._read_loading.running('Loading server types…'):
+            with self._read_loading.running(tr("Loading server types…")):
                 server_types = await svc.list_server_types()
             if not self._is_current_project(svc, revision):
                 return
@@ -556,13 +586,13 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                     and (disk is None or item.get("disk_gb") is None or item["disk_gb"] >= disk)
                 ]
                 if not self._server_types:
-                    self.notify("No compatible server types for this image.", severity="warning", markup=False)
+                    self.notify(tr("No compatible server types for this image."), severity="warning", markup=False)
             for st in self._server_types:
                 tbl.add_row(
                     st.get("name", ""),
                     str(st.get("cores", "")),
-                    f"{st.get('memory_gb', 0)} GB",
-                    f"{st.get('disk_gb', 0)} GB",
+                    tr("{size} GB", size=st.get("memory_gb", 0)),
+                    tr("{size} GB", size=st.get("disk_gb", 0)),
                     st.get("architecture", ""),
                     "-",
                 )
@@ -573,7 +603,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             self._queue_monthly_quote()
         except Exception as exc:
             logger.error("Failed to load Hetzner server types: %s", exc)
-            self.notify(f"Could not load server types: {exc}",
+            self.notify(tr("Could not load server types: {error}", error=exc),
                         severity="error", markup=False)
 
     async def _load_images(self) -> None:
@@ -583,7 +613,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         revision = self._account_revision
         tbl = self.query_one("#hetzner_images_table", DataTable)
         try:
-            with self._read_loading.running('Loading images…'):
+            with self._read_loading.running(tr("Loading images…")):
                 if self._source_image is None:
                     images = await svc.list_images()
                 else:
@@ -599,7 +629,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         except Exception as exc:
             logger.error("Failed to load Hetzner images: %s", exc)
-            self.notify(f"Could not load images: {scrub_image_error(self.app, exc)}",
+            self.notify(tr("Could not load images: {error}", error=scrub_image_error(self.app, exc)),
                         severity="error", markup=False)
 
     def _render_images(self, table: DataTable) -> None:
@@ -610,7 +640,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             else:
                 identifier = redact_resource(self.app, image["id"], identifier=True)
                 description = redact_resource(self.app, image.get("description"))
-                table.add_row(cell(identifier), cell(description), cell(image.get("architecture") or "Unknown"))
+                table.add_row(cell(identifier), cell(description), cell(image.get("architecture") or tr("Unknown")))
 
     async def _load_locations(self) -> None:
         svc = self._project_service()
@@ -619,7 +649,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         revision = self._account_revision
         tbl = self.query_one("#hetzner_locations_table", DataTable)
         try:
-            with self._read_loading.running('Loading locations…'):
+            with self._read_loading.running(tr("Loading locations…")):
                 locations = await svc.list_locations()
             if not self._is_current_project(svc, revision):
                 return
@@ -638,7 +668,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             self._queue_monthly_quote()
         except Exception as exc:
             logger.error("Failed to load Hetzner locations: %s", exc)
-            self.notify(f"Could not load locations: {exc}",
+            self.notify(tr("Could not load locations: {error}", error=exc),
                         severity="error", markup=False)
 
     async def _load_ssh_keys(self, *, preferred_key: str = "") -> None:
@@ -650,7 +680,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         tbl.clear()
         self._ssh_keys = []
         try:
-            with self._read_loading.running('Loading SSH keys…'):
+            with self._read_loading.running(tr("Loading SSH keys…")):
                 keys = await svc.list_ssh_keys()
             if not self._is_current_project(svc, revision):
                 return
@@ -668,7 +698,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         except Exception as exc:
             logger.error("Failed to load Hetzner SSH keys: %s", exc)
-            self.notify(f"Could not load SSH keys: {exc}",
+            self.notify(tr("Could not load SSH keys: {error}", error=exc),
                         severity="error", markup=False)
 
     def _render_ssh_keys(self) -> None:
@@ -712,7 +742,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 types.update_cell_at(Coordinate(previous, 5), "-", update_width=True)
         self._quote_selection = selection
         self._quote_request += 1
-        types.update_cell_at(Coordinate(type_row, 5), "Loading…", update_width=True)
+        types.update_cell_at(Coordinate(type_row, 5), tr("Loading…"), update_width=True)
         service = self._project_service()
         self.run_worker(self._draw_monthly_quote(service, selection, self._quote_request), group="hetzner_create_quote", exclusive=True)
 
@@ -723,7 +753,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         amount, currency = await self._monthly_quote(service, server_type, location)
         if request == self._quote_request and self._quote_selection == selection and self._is_current_project(service, revision):
             table = self.query_one("#hetzner_types_table", DataTable)
-            label = f"{amount} {currency}" if amount is not None and currency is not None else "Unavailable"
+            label = f"{amount} {currency}" if amount is not None and currency is not None else tr("Unavailable")
             table.update_cell_at(Coordinate(row, 5), label, update_width=True)
 
     @staticmethod
@@ -820,7 +850,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         name = self.query_one("#hetzner_input_name", Input).value.strip()
         if not name:
-            self.notify("Please enter a server name.", severity="warning",
+            self.notify(tr("Please enter a server name."), severity="warning",
                         markup=False)
             return
 
@@ -831,13 +861,13 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         selected_group = self.query_one("#hetzner_create_placement_group", Select).value
         group = next((row for row in self._placement_groups if row["id"] == selected_group), None)
         if selected_group is not Select.NULL and group is None:
-            self.notify("Choose a placement group from the selected project.", severity="warning", markup=False)
+            self.notify(tr("Choose a placement group from the selected project."), severity="warning", markup=False)
             return
 
         types_tbl = self.query_one("#hetzner_types_table", DataTable)
         type_row = types_tbl.cursor_row
         if type_row < 0 or type_row >= len(self._server_types):
-            self.notify("Please select a server type.", severity="warning",
+            self.notify(tr("Please select a server type."), severity="warning",
                         markup=False)
             return
 
@@ -845,8 +875,8 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         image_row = images_tbl.cursor_row
         if image_row < 0 or image_row >= len(self._images):
             message = (
-                "The source image is unavailable in this project."
-                if self._source_image is not None else "Please select an OS image."
+                tr("The source image is unavailable in this project.")
+                if self._source_image is not None else tr("Please select an OS image.")
             )
             self.notify(message, severity="warning", markup=False)
             return
@@ -854,7 +884,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         loc_tbl = self.query_one("#hetzner_locations_table", DataTable)
         loc_row = loc_tbl.cursor_row
         if loc_row < 0 or loc_row >= len(self._locations):
-            self.notify("Please select a location.", severity="warning",
+            self.notify(tr("Please select a location."), severity="warning",
                         markup=False)
             return
 
@@ -870,9 +900,13 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 if self._source_image is not None else image.get("name")
             )
             self.notify(
-                f"Architecture mismatch: server type '{server_type.get('name')}' "
-                f"is {type_arch} but image '{image_label}' is {image_arch}. "
-                "Choose a matching server type and image.",
+                tr(
+                    "Architecture mismatch: server type '{server_type}' "
+                    "is {type_arch} but image '{image}' is {image_arch}. "
+                    "Choose a matching server type and image.",
+                    server_type=server_type.get("name"), type_arch=type_arch,
+                    image=image_label, image_arch=image_arch,
+                ),
                 severity="error", markup=False,
             )
             return
@@ -897,18 +931,22 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         if not ssh_keys and not config_default:
             if not self._ssh_keys:
                 self.notify(
-                    "No SSH keys are registered with Hetzner Cloud yet. "
-                    "Run `servonaut hetzner ssh-keys add <name> "
-                    "--public-key-file ~/.ssh/id_ed25519.pub` first.",
+                    tr(
+                        "No SSH keys are registered with Hetzner Cloud yet. "
+                        "Run `{command}` first.",
+                        command="servonaut hetzner ssh-keys add <name> --public-key-file ~/.ssh/id_ed25519.pub",  # not-ui: command
+                    ),
                     severity="error", markup=False,
                 )
             else:
                 self.notify(
-                    "Pick an SSH key from the table, or configure one as "
-                    "the default in Settings → Hetzner → Hetzner "
-                    "SSH Key. Hetzner refuses to create a server without "
-                    "keys (it would emit a random root password we can't "
-                    "recover).",
+                    tr(
+                        "Pick an SSH key from the table, or configure one as "
+                        "the default in Settings → Hetzner → Hetzner "
+                        "SSH Key. Hetzner refuses to create a server without "
+                        "keys (it would emit a random root password we can't "
+                        "recover)."
+                    ),
                     severity="error", markup=False,
                 )
             return
@@ -932,9 +970,9 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         disposable_option = self.query_one("#hetzner_create_disposable", Checkbox)
         disposable = disposable_option.value
         if reviewed_key_id is None:
-            self.notify("Choose a project SSH key before reviewing this server.", severity="warning", markup=False)
+            self.notify(tr("Choose a project SSH key before reviewing this server."), severity="warning", markup=False)
             return
-        with self._read_loading.running("Loading server launch review…", hold=("#btn_hetzner_create_submit",)):
+        with self._read_loading.running(tr("Loading server launch review…"), hold=("#btn_hetzner_create_submit",)):
             try:
                 preview = await svc.get_server_launch_review(
                     name, type_name, image_name, location_name, grouped=group is not None,
@@ -962,41 +1000,71 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         def describe() -> Content:
             label = self._display_key_name(ssh_key_label)
             if uses_default_key:
-                label += " (config default)"
-            arguments = (placement_display(self.app, name), location_name, type_name, image_name, label)
+                label = tr("{key} (config default)", key=label)
+            values = {
+                "name": placement_display(self.app, name), "location": location_name,
+                "type": type_name, "image": image_name, "key": label,
+            }
             if group is not None:
-                return with_bold_values(
-                    "Create {} in {} as {} / {} with SSH key {} in project {} and spread group {} (ID {}).",
-                    *arguments, shown_label(self.app, account) or "Default",
-                    placement_display(self.app, group["name"], "group"),
-                    placement_display(self.app, group["id"], "id"),
+                return message_content(
+                    tr(
+                        "Create [bold]{name}[/bold] in [bold]{location}[/bold] as [bold]{type}[/bold] / "
+                        "[bold]{image}[/bold] with SSH key [bold]{key}[/bold] in project [bold]{project}[/bold] "
+                        "and spread group [bold]{group}[/bold] (ID [bold]{identifier}[/bold]).",
+                        name="${name}", location="${location}", type="${type}", image="${image}",
+                        key="${key}", project="${project}", group="${group}",
+                        identifier="${identifier}",
+                    ),
+                    **values, project=shown_label(self.app, account) or tr("Default"),
+                    group=placement_display(self.app, group["name"], "group"),
+                    identifier=placement_display(self.app, group["id"], "id"),
                 )
             if show_project:
-                return with_bold_values(
-                    "Create {} in {} as {} / {} with SSH key {} in project {}.",
-                    *arguments, shown_label(self.app, account) or "Default",
+                return message_content(
+                    tr(
+                        "Create [bold]{name}[/bold] in [bold]{location}[/bold] as [bold]{type}[/bold] / "
+                        "[bold]{image}[/bold] with SSH key [bold]{key}[/bold] in project [bold]{project}[/bold].",
+                        name="${name}", location="${location}", type="${type}", image="${image}",
+                        key="${key}", project="${project}",
+                    ),
+                    **values, project=shown_label(self.app, account) or tr("Default"),
                 )
-            return with_bold_values("Create {} in {} as {} / {} with SSH key {}.", *arguments)
+            return message_content(
+                tr(
+                    "Create [bold]{name}[/bold] in [bold]{location}[/bold] as [bold]{type}[/bold] / "
+                    "[bold]{image}[/bold] with SSH key [bold]{key}[/bold].",
+                    name="${name}", location="${location}", type="${type}", image="${image}", key="${key}",
+                ),
+                **values,
+            )
 
         amount, currency = quote
-        billing = (f"Billing starts immediately (~{amount} {currency}/month gross base price at this location)"
-                   if amount is not None and currency is not None
-                   else "Monthly price for this type and location is unavailable. Check the Hetzner Console before accepting charges.")
+        billing = (
+            tr(
+                "Billing starts immediately (~{amount} {currency}/month gross base price at this location)",
+                amount=amount, currency=currency,
+            )
+            if amount is not None and currency is not None
+            else tr(
+                "Monthly price for this type and location is unavailable. "
+                "Check the Hetzner Console before accepting charges."
+            )
+        )
         confirmed = await self.app.push_screen_wait(
             PlacementConfirmation(
                 describe,
-                title="Create Hetzner Cloud server",
+                title=tr("Create Hetzner Cloud server"),
                 consequences=[
                     billing,
-                    "Charges continue until the server is deleted",
+                    tr("Charges continue until the server is deleted"),
                     *([prior_outcome] if prior_outcome else []),
                     *(
-                        ["Track this server for reviewed disposable cleanup once its creation receipt is verified."]
+                        [tr("Track this server for reviewed disposable cleanup once its creation receipt is verified.")]
                         if disposable else []
                     ),
                 ],
-                confirm_text="create another server" if prior_outcome else "create",
-                action_label="Create server",
+                confirm_text="create another server" if prior_outcome else "create",  # not-ui: typed confirmation
+                action_label=tr("Create server"),
                 severity="warning",
             )
         )
@@ -1005,7 +1073,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         if not selection_current():
-            self.notify("The selected configuration changed. Review the server again.",
+            self.notify(tr("The selected configuration changed. Review the server again."),
                         severity="warning", markup=False)
             return
 
@@ -1054,14 +1122,14 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             instance = await asyncio.shield(task)
         except HetznerCreateIncomplete as exc:
-            message = "Check the selected project's server inventory." if self.app.demo_mode else str(exc)
+            message = tr("Check the selected project's server inventory.") if self.app.demo_mode else str(exc)
             self.notify(message, severity="warning", markup=False)
             return
         except Exception as exc:
             logger.error("Hetzner server creation failed: %s", exc)
-            message = "Creation failed." if self.app.demo_mode else f"Creation failed: {exc}"
+            message = tr("Creation failed.") if self.app.demo_mode else tr("Creation failed: {error}", error=exc)
             if isinstance(exc, HetznerCreateDeclined):
-                message = "The selected project, placement, SSH key or price changed. Review the server again."
+                message = tr("The selected project, placement, SSH key or price changed. Review the server again.")
             self.notify(message, severity="error", markup=False)
             return
         finally:
@@ -1074,16 +1142,22 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.query_one("#btn_hetzner_create_placement_check", Button).scroll_visible()
             return
         if instance.get("cleanup_notice"):
-            self.notify("Server created without a verified disposable cleanup receipt.", severity="warning", markup=False)
+            self.notify(
+                tr("Server created without a verified disposable cleanup receipt."), severity="warning", markup=False,
+            )
         instance_id = instance.get("id", "")
-        placement_note = ""
-        if group is not None:
-            placement_note = f" The server is in {placement_display(self.app, group['name'], 'group')}."
-        self.notify(
-            f"Server '{placement_display(self.app, name)}' created "
-            f"(ID {placement_display(self.app, instance_id, 'id')}).{placement_note} Refreshing instance list…",
-            severity="information", markup=False,
-        )
+        shown_name = placement_display(self.app, name)
+        shown_id = placement_display(self.app, instance_id, "id")
+        if group is None:
+            created = tr(
+                "Server '{server}' created (ID {id}). Refreshing instance list…", server=shown_name, id=shown_id,
+            )
+        else:
+            created = tr(
+                "Server '{server}' created (ID {id}). The server is in {group}. Refreshing instance list…",
+                server=shown_name, id=shown_id, group=placement_display(self.app, group["name"], "group"),
+            )
+        self.notify(created, severity="information", markup=False)
 
         # Trigger an instance-list refresh so the new server shows up
         # without the user having to hit `r`. Best-effort: failures here
@@ -1103,7 +1177,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _show_clone_state(self, pending: ImageWrite | None, *, message: str = "") -> None:
         button = self.query_one("#btn_hetzner_create_submit", Button)
-        button.label = action_label("Check status" if pending else "Launch", "ctrl+s")
+        button.label = action_label(tr("Check status") if pending else tr("Launch"), "ctrl+s")
         button.disabled = self._clone_busy
         self.query_one("#btn_hetzner_create_back", Button).disabled = self._clone_busy
         status = self.query_one("#hetzner_clone_status", Static)
@@ -1127,8 +1201,8 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 await self._on_create()
                 return
             if not self._clone_scope_current(pending.service):
-                raise ValueError("The source project changed. Reconcile using the original project.")
-            self._show_clone_state(pending, message="Checking launch status…")
+                raise ValueError(tr("The source project changed. Reconcile using the original project."))
+            self._show_clone_state(pending, message=tr("Checking launch status…"))
             write = await check_image_write(pending)
             await self._apply_clone_result(write)
         except Exception as exc:  # noqa: BLE001 — wizard API boundary
@@ -1149,8 +1223,8 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     ) -> None:
         service = self._project_service()
         if service is None or image.get("status") != "available" or image.get("id") != self._clone_key[2]:
-            raise ValueError("The selected image is unavailable in this project.")
-        self._show_clone_state(None, message="Preparing launch review…")
+            raise ValueError(tr("The selected image is unavailable in this project."))
+        self._show_clone_state(None, message=tr("Preparing launch review…"))
         write = await confirm_image_write(
             self, service, self._account, "clone", {
                 "image_id": image["id"], "name": name, "server_type": server_type,
@@ -1208,24 +1282,26 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if receipt is None or receipt.service is not service:
             return
-        with self._read_loading.running("Checking server placement…", hold=("#btn_hetzner_create_placement_check",)):
+        with self._read_loading.running(tr("Checking server placement…"), hold=("#btn_hetzner_create_placement_check",)):
             try:
                 identifier = int(receipt.server_id) if receipt.server_id else receipt.name
                 server = await service.get_placement_group_server(identifier)
                 group = await service.get_placement_group(receipt.group_id)
             except Exception:
-                receipt.observation = "Could not verify current server placement. Use the project inventory before retrying."
+                receipt.observation = tr(
+                    "Could not verify current server placement. Use the project inventory before retrying."
+                )
                 receipt.observed_server_id = None
             else:
                 receipt.observed_server_id = server["id"]
                 member = server["id"] in group["server_ids"]
                 assigned = server["placement_group_id"] == group["id"]
                 if member and assigned:
-                    receipt.observation = "Hetzner now reports the server in the requested group."
+                    receipt.observation = tr("Hetzner now reports the server in the requested group.")
                 elif not member and not assigned:
-                    receipt.observation = "Hetzner reports the server outside the requested group."
+                    receipt.observation = tr("Hetzner reports the server outside the requested group.")
                 else:
-                    receipt.observation = "Hetzner reports inconsistent membership. Recheck the project inventory."
+                    receipt.observation = tr("Hetzner reports inconsistent membership. Recheck the project inventory.")
         if self._is_current_project(service, self._account_revision):
             self._render_placement_receipt()
 
@@ -1235,11 +1311,11 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         name = self.query_one("#hetzner_input_name", Input).value.strip()
         revision = self._account_revision
         marker = receipt.marker if receipt is not None and receipt.service is service else None
-        with self._read_loading.running("Checking server placement…", hold=("#btn_hetzner_create_placement_check",)):
+        with self._read_loading.running(tr("Checking server placement…"), hold=("#btn_hetzner_create_placement_check",)):
             try:
                 result = await service.get_grouped_server_create_status(name, marker=marker)
             except Exception:
-                message = "Could not verify a grouped server receipt. Check the server name and project connection."
+                message = tr("Could not verify a grouped server receipt. Check the server name and project connection.")
                 self._placement_lookup[target] = message
                 if receipt is not None and receipt.service is service:
                     receipt.observation = message
@@ -1254,7 +1330,9 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                     self._placement_lookup[target] = _PLACEMENT_ACKNOWLEDGED
                 elif result["status"] == "failed":
                     receipts.pop(target, None)
-                    self._placement_lookup[target] = "Hetzner rejected the previous server submission. You can review a new attempt."
+                    self._placement_lookup[target] = tr(
+                        "Hetzner rejected the previous server submission. You can review a new attempt."
+                    )
                 else:
                     receipts[target] = _PlacementCreateReceipt(
                         service, target[0], result["name"], result["group_id"], result["server_id"],
@@ -1277,7 +1355,7 @@ class HetznerCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
         if not is_current():
             return
-        with self._read_loading.running("Reviewing acknowledgement…", hold=(
+        with self._read_loading.running(tr("Reviewing acknowledgement…"), hold=(
             "#btn_hetzner_create_placement_ack", "#btn_hetzner_create_placement_check",
         )):
             try:
