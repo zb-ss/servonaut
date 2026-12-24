@@ -16,7 +16,6 @@ from textual.widgets import Button, Input, Static
 from textual.worker import WorkerState
 
 from servonaut.screens._demo_resolve import replace_instances
-from servonaut.screens._fleet_filter import provider_choices
 from servonaut.screens.instance_list import FleetChip, InstanceListScreen
 from servonaut.utils.instance_resolver import row_identity
 from servonaut.widgets.instance_table import InstanceTable
@@ -630,13 +629,7 @@ def test_updated_label_counts_up(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("size", ["160x50", "100x30"])
-def test_every_provider_button_stays_on_screen_with_many_providers(
-    size: str, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        InstanceListScreen, "_provider_choices",
-        lambda self: provider_choices(lambda family: True),
-    )
+def test_every_provider_button_stays_on_screen_with_many_providers(size: str) -> None:
 
     async def scenario(pilot: Any) -> None:
         screen = _screen(pilot)

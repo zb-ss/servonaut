@@ -12,8 +12,6 @@ from typing import Any, Awaitable, Callable
 
 import pytest
 
-from servonaut.screens._fleet_filter import provider_choices
-from servonaut.screens.instance_list import InstanceListScreen
 
 from . import _harness
 
@@ -111,12 +109,8 @@ def test_fleet_search_with_a_provider_chip(screen_snapshot, size: str) -> None:
 
 
 @sizes
-def test_fleet_with_every_provider(screen_snapshot, size: str, monkeypatch) -> None:
+def test_fleet_with_every_provider(screen_snapshot, size: str) -> None:
     """Seven provider buttons: on two rows where one cannot hold them."""
-    monkeypatch.setattr(
-        InstanceListScreen, "_provider_choices",
-        lambda self: provider_choices(lambda family: True),
-    )
     _capture(screen_snapshot, size, _harness.list_every_provider)
 
 

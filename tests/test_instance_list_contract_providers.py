@@ -207,8 +207,36 @@ async def test_the_p_key_reaches_a_registered_provider(
 async def test_nothing_registered_shows_the_built_in_chips_only(tmp_path) -> None:
     app = _app(tmp_path)
     async with _running(app):
-        values = [c.value for c in app.screen.query(FleetChip) if c.group == "provider"]
-        assert values == ["aws", "ovh", "hetzner", "hetzner-robot", "custom", "shared"]
+        chips = [c for c in app.screen.query(FleetChip) if c.group == "provider"]
+        built_in = ["aws", "ovh", "hetzner", "hetzner-robot", "custom", "shared"]
+        assert [c.value for c in chips][:len(built_in)] == built_in
+        # A registered provider with no account and no server is not shown.
+        assert not any(c.display for c in chips if c.value not in built_in)
+
+
+@pytest.mark.asyncio
+async def test_a_provider_set_up_after_the_list_opened_gets_its_button(tmp_path) -> None:
+    accounts: list = []
+    register_provider(
+        ProviderDescriptor(FAMILY, TITLE, CAPABILITIES), accounts=lambda _config: accounts,
+    )
+    try:
+        app = _app(tmp_path)
+        async with _running(app) as pilot:
+            chip = app.screen.query_one(f"#chip_provider_{FAMILY}", FleetChip)
+            # Without an account: no width, no tab stop.
+            assert not chip.display and not chip.region.width
+            assert chip not in app.screen.focus_chain
+
+            app.screen._replace_fleet(FAMILY, [record_to_row(FAMILY, record("1", "web-1"))])
+            app.screen._update_table()
+            app.screen._update_status_bar()
+            await pilot.pause()
+
+            assert chip.display and chip.region.width
+            assert chip.label.plain == f"{TITLE} 1"
+    finally:
+        unregister_provider(FAMILY)
 
 
 @pytest.mark.asyncio

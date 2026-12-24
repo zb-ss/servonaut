@@ -580,11 +580,7 @@ async def empty_fleet(pilot: Any) -> None:
 
 
 async def list_every_provider(pilot: Any) -> None:
-    """Add a server of each provider the seeded fleet lacks, as their listings would.
-
-    The screen offers a button for them only when it was composed with
-    ``_provider_choices`` answering for every provider.
-    """
+    """Add a server of each provider the seeded fleet lacks, as their listings would."""
     screen = pilot.app.screen
     for provider, row in (
         ("hetzner-robot", {"id": "robot-1", "name": "metal-1", "is_hetzner_robot": True}),

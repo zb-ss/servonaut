@@ -695,7 +695,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
                         yield FleetChip("state", state, STATE_LABELS[state])
                 with Horizontal(id="fleet_provider_chips"):
                     yield Static("│", classes="fleet-chip-divider", markup=False)
-                    for provider in self._provider_choices():
+                    # One per registered provider: an account set up later
+                    # needs its button too. A button with no rows stays hidden.
+                    for provider in provider_choices():
                         yield FleetChip("provider", provider, title_for(provider))
             with Horizontal(id="fleet_fresh"):
                 yield Static("", id="fleet_updated", markup=False)
@@ -1543,7 +1545,7 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             state.fleet_provider_filter = self._filter.provider
 
     def _provider_choices(self) -> Tuple[str, ...]:
-        """The providers the chips and the ``p`` key offer."""
+        """The providers the ``p`` key and a restored filter offer."""
         accounts = getattr(self.app, "accounts", None)
         return provider_choices(
             lambda family: accounts is not None and bool(accounts.configured_accounts(family)),
