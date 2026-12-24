@@ -289,6 +289,11 @@ DialogFrame .dialog-status .dialog-scroll-cue {
     display: none;
 }
 
+/* Requests from agents outside the app: the time left stands out, the way to
+   stop being asked stays quiet. */
+DialogFrame .dialog-status #agent_ask_countdown { color: $text-warning; }
+DialogFrame .dialog-status #agent_ask_setting { color: $text-muted; }
+
 /* Tool approvals on short terminals: the body also takes the bottom slack and
    the frame's bottom padding. The top offset stays, so the heading is never
    under the toast lane. */
