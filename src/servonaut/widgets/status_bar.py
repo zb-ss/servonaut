@@ -6,6 +6,8 @@ from datetime import timedelta
 
 from textual.widgets import Static
 
+from servonaut.i18n import tr
+
 
 class StatusBar(Static):
     """Status bar showing the cache age and the demo badge."""
@@ -45,12 +47,13 @@ class StatusBar(Static):
         # Cache age
         if self._cache_age is not None:
             age_str = self._format_age(self._cache_age)
-            parts.append(f"Cache: {age_str}")
+            parts.append(tr("Cache: {age}", age=age_str))
 
         # Demo mode badge
         try:
             if self.app.demo_mode:
-                parts.append("[bold $background on $warning] DEMO [/bold $background on $warning]")
+                # TRANSLATORS: badge shown while demo mode hides real names
+                parts.append(tr("[bold $background on $warning] DEMO [/bold $background on $warning]"))
         except Exception:
             # app may not be mounted yet during early initialization
             pass
@@ -69,12 +72,12 @@ class StatusBar(Static):
         total_seconds = int(age.total_seconds())
 
         if total_seconds < 60:
-            return f"{total_seconds}s ago"
+            return tr("{seconds}s ago", seconds=total_seconds)
         elif total_seconds < 3600:
             minutes = total_seconds // 60
             seconds = total_seconds % 60
-            return f"{minutes}m {seconds}s ago"
+            return tr("{minutes}m {seconds}s ago", minutes=minutes, seconds=seconds)
         else:
             hours = total_seconds // 3600
             minutes = (total_seconds % 3600) // 60
-            return f"{hours}h {minutes}m ago"
+            return tr("{hours}h {minutes}m ago", hours=hours, minutes=minutes)

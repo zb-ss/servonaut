@@ -57,7 +57,7 @@ async def test_cached_results_populate_after_table_columns_are_created() -> None
             "first line second line",
             "2026-08-25T12:00:00",
         ]
-        assert "Loaded 1 cached results" in str(status.render())
+        assert "Loaded 1 cached result" == str(status.render())
 
     app.keyword_store.get_results.assert_called_once_with("i-example")
 

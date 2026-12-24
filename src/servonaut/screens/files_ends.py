@@ -5,14 +5,14 @@ import posixpath
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
+from servonaut.i18n import tr, trc
 from servonaut.utils.formatting import format_file_size
 
 STATE_CONNECTING = 'connecting…'
 STATE_CONNECTED = 'connected'
-STATE_FAILED = 'not connected'
+STATE_FAILED = 'not connected'  # not-ui: state id, shown through state_text()
 
-LOCAL_NAME = 'This computer'
-LOCAL_TARGET = 'this computer'
+LOCAL_NAME = tr('This computer')
 LOCAL_PLACE_KEY = 'local_place'
 
 
@@ -61,6 +61,15 @@ def overall_state(ends: Dict[str, PaneEnd]) -> str:
     return STATE_CONNECTED
 
 
+def state_text(state: str) -> str:
+    """The shown wording of a pane state."""
+    return {
+        STATE_CONNECTING: trc('server connection state', 'connecting…'),
+        STATE_CONNECTED: trc('server connection state', 'connected'),
+        STATE_FAILED: trc('server connection state', 'not connected'),
+    }[state]
+
+
 def title_names(left: str, right: str) -> str:
     return f'{left} ⇄ {right}'
 
@@ -70,7 +79,7 @@ def transfer_kind(
 ) -> str:
     """Pick the transport; same server means the same fleet id, never the address."""
     if source.is_local and target.is_local:
-        raise ValueError('local-to-local copy is not supported')
+        raise ValueError(tr('local-to-local copy is not supported'))
     if source.is_local:
         return 'upload'
     if target.is_local:
@@ -92,9 +101,10 @@ def same_or_nested(source_path: str, target_folder: str) -> bool:
 
 
 def bytes_crossing_text(total: Optional[int], relayed: bool) -> str:
+    """A full sentence on how much data passes through this computer."""
     if not relayed:
-        return 'nothing crosses this computer: the server moves it itself'
+        return tr('Nothing crosses this computer: the server moves it itself.')
     if total is None:
-        return 'the data crosses this computer (size unknown)'
+        return tr('The data crosses this computer (size unknown).')
     size = format_file_size(total)
-    return f'about {size} down and {size} up cross this computer'
+    return tr('About {size} down and {size} up cross this computer.', size=size)

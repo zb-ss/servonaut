@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
+from servonaut.i18n import tr
+
 #: Parameters the user picks a value for and the findings client can send.
 CHOOSABLE_PARAMS = frozenset({"rate"})
 
@@ -17,7 +19,7 @@ CHOOSABLE_PARAMS = frozenset({"rate"})
 #: (action, parameter). The rate limit's preview states its command in
 #: "req/5min".
 _UNITS: Dict[Tuple[str, str], str] = {
-    ("rate_limit", "rate"): "requests per 5 min",
+    ("rate_limit", "rate"): tr("requests per 5 min"),
 }
 
 

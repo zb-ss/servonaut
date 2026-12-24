@@ -21,6 +21,7 @@ from textual.content import Content
 from textual.timer import Timer
 from textual.widgets import DataTable, Footer, Input, Label, Select, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.mcp.audit_classifier import (
     CMD_BLOCKED,
     CMD_FILE_WRITE,
@@ -50,7 +51,7 @@ from servonaut.mcp.audit_query import (
     parse_timestamp,
 )
 from servonaut.screens._binding_guard import check_action_passthrough
-from servonaut.utils.markup import cell, literal
+from servonaut.utils.markup import cell, literal, message_content
 from servonaut.utils.theme_text import follow_theme, theme_style
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.redrawn_table import RedrawnTable
@@ -67,11 +68,13 @@ _ID_SHAPED_RE = re.compile(
 # narrow (Origin, Via and Type stay in the inspector). Without the cut the
 # command column is squeezed to a single character.
 _FULL_COLUMNS: List[Tuple[str, str]] = [
-    ("time", "Time"), ("origin", "Origin"), ("status", "Status"), ("via", "Via"),
-    ("target", "Target"), ("type", "Type"), ("command", "Command / tool"),
+    ("time", tr("Time")), ("origin", tr("Origin")), ("status", tr("Status")),
+    ("via", trc("table column: transport used", "Via")),
+    ("target", tr("Target")), ("type", tr("Type")), ("command", tr("Command / tool")),
 ]
 _COMPACT_COLUMNS: List[Tuple[str, str]] = [
-    ("time", "Time"), ("status", "Status"), ("target", "Target"), ("command", "Command / tool"),
+    ("time", tr("Time")), ("status", tr("Status")), ("target", tr("Target")),
+    ("command", tr("Command / tool")),
 ]
 
 _PAGE_SIZE = 100
@@ -79,82 +82,82 @@ _SELECT_DEBOUNCE_SECONDS = 0.06
 _SEARCH_DEBOUNCE_SECONDS = 0.18
 
 _TIME_OPTIONS: List[Tuple[str, str]] = [
-    ("Last 1 hour", "1h"),
-    ("Last 6 hours", "6h"),
-    ("Last 24 hours", "24h"),
-    ("Last 48 hours", "48h"),
-    ("Last 7 days", "7d"),
-    ("Last 30 days", "30d"),
-    ("All time", "all"),
+    (tr("Last 1 hour"), "1h"),
+    (tr("Last 6 hours"), "6h"),
+    (tr("Last 24 hours"), "24h"),
+    (tr("Last 48 hours"), "48h"),
+    (tr("Last 7 days"), "7d"),
+    (tr("Last 30 days"), "30d"),
+    (tr("All time"), "all"),
 ]
 
 _ORIGIN_OPTIONS: List[Tuple[str, str]] = [
-    ("All origins", ""),
-    ("MCP (external)", "mcp"),
-    ("UI (chat)", "ui"),
-    ("Relay", "relay"),
-    ("Proactive", "proactive"),
+    (tr("All origins"), ""),
+    (tr("MCP (external)"), "mcp"),
+    (tr("UI (chat)"), "ui"),
+    (trc("call origin", "Relay"), "relay"),
+    (trc("call origin", "Proactive"), "proactive"),
     ("CLI", "cli"),
-    ("Unknown", "unknown"),
+    (trc("call origin", "Unknown"), "unknown"),
 ]
 
 _SCOPE_OPTIONS: List[Tuple[str, str]] = [
-    ("All calls", "all"),
-    ("Remote only", "remote"),
-    ("Shell commands", "commands"),
-    ("Denied / failed", "denied"),
+    (tr("All calls"), "all"),
+    (tr("Remote only"), "remote"),
+    (tr("Shell commands"), "commands"),
+    (tr("Denied / failed"), "denied"),
 ]
 
 _CATEGORY_OPTIONS: List[Tuple[str, str]] = [
-    ("All types", ""),
-    ("Inspect (read-only)", CMD_READONLY_INSPECT),
-    ("Service control", CMD_SERVICE_CONTROL),
-    ("File write", CMD_FILE_WRITE),
-    ("Package / deploy", CMD_PACKAGE_DEPLOY),
-    ("Network / firewall", CMD_NETWORK_FIREWALL),
-    ("User / privilege", CMD_USER_PRIVILEGE),
-    ("Other mutating", CMD_OTHER_MUTATING),
-    ("Unknown / dynamic", CMD_UNKNOWN),
-    ("Blocked", CMD_BLOCKED),
-    ("Remote probe", OP_REMOTE_PROBE),
-    ("File transfer (SCP)", OP_REMOTE_TRANSFER),
-    ("Remote DB", OP_REMOTE_DB),
-    ("Cloud API", OP_CLOUD_API),
-    ("Local / meta", OP_LOCAL_OR_META),
+    (tr("All types"), ""),
+    (tr("Inspect (read-only)"), CMD_READONLY_INSPECT),
+    (tr("Service control"), CMD_SERVICE_CONTROL),
+    (tr("File write"), CMD_FILE_WRITE),
+    (tr("Package / deploy"), CMD_PACKAGE_DEPLOY),
+    (tr("Network / firewall"), CMD_NETWORK_FIREWALL),
+    (tr("User / privilege"), CMD_USER_PRIVILEGE),
+    (tr("Other mutating"), CMD_OTHER_MUTATING),
+    (tr("Unknown / dynamic"), CMD_UNKNOWN),
+    (trc("command type", "Blocked"), CMD_BLOCKED),
+    (tr("Remote probe"), OP_REMOTE_PROBE),
+    (tr("File transfer (SCP)"), OP_REMOTE_TRANSFER),
+    (tr("Remote DB"), OP_REMOTE_DB),
+    (tr("Cloud API"), OP_CLOUD_API),
+    (tr("Local / meta"), OP_LOCAL_OR_META),
 ]
 
 _TRANSPORT_OPTIONS: List[Tuple[str, str]] = [
-    ("All transports", ""),
+    (tr("All transports"), ""),
     ("SSH", "ssh"),
     ("SSM", "ssm"),
     ("SCP", "scp"),
-    ("API / local", "none"),
+    (tr("API / local"), "none"),
 ]
 
 _ORIGIN_DISPLAY: Dict[str, str] = {
     "mcp": "MCP",
     "ui": "UI",
-    "relay": "Relay",
-    "proactive": "Proactive",
+    "relay": trc("call origin", "Relay"),
+    "proactive": trc("call origin", "Proactive"),
     "cli": "CLI",
-    "unknown": "Unknown",
+    "unknown": trc("call origin", "Unknown"),
 }
 
 _CATEGORY_SHORT: Dict[str, str] = {
-    CMD_READONLY_INSPECT: "inspect",
-    CMD_SERVICE_CONTROL: "service",
-    CMD_FILE_WRITE: "write",
-    CMD_PACKAGE_DEPLOY: "pkg/deploy",
-    CMD_NETWORK_FIREWALL: "net/fw",
-    CMD_USER_PRIVILEGE: "priv/user",
-    CMD_OTHER_MUTATING: "mutating",
-    CMD_UNKNOWN: "unknown",
-    CMD_BLOCKED: "blocked",
-    OP_REMOTE_PROBE: "probe",
+    CMD_READONLY_INSPECT: trc("short command type", "inspect"),
+    CMD_SERVICE_CONTROL: trc("short command type", "service"),
+    CMD_FILE_WRITE: trc("short command type", "write"),
+    CMD_PACKAGE_DEPLOY: trc("short command type", "pkg/deploy"),
+    CMD_NETWORK_FIREWALL: trc("short command type", "net/fw"),
+    CMD_USER_PRIVILEGE: trc("short command type", "priv/user"),
+    CMD_OTHER_MUTATING: trc("short command type", "mutating"),
+    CMD_UNKNOWN: trc("short command type", "unknown"),
+    CMD_BLOCKED: trc("short command type", "blocked"),
+    OP_REMOTE_PROBE: trc("short command type", "probe"),
     OP_REMOTE_TRANSFER: "scp",
-    OP_REMOTE_DB: "db",
-    OP_CLOUD_API: "cloud-api",
-    OP_LOCAL_OR_META: "local",
+    OP_REMOTE_DB: trc("short command type", "db"),
+    OP_CLOUD_API: trc("short command type", "cloud-api"),
+    OP_LOCAL_OR_META: trc("short command type", "local"),
 }
 
 
@@ -170,13 +173,13 @@ class AgentActivityScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 125
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("slash", "focus_search", "Search", show=True),
-        Binding("c", "clear_filters", "Clear", show=True),
-        Binding("y", "copy_detail", "Copy JSON", show=True),
-        Binding("n", "next_page", "Next", show=True),
-        Binding("p", "prev_page", "Prev", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("slash", "focus_search", tr("Search"), show=True),
+        Binding("c", "clear_filters", tr("Clear"), show=True),
+        Binding("y", "copy_detail", tr("Copy JSON"), show=True),
+        Binding("n", "next_page", tr("Next"), show=True),
+        Binding("p", "prev_page", trc("short for previous page", "Prev"), show=True),
     ]
 
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (90, "-wide")]
@@ -202,19 +205,19 @@ class AgentActivityScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Agent activity")
+        yield WorkspaceControls(tr("Agent activity"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="agent_activity_container", classes="workspace-content"):
                 yield Horizontal(
-                    Label("[bold]Agent activity[/bold]", id="aa_title", classes="screen-title"),
-                    Static("Loading activity...", id="aa_context", classes="screen-status"),
+                    Label(tr("[bold]Agent activity[/bold]"), id="aa_title", classes="screen-title"),
+                    Static(tr("Loading activity..."), id="aa_context", classes="screen-status"),
                     id="aa_heading",
                 )
                 yield Static("", id="aa_summary_bar")
                 yield Container(
                     Vertical(
-                        Label("Time range"),
+                        Label(tr("Time range")),
                         Select(
                             _TIME_OPTIONS,
                             value="24h",
@@ -224,7 +227,7 @@ class AgentActivityScreen(WorkspaceScreen):
                         id="aa_filter_time",
                     ),
                     Vertical(
-                        Label("Origin"),
+                        Label(tr("Origin")),
                         Select(
                             _ORIGIN_OPTIONS,
                             value="",
@@ -234,7 +237,7 @@ class AgentActivityScreen(WorkspaceScreen):
                         id="aa_filter_origin",
                     ),
                     Vertical(
-                        Label("Scope"),
+                        Label(trc("filter heading", "Scope")),
                         Select(
                             _SCOPE_OPTIONS,
                             value="all",
@@ -244,7 +247,7 @@ class AgentActivityScreen(WorkspaceScreen):
                         id="aa_filter_scope",
                     ),
                     Vertical(
-                        Label("Command / type"),
+                        Label(tr("Command / type")),
                         Select(
                             _CATEGORY_OPTIONS,
                             value="",
@@ -254,7 +257,7 @@ class AgentActivityScreen(WorkspaceScreen):
                         id="aa_filter_category",
                     ),
                     Vertical(
-                        Label("Transport"),
+                        Label(tr("Transport")),
                         Select(
                             _TRANSPORT_OPTIONS,
                             value="",
@@ -264,17 +267,17 @@ class AgentActivityScreen(WorkspaceScreen):
                         id="aa_filter_transport",
                     ),
                     Vertical(
-                        Label("Search"),
+                        Label(tr("Search")),
                         Input(
-                            placeholder="Host, command, tool, client, or reason...",
+                            placeholder=tr("Host, command, tool, client, or reason..."),
                             id="aa_search_input",
                         ),
                         id="aa_filter_search",
                     ),
                     ActionRow(
-                        ActionButton("Refresh", "r", role="primary", id="aa_btn_refresh"),
-                        ActionButton("Clear", "c", id="aa_btn_clear"),
-                        ActionButton("Back", "esc", id="aa_btn_back"),
+                        ActionButton(tr("Refresh"), "r", role="primary", id="aa_btn_refresh"),
+                        ActionButton(tr("Clear"), "c", id="aa_btn_clear"),
+                        ActionButton(tr("Back"), "esc", id="aa_btn_back"),
                         id="aa_filter_actions",
                     ),
                     id="aa_filters",
@@ -283,16 +286,19 @@ class AgentActivityScreen(WorkspaceScreen):
                     yield Vertical(
                         _ActivityTable(id="aa_table"),
                         Horizontal(
-                            ActionButton("Previous", "p", short="Prev", compact=True, id="aa_btn_prev"),
+                            ActionButton(
+                                tr("Previous"), "p", short=trc("short for previous page", "Prev"),
+                                compact=True, id="aa_btn_prev",
+                            ),
                             Static("", id="aa_page_info"),
-                            ActionButton("Next", "n", compact=True, id="aa_btn_next"),
+                            ActionButton(tr("Next"), "n", compact=True, id="aa_btn_next"),
                             id="aa_pager",
                         ),
                         id="aa_results",
                     )
                     yield VerticalScroll(
                         Static(
-                            "Select an entry to inspect full execution details.",
+                            tr("Select an entry to inspect full execution details."),
                             id="aa_detail_text",
                         ),
                         id="aa_detail",
@@ -300,8 +306,8 @@ class AgentActivityScreen(WorkspaceScreen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#aa_results").border_title = "Activity log (read-only)"
-        self.query_one("#aa_detail").border_title = "Selected call"
+        self.query_one("#aa_results").border_title = tr("Activity log (read-only)")
+        self.query_one("#aa_detail").border_title = tr("Selected call")
         table = self.query_one("#aa_table", DataTable)
         self._build_columns()
         table.cursor_type = "row"
@@ -410,7 +416,7 @@ class AgentActivityScreen(WorkspaceScreen):
         if self.is_being_dismantled():
             return
         if loading:
-            self.query_one("#aa_context", Static).update("Loading activity...")
+            self.query_one("#aa_context", Static).update(tr("Loading activity..."))
         try:
             self.query_one("#aa_table", DataTable).loading = loading
         except Exception:  # noqa: BLE001
@@ -581,11 +587,11 @@ class AgentActivityScreen(WorkspaceScreen):
         else:
             self._selected_entry = None
             if summary.read_errors:
-                empty_msg = "Audit log warning:\n" + "\n".join(summary.read_errors)
+                empty_msg = tr("Audit log warning:\n{errors}", errors="\n".join(summary.read_errors))
             elif AuditQueryService(self._audit_path()).log_files():
-                empty_msg = "No audit entries match the current filters."
+                empty_msg = tr("No audit entries match the current filters.")
             else:
-                empty_msg = "No MCP / agent activity has been recorded yet."
+                empty_msg = tr("No MCP / agent activity has been recorded yet.")
             self.query_one("#aa_detail_text", Static).update(literal(self.scrub_text(empty_msg)))
 
     def _render_header_and_summary(self, summary: AuditSummary) -> None:
@@ -593,22 +599,26 @@ class AgentActivityScreen(WorkspaceScreen):
         ssm_n = summary.by_transport.get("ssm", 0)
         scp_n = summary.by_transport.get("scp", 0)
         context_parts = [
-            f"{summary.total} calls",
-            f"{summary.remote_exec} remote",
+            trn("{count} call", "{count} calls", count=summary.total),
+            trn("{count} remote", "{count} remote", count=summary.remote_exec),
         ]
         if ssh_n or ssm_n or scp_n:
             t_parts = []
             if ssh_n:
-                t_parts.append(f"SSH {ssh_n}")
+                t_parts.append(f"SSH {ssh_n}")  # not-ui: protocol name and a count
             if ssm_n:
-                t_parts.append(f"SSM {ssm_n}")
+                t_parts.append(f"SSM {ssm_n}")  # not-ui: protocol name and a count
             if scp_n:
-                t_parts.append(f"SCP {scp_n}")
+                t_parts.append(f"SCP {scp_n}")  # not-ui: protocol name and a count
             context_parts.append(" / ".join(t_parts))
         if summary.denied:
-            context_parts.append(f"{summary.denied} denied/err")
+            context_parts.append(
+                trn("{count} denied/err", "{count} denied/err", count=summary.denied)
+            )
         if summary.read_errors:
-            context_parts.append(f"{len(summary.read_errors)} log warning(s)")
+            context_parts.append(trn(
+                "{count} log warning", "{count} log warnings", count=len(summary.read_errors)
+            ))
         context_parts.append(f"{summary.elapsed_ms:.1f}ms")
         self.query_one("#aa_context", Static).update(literal(" · ".join(context_parts)))
 
@@ -617,28 +627,36 @@ class AgentActivityScreen(WorkspaceScreen):
             count = summary.by_origin.get(key, 0)
             if count:
                 origin_bits.append(f"{_ORIGIN_DISPLAY[key]}: {count}")
-        origin_text = " · ".join(origin_bits) if origin_bits else "none"
+        origin_text = " · ".join(origin_bits) if origin_bits else trc("no call origins", "none")
 
         cat_items = sorted(summary.by_category.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
         cat_bits = [f"{_CATEGORY_SHORT.get(k, k)}: {v}" for k, v in cat_items]
-        cat_text = " · ".join(cat_bits) if cat_bits else "none"
+        cat_text = " · ".join(cat_bits) if cat_bits else trc("no command types", "none")
 
         self.query_one("#aa_summary_bar", Static).update(
-            Content.assemble(
-                literal("Origins: ", "bold"),
-                literal(origin_text),
-                literal("   |   "),
-                literal("Types: ", "bold"),
-                literal(cat_text),
+            message_content(
+                tr(
+                    "[bold]Origins: [/bold]{origins}   |   [bold]Types: [/bold]{types}",
+                    origins="${origins}",
+                    types="${types}",
+                ),
+                origins=origin_text,
+                types=cat_text,
             )
         )
 
     def _update_pager(self, result: AuditQueryPage) -> None:
         total_pages = result.total_pages
         page_label = (
-            f"Page {result.page + 1} of {total_pages} ({result.total_matches} matches)"
+            trn(
+                "Page {page} of {pages} ({count} match)",
+                "Page {page} of {pages} ({count} matches)",
+                count=result.total_matches,
+                page=result.page + 1,
+                pages=total_pages,
+            )
             if total_pages > 0
-            else "0 matches"
+            else tr("0 matches")
         )
         self.query_one("#aa_page_info", Static).update(literal(page_label))
         self.query_one("#aa_btn_prev", ActionButton).disabled = result.page <= 0
@@ -698,12 +716,18 @@ class AgentActivityScreen(WorkspaceScreen):
         status_field = str(entry.get("status") or "").lower()
         rc = entry.get("exit_code")
         if not allowed or status_field == "denied":
-            return cell("DENY", style=self._theme_color("text-error", bold=True))
+            return cell(
+                trc("call status: denied", "DENY"),
+                style=self._theme_color("text-error", bold=True),
+            )
         if tool_allowed is False or status_field in ("error", "timeout"):
-            return cell("ERR", style=self._theme_color("text-error", bold=True))
+            return cell(
+                trc("call status: error", "ERR"),
+                style=self._theme_color("text-error", bold=True),
+            )
         if isinstance(rc, int) and rc != 0:
             return cell(f"rc={rc}", style=self._theme_color("text-warning", bold=True))
-        return cell("OK", style=self._theme_color("text-success"))
+        return cell(trc("call status", "OK"), style=self._theme_color("text-success"))
 
     def _fmt_transport_cell(self, entry: Mapping[str, Any]) -> Text:
         via = str(entry.get("transport_used") or "-")
@@ -737,64 +761,69 @@ class AgentActivityScreen(WorkspaceScreen):
             text = self.scrub_text(str(value)) if scrub_val else str(value)
             parts.append(Content.assemble(literal(f"{label}: ", "bold"), literal(text), "\n"))
 
-        _row("Timestamp", entry.get("timestamp"), scrub_val=False)
+        _row(tr("Timestamp"), entry.get("timestamp"), scrub_val=False)
         origin = str(entry.get("origin") or "unknown")
         origin_text = _ORIGIN_DISPLAY.get(origin, origin)
         if entry.get("source") and entry.get("source") != origin:
             origin_text += f" (source={entry['source']})"
-        _row("Origin", origin_text, scrub_val=False)
-        _row("Client", entry.get("client"))
-        _row("Session ID", entry.get("session_id"))
-        _row("Conversation", entry.get("conversation_id"))
-        _row("Tool", entry.get("tool"), scrub_val=False)
+        _row(tr("Origin"), origin_text, scrub_val=False)
+        _row(tr("Client"), entry.get("client"))
+        _row(tr("Session ID"), entry.get("session_id"))
+        _row(tr("Conversation"), entry.get("conversation_id"))
+        _row(tr("Tool"), entry.get("tool"), scrub_val=False)
 
         failed = is_entry_failed_or_denied(entry)
-        status_str = "Denied / failed" if failed else "Allowed (OK)"
+        status_str = tr("Denied / failed") if failed else tr("Allowed (OK)")
         if isinstance(entry.get("exit_code"), int):
             status_str += f"  [exit_code={entry['exit_code']}]"
-        _row("Status", status_str, scrub_val=False)
-        _row("Reason", entry.get("reason"))
+        _row(tr("Status"), status_str, scrub_val=False)
+        _row(tr("Reason"), entry.get("reason"))
         if entry.get("tool_reason") and entry.get("tool_reason") != entry.get("reason"):
-            _row("Tool reason", entry.get("tool_reason"))
+            _row(tr("Tool reason"), entry.get("tool_reason"))
         duration = format_duration_ms(entry.get("duration_ms"))
         if duration != "-":
-            _row("Duration", f"{duration[:-2]} ms", scrub_val=False)
-        _row("Result length", f"{entry.get('result_length', 0)} chars", scrub_val=False)
+            _row(tr("Duration"), tr("{duration} ms", duration=duration[:-2]), scrub_val=False)
+        length = entry.get('result_length', 0)
+        _row(
+            tr("Result length"),
+            trn("{count} char", "{count} chars", count=length),
+            scrub_val=False,
+        )
 
         via = entry.get("transport_used")
         if via:
             via_str = str(via)
             if entry.get("ssh_fell_back"):
-                via_str += " (SSH unreachable -> fell back to SSM)"
-            _row("Transport", via_str, scrub_val=False)
-        _row("SSM command ID", entry.get("ssm_command_id"))
-        _row("Key source", entry.get("key_source"), scrub_val=False)
+                via_str = tr("{via} (SSH unreachable -> fell back to SSM)", via=via_str)
+            _row(tr("Transport"), via_str, scrub_val=False)
+        _row(tr("SSM command ID"), entry.get("ssm_command_id"))
+        _row(tr("Key source"), entry.get("key_source"), scrub_val=False)
 
         target = entry.get("target")
         if isinstance(target, Mapping) and target:
             scrubbed_target = self.scrub_target(target)
             t_bits = [f"{k}={v}" for k, v in scrubbed_target.items() if v]
-            _row("Target", ", ".join(t_bits), scrub_val=False)
+            _row(tr("Target"), ", ".join(t_bits), scrub_val=False)
         else:
             lbl = self._scrub_label(entry_target_label(entry))
             if lbl != "-":
-                _row("Target", lbl)
+                _row(tr("Target"), lbl)
 
         cat = entry.get("command_category") or entry.get("op_class")
         if cat:
             cat_str = str(cat)
             if entry.get("used_sudo"):
                 cat_str += " (sudo)"
-            _row("Command type", cat_str, scrub_val=False)
+            _row(tr("Command type"), cat_str, scrub_val=False)
         stems = entry.get("command_stems")
         if isinstance(stems, list) and stems:
-            _row("Command stems", ", ".join(str(s) for s in stems), scrub_val=False)
+            _row(tr("Command stems"), ", ".join(str(s) for s in stems), scrub_val=False)
 
         args = entry.get("args")
         if isinstance(args, Mapping) and args.get("command"):
             parts.append(Content.assemble(
                 "\n",
-                literal("Command:\n", "bold"),
+                literal(tr("Command:\n"), "bold"),
                 literal(self.scrub_text(str(args["command"]))),
                 "\n",
             ))
@@ -803,7 +832,7 @@ class AgentActivityScreen(WorkspaceScreen):
         raw_json = json.dumps(scrubbed_entry, indent=2, default=str)
         parts.append(Content.assemble(
             "\n",
-            literal("Raw JSON:\n", "bold"),
+            literal(tr("Raw JSON:\n"), "bold"),
             literal(raw_json),
         ))
 
@@ -894,14 +923,14 @@ class AgentActivityScreen(WorkspaceScreen):
 
     def action_copy_detail(self) -> None:
         if self._selected_entry is None:
-            self.notify("No entry selected.", severity="warning")
+            self.notify(tr("No entry selected."), severity="warning")
             return
         scrubbed = self._scrub_entry_for_display(self._selected_entry)
         raw = json.dumps(scrubbed, indent=2, default=str)
         copy_fn = getattr(self.app, "copy_to_clipboard", None)
         if callable(copy_fn):
             copy_fn(raw)
-        self.notify("Copied audit entry JSON to clipboard.", severity="information")
+        self.notify(tr("Copied audit entry JSON to clipboard."), severity="information")
 
     def action_back(self) -> None:
         from servonaut.screens.instance_list import InstanceListScreen

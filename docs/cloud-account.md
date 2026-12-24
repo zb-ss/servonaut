@@ -90,6 +90,32 @@ servonaut connect --force-bg      # Take over from the TUI's in-process listener
 See the [CLI reference](https://github.com/zb-ss/servonaut/blob/master/docs/cli-reference.md)
 for every flag.
 
+### Requests from AI agents
+
+The setting `relay.ai_tool_auto_approve` (**Settings > Relay**, default
+read-only) says how far an AI agent connected to your account may go on its
+own. Up to that level its actions run without a question.
+
+For anything above it:
+
+- **The TUI or desktop app is open:** a dialog shows the action and what it
+  would run on. Click **Confirm** or **Cancel**, or select one with Tab and
+  press Enter; Escape refuses. For a destructive action, select the field and
+  type `RUN`. Nothing is selected when the dialog opens, letter keys do not
+  answer it, its controls only work a moment after it appears and after you
+  stop typing, and the first Tab selects **Cancel**, so typing that is under
+  way does not approve it.
+- **Only `servonaut connect` is running:** the action is refused.
+
+A request you have just declined is not asked about again for a minute, and
+after several refusals in a row further requests are refused without a
+question for a minute.
+
+Answer within the time the dialog counts down. After that nothing is run, the
+agent is told so, and a notification tells you what it asked for. How much time
+is kept back for running the action is set by
+[`relay.agent_confirm_reserve_seconds`](https://github.com/zb-ss/servonaut/blob/master/docs/configuration.md#relay-listener-relay).
+
 ## Other account features
 
 - **Servonaut AI** *(Solo+)*: the hosted assistant. See

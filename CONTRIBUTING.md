@@ -501,6 +501,14 @@ trc("verb", "Copy")  # for a word that is unclear on its own
 - Where a plain `Text` or `Content` object will do, prefer it to markup: wrap
   the message with `inert_text` (`Text(inert_text(message))`), or use `cell`
   and `literal` from the same module, which are never parsed.
+- When a value inside a sentence has its own style, use `message_content` from
+  the same module and name the value as `${name}`, with the braces:
+  `message_content(tr("Stop [bold]{server}[/bold]?", server="${server}"), server=name)`.
+  It shows the value exactly as it is, so do not escape it.
+- A message neither starts nor ends with a line break, and Markdown lists and
+  tables are put together in code from one message per item or cell.
+- Widths follow the language: measure a translated text with
+  `rich.cells.cell_len`, not `len`.
 - The message itself is a plain string literal, not an f-string or a variable.
 - To tell a translator something, write a comment starting `TRANSLATORS:`
   above the message.

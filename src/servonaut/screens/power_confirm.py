@@ -20,8 +20,9 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import literal, message_content
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -29,6 +30,71 @@ from servonaut.widgets.dialogs import (
     DialogFrame,
     DialogNotificationSpace,
 )
+
+
+# Keyed by the action the callers pass: button words, title and question.
+_WORDING: dict[str, tuple[str, str, str]] = {
+    "Start": (
+        tr("Start"),
+        tr("Start server"),
+        tr("Start [bold]{server}[/bold] ({provider})?", server="${server}", provider="${provider}"),
+    ),
+    "Stop": (
+        tr("Stop"),
+        tr("Stop server"),
+        tr("Stop [bold]{server}[/bold] ({provider})?", server="${server}", provider="${provider}"),
+    ),
+    "Reboot": (
+        tr("Reboot"),
+        tr("Reboot server"),
+        tr("Reboot [bold]{server}[/bold] ({provider})?", server="${server}", provider="${provider}"),
+    ),
+    "Shut down": (
+        tr("Shut down"),
+        tr("Shut down server"),
+        tr("Shut down [bold]{server}[/bold] ({provider})?", server="${server}", provider="${provider}"),
+    ),
+    "Power off": (
+        tr("Power off"),
+        tr("Power off server"),
+        tr("Power off [bold]{server}[/bold] ({provider})?", server="${server}", provider="${provider}"),
+    ),
+    "Software reset": (
+        tr("Software reset"),
+        tr("Software reset server"),
+        tr(
+            "Software reset [bold]{server}[/bold] ({provider})?",
+            server="${server}",
+            provider="${provider}",
+        ),
+    ),
+}
+
+# Keyed by the status-line verb the callers pass.
+_PROGRESS: dict[str, Callable[[str], str]] = {
+    "Starting": lambda server: tr("Starting {server}…", server=server),
+    "Stopping": lambda server: tr("Stopping {server}…", server=server),
+    "Rebooting": lambda server: tr("Rebooting {server}…", server=server),
+    "Shutting down": lambda server: tr("Shutting down {server}…", server=server),
+    "Powering off": lambda server: tr("Powering off {server}…", server=server),
+}
+
+
+def _wording(action: str) -> tuple[str, str, str]:
+    """The words for *action*; one not listed is shown as passed."""
+    known = _WORDING.get(action)
+    if known is not None:
+        return known
+    return (
+        action,
+        tr("{action} server", action=action),
+        tr(
+            "{action} [bold]{server}[/bold] ({provider})?",
+            action="${action}",
+            server="${server}",
+            provider="${provider}",
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -68,9 +134,9 @@ class PowerActionConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
         # The key confirms; focus stays on "No" so a stray Enter still cancels.
-        Binding("y", "press_button('btn_power_confirm_yes')", "Confirm", show=False),
+        Binding("y", "press_button('btn_power_confirm_yes')", tr("Confirm"), show=False),
     ]
 
     # Textual focuses this as soon as the modal is composed, so "No" holds
@@ -103,27 +169,26 @@ class PowerActionConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     @property
     def message(self) -> Content:
         """The question; every interpolated value is shown literally."""
-        return Content.assemble(
-            literal(self._action),
-            " ",
-            literal(self._server_name, "bold"),
-            " (",
-            literal(self._provider),
-            ")?\n\n",
-            literal(self._consequence),
+        question = message_content(
+            _wording(self._action)[2],
+            action=self._action,
+            server=self._server_name,
+            provider=self._provider,
         )
+        return Content.assemble(question, "\n\n", literal(self._consequence))
 
     def compose(self) -> ComposeResult:
+        button_words, title, _ = _wording(self._action)
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                literal(f"{self._action} server", "bold $text-warning"),
+                literal(title, "bold $text-warning"),
                 id="power_confirm_title",
             ),
             body=DialogBody(Static(self.message, id="power_confirm_message")),
             actions=DialogActions(
-                Button("No", id="btn_power_confirm_no"),
-                Button(action_label(self._action, "y"), variant="warning", id="btn_power_confirm_yes"),
+                Button(tr("No"), id="btn_power_confirm_no"),
+                Button(action_label(button_words, "y"), variant="warning", id="btn_power_confirm_yes"),
                 id="power_confirm_buttons",
             ),
             id="power_confirm_container",
@@ -205,6 +270,8 @@ async def confirm_and_run_power_action(
             if on_declined is not None:
                 on_declined()
             return False
-    set_status(literal(f"{in_progress_verb} {server_name}…", "dim"))
+    progress = _PROGRESS.get(in_progress_verb)
+    line = progress(server_name) if progress else f"{in_progress_verb} {server_name}…"
+    set_status(literal(line, "dim"))
     await run()
     return True

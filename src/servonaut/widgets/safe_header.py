@@ -41,7 +41,7 @@ class SafeHeader(Header):
 
     def format_title(self) -> Content:
         # Keep title and version readable on the header's themed background.
-        return super().format_title().stylize("not dim")
+        return super().format_title().stylize("not dim")  # not-ui: a style
 
     def _refresh_title(self) -> None:
         """Show the current title unless the header is being taken apart."""

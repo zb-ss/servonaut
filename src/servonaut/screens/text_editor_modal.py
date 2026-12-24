@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -35,8 +36,8 @@ class TextEditorModal(ModalScreen[Optional[str]]):
     """
 
     BINDINGS = [
-        Binding("ctrl+s", "save", "Save", show=True),
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("ctrl+s", "save", tr("Save"), show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -68,7 +69,7 @@ class TextEditorModal(ModalScreen[Optional[str]]):
     def __init__(
         self,
         text: str,
-        title: str = "Edit",
+        title: str = tr("Edit"),
         hint: str = "",
         check: Optional[SaveCheck] = None,
     ) -> None:
@@ -83,9 +84,11 @@ class TextEditorModal(ModalScreen[Optional[str]]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         hint = f"{escape(self._hint)} | " if self._hint else ""
+        # TRANSLATORS: "Ctrl+S" and "Esc" are key names; leave them as they are.
+        keys = tr("[bold]Ctrl+S[/bold] Save | [bold]Esc[/bold] Cancel")
         frame = DialogFrame(
             heading=Static(
-                f"{hint}[bold]Ctrl+S[/bold] Save | [bold]Esc[/bold] Cancel",
+                f"{hint}{keys}",
                 id="text-editor-hint",
                 classes="dialog-muted",
             ),
@@ -99,8 +102,8 @@ class TextEditorModal(ModalScreen[Optional[str]]):
             ),
             status=Static("", id="text-editor-warning", markup=False),
             actions=DialogActions(
-                Button("Cancel", id="text-editor-cancel"),
-                Button("Save", variant="primary", id="text-editor-save"),
+                Button(tr("Cancel"), id="text-editor-cancel"),
+                Button(tr("Save"), variant="primary", id="text-editor-save"),
                 id="text-editor-buttons",
             ),
             size="fill",
@@ -135,7 +138,9 @@ class TextEditorModal(ModalScreen[Optional[str]]):
         warning = self._check(text) if self._check is not None else None
         if warning and text != self._confirmed_text:
             self._confirmed_text = text
-            self._show_warning(f"{warning} Save again to keep it as written.")
+            self._show_warning(
+                tr("{warning} Save again to keep it as written.", warning=warning)
+            )
             return
         self.dismiss(text)
 
@@ -145,7 +150,7 @@ class TextEditorModal(ModalScreen[Optional[str]]):
             return
         self._discard_armed = True
         self._show_warning(
-            "Unsaved changes. Cancel again to discard them, or Ctrl+S to save."
+            tr("Unsaved changes. Cancel again to discard them, or Ctrl+S to save.")
         )
 
     def _show_warning(self, message: str) -> None:

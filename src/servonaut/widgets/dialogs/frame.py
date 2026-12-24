@@ -9,6 +9,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.widget import Widget
 
+from servonaut.i18n import tr
 from servonaut.widgets.dialogs.actions import DialogActions
 
 
@@ -108,7 +109,7 @@ class DialogFrame(Vertical):
         if not self.is_attached:
             return
         hint = (
-            "Scroll for all details"
+            tr("Scroll for all details")
             if self._overflow_hint and self._body.allow_vertical_scroll and self._body.max_scroll_y > 0
             else ""
         )

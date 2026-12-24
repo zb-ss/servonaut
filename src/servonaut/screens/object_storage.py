@@ -37,8 +37,9 @@ from typing import TYPE_CHECKING, Dict, List, Optional
 
 from rich.text import Text
 from textual.app import ComposeResult
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
-from servonaut.utils.markup import escape_markup as markup_escape, with_bold_values
+from servonaut.utils.markup import escape_markup as markup_escape, message_content
 from servonaut.utils.theme_text import follow_theme, themed_text
 from servonaut.utils.formatting import escape_cell
 from textual.binding import Binding
@@ -76,8 +77,8 @@ logger = logging.getLogger(__name__)
 
 _PROVIDER_LABELS: Dict[str, str] = {
     "aws":      "AWS S3",
-    "hetzner":  "Hetzner Object Storage",
-    "ovh":      "OVH Object Storage",
+    "hetzner":  "Hetzner Object Storage",  # not-ui: a product name
+    "ovh":      "OVH Object Storage",  # not-ui: a product name
 }
 
 # View identifiers
@@ -87,6 +88,21 @@ _VIEW_OBJECTS = "objects"
 # Default expiry for presigned URLs in seconds (1 hour).
 # Update here to change the expiry shown to users and passed to the service.
 _PRESIGNED_EXPIRES_IN = 3600
+
+# The word shown for a row's kind (the row keys keep the ids).
+_KIND_TEXTS = {
+    "folder": trc("object storage resource", "Folder"),
+    "object": trc("object storage resource", "Object"),
+}
+
+_SIZE_TEXTS = {
+    "B": lambda size: tr("{size} B", size=size),
+    "KB": lambda size: tr("{size} KB", size=size),
+    "MB": lambda size: tr("{size} MB", size=size),
+    "GB": lambda size: tr("{size} GB", size=size),
+    "TB": lambda size: tr("{size} TB", size=size),
+    "PB": lambda size: tr("{size} PB", size=size),
+}
 
 
 class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
@@ -106,17 +122,17 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 103
 
     BINDINGS = [
-        Binding("escape", "back", "Back",    show=True),
-        Binding("r",      "refresh", "Refresh", show=True),
-        Binding("u",      "up",     "Up",    show=True),
-        Binding("o",      "open",   "Open",  show=True),
-        Binding("d",      "delete", "Delete", show=True),
-        Binding("n", "press_button('btn_s3_new_bucket')", "New bucket", show=True),
-        Binding("U", "press_button('btn_s3_upload')", "Upload", show=True),
-        Binding("w", "press_button('btn_s3_download')", "Download", show=True),
-        Binding("c", "press_button('btn_s3_copy')", "Copy", show=True),
-        Binding("m", "press_button('btn_s3_move')", "Move", show=True),
-        Binding("s", "press_button('btn_s3_share')", "Share URL", show=True),
+        Binding("escape", "back", tr("Back"),    show=True),
+        Binding("r",      "refresh", tr("Refresh"), show=True),
+        Binding("u",      "up",     trc("go to the parent folder", "Up"),    show=True),
+        Binding("o",      "open",   trc("verb", "Open"),  show=True),
+        Binding("d",      "delete", tr("Delete"), show=True),
+        Binding("n", "press_button('btn_s3_new_bucket')", tr("New bucket"), show=True),
+        Binding("U", "press_button('btn_s3_upload')", trc("verb", "Upload"), show=True),
+        Binding("w", "press_button('btn_s3_download')", trc("verb", "Download"), show=True),
+        Binding("c", "press_button('btn_s3_copy')", trc("verb", "Copy"), show=True),
+        Binding("m", "press_button('btn_s3_move')", trc("verb", "Move"), show=True),
+        Binding("s", "press_button('btn_s3_share')", tr("Share URL"), show=True),
     ]
 
     # Label of the provider account whose storage is shown ("" = default).
@@ -168,35 +184,35 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             )
             actions = Vertical(
                 Horizontal(
-                    Static("Browse", classes="resource-action-label"),
+                    Static(trc("action group", "Browse"), classes="resource-action-label"),
                     ActionRow(
-                        ActionButton("Refresh", "r", id="btn_s3_refresh"),
-                        ActionButton("New bucket", "n", role="primary", id="btn_s3_new_bucket"),
-                        ActionButton("Up", "u", id="btn_s3_up"),
-                        ActionButton("Open", "o", id="btn_s3_open"),
+                        ActionButton(tr("Refresh"), "r", id="btn_s3_refresh"),
+                        ActionButton(tr("New bucket"), "n", role="primary", id="btn_s3_new_bucket"),
+                        ActionButton(trc("go to the parent folder", "Up"), "u", id="btn_s3_up"),
+                        ActionButton(trc("verb", "Open"), "o", id="btn_s3_open"),
                         keep_hints=True,
                         classes="resource-action-buttons",
                     ),
                     classes="resource-action-group",
                 ),
                 Horizontal(
-                    Static("Transfer", classes="resource-action-label"),
+                    Static(trc("action group", "Transfer"), classes="resource-action-label"),
                     ActionRow(
-                        ActionButton("Upload", "U", id="btn_s3_upload"),
-                        ActionButton("Download", "w", id="btn_s3_download"),
+                        ActionButton(trc("verb", "Upload"), "U", id="btn_s3_upload"),
+                        ActionButton(trc("verb", "Download"), "w", id="btn_s3_download"),
                         keep_hints=True,
                         classes="resource-action-buttons",
                     ),
                     classes="resource-action-group",
                 ),
                 Horizontal(
-                    Static("Selected", classes="resource-action-label"),
+                    Static(trc("action group", "Selected"), classes="resource-action-label"),
                     ActionRow(
-                        ActionButton("Delete", "d", role="error", id="btn_s3_delete"),
-                        ActionButton("Copy", "c", id="btn_s3_copy"),
-                        ActionButton("Move", "m", id="btn_s3_move"),
-                        ActionButton("Share URL", "s", id="btn_s3_share"),
-                        ActionButton("Back", "esc", id="btn_s3_back"),
+                        ActionButton(tr("Delete"), "d", role="error", id="btn_s3_delete"),
+                        ActionButton(trc("verb", "Copy"), "c", id="btn_s3_copy"),
+                        ActionButton(trc("verb", "Move"), "m", id="btn_s3_move"),
+                        ActionButton(tr("Share URL"), "s", id="btn_s3_share"),
+                        ActionButton(tr("Back"), "esc", id="btn_s3_back"),
                         keep_hints=True,
                         classes="resource-action-buttons",
                     ),
@@ -206,97 +222,97 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                 classes="resource-grouped-actions",
             )
             operations = Vertical(
-                Static("Selected resource", classes="provider-aux-section-heading"),
+                Static(tr("Selected resource"), classes="provider-aux-section-heading"),
                 Static(
-                    "Select a bucket, folder or object.", id="s3_selected_resource",
+                    tr("Select a bucket, folder or object."), id="s3_selected_resource",
                     classes="provider-aux-selection", markup=False,
                 ),
                 actions,
                 Container(
-                    Static("[bold]Create bucket[/bold]", classes="section_header"),
-                    Label("Bucket name:"),
-                    Input(placeholder="my-bucket", id="s3_input_bucket_name"),
+                    Static(tr("[bold]Create bucket[/bold]"), classes="section_header"),
+                    Label(tr("Bucket name:")),
+                    Input(placeholder="my-bucket", id="s3_input_bucket_name"),  # not-ui: an example name
                     # Region row is AWS-only: Hetzner/OVH derive the region
                     # from the configured endpoint URL, so offering a choice
                     # there would be a control that cannot do anything.
                     Container(
-                        Label("Region:"),
+                        Label(tr("Region:")),
                         Select(
                             [],
-                            prompt="Default (configured region)",
+                            prompt=tr("Default (configured region)"),
                             id="s3_select_bucket_region",
                         ),
                         id="s3_bucket_region_row",
                     ),
                     Horizontal(
-                        Button("Create", id="btn_s3_save_bucket",   variant="primary"),
-                        Button(action_label("Cancel", "esc"), id="btn_s3_cancel_bucket", variant="default"),
+                        Button(tr("Create"), id="btn_s3_save_bucket",   variant="primary"),
+                        Button(action_label(tr("Cancel"), "esc"), id="btn_s3_cancel_bucket", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_new_bucket_form",
                 ),
                 Container(
-                    Static("[bold]Upload file[/bold]", classes="section_header"),
-                    Label("Local file path:"),
-                    Input(placeholder="/home/user/file.txt", id="s3_input_upload_path"),
-                    Label("Object key (destination):"),
-                    Input(placeholder="folder/file.txt", id="s3_input_upload_key"),
+                    Static(tr("[bold]Upload file[/bold]"), classes="section_header"),
+                    Label(tr("Local file path:")),
+                    Input(placeholder="/home/user/file.txt", id="s3_input_upload_path"),  # not-ui: an example path
+                    Label(tr("Object key (destination):")),
+                    Input(placeholder="folder/file.txt", id="s3_input_upload_key"),  # not-ui: an example key
                     Horizontal(
-                        Button("Upload", id="btn_s3_do_upload",     variant="primary"),
-                        Button(action_label("Cancel", "esc"), id="btn_s3_cancel_upload", variant="default"),
+                        Button(trc("verb", "Upload"), id="btn_s3_do_upload",     variant="primary"),
+                        Button(action_label(tr("Cancel"), "esc"), id="btn_s3_cancel_upload", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_upload_form",
                 ),
                 Container(
-                    Static("[bold]Download file[/bold]", classes="section_header"),
-                    Label("Local destination path:"),
-                    Input(placeholder="~/Downloads/file.txt", id="s3_input_download_path"),
+                    Static(tr("[bold]Download file[/bold]"), classes="section_header"),
+                    Label(tr("Local destination path:")),
+                    Input(placeholder="~/Downloads/file.txt", id="s3_input_download_path"),  # not-ui: an example path
                     Horizontal(
-                        Button("Download", id="btn_s3_do_download",     variant="primary"),
-                        Button(action_label("Cancel", "esc"),   id="btn_s3_cancel_download", variant="default"),
+                        Button(trc("verb", "Download"), id="btn_s3_do_download",     variant="primary"),
+                        Button(action_label(tr("Cancel"), "esc"),   id="btn_s3_cancel_download", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_download_form",
                 ),
                 Container(
-                    Static("[bold]Copy object[/bold]", classes="section_header"),
-                    Label("Destination bucket:"),
-                    Input(placeholder="target-bucket", id="s3_input_copy_dst_bucket"),
-                    Label("Destination key:"),
-                    Input(placeholder="folder/copy.txt", id="s3_input_copy_dst_key"),
+                    Static(tr("[bold]Copy object[/bold]"), classes="section_header"),
+                    Label(tr("Destination bucket:")),
+                    Input(placeholder="target-bucket", id="s3_input_copy_dst_bucket"),  # not-ui: an example name
+                    Label(tr("Destination key:")),
+                    Input(placeholder="folder/copy.txt", id="s3_input_copy_dst_key"),  # not-ui: an example key
                     Horizontal(
-                        Button("Copy",   id="btn_s3_do_copy",     variant="primary"),
-                        Button(action_label("Cancel", "esc"), id="btn_s3_cancel_copy", variant="default"),
+                        Button(trc("verb", "Copy"),   id="btn_s3_do_copy",     variant="primary"),
+                        Button(action_label(tr("Cancel"), "esc"), id="btn_s3_cancel_copy", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_copy_form",
                 ),
                 Container(
-                    Static("[bold]Move object[/bold]", classes="section_header"),
-                    Label("Destination bucket:"),
-                    Input(placeholder="target-bucket", id="s3_input_move_dst_bucket"),
-                    Label("Destination key:"),
-                    Input(placeholder="folder/moved.txt", id="s3_input_move_dst_key"),
+                    Static(tr("[bold]Move object[/bold]"), classes="section_header"),
+                    Label(tr("Destination bucket:")),
+                    Input(placeholder="target-bucket", id="s3_input_move_dst_bucket"),  # not-ui: an example name
+                    Label(tr("Destination key:")),
+                    Input(placeholder="folder/moved.txt", id="s3_input_move_dst_key"),  # not-ui: an example key
                     Horizontal(
-                        Button("Move",   id="btn_s3_do_move",     variant="primary"),
-                        Button(action_label("Cancel", "esc"), id="btn_s3_cancel_move", variant="default"),
+                        Button(trc("verb", "Move"),   id="btn_s3_do_move",     variant="primary"),
+                        Button(action_label(tr("Cancel"), "esc"), id="btn_s3_cancel_move", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_move_form",
                 ),
                 Container(
-                    Static("[bold]Presigned URL[/bold]", classes="section_header"),
+                    Static(tr("[bold]Presigned URL[/bold]"), classes="section_header"),
                     Static("", id="s3_presigned_url_display"),
                     Horizontal(
-                        Button(action_label("Close", "esc"), id="btn_s3_close_url", variant="default"),
+                        Button(action_label(tr("Close"), "esc"), id="btn_s3_close_url", variant="default"),
                         classes="add_row",
                     ),
                     id="s3_url_display",
                 ),
                 classes="provider-aux-operations",
             )
-            operations.border_title = "Object operations"
+            operations.border_title = tr("Object operations")
             yield ScrollableContainer(
                 Horizontal(
                     Vertical(
@@ -306,8 +322,10 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                             classes="screen-title",
                         ),
                         Static(
-                            "Open a bucket or folder to browse objects, then select an "
-                            "object for file actions.",
+                            tr(
+                                "Open a bucket or folder to browse objects, then select an "
+                                "object for file actions."
+                            ),
                             classes="resource-context",
                         ),
                         classes="provider-aux-heading",
@@ -346,7 +364,16 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _setup_table(self) -> None:
         table = self.query_one("#s3_table", DataTable)
         table.clear(columns=True)
-        table.add_columns("Type", "Name / key", "Size", "Last modified")
+        table.add_columns(*self._object_columns())
+
+    @staticmethod
+    def _object_columns() -> tuple:
+        return (
+            tr("Type"),
+            tr("Name / key"),
+            trc("column heading", "Size"),
+            tr("Last modified"),
+        )
 
     _FORM_IDS = (
         "s3_new_bucket_form",
@@ -453,14 +480,20 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             if len(object_storage_accounts(self.app, self._provider)) > 1:
                 account = shown_label(self.app, self._account)
                 self._set_status(
-                    f"[$text-warning]{markup_escape(label)} is not configured for "
-                    f"account {markup_escape(account)}. Add S3 "
-                    "credentials for this account in Settings.[/$text-warning]"
+                    tr(
+                        "[$text-warning]{provider} is not configured for account {account}. "
+                        "Add S3 credentials for this account in Settings.[/$text-warning]",
+                        provider=markup_escape(label),
+                        account=markup_escape(account),
+                    )
                 )
             else:
                 self._set_status(
-                    f"[$text-warning]{markup_escape(label)} is not configured. "
-                    "Add S3 credentials in Settings.[/$text-warning]"
+                    tr(
+                        "[$text-warning]{provider} is not configured. "
+                        "Add S3 credentials in Settings.[/$text-warning]",
+                        provider=markup_escape(label),
+                    )
                 )
             return
         if self._view == _VIEW_BUCKETS:
@@ -482,15 +515,20 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if svc is None:
             return
 
-        self._set_status("[dim]Loading buckets…[/dim]")
+        self._set_status(tr("[dim]Loading buckets…[/dim]"))
         try:
             listing = await svc.search_buckets()
         except Exception as err:
             logger.error("list_buckets failed: %s", err)
             err_msg = self.scrub(str(err))
-            self._set_status(f"[$text-error]Error loading buckets: {markup_escape(err_msg)}[/$text-error]")
+            self._set_status(
+                tr(
+                    "[$text-error]Error loading buckets: {error}[/$text-error]",
+                    error=markup_escape(err_msg),
+                )
+            )
             self.app.notify(
-                f"Failed to load buckets: {err_msg}",
+                tr("Failed to load buckets: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -508,14 +546,21 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         that lists buckets per region shows nothing for buckets elsewhere.
         """
         count = len(listing.buckets)
-        parts = [f"{count} bucket{'s' if count != 1 else ''}"]
+        parts = [trn("{count} bucket", "{count} buckets", count=count)]
         searched = listing.searched_regions
         if searched:
-            parts.append(f"searched {len(searched)} regions")
+            parts.append(
+                trn("searched {count} region", "searched {count} regions", count=len(searched))
+            )
         failed = listing.failed_regions
         if failed:
             parts.append(
-                f"{len(failed)} could not be searched: {', '.join(failed)} (see the log)"
+                trn(
+                    "{count} could not be searched: {regions} (see the log)",
+                    "{count} could not be searched: {regions} (see the log)",
+                    count=len(failed),
+                    regions=", ".join(failed),
+                )
             )
         status = f"[dim]{markup_escape(' · '.join(parts))}[/dim]"
         hint = "" if count else self._empty_listing_hint(listing)
@@ -524,19 +569,26 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _empty_listing_hint(self, listing: BucketListing) -> str:
         """Where an empty listing looked and what to check next ("" if nothing to add)."""
         if listing.searched_regions:
-            return (
+            return tr(
                 "No buckets in any region these keys can list. Check that the "
                 "keys belong to the project that owns the buckets."
             )
         if not listing.endpoint:
             return ""
-        where = self.scrub(listing.endpoint)
+        endpoint = self.scrub(listing.endpoint)
         if listing.region:
-            where += f" (region {listing.region})"
-        return (
-            f"No buckets at {where}. Buckets in another region are listed at "
+            return tr(
+                "No buckets at {endpoint} (region {region}). Buckets in another region "
+                "are listed at that region's endpoint: if yours are elsewhere, change "
+                "the region in Settings.",
+                endpoint=endpoint,
+                region=listing.region,
+            )
+        return tr(
+            "No buckets at {endpoint}. Buckets in another region are listed at "
             "that region's endpoint: if yours are elsewhere, change the region "
-            "in Settings."
+            "in Settings.",
+            endpoint=endpoint,
         )
 
     def _render_buckets_table(self, buckets: List[Dict]) -> None:
@@ -549,10 +601,14 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one("#s3_table", DataTable)
         table.clear(columns=True)
         with_region = any(b.get("region") for b in buckets)
+        kind_column = tr("Type")
+        created_column = tr("Created")
         if with_region:
-            table.add_columns("Type", "Bucket name", "Region", "Created", "")
+            table.add_columns(
+                kind_column, tr("Bucket name"), tr("Region"), created_column, "",
+            )
         else:
-            table.add_columns("Type", "Bucket name", "Created", "")
+            table.add_columns(kind_column, tr("Bucket name"), created_column, "")
         self._bucket_rows = {}
         for b in buckets:
             name = b.get("name", "")
@@ -562,7 +618,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             self._bucket_rows[row_key] = b
             # Scrub first (demo-mode redaction), then escape markup so
             # cloud-origin names with '[' / ']' don't corrupt the table.
-            cells = ["bucket", escape_cell(self.scrub_name(name))]
+            cells = [trc("object storage row type", "bucket"), escape_cell(self.scrub_name(name))]
             if with_region:
                 cells.append(escape_cell(region))
             cells += [escape_cell(created), ""]
@@ -575,7 +631,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if svc is None:
             return
 
-        self._set_status("[dim]Loading objects…[/dim]")
+        self._set_status(tr("[dim]Loading objects…[/dim]"))
         try:
             result = await svc.list_objects(
                 self._current_bucket,
@@ -586,9 +642,11 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as err:
             logger.error("list_objects failed for %s/%s: %s", self._current_bucket, self._prefix, err)
             err_msg = self.scrub(str(err))
-            self._set_status(f"[$text-error]Error: {markup_escape(err_msg)}[/$text-error]")
+            self._set_status(
+                tr("[$text-error]Error: {error}[/$text-error]", error=markup_escape(err_msg))
+            )
             self.app.notify(
-                f"Failed to list objects: {err_msg}",
+                tr("Failed to list objects: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -602,10 +660,18 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         self._update_breadcrumb()
 
         total = len(self._folders) + len(self._objects)
-        suffix = " (showing first 1000 — paginated view coming soon)" if is_truncated else ""
-        self._set_status(
-            f"[dim]{len(self._folders)} folder(s), {len(self._objects)} object(s){suffix}[/dim]"
-        )
+        self._set_status(self._object_listing_status(is_truncated))
+
+    def _object_listing_status(self, is_truncated: bool) -> str:
+        found = ", ".join((
+            trn("{count} folder", "{count} folders", count=len(self._folders)),
+            trn("{count} object", "{count} objects", count=len(self._objects)),
+        ))
+        if is_truncated:
+            found = tr(
+                "{found} (showing first 1000 — paginated view coming soon)", found=found,
+            )
+        return f"[dim]{found}[/dim]"
 
     def _redraw_objects(self) -> None:
         """Draw the object rows again (their folder cells carry theme colours)."""
@@ -616,7 +682,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         """Populate the DataTable with folder and object rows."""
         table = self.query_one("#s3_table", DataTable)
         table.clear(columns=True)
-        table.add_columns("Type", "Name / key", "Size", "Last modified")
+        table.add_columns(*self._object_columns())
 
         for folder in self._folders:
             # Strip the current prefix so only the segment is shown.
@@ -625,7 +691,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.scrub_key(folder.removeprefix(self._prefix))
             )
             table.add_row(
-                themed_text(self.app, "folder", "bold $text-accent"),
+                themed_text(self.app, trc("object storage row type", "folder"), "bold $text-accent"),
                 display_name,
                 "",
                 "",
@@ -640,7 +706,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             display_key = escape_cell(self.scrub_key(key.removeprefix(self._prefix)))
             size_str = _format_size(size_bytes)
             table.add_row(
-                "object",
+                trc("object storage row type", "object"),
                 display_key,
                 size_str,
                 escape_cell(last_modified),
@@ -660,7 +726,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         if self._view == _VIEW_BUCKETS:
-            breadcrumb_widget.update("[dim]/ (buckets)[/dim]")
+            breadcrumb_widget.update(tr("[dim]/ (buckets)[/dim]"))
             return
 
         # Objects view — show bucket (and its region, when the listing gave
@@ -690,13 +756,16 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._view == _VIEW_BUCKETS:
             bucket = self._get_selected_bucket()
             value = self.scrub_name(str(bucket.get("name", ""))) if bucket else ""
-            kind = "Bucket"
+            kind = trc("object storage resource", "Bucket")
         else:
             item = self._get_selected_object_info()
             value = self.scrub_key(str(item["key"])) if item else ""
-            kind = str(item["type"]).capitalize() if item else "Resource"
+            kind = (
+                _KIND_TEXTS.get(item["type"], str(item["type"]).capitalize()) if item
+                else trc("object storage resource", "Resource")
+            )
         content = Text(f"{kind}\n", style="bold") if value else Text()
-        content.append(value or "Select a bucket, folder or object.", style="")
+        content.append(value or tr("Select a bucket, folder or object."), style="")
         selected.update(content)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -836,7 +905,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         """Switch to objects view for the selected bucket."""
         bucket = self._get_selected_bucket()
         if bucket is None:
-            self.app.notify("No bucket selected", severity="warning", markup=False)
+            self.app.notify(tr("No bucket selected"), severity="warning", markup=False)
             return
         self._current_bucket = bucket.get("name", "")
         self._current_bucket_region = bucket.get("region", "") or ""
@@ -916,8 +985,11 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             # "configured region", which is what the old behaviour did.
             self._regions_loaded = False
             self.app.notify(
-                f"Could not load region list: {self.scrub(str(exc))}. "
-                "Leave the picker blank to use the configured region.",
+                tr(
+                    "Could not load region list: {error}. "
+                    "Leave the picker blank to use the configured region.",
+                    error=self.scrub(str(exc)),
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -937,7 +1009,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _show_upload_form(self) -> None:
         if self._view != _VIEW_OBJECTS:
-            self.app.notify("Open a bucket first", severity="warning", markup=False)
+            self.app.notify(tr("Open a bucket first"), severity="warning", markup=False)
             return
         self._hide_all_forms()
         self.query_one("#s3_input_upload_path", Input).value = ""
@@ -948,24 +1020,24 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _show_download_form(self) -> None:
         if self._view != _VIEW_OBJECTS:
-            self.app.notify("Open a bucket first", severity="warning", markup=False)
+            self.app.notify(tr("Open a bucket first"), severity="warning", markup=False)
             return
         info = self._get_selected_object_info()
         if info is None or info["type"] != "object":
-            self.app.notify("Select an object to download", severity="warning", markup=False)
+            self.app.notify(tr("Select an object to download"), severity="warning", markup=False)
             return
         self._hide_all_forms()
-        self.query_one("#s3_input_download_path", Input).value = "~/Downloads/"
+        self.query_one("#s3_input_download_path", Input).value = "~/Downloads/"  # not-ui: a path
         self.query_one("#s3_download_form").display = True
         self.query_one("#s3_input_download_path", Input).focus()
 
     def _show_copy_form(self) -> None:
         if self._view != _VIEW_OBJECTS:
-            self.app.notify("Open a bucket first", severity="warning", markup=False)
+            self.app.notify(tr("Open a bucket first"), severity="warning", markup=False)
             return
         info = self._get_selected_object_info()
         if info is None or info["type"] != "object":
-            self.app.notify("Select an object to copy", severity="warning", markup=False)
+            self.app.notify(tr("Select an object to copy"), severity="warning", markup=False)
             return
         self._hide_all_forms()
         # Pre-fill is a convenience; scrub_name/scrub_key are passthroughs
@@ -979,11 +1051,11 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _show_move_form(self) -> None:
         if self._view != _VIEW_OBJECTS:
-            self.app.notify("Open a bucket first", severity="warning", markup=False)
+            self.app.notify(tr("Open a bucket first"), severity="warning", markup=False)
             return
         info = self._get_selected_object_info()
         if info is None or info["type"] != "object":
-            self.app.notify("Select an object to move", severity="warning", markup=False)
+            self.app.notify(tr("Select an object to move"), severity="warning", markup=False)
             return
         self._hide_all_forms()
         # Pre-fill is a convenience; scrub_name/scrub_key are passthroughs
@@ -1002,7 +1074,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _submit_new_bucket(self) -> None:
         name = self.query_one("#s3_input_bucket_name", Input).value.strip()
         if not name:
-            self.app.notify("Bucket name is required", severity="error", markup=False)
+            self.app.notify(tr("Bucket name is required"), severity="error", markup=False)
             self.query_one("#s3_input_bucket_name", Input).focus()
             return
         region = self._selected_bucket_region()
@@ -1021,15 +1093,15 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             await svc.create_bucket(name, region)
             where = region or getattr(svc, "region", "") or ""
             self.app.notify(
-                f"Bucket '{name}' created in {where}" if where
-                else f"Bucket '{name}' created",
+                tr("Bucket '{name}' created in {region}", name=name, region=where) if where
+                else tr("Bucket '{name}' created", name=name),
                 severity="information",
                 markup=False,
             )
             await self._load_buckets()
         except ValueError as err:
             self.app.notify(
-                f"Invalid bucket name: {err}",
+                tr("Invalid bucket name: {error}", error=err),
                 severity="error",
                 markup=False,
             )
@@ -1037,7 +1109,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("create_bucket failed: %s", err)
             err_msg = self.scrub(str(err))
             self.app.notify(
-                f"Failed to create bucket: {err_msg}",
+                tr("Failed to create bucket: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -1049,7 +1121,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_delete_bucket(self) -> None:
         selected = self._get_selected_bucket()
         if selected is None:
-            self.app.notify("No bucket selected", severity="warning", markup=False)
+            self.app.notify(tr("No bucket selected"), severity="warning", markup=False)
             return
 
         bucket = selected.get("name", "")
@@ -1059,14 +1131,17 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         async def _confirm_and_delete() -> None:
             confirmed = await self.app.push_screen_wait(
                 ConfirmActionScreen(
-                    title="Delete bucket",
-                    description=with_bold_values("Permanently delete bucket {}.", display_name),
+                    title=tr("Delete bucket"),
+                    description=message_content(
+                        tr("Permanently delete bucket [bold]{name}[/bold].", name="${name}"),
+                        name=display_name,
+                    ),
                     consequences=[
-                        "The bucket must be empty before it can be deleted",
-                        "This operation is irreversible",
+                        tr("The bucket must be empty before it can be deleted"),
+                        tr("This operation is irreversible"),
                     ],
                     confirm_text=display_name,
-                    action_label="Delete bucket",
+                    action_label=tr("Delete bucket"),
                     severity="danger",
                 )
             )
@@ -1082,7 +1157,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             await svc.delete_bucket(bucket, region)
             self.app.notify(
-                f"Bucket '{display_name}' deleted",
+                tr("Bucket '{name}' deleted", name=display_name),
                 severity="information",
                 markup=False,
             )
@@ -1091,7 +1166,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("delete_bucket failed for %s: %s", bucket, err)
             err_msg = self.scrub(str(err))
             self.app.notify(
-                f"Failed to delete bucket: {err_msg}",
+                tr("Failed to delete bucket: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -1103,7 +1178,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_delete_object(self) -> None:
         info = self._get_selected_object_info()
         if info is None or info["type"] != "object":
-            self.app.notify("Select an object to delete", severity="warning", markup=False)
+            self.app.notify(tr("Select an object to delete"), severity="warning", markup=False)
             return
 
         key = info["key"]
@@ -1112,14 +1187,17 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         async def _confirm_and_delete() -> None:
             confirmed = await self.app.push_screen_wait(
                 ConfirmActionScreen(
-                    title="Delete object",
-                    description=with_bold_values("Permanently delete {}.", display_key),
+                    title=tr("Delete object"),
+                    description=message_content(
+                        tr("Permanently delete [bold]{key}[/bold].", key="${key}"),
+                        key=display_key,
+                    ),
                     consequences=[
-                        "The object will be permanently removed from the bucket",
-                        "This operation is irreversible",
+                        tr("The object will be permanently removed from the bucket"),
+                        tr("This operation is irreversible"),
                     ],
                     confirm_text=display_key,
-                    action_label="Delete object",
+                    action_label=tr("Delete object"),
                     severity="danger",
                 )
             )
@@ -1135,7 +1213,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             await svc.delete_object(bucket, key, self._region_of(bucket))
             self.app.notify(
-                f"Object '{display_key}' deleted",
+                tr("Object '{key}' deleted", key=display_key),
                 severity="information",
                 markup=False,
             )
@@ -1144,7 +1222,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("delete_object failed for %s/%s: %s", bucket, key, err)
             err_msg = self.scrub(str(err))
             self.app.notify(
-                f"Failed to delete object: {err_msg}",
+                tr("Failed to delete object: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -1157,11 +1235,11 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         local_path = self.query_one("#s3_input_upload_path", Input).value.strip()
         key = self.query_one("#s3_input_upload_key", Input).value.strip()
         if not local_path:
-            self.app.notify("Local path is required", severity="error", markup=False)
+            self.app.notify(tr("Local path is required"), severity="error", markup=False)
             self.query_one("#s3_input_upload_path", Input).focus()
             return
         if not key:
-            self.app.notify("Object key is required", severity="error", markup=False)
+            self.app.notify(tr("Object key is required"), severity="error", markup=False)
             self.query_one("#s3_input_upload_key", Input).focus()
             return
         self._hide_all_forms()
@@ -1179,7 +1257,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             await svc.upload_object(bucket, key, local_path, self._region_of(bucket))
             display_key = self.scrub_key(key)
             self.app.notify(
-                f"Uploaded to '{display_key}'",
+                tr("Uploaded to '{key}'", key=display_key),
                 severity="information",
                 markup=False,
             )
@@ -1190,7 +1268,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("upload_object failed: %s", err)
             err_msg = self.scrub(str(err))
             self.app.notify(
-                f"Upload failed: {err_msg}",
+                tr("Upload failed: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -1203,11 +1281,11 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         local_path = self.query_one("#s3_input_download_path", Input).value.strip()
         info = self._get_selected_object_info()
         if info is None or info["type"] != "object":
-            self.app.notify("No object selected", severity="warning", markup=False)
+            self.app.notify(tr("No object selected"), severity="warning", markup=False)
             self._hide_all_forms()
             return
         if not local_path:
-            self.app.notify("Download path is required", severity="error", markup=False)
+            self.app.notify(tr("Download path is required"), severity="error", markup=False)
             self.query_one("#s3_input_download_path", Input).focus()
             return
         key = info["key"]
@@ -1225,7 +1303,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             await svc.download_object(bucket, key, local_path, self._region_of(bucket))
             self.app.notify(
-                f"Downloaded to '{local_path}'",
+                tr("Downloaded to '{path}'", path=local_path),
                 severity="information",
                 markup=False,
             )
@@ -1235,7 +1313,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("download_object failed: %s", err)
             err_msg = self.scrub(str(err))
             self.app.notify(
-                f"Download failed: {err_msg}",
+                tr("Download failed: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -1247,17 +1325,17 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _submit_copy(self) -> None:
         info = self._get_selected_object_info()
         if info is None or info["type"] != "object":
-            self.app.notify("No object selected", severity="warning", markup=False)
+            self.app.notify(tr("No object selected"), severity="warning", markup=False)
             self._hide_all_forms()
             return
         dst_bucket = self.query_one("#s3_input_copy_dst_bucket", Input).value.strip()
         dst_key = self.query_one("#s3_input_copy_dst_key", Input).value.strip()
         if not dst_bucket:
-            self.app.notify("Destination bucket is required", severity="error", markup=False)
+            self.app.notify(tr("Destination bucket is required"), severity="error", markup=False)
             self.query_one("#s3_input_copy_dst_bucket", Input).focus()
             return
         if not dst_key:
-            self.app.notify("Destination key is required", severity="error", markup=False)
+            self.app.notify(tr("Destination key is required"), severity="error", markup=False)
             self.query_one("#s3_input_copy_dst_key", Input).focus()
             return
         src_key = info["key"]
@@ -1280,7 +1358,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             )
             display_key = self.scrub_key(dst_key)
             self.app.notify(
-                f"Copied to '{display_key}'",
+                tr("Copied to '{key}'", key=display_key),
                 severity="information",
                 markup=False,
             )
@@ -1290,7 +1368,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("copy_object failed: %s", err)
             err_msg = self.scrub(str(err))
             self.app.notify(
-                f"Copy failed: {err_msg}",
+                tr("Copy failed: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -1302,17 +1380,17 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _submit_move(self) -> None:
         info = self._get_selected_object_info()
         if info is None or info["type"] != "object":
-            self.app.notify("No object selected", severity="warning", markup=False)
+            self.app.notify(tr("No object selected"), severity="warning", markup=False)
             self._hide_all_forms()
             return
         dst_bucket = self.query_one("#s3_input_move_dst_bucket", Input).value.strip()
         dst_key = self.query_one("#s3_input_move_dst_key", Input).value.strip()
         if not dst_bucket:
-            self.app.notify("Destination bucket is required", severity="error", markup=False)
+            self.app.notify(tr("Destination bucket is required"), severity="error", markup=False)
             self.query_one("#s3_input_move_dst_bucket", Input).focus()
             return
         if not dst_key:
-            self.app.notify("Destination key is required", severity="error", markup=False)
+            self.app.notify(tr("Destination key is required"), severity="error", markup=False)
             self.query_one("#s3_input_move_dst_key", Input).focus()
             return
         src_key = info["key"]
@@ -1336,7 +1414,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             )
             display_key = self.scrub_key(dst_key)
             self.app.notify(
-                f"Moved to '{display_key}'",
+                tr("Moved to '{key}'", key=display_key),
                 severity="information",
                 markup=False,
             )
@@ -1347,7 +1425,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("move_object failed: %s", err)
             err_msg = self.scrub(str(err))
             self.app.notify(
-                f"Move failed: {err_msg}",
+                tr("Move failed: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -1359,11 +1437,11 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_share(self) -> None:
         """Generate and display a presigned URL for the selected object."""
         if self._view != _VIEW_OBJECTS:
-            self.app.notify("Open a bucket first", severity="warning", markup=False)
+            self.app.notify(tr("Open a bucket first"), severity="warning", markup=False)
             return
         info = self._get_selected_object_info()
         if info is None or info["type"] != "object":
-            self.app.notify("Select an object to share", severity="warning", markup=False)
+            self.app.notify(tr("Select an object to share"), severity="warning", markup=False)
             return
         key = info["key"]
         self.run_worker(
@@ -1387,8 +1465,11 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             )
             self.query_one("#s3_url_display").display = True
             self.app.notify(
-                f"Presigned URL generated "
-                f"(expires in {_PRESIGNED_EXPIRES_IN // 3600}h): {display_url}",
+                tr(
+                    "Presigned URL generated (expires in {hours}h): {url}",
+                    hours=_PRESIGNED_EXPIRES_IN // 3600,
+                    url=display_url,
+                ),
                 severity="information",
                 markup=False,
             )
@@ -1398,7 +1479,7 @@ class ObjectStorageScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("generate_presigned_url failed: %s", err)
             err_msg = self.scrub(str(err))
             self.app.notify(
-                f"Failed to generate presigned URL: {err_msg}",
+                tr("Failed to generate presigned URL: {error}", error=err_msg),
                 severity="error",
                 markup=False,
             )
@@ -1416,10 +1497,10 @@ def _format_size(size_bytes: int) -> str:
     are rendered as integers (e.g. 512 B, not 512.0 B).
     """
     if size_bytes == 0:
-        return "0 B"
+        return _SIZE_TEXTS["B"](0)
     value: float = float(size_bytes)
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if value < 1024.0:
-            return f"{int(value)} B" if unit == "B" else f"{value:.1f} {unit}"
+            return _SIZE_TEXTS[unit](int(value) if unit == "B" else f"{value:.1f}")
         value /= 1024.0
-    return f"{value:.1f} PB"
+    return _SIZE_TEXTS["PB"](f"{value:.1f}")

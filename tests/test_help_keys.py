@@ -13,6 +13,7 @@ import pytest
 from textual.binding import Binding
 
 from servonaut.app import ServonautApp
+from servonaut.screens import help as help_screen
 from servonaut.screens.console import ConsoleScreen
 from servonaut.screens.files import FilesScreen
 from servonaut.screens.fleet_memory import FleetMemoryScreen
@@ -87,6 +88,17 @@ def test_keys_of_one_action_share_a_row_described_by_the_tooltip() -> None:
         Binding("x", "close", "Close"),
     ])
     assert rows == [("`Enter` / `o`", "Open the thing"), ("`x`", "Close")]
+
+
+def test_a_section_is_only_looked_up_while_every_section_has_one_heading() -> None:
+    contents = [(1, "Help", "top")] + [
+        (2, slug, f"id-{slug}") for slug in help_screen._HELP_SECTIONS
+    ]
+    assert help_screen._topic_header_id(contents, "files") == "id-files"
+    assert help_screen._topic_header_id(contents, "no-such-topic") is None
+    # A translated text that brought its own heading: open the manual at the top.
+    extra = contents[:3] + [(2, "extra", "id-extra")] + contents[3:]
+    assert help_screen._topic_header_id(extra, "files") is None
 
 
 def test_files_and_console_have_their_own_sections(help_text: str) -> None:

@@ -40,7 +40,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any, Dict, Optional, TYPE_CHECKING
+from typing import Any, Dict, NamedTuple, Optional, TYPE_CHECKING
 
 from servonaut.models.relay_messages import CommandType
 from servonaut.services.ai_tool_bridge import (
@@ -221,11 +221,24 @@ def _policy_tier(raw: Any) -> str:
     return value if value in _VALID_AUTO_APPROVE else "readonly"
 
 
+class AgentVerbDecision(NamedTuple):
+    """What :func:`agent_verb_gate` decided about a relay verb."""
+
+    #: The text to return to the agent, or ``None`` when the verb may run.
+    refusal: Optional[str] = None
+    #: The command to send instead of the one in the payload, if any.
+    command: Optional[str] = None
+    #: The tier the verb needs when it is refused only because of
+    #: ``relay.ai_tool_auto_approve``, so that a person could allow it.
+    #: ``None`` when allowed, or when nobody may (settings unavailable).
+    tier: Optional[str] = None
+
+
 async def agent_verb_gate(
     executors: Any, config_manager: "ConfigManager", verb: CommandType,
     payload: Dict[str, Any], target: str,
-) -> "tuple[Optional[str], Optional[str]]":
-    """``(refusal, command)`` for a relay verb from an AI agent.
+) -> AgentVerbDecision:
+    """Decide whether a relay verb from an AI agent may run without asking.
 
     The tier is the one of what the verb executes (see
     :func:`~servonaut.services.relay_executors.executing_tool`): ``run_command``
@@ -233,8 +246,7 @@ async def agent_verb_gate(
     ``relay.ai_tool_auto_approve``, like a tool call of the AI chat. At a lower
     tier a ``run_command`` still runs when its command passes the read-only
     check on a server known to use a POSIX shell, as in the chat; *command*
-    is then the form rebuilt from the checked words. ``refusal`` is the text to
-    return, or ``None`` when the verb may run.
+    is then the form rebuilt from the checked words.
     """
     from servonaut.mcp.guards import render_standard_command
     from servonaut.services.ai_tool_bridge import check_readonly_command
@@ -249,7 +261,7 @@ async def agent_verb_gate(
     except Exception:  # noqa: BLE001 — unsure means read-only
         config, allowed = None, "readonly"
     if _GUARD_RANK[tier] <= _GUARD_RANK[allowed]:
-        return None, None
+        return AgentVerbDecision()
     command = payload.get("command") if isinstance(payload, dict) else None
     if verb == CommandType.RUN_COMMAND and config is not None and isinstance(command, str):
         try:
@@ -258,13 +270,16 @@ async def agent_verb_gate(
             if check_readonly_command(command, allowlist, posix_host=posix)[0]:
                 rebuilt = render_standard_command(command)
                 if check_readonly_command(rebuilt, allowlist, posix_host=posix)[0]:
-                    return None, rebuilt
+                    return AgentVerbDecision(command=rebuilt)
         except Exception:  # noqa: BLE001 — unsure means "refuse"
             pass
-    return HEADLESS_APPROVAL_TEXT.format(
-        tool=verb.value, tier=tier,
-        level="read-only" if allowed == "readonly" else f"limited to {allowed}",
-    ), None
+    return AgentVerbDecision(
+        refusal=HEADLESS_APPROVAL_TEXT.format(
+            tool=verb.value, tier=tier,
+            level="read-only" if allowed == "readonly" else f"limited to {allowed}",
+        ),
+        tier=None if config is None else tier,
+    )
 
 
 def build_headless_confirm(config_manager: "ConfigManager"):

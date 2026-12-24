@@ -19,6 +19,7 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, RadioButton, RadioSet, Static
 
+from servonaut.i18n import tr
 from servonaut.services.bug_report_service import BugReportConsent
 from servonaut.widgets.dialogs import (
     DialogActions,
@@ -40,7 +41,7 @@ class BugReportConsentModal(ModalScreen[Optional[BugReportConsent]]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
     ]
 
     DEFAULT_CLASSES = "dialog-screen"
@@ -76,47 +77,49 @@ class BugReportConsentModal(ModalScreen[Optional[BugReportConsent]]):
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                "[bold $text-accent]Report a bug[/bold $text-accent]",
+                tr("[bold $text-accent]Report a bug[/bold $text-accent]"),
                 id="consent-title",
             ),
             body=DialogBody(
                 Static(
-                    "Choose what to include in your report. You'll see exactly what will be "
-                    "sent before anything leaves your machine.",
+                    tr(
+                        "Choose what to include in your report. You'll see exactly what will be "
+                        "sent before anything leaves your machine."
+                    ),
                     id="consent-copy",
                     classes="dialog-description dialog-muted",
                 ),
                 Vertical(
                     Checkbox(
-                        "Last 200 lines of ~/.servonaut/logs/servonaut.log (secrets are scrubbed)",
+                        tr("Last 200 lines of ~/.servonaut/logs/servonaut.log (secrets are scrubbed)"),
                         value=True,
                         compact=True,
                         id="chk-include-logs",
                     ),
                     Checkbox(
-                        "Configuration snapshot (api keys & secrets are removed)",
+                        tr("Configuration snapshot (api keys & secrets are removed)"),
                         value=True,
                         compact=True,
                         id="chk-include-config",
                     ),
                     Checkbox(
-                        "Anonymous instance counts by provider (no names, no ids)",
+                        tr("Anonymous instance counts by provider (no names, no ids)"),
                         value=True,
                         compact=True,
                         id="chk-include-telemetry",
                     ),
                     id="checkboxes",
                 ),
-                Static("Send report via:", id="channel-label"),
+                Static(tr("Send report via:"), id="channel-label"),
                 RadioSet(
                     RadioButton(
-                        "Open prefilled GitHub issue (opens in browser)",
+                        tr("Open prefilled GitHub issue (opens in browser)"),
                         value=True,
                         compact=True,
                         id="radio-github",
                     ),
                     RadioButton(
-                        "Submit via Servonaut backend (you can be anonymous)",
+                        tr("Submit via Servonaut backend (you can be anonymous)"),
                         compact=True,
                         id="radio-backend",
                     ),
@@ -125,8 +128,8 @@ class BugReportConsentModal(ModalScreen[Optional[BugReportConsent]]):
                 ),
             ),
             actions=DialogActions(
-                Button("Continue", id="continue", variant="primary"),
-                Button("Cancel", id="cancel", variant="default"),
+                Button(tr("Continue"), id="continue", variant="primary"),
+                Button(tr("Cancel"), id="cancel", variant="default"),
                 id="footer-buttons",
             ),
             id="consent-container",

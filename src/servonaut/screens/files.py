@@ -23,6 +23,7 @@ import threading
 import time
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
+from rich.cells import cell_len
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -31,6 +32,7 @@ from textual.css.query import NoMatches
 from textual.events import Resize
 from textual.widgets import Button, Footer, Input, Static, TextArea
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._demo_resolve import connection_instance, display_text
 from servonaut.screens.choice_menu import ChoiceMenuModal
 from servonaut.screens import files_ends
@@ -46,7 +48,6 @@ from servonaut.screens.files_dialogs import (
 from servonaut.screens.files_ends import (
     LOCAL_NAME,
     LOCAL_PLACE_KEY,
-    LOCAL_TARGET,
     STATE_CONNECTED,
     STATE_CONNECTING,
     STATE_FAILED,
@@ -82,9 +83,9 @@ logger = logging.getLogger(__name__)
 WORKER_GROUP = "files_ops"
 CONNECT_GROUP = "files_connect"
 
-CONSOLE_HERE = "Console here"
-HINT = "Space marks · Tab switches pane"
-HINT_SHORT = "Space marks"
+CONSOLE_HERE = tr("Console here")
+HINT = tr("Space marks · Tab switches pane")
+HINT_SHORT = tr("Space marks")
 
 # RuntimeError: a credential or connection failure from the shared connection.
 _OP_ERRORS = (RemoteOpError, LocalOpError, ValueError, OSError, RuntimeError)
@@ -152,7 +153,7 @@ class _FailedSource(_PendingSource):
 
 def _format_time(mtime: Optional[float], seconds: bool = False) -> str:
     if mtime is None:
-        return "unknown date"
+        return tr("unknown date")
     return time.strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M", time.localtime(mtime))
 
 
@@ -165,14 +166,46 @@ def _needs_seconds(first: Optional[float], second: Optional[float]) -> bool:
 
 def _side_text(size: Optional[int], mtime: Optional[float], is_dir: bool, seconds: bool = False) -> str:
     if is_dir:
-        return f"folder · {_format_time(mtime, seconds)}"
+        return tr("folder · {time}", time=_format_time(mtime, seconds))
     shown = format_file_size(size) if size is not None else "? B"
     return f"{shown} · {_format_time(mtime, seconds)}"
 
 
 def _folder_detail(count: int, total: int) -> str:
-    noun = "file" if count == 1 else "files"
-    return f"folder · {count} {noun} · {format_file_size(total)}"
+    return trn(
+        "folder · {count} file · {size}",
+        "folder · {count} files · {size}",
+        count=count,
+        size=format_file_size(total),
+    )
+
+
+def _copy_label(number: int, arrow: str, target: Optional[str], *, narrow: bool) -> str:
+    """The Copy button's words; *target* is None for this computer."""
+    if narrow:
+        if number:
+            return tr("Copy {number} {arrow}", number=number, arrow=arrow)
+        return tr("Copy {arrow}", arrow=arrow)
+    if target is None:
+        if number:
+            return tr("Copy {number} {arrow} this computer", number=number, arrow=arrow)
+        return tr("Copy {arrow} this computer", arrow=arrow)
+    if number:
+        return tr("Copy {number} {arrow} {target}", number=number, arrow=arrow, target=target)
+    return tr("Copy {arrow} {target}", arrow=arrow, target=target)
+
+
+def _move_label(number: int, arrow: str, target: Optional[str], *, narrow: bool) -> str:
+    """The Move button's words; *target* is None for this computer."""
+    if narrow:
+        return trc("verb", "Move")
+    if target is None:
+        if number:
+            return tr("Move {number} {arrow} this computer", number=number, arrow=arrow)
+        return tr("Move {arrow} this computer", arrow=arrow)
+    if number:
+        return tr("Move {number} {arrow} {target}", number=number, arrow=arrow, target=target)
+    return tr("Move {arrow} {target}", arrow=arrow, target=target)
 
 
 def _entry_size(entry: dict) -> Optional[int]:
@@ -194,38 +227,38 @@ class FilesScreen(WorkspaceScreen):
 
     BINDINGS = [
         # Tooltips double as the key descriptions on the help screen.
-        Binding("tab", "switch_pane", "Pane", show=True,
-                tooltip="Switch to the other pane"),
-        Binding("enter", "open", "Open", show=False,
-                tooltip="Open the folder under the cursor"),
-        Binding("backspace", "up", "Up", show=False,
-                tooltip="Go to the parent folder"),
-        Binding("space", "mark", "Mark", show=False,
-                tooltip="Mark or unmark the row and move down"),
-        Binding("ctrl+l", "path", "Path", show=False,
-                tooltip="Type a folder path to go to"),
-        Binding("slash", "filter", "Filter", show=True,
-                tooltip="Filter the names in this pane"),
-        Binding("r", "refresh", "Refresh", show=False,
-                tooltip="List this folder again"),
-        Binding("s", "sort", "Sort", show=False,
-                tooltip="Sort this pane by Name, Modified or Size in turn (a header click sorts too)"),
-        Binding("S", "reverse_sort", "Reverse sort", show=False,
-                tooltip="Reverse the sort order of this pane"),
-        Binding("f5", "copy", "Copy", show=True,
-                tooltip="Copy the marked entries (or the cursor row) to the other pane"),
-        Binding("f6", "move", "Move", show=True,
-                tooltip="Move the marked entries to the other pane (copy, then delete the source)"),
-        Binding("f7", "new_folder", "Folder", show=True,
-                tooltip="Create a folder in this pane"),
-        Binding("f2", "rename", "Rename", show=True,
-                tooltip="Rename the entry under the cursor (shadows the chat key here)"),
-        Binding("f8", "delete", "Delete", show=True,
-                tooltip="Delete the marked entries; this cannot be undone"),
-        Binding("c", "console", "Console", show=True,
-                tooltip="Open the Console on this pane's server (the other pane's while this one is this computer)"),
-        Binding("escape", "back", "Back", show=True,
-                tooltip="Clear the filter, then go back; transfers keep running"),
+        Binding("tab", "switch_pane", trc("key hint", "Pane"), show=True,
+                tooltip=tr("Switch to the other pane")),
+        Binding("enter", "open", trc("verb", "Open"), show=False,
+                tooltip=tr("Open the folder under the cursor")),
+        Binding("backspace", "up", trc("go to the parent folder", "Up"), show=False,
+                tooltip=tr("Go to the parent folder")),
+        Binding("space", "mark", trc("verb", "Mark"), show=False,
+                tooltip=tr("Mark or unmark the row and move down")),
+        Binding("ctrl+l", "path", trc("key hint", "Path"), show=False,
+                tooltip=tr("Type a folder path to go to")),
+        Binding("slash", "filter", trc("verb", "Filter"), show=True,
+                tooltip=tr("Filter the names in this pane")),
+        Binding("r", "refresh", tr("Refresh"), show=False,
+                tooltip=tr("List this folder again")),
+        Binding("s", "sort", trc("verb", "Sort"), show=False,
+                tooltip=tr("Sort this pane by Name, Modified or Size in turn (a header click sorts too)")),
+        Binding("S", "reverse_sort", tr("Reverse sort"), show=False,
+                tooltip=tr("Reverse the sort order of this pane")),
+        Binding("f5", "copy", trc("verb", "Copy"), show=True,
+                tooltip=tr("Copy the marked entries (or the cursor row) to the other pane")),
+        Binding("f6", "move", trc("verb", "Move"), show=True,
+                tooltip=tr("Move the marked entries to the other pane (copy, then delete the source)")),
+        Binding("f7", "new_folder", trc("key hint", "Folder"), show=True,
+                tooltip=tr("Create a folder in this pane")),
+        Binding("f2", "rename", tr("Rename"), show=True,
+                tooltip=tr("Rename the entry under the cursor (shadows the chat key here)")),
+        Binding("f8", "delete", tr("Delete"), show=True,
+                tooltip=tr("Delete the marked entries; this cannot be undone")),
+        Binding("c", "console", trc("key hint", "Console"), show=True,
+                tooltip=tr("Open the Console on this pane's server (the other pane's while this one is this computer)")),
+        Binding("escape", "back", tr("Back"), show=True,
+                tooltip=tr("Clear the filter, then go back; transfers keep running")),
     ]
 
     def __init__(
@@ -274,7 +307,7 @@ class FilesScreen(WorkspaceScreen):
 
     def _server_name(self, end: PaneEnd) -> str:
         real = self._real_instance(end)
-        return display_name(real) or str(real.get("id") or "server")
+        return display_name(real) or str(real.get("id") or trc("unnamed server", "server"))
 
     def _shown_name(self, end: PaneEnd) -> str:
         if end.is_local:
@@ -289,15 +322,17 @@ class FilesScreen(WorkspaceScreen):
             self._shown_name(self._ends["local"]), self._shown_name(self._ends["remote"]),
         )
         return Content.assemble(
-            ("Files", "bold"), " · ", literal(names), " · ", files_ends.overall_state(self._ends),
+            (trc("screen title", "Files"), "bold"), " · ", literal(names), " · ",
+            files_ends.state_text(files_ends.overall_state(self._ends)),
         )
 
     def _context_label(self) -> str:
         local, remote = self._ends["local"], self._ends["remote"]
         if not local.is_local and not remote.is_local:
-            return f"Files · {files_ends.title_names(self._shown_name(local), self._shown_name(remote))}"
+            names = files_ends.title_names(self._shown_name(local), self._shown_name(remote))
+            return tr("Files · {names}", names=names)
         server = remote if local.is_local else local
-        return f"Files · {self._shown_name(server)}"
+        return tr("Files · {names}", names=self._shown_name(server))
 
     def _console_label(self) -> str:
         """'Console on <server>' when both panes show servers, else 'Console here'."""
@@ -305,7 +340,7 @@ class FilesScreen(WorkspaceScreen):
         if local.is_local or remote.is_local:
             return CONSOLE_HERE
         side = files_ends.context_side(self._ends, self._active_side)
-        return f"Console on {self._shown_name(self._ends[side])}"
+        return tr("Console on {server}", server=self._shown_name(self._ends[side]))
 
     def _sync_console_link(self) -> None:
         try:
@@ -316,7 +351,7 @@ class FilesScreen(WorkspaceScreen):
         link.refresh(layout=True)
 
     def _local_start(self) -> str:
-        downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+        downloads = os.path.join(os.path.expanduser("~"), "Downloads")  # not-ui: a folder name
         return downloads if os.path.isdir(downloads) else os.path.expanduser("~")
 
     # ------------------------------------------------------------------
@@ -339,7 +374,7 @@ class FilesScreen(WorkspaceScreen):
                     yield Static(self._title_content(), id="files_title", markup=False)
                     yield Static("", id="files_title_gap")
                     link = LinkButton(self._console_label(), id="files_console_here", key="c",
-                                      tooltip="Open the Console on this pane's server (the other pane's while this one is this computer) · c")
+                                      tooltip=tr("Open the Console on this pane's server (the other pane's while this one is this computer) · c"))
                     link.can_focus = False
                     yield link
                 yield BusyIndicator(id="files_busy")
@@ -347,17 +382,17 @@ class FilesScreen(WorkspaceScreen):
                     yield local
                     yield remote
                 with Horizontal(id="files_filter_row"):
-                    yield Static("Filter", id="files_filter_label", markup=False)
-                    yield Input(placeholder="part of a name", id="files_filter_input")
+                    yield Static(trc("field label", "Filter"), id="files_filter_label", markup=False)
+                    yield Input(placeholder=tr("part of a name"), id="files_filter_input")
                 with Horizontal(id="files_actions"):
-                    yield self._action_button("files_copy", "Copy", "F5", primary=True)
-                    yield self._action_button("files_move", "Move", "F6")
-                    yield self._action_button("files_new_folder", "New folder", "F7")
-                    yield self._action_button("files_rename", "Rename", "F2")
-                    yield self._action_button("files_delete", "Delete", "F8")
+                    yield self._action_button("files_copy", trc("verb", "Copy"), "F5", primary=True)
+                    yield self._action_button("files_move", trc("verb", "Move"), "F6")
+                    yield self._action_button("files_new_folder", tr("New folder"), "F7")
+                    yield self._action_button("files_rename", tr("Rename"), "F2")
+                    yield self._action_button("files_delete", tr("Delete"), "F8")
                     yield Static("│", id="files_actions_sep", markup=False)
-                    yield self._action_button("files_filter", "Filter", "/")
-                    yield self._action_button("files_refresh", "Refresh", "r")
+                    yield self._action_button("files_filter", trc("verb", "Filter"), "/")
+                    yield self._action_button("files_refresh", tr("Refresh"), "r")
                     yield Static(HINT, id="files_hint", markup=False)
                     yield Static(HINT_SHORT, id="files_hint_short", markup=False)
                 yield TransferQueuePanel(id="transfer_queue")
@@ -657,18 +692,17 @@ class FilesScreen(WorkspaceScreen):
             active = self._active_pane()
             count = len(active.selection())
             arrow = files_ends.arrow(self._active_side)
-            number = f" {count}" if count else ""
             other = self._ends[files_ends.other_side(self._active_side)]
-            target = LOCAL_TARGET if other.is_local else self._shown_name(other)
+            target = None if other.is_local else self._shown_name(other)
             narrow = self._narrow
             labels = {
-                "files_copy": (f"Copy{number} {arrow}" if narrow else f"Copy{number} {arrow} {target}", "F5"),
-                "files_move": ("Move" if narrow else f"Move{number} {arrow} {target}", "F6"),
-                "files_new_folder": ("Folder" if narrow else "New folder", "F7"),
-                "files_rename": ("Rename", "F2"),
-                "files_delete": ("Delete", "F8"),
-                "files_filter": ("Filter", "/"),
-                "files_refresh": ("Refresh", "r"),
+                "files_copy": (_copy_label(count, arrow, target, narrow=narrow), "F5"),
+                "files_move": (_move_label(count, arrow, target, narrow=narrow), "F6"),
+                "files_new_folder": (trc("button", "Folder") if narrow else tr("New folder"), "F7"),
+                "files_rename": (tr("Rename"), "F2"),
+                "files_delete": (tr("Delete"), "F8"),
+                "files_filter": (trc("verb", "Filter"), "/"),
+                "files_refresh": (tr("Refresh"), "r"),
             }
             for button_id, (words, key) in labels.items():
                 button = self.query_one(f"#{button_id}", Button)
@@ -697,8 +731,8 @@ class FilesScreen(WorkspaceScreen):
             for child in row.children if child not in (full, short) and child.display
         )
         free = row.size.width - used
-        full.set_class(free < len(HINT), "-no-room")
-        short.set_class(free >= len(HINT) or free < len(HINT_SHORT), "-no-room")
+        full.set_class(free < cell_len(HINT), "-no-room")
+        short.set_class(free >= cell_len(HINT) or free < cell_len(HINT_SHORT), "-no-room")
 
     def _refresh_names(self) -> None:
         """Redraw the server name wherever it shows (title, context, labels)."""
@@ -820,7 +854,7 @@ class FilesScreen(WorkspaceScreen):
         pane = self._active_pane()
         entry = pane.cursor_entry()
         if entry is None or entry.get("is_parent"):
-            self._notify("Move the cursor to the entry to rename.", "warning")
+            self._notify(tr("Move the cursor to the entry to rename."), "warning")
             return
         self._spawn(self._rename_flow(pane, entry), "files_rename")
 
@@ -828,7 +862,7 @@ class FilesScreen(WorkspaceScreen):
         pane = self._active_pane()
         entries = pane.selection()
         if not entries:
-            self._notify("Nothing selected to delete.", "warning")
+            self._notify(tr("Nothing selected to delete."), "warning")
             return
         self._spawn(self._delete_flow(pane, entries), "files_delete")
 
@@ -920,7 +954,7 @@ class FilesScreen(WorkspaceScreen):
             places = [(label, path) for label, path in local_files.local_places()]
         current = None if end.is_local else self._real_id(end)
         result = await self.app.push_screen_wait(
-            ServerPickerModal(rows, current, places=places, title="Show in this pane"),
+            ServerPickerModal(rows, current, places=places, title=tr("Show in this pane")),
         )
         if isinstance(result, dict) and LOCAL_PLACE_KEY in result:
             await self._show_local(pane.side, result[LOCAL_PLACE_KEY])
@@ -934,7 +968,7 @@ class FilesScreen(WorkspaceScreen):
             return
         paths = get_scan_paths_for_instance(self.app.config_manager.get(), self._real_instance(end))
         path = await self.app.push_screen_wait(
-            ChoiceMenuModal("Places", [(p, p) for p in paths]),
+            ChoiceMenuModal(trc("menu title", "Places"), [(p, p) for p in paths]),
         )
         if path:
             await self._go_remote(pane.side, path)
@@ -960,7 +994,7 @@ class FilesScreen(WorkspaceScreen):
     async def _path_flow(self) -> None:
         pane = self._active_pane()
         value = await self.app.push_screen_wait(
-            NameInputModal("Go to folder", initial=pane.path, mode="path"),
+            NameInputModal(tr("Go to folder"), initial=pane.path, mode="path"),
         )
         self._focus_active()
         if not value:
@@ -970,7 +1004,7 @@ class FilesScreen(WorkspaceScreen):
             return
         target = os.path.abspath(os.path.expanduser(value.strip()))
         if not os.path.isdir(target):
-            self._notify(f"{target} is not a folder on this computer.", "error")
+            self._notify(tr("{path} is not a folder on this computer.", path=target), "error")
             return
         await pane.go(target)
 
@@ -986,11 +1020,18 @@ class FilesScreen(WorkspaceScreen):
         remote = pane.source.is_remote
         options: List[Tuple[str, str]] = []
         if remote and remote_file_ops.is_log_like(entry["path"]):
-            options.append(("follow", "Follow in Console"))
+            options.append(("follow", tr("Follow in Console")))
         other = self._ends[files_ends.other_side(pane.side)]
-        target = LOCAL_TARGET if other.is_local else self._shown_name(other)
-        options.append(("copy", f"Copy to {target}"))
-        options += [("rename", "Rename"), ("delete", "Delete"), ("path", "Copy path")]
+        copy_to = (
+            tr("Copy to this computer") if other.is_local
+            else tr("Copy to {target}", target=self._shown_name(other))
+        )
+        options.append(("copy", copy_to))
+        options += [
+            ("rename", tr("Rename")),
+            ("delete", tr("Delete")),
+            ("path", tr("Copy path")),
+        ]
         choice = await self.app.push_screen_wait(
             ChoiceMenuModal(str(entry["name"]), options),
         )
@@ -1004,7 +1045,7 @@ class FilesScreen(WorkspaceScreen):
             await self._delete_flow(pane, [entry])
         elif choice == "path":
             self.app.copy_to_clipboard(entry["path"])
-            self._notify("Path copied.")
+            self._notify(tr("Path copied."))
         self._focus_active()
 
     # ------------------------------------------------------------------
@@ -1017,7 +1058,7 @@ class FilesScreen(WorkspaceScreen):
         if end.is_local:
             return True
         if end.conn is None:
-            self._notify(f"Not connected to {self._shown_name(end)} yet.", "warning")
+            self._notify(tr("Not connected to {server} yet.", server=self._shown_name(end)), "warning")
             return False
         return True
 
@@ -1102,7 +1143,7 @@ class FilesScreen(WorkspaceScreen):
             or dst.path != dst_folder or dst.is_loading
         ):
             # The folder that was checked is not the one now shown.
-            self._notify("The folder changed while checking. Nothing was copied.", "warning")
+            self._notify(tr("The folder changed while checking. Nothing was copied."), "warning")
             return
         self._enqueue(src, (src_target, dst_target), dst_folder, chosen, kind, move)
 
@@ -1111,7 +1152,7 @@ class FilesScreen(WorkspaceScreen):
     ) -> Optional[str]:
         """The transfer kind, or None (the user was told why) when nothing can start."""
         if not entries:
-            self._notify("Nothing selected to copy.", "warning")
+            self._notify(tr("Nothing selected to copy."), "warning")
             return None
         src_end, dst_end = self._ends[src.side], self._ends[dst.side]
         kind = files_ends.transfer_kind(
@@ -1120,7 +1161,7 @@ class FilesScreen(WorkspaceScreen):
         if not (self._require_connection(src.side) and self._require_connection(dst.side)):
             return None
         if dst.is_loading:
-            self._notify("The other folder is still loading. Try again in a moment.", "warning")
+            self._notify(tr("The other folder is still loading. Try again in a moment."), "warning")
             return None
         if kind in ("relay", "in_place"):
             self._check_server_names(kind, entries, dst.path)
@@ -1149,7 +1190,7 @@ class FilesScreen(WorkspaceScreen):
                 return None
             chosen = apply_answer(sources, plan, answer)
         if not chosen:
-            self._notify("Nothing to copy: every item was skipped.")
+            self._notify(tr("Nothing to copy: every item was skipped."))
             return None
         return chosen
 
@@ -1159,7 +1200,7 @@ class FilesScreen(WorkspaceScreen):
         for entry in entries:
             remote_file_ops.validate_name(str(entry["name"]))
             if kind == "in_place" and files_ends.same_or_nested(str(entry["path"]), dst_folder):
-                raise ValueError("The source and the target are the same folder.")
+                raise ValueError(tr("The source and the target are the same folder."))
 
     async def _confirm_move(
         self, chosen: List[SourceEntry], targets: Tuple[_Target, _Target],
@@ -1168,7 +1209,7 @@ class FilesScreen(WorkspaceScreen):
         """Ask before a server-to-server move: both paths, every item, the bytes that cross."""
         src, dst = targets
         busy = self.query_one("#files_busy", BusyIndicator)
-        busy.start(self._busy_text("Reading sizes"))
+        busy.start(self._busy_text(tr("Reading sizes")))
         try:
             sized = [await self._move_row(src.conn, entry) for entry in chosen]
         except _OP_ERRORS as exc:
@@ -1189,11 +1230,14 @@ class FilesScreen(WorkspaceScreen):
 
     async def _move_row(self, conn: Any, entry: SourceEntry) -> Tuple[MoveRow, Optional[int]]:
         if not entry.is_dir:
-            detail = format_file_size(entry.size) if entry.size is not None else "file"
+            detail = (
+                format_file_size(entry.size) if entry.size is not None
+                else trc("entry type", "file")
+            )
             return MoveRow(entry.path, detail), entry.size
         summary = await remote_file_ops.summarise(conn, entry.path)
         if summary is None:
-            return MoveRow(entry.path, "folder · size unknown"), None
+            return MoveRow(entry.path, tr("folder · size unknown")), None
         return MoveRow(entry.path, _folder_detail(*summary)), summary[1]
 
     def _headings(
@@ -1202,11 +1246,17 @@ class FilesScreen(WorkspaceScreen):
         """What the conflict dialog calls the source side and the target side."""
         src_end, dst_end = ends
         if kind == "in_place":
-            return f"In {self._shown_text(folders[0])}", f"In {self._shown_text(folders[1])}"
+            return (
+                tr("In {folder}", folder=self._shown_text(folders[0])),
+                tr("In {folder}", folder=self._shown_text(folders[1])),
+            )
         if kind == "relay":
-            return f"On {self._shown_name(src_end)}", f"On {self._shown_name(dst_end)}"
+            return (
+                tr("On {server}", server=self._shown_name(src_end)),
+                tr("On {server}", server=self._shown_name(dst_end)),
+            )
         server = dst_end if kind == "upload" else src_end
-        return "On this computer", f"On {self._shown_name(server)}"
+        return tr("On this computer"), tr("On {server}", server=self._shown_name(server))
 
     async def _conflict_answer(
         self, plan: Any, sources: List[SourceEntry], kind: str, move: bool,
@@ -1219,8 +1269,10 @@ class FilesScreen(WorkspaceScreen):
         source_is_here = kind != "download"
         rows = [self._compare_row(row, source_is_here) for row in plan.conflicts]
         new_names = [e.name for e in sources if e.name not in conflict_names]
-        verb = "Move" if move else "Copy"
-        title = f"{verb} {len(sources)} item{'' if len(sources) == 1 else 's'}"
+        title = (
+            trn("Move {count} item", "Move {count} items", count=len(sources)) if move
+            else trn("Copy {count} item", "Copy {count} items", count=len(sources))
+        )
         here, there = self._headings(kind, ends, folders)
         result = await self.app.push_screen_wait(CopyConflictModal(
             title, rows, new_names, here_heading=here, there_heading=there,
@@ -1359,7 +1411,7 @@ class FilesScreen(WorkspaceScreen):
     async def _new_folder_flow(self, pane: FilePane) -> None:
         folder, remote = pane.path, pane.source.is_remote
         target = self._target(pane.side)
-        name = await self.app.push_screen_wait(NameInputModal("New folder", parent=folder))
+        name = await self.app.push_screen_wait(NameInputModal(tr("New folder"), parent=folder))
         self._focus_active()
         if not name:
             return
@@ -1380,7 +1432,7 @@ class FilesScreen(WorkspaceScreen):
         folder, remote = pane.path, pane.source.is_remote
         target = self._target(pane.side)
         name = await self.app.push_screen_wait(
-            NameInputModal("Rename", initial=str(entry["name"]), parent=folder),
+            NameInputModal(tr("Rename"), initial=str(entry["name"]), parent=folder),
         )
         self._focus_active()
         if not name or name == entry["name"]:
@@ -1402,7 +1454,7 @@ class FilesScreen(WorkspaceScreen):
     async def _delete_detail(self, conn: Any, pane: FilePane, entry: dict) -> str:
         if entry.get("type") != "directory":
             size = _entry_size(entry)
-            return format_file_size(size) if size is not None else "file"
+            return format_file_size(size) if size is not None else trc("entry type", "file")
         if pane.source.is_remote:
             summary = await remote_file_ops.summarise(conn, entry["path"])
         else:
@@ -1411,7 +1463,7 @@ class FilesScreen(WorkspaceScreen):
             except LocalOpError:
                 summary = None
         if summary is None:
-            return "folder · size unknown"
+            return tr("folder · size unknown")
         return _folder_detail(*summary)
 
     def _delete_timeout(self) -> Optional[float]:
@@ -1430,7 +1482,7 @@ class FilesScreen(WorkspaceScreen):
         folder = pane.path
         target = self._target(pane.side)
         busy = self.query_one("#files_busy", BusyIndicator)
-        busy.start(self._busy_text("Reading sizes"))
+        busy.start(self._busy_text(tr("Reading sizes")))
         try:
             rows = [
                 DeleteRow(e["path"], await self._delete_detail(target.conn, pane, e))
@@ -1441,7 +1493,7 @@ class FilesScreen(WorkspaceScreen):
             return
         finally:
             busy.stop()
-        where = target.server_name if remote else "this computer"
+        where = target.server_name if remote else "this computer"  # not-ui: the dialog words it
         confirmed = await self.app.push_screen_wait(
             DeleteConfirmModal(rows, where, is_local=not remote),
         )
@@ -1449,10 +1501,10 @@ class FilesScreen(WorkspaceScreen):
         if not confirmed:
             return
         if remote and self._target_changed(target):
-            self._notify("The server changed while asking. Nothing was deleted.", "warning")
+            self._notify(tr("The server changed while asking. Nothing was deleted."), "warning")
             return
         paths = [e["path"] for e in entries]
-        busy.start(self._busy_text("Deleting…"))
+        busy.start(self._busy_text(tr("Deleting…")))
         try:
             if remote:
                 await remote_file_ops.delete(target.conn, paths, self._delete_timeout())

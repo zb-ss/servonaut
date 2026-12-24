@@ -363,10 +363,16 @@ while the session is still valid, the listener keeps retrying and writes
 one `heartbeat_rejected` line to `relay.log` (see
 `relay.heartbeat_rejection_alert_after`).
 
+**Open app or `connect`:** while the TUI or desktop app holds the
+connection, an action of an AI agent above `relay.ai_tool_auto_approve` is
+[asked about on screen](cloud-account.md#requests-from-ai-agents) and has to
+be answered within the time shown. `servonaut connect` has nobody to ask and
+refuses it.
+
 **AI chat tool execution:** when started with a logged-in session, the
 listener also executes tool calls dispatched by Servonaut AI chats
 (headless `servonaut ai chat --tools`, web-originated conversations).
-Approval is policy-driven because no human is present to confirm:
+Approval is policy-driven because `connect` has no screen to ask on:
 `relay.ai_tool_auto_approve` in `~/.servonaut/config.json` sets the
 maximum guard tier executed without confirmation — `"readonly"`
 (default), `"standard"`, or `"dangerous"` (additionally requires the

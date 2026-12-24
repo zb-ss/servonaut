@@ -637,6 +637,20 @@ def test_post_tool_result_uses_correct_endpoint_and_body():
     assert "error" not in body
 
 
+def test_post_tool_result_says_why_a_call_timed_out():
+    """The service shows an agent only ``error`` for a timeout."""
+    bridge, api, _, _, _ = _make_bridge()
+    result = ToolResult(
+        tool_call_id="tc1", conversation_id="", status="timeout",
+        result="Timed out after 10 s.",
+    )
+    run(bridge.post_tool_result(result))
+
+    body = api.post.call_args.kwargs["json"]
+    assert body["status"] == "timeout"
+    assert body["error"] == body["result"] == "Timed out after 10 s."
+
+
 def test_post_tool_result_includes_error_field_when_status_error():
     bridge, api, _, _, _ = _make_bridge()
     result = ToolResult(
@@ -2004,6 +2018,19 @@ def test_circuit_breaker_arg_order_is_canonical():
         )
     )
     assert result.status == "denied"
+
+
+@pytest.mark.parametrize("audit_source", ["ai_chat", "proactive"])
+def test_circuit_breaker_ignores_calls_without_a_conversation(audit_source):
+    """Hosted agent calls and monitoring probes repeat the same check for as
+    long as the session lasts; none of them is a looping model turn."""
+    bridge, _, relay, _, _ = _make_bridge(confirm_returns=True)
+    bridge._audit_source = audit_source
+
+    for i in range(12):
+        result = run(bridge.handle_tool_call(_call(tcid=f"tc_{i}", conv="")))
+        assert result.status == "ok", f"call {i + 1} should execute"
+    assert relay.execute.await_count == 12
 
 
 def test_local_tool_resolves_demo_instance_ids_before_dispatch():

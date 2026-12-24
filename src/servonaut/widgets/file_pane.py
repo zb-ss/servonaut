@@ -25,6 +25,7 @@ from textual.message import Message
 from textual.widgets import Button, Static
 from textual.worker import Worker
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.demo_display import display_text
 from servonaut.services import local_files
 from servonaut.utils.formatting import format_file_size
@@ -42,8 +43,8 @@ _FALLBACK_ACCENT = "cyan"
 _FALLBACK_WARNING = "yellow"
 _FALLBACK_ERROR = "#ff5555"
 
-LOCAL_LABEL = "This computer"
-LOCAL_LABEL_NARROW = "Local"
+LOCAL_LABEL = tr("This computer")
+LOCAL_LABEL_NARROW = trc("this computer, short", "Local")
 
 
 class PaneSource(Protocol):
@@ -82,7 +83,7 @@ class RemoteSource:
         self.connection = connection
         if label is None:
             instance = getattr(getattr(connection, "session", None), "instance", None) or {}
-            label = str(instance.get("name") or instance.get("id") or "Server")
+            label = str(instance.get("name") or instance.get("id") or trc("unnamed server", "Server"))
         self.label = label
 
     async def list(self, path: str) -> List[dict]:
@@ -114,7 +115,11 @@ def format_entry_size(entry: dict) -> str:
 
 
 SORT_COLUMNS = ("name", "modified", "size")  # the order `s` cycles through
-SORT_LABELS = {"name": "Name", "modified": "Modified", "size": "Size"}
+SORT_LABELS = {
+    "name": tr("Name"),
+    "modified": trc("column heading", "Modified"),
+    "size": trc("column heading", "Size"),
+}
 # Ascending is A-Z; Modified and Size start with the newest and the largest.
 NATURAL_DESCENDING = {"name": False, "modified": True, "size": True}
 ARROW_UP = "▲"
@@ -184,8 +189,8 @@ class _PaneTable(RedrawnTable):
     """The pane's list; keys and clicks go to the owning pane."""
 
     BINDINGS = [
-        Binding("backspace", "pane_up", "Up", show=False),
-        Binding("space", "pane_mark", "Mark", show=False),
+        Binding("backspace", "pane_up", trc("go to the parent folder", "Up"), show=False),
+        Binding("space", "pane_mark", trc("verb", "Mark"), show=False),
     ]
 
     def __init__(self, pane: "FilePane") -> None:
@@ -283,11 +288,11 @@ class FilePane(Vertical):
         with Horizontal(classes="pane-header"):
             yield Button(Content(self._source_label()), classes="pane-source", compact=True)
             yield Static(Text(), classes="pane-path", markup=False)
-            yield Button("Places ▾", classes="pane-places", compact=True)
+            yield Button(tr("Places ▾"), classes="pane-places", compact=True)
         yield BusyIndicator(classes="pane-busy")
         with Horizontal(classes="pane-error-row"):
             yield Static(Text(), classes="pane-error", markup=False)
-            yield Button("Retry", classes="pane-retry", compact=True)
+            yield Button(tr("Retry"), classes="pane-retry", compact=True)
         self._table = _PaneTable(self)
         yield self._table
         with Horizontal(classes="pane-footer"):
@@ -577,7 +582,7 @@ class FilePane(Vertical):
             return
         busy = self.query_one(".pane-busy", BusyIndicator)
         if loading:
-            busy.start(f"Listing {_visible(self._display(self._requested))}")
+            busy.start(tr("Listing {path}", path=_visible(self._display(self._requested))))
         else:
             busy.stop()
 
@@ -615,7 +620,7 @@ class FilePane(Vertical):
         if not self.narrow:
             table.add_column(self._column_label("modified"), key="modified")
             if self.source.is_remote:
-                table.add_column("Perms", key="perms")
+                table.add_column(trc("column heading", "Perms"), key="perms")
 
     def _visible_entries(self) -> List[dict]:
         needle = self.filter_text.casefold()
@@ -697,7 +702,7 @@ class FilePane(Vertical):
         if self.listing_error is not None:
             shown = _error_text(self._display(self.listing_error))
             error = self.query_one(".pane-error", Static)
-            error.update(Text(shown, style=f"bold {self._theme_color('error', _FALLBACK_ERROR)}"))
+            error.update(Text(shown, style=f"bold {self._theme_color('error', _FALLBACK_ERROR)}"))  # not-ui: a style
             error.tooltip = escape_markup(shown)  # the row stops at a few lines; the tooltip keeps the rest
         self.query_one(".pane-marks", Static).update(
             Text(self._marks_text(), style=warning if self.marked else "dim"),
@@ -706,7 +711,7 @@ class FilePane(Vertical):
         self.query_one(".pane-count", Static).update(Text(self._count_text(count), style="dim"))
 
     def _count_text(self, count: int) -> str:
-        text = f"{count} item{'' if count == 1 else 's'}"
+        text = trn("{count} item", "{count} items", count=count)
         if self.narrow and self.sort_column == "modified":
             # The narrow layout hides the column, so the footer says what the order is.
             text += f" · {self._column_label('modified')}"
@@ -714,15 +719,20 @@ class FilePane(Vertical):
 
     def _marks_text(self) -> str:
         if not self.marked:
-            return "no marks"
+            return tr("no marks")
         marked = [e for e in self.entries if e["path"] in self.marked]
         if self.narrow:
-            return f"{len(marked)} marked"
+            return trn("{count} marked", "{count} marked", count=len(marked))
         total = sum(
             int(e["size"]) for e in marked
             if e.get("type") != "directory" and str(e.get("size", "")).isdigit()
         )
-        return f"{len(marked)} marked · {format_file_size(total)}"
+        return trn(
+            "{count} marked · {size}",
+            "{count} marked · {size}",
+            count=len(marked),
+            size=format_file_size(total),
+        )
 
     def refresh_labels(self) -> None:
         """Redraw every name and path (demo mode was switched)."""

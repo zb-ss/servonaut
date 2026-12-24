@@ -10,10 +10,9 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.styles.user_themes import is_valid_theme_name
 from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, DialogNotificationSpace
-
-NAME_RULE = "1-40 lowercase letters, digits or dashes, starting with a letter or digit."
 
 
 class ThemeNamePromptScreen(ModalScreen[Optional[Tuple[str, bool]]]):
@@ -23,7 +22,7 @@ class ThemeNamePromptScreen(ModalScreen[Optional[Tuple[str, bool]]]):
     Replace, so nothing is overwritten by accident.
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
     AUTO_FOCUS = "#theme_name_input"
 
     DEFAULT_CSS = """
@@ -49,21 +48,24 @@ class ThemeNamePromptScreen(ModalScreen[Optional[Tuple[str, bool]]]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("New theme from current", id="theme_name_title", markup=False),
+            heading=Static(tr("New theme from current"), id="theme_name_title", markup=False),
             body=DialogBody(
                 Static(
-                    f"Saved in your themes folder as <name>.toml. {NAME_RULE}",
+                    tr(
+                        "Saved in your themes folder as <name>.toml. 1-40 lowercase letters, "
+                        "digits or dashes, starting with a letter or digit."
+                    ),
                     id="theme_name_hint",
                     markup=False,
                 ),
             ),
             status=Vertical(
-                Input(value=self._suggestion, placeholder="my-theme", id="theme_name_input"),
+                Input(value=self._suggestion, placeholder="my-theme", id="theme_name_input"),  # not-ui: example file name
                 Static("", id="theme_name_error", markup=False),
             ),
             actions=DialogActions(
-                Button("Create", variant="primary", id="theme_name_save"),
-                Button("Cancel", id="theme_name_cancel"),
+                Button(tr("Create"), variant="primary", id="theme_name_save"),
+                Button(tr("Cancel"), id="theme_name_cancel"),
                 id="theme_name_buttons",
             ),
             id="theme_name_container",
@@ -90,27 +92,30 @@ class ThemeNamePromptScreen(ModalScreen[Optional[Tuple[str, bool]]]):
 
     def _problem(self, name: str) -> str:
         if not is_valid_theme_name(name):
-            return f"Use {NAME_RULE}"
+            return tr(
+                "Use 1-40 lowercase letters, digits or dashes, starting with a letter or digit."
+            )
         if name in self._taken:
-            return "A theme with this name already exists."
+            return tr("A theme with this name already exists.")
         return ""
 
     def _submit(self) -> None:
         name = self.query_one("#theme_name_input", Input).value.strip()
-        problem = self._problem(name) if name else "Enter a name."
+        problem = self._problem(name) if name else tr("Enter a name.")
         if problem:
             self._show_error(problem)
             return
         if name in self._existing_files and not self._confirming_replace:
             self._set_confirming(True)
-            self._show_error(f"{name}.toml already exists. Choose Replace to overwrite it.", replace=True)
+            message = tr("{name}.toml already exists. Choose Replace to overwrite it.", name=name)
+            self._show_error(message, replace=True)
             return
         self.dismiss((name, self._confirming_replace))
 
     def _set_confirming(self, confirming: bool) -> None:
         self._confirming_replace = confirming
         button = self.query_one("#theme_name_save", Button)
-        button.label = "Replace" if confirming else "Create"
+        button.label = tr("Replace") if confirming else tr("Create")
         button.variant = "warning" if confirming else "primary"
 
     def _show_error(self, message: str, replace: bool = False) -> None:

@@ -23,8 +23,9 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr
 from servonaut.services.memory.private_address import PrivateMatch, probed_summary
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import inert_text, literal, message_content
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
     DialogActions,
@@ -65,12 +66,17 @@ def address_text(shown: Shown, host: str, port: int) -> str:
 
 def notice_content(shown: Shown, match: PrivateMatch) -> Content:
     """The line the Memory screen shows for an unanswered match (never read as markup)."""
-    return Content.assemble(
-        literal(shown.name(match.team_name), "bold $text-warning"),
-        f" shares a server at {address_text(shown, match.shared_host, match.shared_port)}"
-        ", the same private address or local name as ",
-        literal(shown.name(match.own_name), "bold $text-warning"),
-        ". It is treated as the same server; these can repeat across networks.",
+    return message_content(
+        tr(
+            "[bold $text-warning]{team}[/bold $text-warning] shares a server at {address}, "
+            "the same private address or local name as "
+            "[bold $text-warning]{server}[/bold $text-warning]. It is treated as the same "
+            "server; these can repeat across networks.",
+            team="${team}", address="${address}", server="${server}",
+        ),
+        team=shown.name(match.team_name),
+        address=address_text(shown, match.shared_host, match.shared_port),
+        server=shown.name(match.own_name),
     )
 
 
@@ -81,7 +87,7 @@ class SameServerModal(ModalScreen[Optional[str]]):
     Esc). The caller saves the answer.
     """
 
-    BINDINGS = [Binding("escape", "decide_later", "Decide later", show=True)]
+    BINDINGS = [Binding("escape", "decide_later", tr("Decide later"), show=True)]
     DEFAULT_CLASSES = "dialog-screen"
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
 
@@ -112,40 +118,45 @@ class SameServerModal(ModalScreen[Optional[str]]):
         team = shown.name(match.team_name)
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("Is this the same server?", id="same_server_title"),
+            heading=Static(tr("Is this the same server?"), id="same_server_title"),
             body=DialogBody(
                 Static(
-                    Content.assemble(
-                        literal(team, "bold"),
-                        " shares memory for a server at the same private address or local name "
-                        "as one of yours. These repeat across networks, so it could be a "
-                        "different machine.",
+                    message_content(
+                        tr(
+                            "[bold]{team}[/bold] shares memory for a server at the same private "
+                            "address or local name as one of yours. These repeat across "
+                            "networks, so it could be a different machine.",
+                            team="${team}",
+                        ),
+                        team=team,
                     ),
                     id="same_server_intro",
                 ),
                 Horizontal(
                     self._card(
-                        shown, "Your server", match.own_name, match.own_host, match.own_port,
+                        shown, tr("Your server"), match.own_name, match.own_host, match.own_port,
                         match.own_kind, self._own_summary, "same_server_own",
                     ),
                     self._card(
-                        shown, Content.assemble("Shared by ", literal(team)), match.shared_name,
+                        shown, tr("Shared by {team}", team=inert_text(team)), match.shared_name,
                         match.shared_host, match.shared_port, match.shared_kind,
                         self._team_summary, "same_server_team",
                     ),
                     id="same_server_cards",
                 ),
                 Static(
-                    "Only memory follows this answer. Team SSH keys, agent rules and vault "
-                    "bindings stay as they are.",
+                    tr(
+                        "Only memory follows this answer. Team SSH keys, agent rules and vault "
+                        "bindings stay as they are."
+                    ),
                     id="same_server_note",
                 ),
                 id="same_server_body",
             ),
             actions=DialogActions(
-                Button("Decide later", id="btn_same_later"),
-                Button("Different server", id="btn_same_different", variant="warning"),
-                Button("Same server", id="btn_same_yes", variant="primary"),
+                Button(tr("Decide later"), id="btn_same_later"),
+                Button(tr("Different server"), id="btn_same_different", variant="warning"),
+                Button(tr("Same server"), id="btn_same_yes", variant="primary"),
                 id="same_server_actions",
             ),
             id="same_server_frame",
@@ -159,11 +170,11 @@ class SameServerModal(ModalScreen[Optional[str]]):
     ) -> Vertical:
         lines = [
             Static(heading if isinstance(heading, Content) else Content(heading)),
-            Static(literal(shown.name(name) or "unnamed server", "bold")),
+            Static(literal(shown.name(name) or tr("unnamed server"), "bold")),
             Static(literal(f"{address_text(shown, host, port)} · {kind}", "dim")),
         ]
         if summary:
-            lines.append(Static(literal(f"Probed: {shown.text(summary)}", "dim")))
+            lines.append(Static(literal(tr("Probed: {summary}", summary=shown.text(summary)), "dim")))
         return Vertical(*lines, id=card_id, classes="same_server_card")
 
     def on_mount(self) -> None:
@@ -185,20 +196,20 @@ class SameServerModal(ModalScreen[Optional[str]]):
         frame = self.query_one("#same_server_frame", DialogFrame)
         frame.styles.width = 100 if wide else 76
         team = Shown(self.app).name(self._match.team_name)
-        self.query_one("#same_server_note", Static).update(Content.assemble(
-            "" if wide else "Different server stops using ",
-            "" if wide else literal(team),
-            "" if wide else "'s memory here. ",
+        note = tr(
             "Only memory follows this answer. Team SSH keys, agent rules and vault "
-            "bindings stay as they are.",
-        ))
+            "bindings stay as they are."
+        ) if wide else tr(
+            "Different server stops using {team}'s memory here. Only memory follows this "
+            "answer. Team SSH keys, agent rules and vault bindings stay as they are.",
+            team=inert_text(team),
+        )
+        self.query_one("#same_server_note", Static).update(Content(note))
         button = self.query_one("#btn_same_different", Button)
         button.styles.max_width = "100%"
         button.label = (
-            Content.assemble(
-                "Different server: stop using ",
-                literal(Shown(self.app).name(self._match.team_name)), "'s memory here",
-            ) if wide else "Different server"
+            Content(tr("Different server: stop using {team}'s memory here", team=inert_text(team)))
+            if wide else tr("Different server")
         )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

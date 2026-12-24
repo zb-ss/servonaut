@@ -12,6 +12,7 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.services.vault.display import terminal_safe
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS, DialogActions, DialogBody, DialogContent,
@@ -38,7 +39,7 @@ class BulkPreset:
 class BulkActionModal(PickerActions, ModalScreen[list[str] | None]):
     """Select records explicitly and type the action before returning their ids."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel"), *PICKER_BINDINGS]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel")), *PICKER_BINDINGS]
     DEFAULT_CSS = """
     BulkActionModal #bulk_action_title { text-style: bold; color: $text-warning; }
     BulkActionModal #bulk_action_details { height: auto; max-height: 6; margin-bottom: 0; }
@@ -116,18 +117,18 @@ class BulkActionModal(PickerActions, ModalScreen[list[str] | None]):
                 ),
                 FilterableSelection(
                     prefix="bulk_action",
-                    sort_orders=(SortOrder("name", "Name"), *self._sort_orders),
+                    sort_orders=(SortOrder("name", tr("Name")), *self._sort_orders),
                     tools=tools,
                 ),
                 *acknowledgement,
                 id="bulk_action_body",
             ),
             status=Vertical(
-                Static("Choose records to continue.", id="bulk_action_prompt"),
+                Static(tr("Choose records to continue."), id="bulk_action_prompt"),
                 *confirmation,
             ),
             actions=DialogActions(
-                Button("Cancel", id="bulk_action_cancel"),
+                Button(tr("Cancel"), id="bulk_action_cancel"),
                 Button(
                     self._action_label, variant="error", disabled=True,
                     id="bulk_action_submit",
@@ -189,7 +190,9 @@ class BulkActionModal(PickerActions, ModalScreen[list[str] | None]):
             confirmation = self.query_one("#bulk_action_confirm_input", Input)
             confirmation.placeholder = required
             confirmed = confirmation.value == required
-            self.query_one("#bulk_action_prompt", Static).update(f'Type "{required}" to confirm the selected records:')
+            self.query_one("#bulk_action_prompt", Static).update(
+                tr('Type "{text}" to confirm the selected records:', text=required)
+            )
         if self._acknowledgement is not None:
             self.query_one("#bulk_action_acknowledge_hint").display = self.acknowledged and bool(self._acknowledgement_hint)
         button = self.query_one("#bulk_action_submit", Button)

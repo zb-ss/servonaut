@@ -289,6 +289,9 @@ DialogFrame .dialog-status .dialog-scroll-cue {
     display: none;
 }
 
+#agent_ask_countdown { color: $text-warning; }
+#agent_ask_setting { color: $text-muted; }
+
 /* Tool approvals on short terminals: the body also takes the bottom slack and
    the frame's bottom padding. The top offset stays, so the heading is never
    under the toast lane. */

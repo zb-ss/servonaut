@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from servonaut.i18n import tr
 from servonaut.screens._team_share import clear_cached_teams
 from servonaut.services.api_client import ClientUpdateRequiredError
 from servonaut.services.plan_labels import plan_label
@@ -27,9 +28,17 @@ RECHECK_AFTER_SECONDS = 60.0
 # Menu sections a plan or team change can show or hide, with the routes in
 # them: the sidebar shows a section when any of its routes is visible.
 _MENU_SECTIONS = (
-    ("Team", ("nav_teams",)),
-    ("Vault & sync", ("nav_vault", "nav_memory_sync", "nav_sync_config")),
+    ("Team", ("nav_teams",)),  # not-ui: section id
+    ("Vault & sync", ("nav_vault", "nav_memory_sync", "nav_sync_config")),  # not-ui: section id
 )
+_NOW_IN_MENU = {
+    "Team": tr("Team is now in the menu."),
+    "Vault & sync": tr("Vault & sync is now in the menu."),
+}
+_NO_LONGER_IN_MENU = {
+    "Team": tr("Team is no longer in the menu."),
+    "Vault & sync": tr("Vault & sync is no longer in the menu."),
+}
 
 _VAULT_FEATURES = ("personal_vault", "team_vault")
 
@@ -71,17 +80,20 @@ def describe_changes(before: AccountView, after: AccountView) -> str:
     """The text of one toast saying what changed, or ``""`` when nothing did."""
     sentences = []
     if after.plan != before.plan:
-        sentences.append(f"Your plan is now {after.plan}.")
+        sentences.append(tr("Your plan is now {plan}.", plan=after.plan))
     had = {slug for slug, _name in before.teams}
     has = {slug for slug, _name in after.teams}
-    sentences += [f"You joined {name}." for slug, name in after.teams if slug not in had]
-    sentences += [f"You are no longer in {name}." for slug, name in before.teams if slug not in has]
+    sentences += [tr("You joined {team}.", team=name) for slug, name in after.teams if slug not in had]
     sentences += [
-        f"{title} is now in the menu." for title, _routes in _MENU_SECTIONS
+        tr("You are no longer in {team}.", team=name)
+        for slug, name in before.teams if slug not in has
+    ]
+    sentences += [
+        _NOW_IN_MENU[title] for title, _routes in _MENU_SECTIONS
         if title in after.menu and title not in before.menu
     ]
     sentences += [
-        f"{title} is no longer in the menu." for title, _routes in _MENU_SECTIONS
+        _NO_LONGER_IN_MENU[title] for title, _routes in _MENU_SECTIONS
         if title in before.menu and title not in after.menu
     ]
     return " ".join(sentences)
@@ -126,12 +138,12 @@ async def refresh_account(app: Any, *, manual: bool) -> bool:
         _discover_vault(app)
     news = describe_changes(before, account_view(app))
     if news:
-        app.notify(news, title="Account", timeout=10, markup=False)
+        app.notify(news, title=tr("Account"), timeout=10, markup=False)
     elif manual and read:
-        app.notify("Your plan and teams are up to date.", markup=False)
+        app.notify(tr("Your plan and teams are up to date."), markup=False)
     elif manual:
         app.notify(
-            "Could not check your plan and teams. Try again in a moment.",
+            tr("Could not check your plan and teams. Try again in a moment."),
             severity="warning",
             markup=False,
         )
