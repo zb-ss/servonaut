@@ -19,9 +19,11 @@ _LOG_FORMAT: Final = "%(asctime)s %(levelname)-7s [%(name)s] %(message)s"
 # in their query string (the relay hub's subscriber token), so they stay at
 # WARNING like the other chatty libraries. The MCP SDK's Streamable HTTP
 # client logs each hosted call's session id and stream retries at INFO.
+# google-auth logs the path of the file GOOGLE_APPLICATION_CREDENTIALS names
+# at DEBUG.
 _NOISY_LOGGERS: Final = (
     "botocore", "boto3", "urllib3", "textual", "httpx", "httpcore",
-    "mcp.client.streamable_http",
+    "mcp.client.streamable_http", "google.auth",
 )
 
 

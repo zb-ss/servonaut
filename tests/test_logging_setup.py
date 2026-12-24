@@ -55,6 +55,21 @@ def test_hosted_mcp_session_ids_stay_out_of_the_log(tmp_path, restore_logging):
     assert "Session termination failed: 503" in text
 
 
+def test_the_login_file_path_google_auth_logs_stays_out_of_the_log(
+    tmp_path, restore_logging
+):
+    log_file = configure_rotating_log(tmp_path, debug=True)
+    library_log = logging.getLogger("google.auth._default")
+    library_log.debug("Checking /home/someone/fake-key.json for explicit credentials")
+    library_log.warning("No project ID could be determined.")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+
+    text = log_file.read_text(encoding="utf-8")
+    assert "fake-key.json" not in text
+    assert "No project ID could be determined." in text
+
+
 @pytest.mark.parametrize("warn_on_failure", [True, False])
 @pytest.mark.parametrize("blocked", ["directory", "file"])
 def test_log_setup_fails_open_without_using_stdout(

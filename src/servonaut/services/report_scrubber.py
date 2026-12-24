@@ -127,6 +127,37 @@ _MODULE_PREFIXES = (
 _GCP_PROJECT_URL_RE = re.compile(
     r"(?P<prefix>compute/v1/projects/)(?P<project>[^/\s'\"?#]+)"
 )
+# The app's own Google Cloud sentences name projects too. Only these forms are
+# matched, and only a token shaped like a project id, so that other lines
+# keeping the word "project" stay as they are.
+_GCP_ID = r"(?:[a-z0-9][a-z0-9.-]*:)?[a-z][a-z0-9-]{4,28}[a-z0-9](?![\w-])"
+_GCP_SENTENCE_PROJECT_RE = re.compile(
+    r"(?P<prefix>(?:"
+    r"Billing is not enabled for project|"
+    r"The Compute Engine API is not enabled in project|"
+    r"This sign-in lacks the permission [A-Za-z0-9_.]+ in project|"
+    r"This sign-in is not allowed to do this in project|"
+    r"Google Cloud has no project|"
+    r"Google Cloud could not read every zone of project|"
+    r"Google Cloud did not answer in time for project"
+    r") )"
+    rf"(?P<project>{_GCP_ID})"
+)
+# "<project>: <sentence>" or "<project>/<zone>: <sentence>", as a listing
+# problem reads. What may stand before the project keeps an ordinary word
+# ("refresh failed: Google Cloud ...") from being taken for one.
+_GCP_SCOPE_PROJECT_RE = re.compile(
+    r"(?P<prefix>^|(?<=: )|(?<=; )|(?<=\())"
+    rf"(?P<project>{_GCP_ID})"
+    r"(?=(?:/[a-z0-9-]+)?: (?:"
+    r"Google |Billing is not enabled for project |The Compute Engine API |"
+    r"This sign-in |A secure connection to Google |Talking to Google Cloud |"
+    r"Signing in to Google Cloud |The clock of this computer |"
+    r"The Google login |No Google login |A server with an invalid id |"
+    r"The Google sign-in library |Choose the key file |The key file |"
+    r"A key file of type |This file is not a Google key file))",
+    re.MULTILINE,
+)
 # Documentation domains (RFC 2606), which is where the stand-ins live too.
 _DOC_DOMAIN_RE = re.compile(r"(?:^|\.)example\.(?:com|net|org)$", re.IGNORECASE)
 
@@ -196,7 +227,10 @@ class InventoryScrubber:
             return text
         text = self._replace_known(text)
         text = _ARN_RE.sub(_redact_arn, text)
-        text = _GCP_PROJECT_URL_RE.sub(self._redact_project_url, text)
+        for rule in (
+            _GCP_PROJECT_URL_RE, _GCP_SENTENCE_PROJECT_RE, _GCP_SCOPE_PROJECT_RE,
+        ):
+            text = rule.sub(self._redact_project, text)
         text = self._redaction.scrub_stream(text, honour_kill_switch=False)
         return _HOSTNAME_RE.sub(self._redact_hostname, text)
 
@@ -287,7 +321,7 @@ class InventoryScrubber:
             rf"(?<![\w.\-])(?:{alternatives})(?![\w\-])", re.IGNORECASE
         )
 
-    def _redact_project_url(self, match: "re.Match[str]") -> str:
+    def _redact_project(self, match: "re.Match[str]") -> str:
         project = self._redaction.redact_identifier(match.group("project"))
         return match.group("prefix") + project
 
