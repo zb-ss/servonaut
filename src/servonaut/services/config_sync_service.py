@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TYPE_CHECKING
 
+from servonaut.config.accounts import GCP
 from servonaut.config.gcp_accounts import SIGN_IN_KEY_FILE
 from servonaut.config.hetzner_identity import PROJECT_ID_FIELD, RETIRED_PROJECTS_FIELD
 
@@ -159,6 +160,46 @@ def _remove_device_paths(data: dict) -> None:
         for parent in _parents(data, parts):
             if parent.pop(field, None) and not parent.get("sign_in"):
                 parent["sign_in"] = SIGN_IN_KEY_FILE
+
+
+def _label_key(entry: Any) -> Optional[str]:
+    """The name an account's key file is matched by, or None for a broken one."""
+    if not isinstance(entry, dict):
+        return None
+    label = entry.get(_LIST_ENTRY_IDENTITY) or ""
+    if not isinstance(label, str):
+        return None
+    return label.strip().lower() or GCP
+
+
+def _gcp_entries(data: dict) -> List[dict]:
+    """The first Google Cloud account (the provider block) and the extra ones."""
+    block = data.get(GCP)
+    if not isinstance(block, dict):
+        return []
+    extras = block.get("accounts")
+    extras = extras if isinstance(extras, list) else []
+    return [block, *(entry for entry in extras if isinstance(entry, dict))]
+
+
+def _restore_key_file_paths(current: dict, remote_data: dict) -> None:
+    """Give every downloaded Google Cloud account this device's key file.
+
+    By label only: two devices may hold the same accounts in another order,
+    and the provider block is just the one listed first.
+    """
+    paths: Dict[str, Any] = {}
+    for entry in _gcp_entries(current):
+        key, path = _label_key(entry), entry.get("credentials_path")
+        if key is not None and path:
+            paths.setdefault(key, path)
+    # A snapshot without the block still describes the unnamed first account.
+    if GCP in paths and not isinstance(remote_data.get(GCP), dict):
+        remote_data[GCP] = {}
+    for entry in _gcp_entries(remote_data):
+        key = _label_key(entry)
+        if key in paths:
+            entry["credentials_path"] = paths[key]
 
 
 def _materialise(data: dict, parts: List[str]) -> dict:
@@ -548,7 +589,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         # nothing to preserve, and correctly handles depth ≥ 2 where the old
         # `.get(part, {})` chain produced orphaned dicts whose leaf assignment
         # was never reflected back into remote_data.
-        for field_path in SENSITIVE_FIELDS | DEVICE_PATH_FIELDS:
+        for field_path in SENSITIVE_FIELDS:
             if "[]" in field_path:
                 self._preserve_list_secret(current, remote_data, field_path)
                 continue
@@ -577,6 +618,9 @@ class ConfigSyncService(ConfigSyncServiceInterface):
             leaf = parts[-1]
             if not cursor.get(leaf):
                 cursor[leaf] = local_val
+
+        # Before the lists below: one that is kept as a whole has its own paths.
+        _restore_key_file_paths(current, remote_data)
 
         # Preserve user-data lists that are empty in remote. A preserved list
         # is the local copy, so it keeps its local secrets as well.
