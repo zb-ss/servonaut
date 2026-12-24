@@ -11,7 +11,9 @@ import socket
 import time
 from collections import OrderedDict
 from dataclasses import asdict, replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Union
 
 try:
     import httpx
@@ -32,7 +34,42 @@ from servonaut.services.remediation_executor import REMEDIATION_SOURCE
 from servonaut.utils.endpoints import validate_relay_urls
 from servonaut.utils.relay_log import log_relay_event
 
+if TYPE_CHECKING:
+    from servonaut.services.relay_agent_calls import AgentCallRunner
+
 logger = logging.getLogger(__name__)
+
+# How long a command may be answered when its event names no usable limit.
+_DEFAULT_TTL_SECONDS = 60
+# Both the server's ``Date`` header and ``created_at`` may be cut to whole
+# seconds, so a window is only over once it is over by more than this.
+_CLOCK_TOLERANCE_SECONDS = 2.0
+
+
+def _ttl_of(raw: dict) -> int:
+    """The event's ``ttl_seconds``; anything but a positive number is the default."""
+    try:
+        ttl = int(raw.get("ttl_seconds", _DEFAULT_TTL_SECONDS))
+    except (TypeError, ValueError, OverflowError):
+        return _DEFAULT_TTL_SECONDS
+    return ttl if ttl > 0 else _DEFAULT_TTL_SECONDS
+
+
+def _iso_timestamp(value: Any) -> Optional[float]:
+    """Epoch seconds of an ISO 8601 text (``Z`` or an offset), else ``None``."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        # Python 3.10's fromisoformat does not accept the Z suffix.
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +399,7 @@ class RelayListener:
                      None, List[str], Callable[[], List[str]]
                  ] = None,
                  ai_tool_executor=None,
+                 agent_calls: Optional["AgentCallRunner"] = None,
                  probe_bridge=None,
                  accounts: Union[
                      None, Dict[str, List[str]],
@@ -472,6 +510,12 @@ class RelayListener:
         # chat panel already executes them from the chat-stream SSE
         # ``tool_call`` event; wiring both would double-execute.
         self._ai_tool_executor = ai_tool_executor
+        # Optional AgentCallRunner, wired by the open app: it answers the
+        # calls of AI agents in the background and asks on screen before one
+        # changes something. Closed when the listener stops.
+        self._agent_calls = agent_calls
+        # Server time minus local time, learned from our API responses.
+        self._server_clock_offset: Optional[float] = None
         # Optional AIToolBridge dedicated to proactive-monitoring probes
         # (command envelopes with source == "proactive"). Wired in BOTH
         # headless connect AND the TUI's in-process listener — the
@@ -631,7 +675,39 @@ class RelayListener:
                     # session expired by returning the original response.
                     return response
                 response = await send(url, headers=headers, **kwargs)
+        self._learn_server_clock(response)
         return response
+
+    def _learn_server_clock(self, response: Any) -> None:
+        """Remember how far the server's clock is from ours (latest answer wins)."""
+        headers = getattr(response, "headers", None)
+        date = headers.get("date") if headers is not None else None
+        if not isinstance(date, str):
+            return
+        try:
+            moment = parsedate_to_datetime(date)
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            self._server_clock_offset = moment.timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return
+
+    def _respond_by(self, raw: dict, ttl: int) -> Optional[float]:
+        """The :func:`time.monotonic` deadline for answering an agent's call.
+
+        ``None`` when the window is already over, as for an event replayed
+        after a reconnect. ``created_at`` only shortens the window, and only
+        once the server's clock is known: the local clock may be wrong.
+        """
+        window = float(ttl)
+        created = _iso_timestamp(raw.get("created_at"))
+        if created is not None and self._server_clock_offset is not None:
+            server_now = time.time() + self._server_clock_offset
+            remaining = created + ttl - server_now + _CLOCK_TOLERANCE_SECONDS
+            window = min(window, remaining)
+        if window <= 0:
+            return None
+        return time.monotonic() + window
 
     @staticmethod
     def _positive_threshold(value: object) -> int:
@@ -688,6 +764,7 @@ class RelayListener:
                 if self._cancelled_by_caller():
                     raise
             finally:
+                self._close_agent_calls()
                 self._loop_tasks = ()
                 self._loop = None
                 self._client = None
@@ -975,10 +1052,7 @@ class RelayListener:
                 )
                 return
 
-            try:
-                ttl = int(raw.get("ttl_seconds", 60))
-            except (TypeError, ValueError):
-                ttl = 60
+            ttl = _ttl_of(raw)
 
             raw_type = raw.get("type")
 
@@ -1022,8 +1096,9 @@ class RelayListener:
             # A verb event with no ``tool_call_id`` is classified by its
             # ``source``: ``proactive`` and ``proactive_remediation`` were
             # handled above; any other value, or none, is a call from an AI
-            # agent connected to the hosted MCP, so it follows the headless
-            # policy (``relay.ai_tool_auto_approve``) like an AI chat tool call.
+            # agent connected to the hosted MCP, so it follows the policy
+            # ``relay.ai_tool_auto_approve`` like an AI chat tool call. The open
+            # app asks on screen above that level; ``servonaut connect`` refuses.
             if self._carries_tool_call_id(raw):
                 if self._ai_tool_executor is not None:
                     await self._handle_ai_tool_call(raw)
@@ -1035,31 +1110,89 @@ class RelayListener:
                     )
                 return
 
-            try:
-                command_type = CommandType(raw_type)
-            except ValueError:
-                # Legacy (pre-enrichment) AI dispatches carry no
-                # tool_call_id; a non-CommandType name + an id is the
-                # remaining marker.
-                if self._ai_tool_executor is not None:
-                    from servonaut.services.relay_tool_executor import (
-                        is_ai_tool_call_event,
-                    )
-                    if is_ai_tool_call_event(raw):
-                        await self._handle_ai_tool_call(raw)
-                        return
-                logger.debug(
-                    "Skipping non-relay event type=%r on commands channel "
-                    "(handled by ai_tool_bridge): id=%s",
+            # What is left is a call of an AI agent. One replayed after its
+            # window closed is neither run nor answered: nobody waits for it.
+            respond_by = self._respond_by(raw, ttl)
+            if respond_by is None:
+                logger.info(
+                    "Ignoring an expired agent call type=%r id=%s",
                     raw_type, raw.get("id"),
                 )
                 return
 
-            from servonaut.services.relay_tool_executor import agent_verb_gate
+            try:
+                command_type = CommandType(raw_type)
+            except ValueError:
+                await self._handle_agent_tool(raw, respond_by)
+                return
 
+            work = self._run_agent_verb(raw, command_type, ttl, respond_by)
+            if self._agent_calls is None:
+                await work
+            elif not self._agent_calls.submit(work):
+                await self._refuse_busy_verb(raw, command_type)
+        except Exception as e:
+            logger.error("Failed to handle event: %s — data length: %d", e, len(data))
+
+    async def _handle_agent_tool(self, raw: dict, respond_by: float) -> None:
+        """An agent's call of a tool that is not one of the relay verbs."""
+        from servonaut.services.relay_tool_executor import is_ai_tool_call_event
+
+        # Legacy (pre-enrichment) AI dispatches carry no tool_call_id; a
+        # non-CommandType name + an id is the remaining marker.
+        if is_ai_tool_call_event(raw):
+            if self._ai_tool_executor is not None:
+                await self._handle_ai_tool_call(raw)
+                return
+            runner = self._agent_calls
+            if runner is not None:
+                if not runner.submit(runner.run_tool(raw, respond_by)):
+                    await runner.refuse_busy(raw)
+                return
+        logger.debug(
+            "Skipping non-relay event type=%r on commands channel "
+            "(handled by ai_tool_bridge): id=%s",
+            raw.get("type"), raw.get("id"),
+        )
+
+    async def _refuse_busy_verb(self, raw: dict, command_type: CommandType) -> None:
+        from servonaut.services.relay_agent_calls import (
+            TOO_MANY_REASON, TOO_MANY_TEXT,
+        )
+
+        request = CommandRequest(
+            id=str(raw.get("id") or ""),
+            user_id=raw.get("user_id", ""),
+            type=command_type,
+            target_server_id=str(raw.get("target_server_id") or ""),
+            payload=raw.get("payload", {}),
+        )
+        await self._reject_verb(request, TOO_MANY_REASON, TOO_MANY_TEXT)
+
+    async def _reject_verb(
+        self, request: CommandRequest, reason: str, refusal: str,
+    ) -> None:
+        """Audit a relay verb that was not run and answer it."""
+        logger.info("Relay command refused: %s", refusal)
+        audit = getattr(self._executors, "_audit_refusal", None)
+        if callable(audit):
+            audit(
+                request, request.type.value, request.target_server_id,
+                request.payload.get("command") if isinstance(request.payload, dict) else None,
+                reason,
+            )
+        await self._post_result(CommandResponse(
+            request_id=request.id, status="rejected", error_message=refusal,
+        ))
+
+    async def _run_agent_verb(
+        self, raw: dict, command_type: CommandType, ttl: int, respond_by: float,
+    ) -> None:
+        """Gate, run and answer one relay verb of an AI agent."""
+        try:
             request = CommandRequest(
                 id=raw["id"],
-                user_id=event_user_id,
+                user_id=raw.get("user_id", ""),
                 type=command_type,
                 target_server_id=raw["target_server_id"],
                 payload=raw.get("payload", {}),
@@ -1067,33 +1200,22 @@ class RelayListener:
                 # An AI agent's call: the team's rules and the guard apply.
                 from_agent=True,
             )
-            config_manager = getattr(self._executors, "_config_manager", None)
-            if config_manager is None:
-                refusal, command = (
-                    "This action needs approval; no settings are available here.", None,
-                )
-            else:
-                refusal, command = await agent_verb_gate(
-                    self._executors, config_manager, command_type,
-                    request.payload, request.target_server_id,
-                )
-            if refusal is not None:
-                logger.info("Relay command refused: %s", refusal)
-                audit = getattr(self._executors, "_audit_refusal", None)
-                if callable(audit):
-                    audit(
-                        request, command_type.value, request.target_server_id,
-                        request.payload.get("command") if isinstance(request.payload, dict) else None,
-                        "headless_policy_denied",
-                    )
-                await self._post_result(CommandResponse(
-                    request_id=raw["id"], status="rejected", error_message=refusal,
-                ))
+            approval = await self._allow_agent_verb(request, respond_by)
+            if approval is None:
                 return
-            if command is not None:
-                request.payload = {**request.payload, "command": command}
+            if approval == "on_screen":
+                # The run only gets what the answer left of the window.
+                left = int(respond_by - time.monotonic())
+                request.ttl_seconds = max(1, min(ttl, left))
             start = time.monotonic()
-            response = await self._executors.execute(request)
+            status = "error"
+            try:
+                response = await self._executors.execute(request)
+                status = response.status
+            finally:
+                audit = getattr(self._executors, "_audit_agent_verb", None)
+                if callable(audit):
+                    audit(request, approval, status)
             elapsed_ms = int((time.monotonic() - start) * 1000)
             response = replace(response, execution_time_ms=elapsed_ms)
 
@@ -1105,7 +1227,58 @@ class RelayListener:
 
             await self._post_result(response)
         except Exception as e:
-            logger.error("Failed to handle event: %s — data length: %d", e, len(data))
+            logger.error("Failed to run relay command %s: %s", raw.get("id"), e)
+
+    async def _allow_agent_verb(
+        self, request: CommandRequest, respond_by: float,
+    ) -> Optional[str]:
+        """Who allows the verb to run: ``policy`` or ``on_screen``.
+
+        ``None`` when it may not run; the refusal has then been answered.
+        """
+        from servonaut.services.relay_tool_executor import (
+            AgentVerbDecision, agent_verb_gate,
+        )
+
+        config_manager = getattr(self._executors, "_config_manager", None)
+        if config_manager is None:
+            decision = AgentVerbDecision(
+                refusal="This action needs approval; no settings are available here.",
+            )
+        else:
+            decision = await agent_verb_gate(
+                self._executors, config_manager, request.type,
+                request.payload, request.target_server_id,
+            )
+        if decision.refusal is None:
+            if decision.command is not None:
+                request.payload = {**request.payload, "command": decision.command}
+            return "policy"
+        refusal, reason = decision.refusal, "headless_policy_denied"
+        if decision.tier is not None and self._agent_calls is not None:
+            answer = await self._agent_calls.question(
+                self._verb_question(request, decision.tier), respond_by,
+            )
+            if answer is None:
+                return "on_screen"
+            reason, refusal = answer
+        await self._reject_verb(request, reason, refusal)
+        return None
+
+    @staticmethod
+    def _verb_question(request: CommandRequest, tier: str):
+        """The verb as the question on screen shows it: target server and payload."""
+        from servonaut.services.ai_tool_bridge import ToolCall
+
+        args = {"target_server_id": request.target_server_id}
+        if isinstance(request.payload, dict):
+            args.update(
+                (key, value) for key, value in request.payload.items() if key not in args
+            )
+        return ToolCall(
+            tool_call_id=request.id, tool=request.type.value, args=args,
+            guard_level=tier,
+        )
 
     async def _handle_vault_hint(self, raw: dict) -> None:
         handler = self._vault_event_handler
@@ -2209,6 +2382,7 @@ class RelayListener:
         self._running = False
         loop = self._loop
         if loop is None or not self._loop_tasks:
+            self._close_agent_calls()
             return
         try:
             on_loop_thread = asyncio.get_running_loop() is loop
@@ -2222,7 +2396,16 @@ class RelayListener:
         except RuntimeError:
             pass  # The loop has already closed; nothing is left to cancel.
 
+    def _close_agent_calls(self) -> None:
+        if self._agent_calls is None:
+            return
+        try:
+            self._agent_calls.close()
+        except Exception:  # noqa: BLE001 - stopping must go on
+            logger.exception("Could not close the running agent calls")
+
     def _cancel_loop_tasks(self, caller: Optional[asyncio.Future]) -> None:
+        self._close_agent_calls()
         for task in self._loop_tasks:
             if task is not caller and not task.done():
                 task.cancel()

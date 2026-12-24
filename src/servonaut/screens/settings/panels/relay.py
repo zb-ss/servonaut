@@ -143,8 +143,10 @@ class RelayPanel(SettingsPanel):
             )
             yield Static(
                 tr(
-                    "Maximum guard tier the relay listener will auto-approve when executing "
-                    "AI tool calls without human confirmation. Tools above this tier are refused."
+                    "Highest level of AI agent actions that run without asking. Above it, "
+                    "Servonaut asks on screen while the app is open, and "
+                    "{command} refuses.",
+                    command="servonaut connect",  # not-ui: a command to type
                 ),
                 classes="relay-help",
             )
