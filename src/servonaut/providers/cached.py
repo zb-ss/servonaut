@@ -18,7 +18,7 @@ import math
 import socket
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, FrozenSet, List, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from servonaut.providers import rows
 from servonaut.providers.contract import (
@@ -159,9 +159,9 @@ class CachedProvider:
         but never saved: the cache would lose the servers it left out. A
         complete one with rejected records, or with problems the backend
         reports (a part it answered for definitely, such as one it may not
-        read), is saved and reported as partial; one whose every entry was
-        rejected counts as failed. One that a power action overlapped is
-        saved as stale.
+        read), is saved and reported as partial, also to whoever reads that
+        cache; one whose every entry was rejected counts as failed. One that
+        a power action overlapped is saved as stale.
 
         Raises:
             ConnectionError: The provider could not be reached and nothing
@@ -169,9 +169,13 @@ class CachedProvider:
             ProviderError: Any other failure with nothing cached.
         """
         if not force_refresh:
-            cached = self._load_cache()
+            cached = self._load_entry()
             if cached is not None:
-                return cached
+                # What the listing could not report holds for its rows too.
+                instances, self.last_fetch_error = cached
+                self.last_fetch_exception = None
+                self.last_fetch_partial = self.last_fetch_error is not None
+                return instances
 
         failure: Optional[ProviderError] = None
         power_changes = self._power_changes
@@ -199,7 +203,9 @@ class CachedProvider:
         if not listing.complete:
             return listed
         overlapped = power_changes != self._power_changes
-        self._save_cache(listed, datetime.min if overlapped else datetime.now())
+        self._save_cache(
+            listed, datetime.min if overlapped else datetime.now(), self.last_fetch_error,
+        )
         return listed
 
     def _report(
@@ -384,6 +390,13 @@ class CachedProvider:
         return data if isinstance(data, dict) else None
 
     def _load_cache(self, ignore_ttl: bool = False) -> Optional[List[dict]]:
+        entry = self._load_entry(ignore_ttl)
+        return None if entry is None else entry[0]
+
+    def _load_entry(
+        self, ignore_ttl: bool = False,
+    ) -> Optional[Tuple[List[dict], Optional[str]]]:
+        """The cached rows and what their listing could not report, if anything."""
         data = self._read_cache()
         if data is None:
             return None
@@ -401,12 +414,17 @@ class CachedProvider:
         for row in instances:
             if not isinstance(row, dict) or not (row.get("id") and row.get("native_id")):
                 return None
-        return instances
+        problem = data.get("problem")
+        return instances, problem if isinstance(problem, str) and problem else None
 
-    def _save_cache(self, instances: List[dict], written_at: datetime) -> None:
+    def _save_cache(
+        self, instances: List[dict], written_at: datetime, problem: Optional[str],
+    ) -> None:
         from servonaut.utils.atomic_file import write_json_atomic
 
         data = {"timestamp": written_at.isoformat(), "instances": instances}
+        if problem:
+            data["problem"] = problem
         try:
             write_json_atomic(self._cache_path, data, sweep_older_than=self._cache_ttl_seconds)
         except OSError as exc:
@@ -418,6 +436,7 @@ class CachedProvider:
         The next read lists again, and still has these rows to show if that
         listing fails.
         """
-        cached = self._load_cache(ignore_ttl=True)
+        cached = self._load_entry(ignore_ttl=True)
         if cached is not None:
-            self._save_cache(cached, datetime.min)
+            instances, problem = cached
+            self._save_cache(instances, datetime.min, problem)
