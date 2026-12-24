@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import escape_markup as escape
 from rich.text import Text
 from textual.app import ComposeResult
@@ -62,7 +63,7 @@ _ACTIONS = (
     "#auto_bind_import_key",
 )
 
-INTRO = (
+INTRO = tr(
     "Each of your servers gets the key from your personal vault that is named like its "
     "key pair (an AWS server's key pair name) or like the server. The host keys pinned are "
     "the ones this computer already trusts from earlier SSH connections. A server that "
@@ -83,9 +84,9 @@ class AutoBindFetchConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     DEFAULT_CLASSES = "dialog-screen"
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
+        Binding("escape", "cancel", tr("Cancel")),
         # The key confirms; focus stays on Cancel so a stray Enter still cancels.
-        Binding("y", "press_button('auto_bind_confirm_yes')", "Connect", show=False),
+        Binding("y", "press_button('auto_bind_confirm_yes')", tr("Connect"), show=False),
     ]
 
     def __init__(self, message: str) -> None:
@@ -100,8 +101,8 @@ class AutoBindFetchConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
             heading=heading,
             body=DialogBody(Static(escape(self._message), id="auto_bind_confirm_message")),
             actions=DialogActions(
-                Button(action_label("Cancel", "esc"), id="auto_bind_confirm_no"),
-                Button(action_label("Connect", "y"), variant="primary", id="auto_bind_confirm_yes"),
+                Button(action_label(tr("Cancel"), "esc"), id="auto_bind_confirm_no"),
+                Button(action_label(tr("Connect"), "y"), variant="primary", id="auto_bind_confirm_yes"),
                 id="auto_bind_confirm_actions",
             ),
             severity="warning", id="auto_bind_confirm_container",
@@ -130,9 +131,9 @@ class VaultAutoBindReviewModal(ButtonKeysMixin, ModalScreen[bool]):
     DEFAULT_CLASSES = "dialog-screen"
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
+        Binding("escape", "cancel", tr("Cancel")),
         # Disabled until the fingerprints are ticked or all verified: then the key does nothing.
-        Binding("ctrl+s", "press_button('vault_auto_bind_review_confirm')", "Bind", show=False),
+        Binding("ctrl+s", "press_button('vault_auto_bind_review_confirm')", tr("Bind"), show=False),
     ]
 
     def __init__(
@@ -153,11 +154,11 @@ class VaultAutoBindReviewModal(ButtonKeysMixin, ModalScreen[bool]):
         self._all_verified = bool(self._review_rows) and all(row.verified for row in self._review_rows)
 
     def compose(self) -> ComposeResult:
-        heading = [Static("Review host keys before binding", id="auto_bind_review_title")]
+        heading = [Static(tr("Review host keys before binding"), id="auto_bind_review_title")]
         if self._team:
             team_display = self._scrub(self._team_name or self._team)
             heading.append(Static(
-                f"Everyone in {escape(team_display)} will connect with these keys.",
+                tr("Everyone in {team} will connect with these keys.", team=escape(team_display)),
                 id="auto_bind_review_team_note",
             ))
         items = []
@@ -172,28 +173,40 @@ class VaultAutoBindReviewModal(ButtonKeysMixin, ModalScreen[bool]):
                     try:
                         fp = crypto.ssh_public_fingerprint(key)
                     except Exception:
-                        fp = "unknown fingerprint"
+                        fp = tr("unknown fingerprint")
                     fields.append(Static(f"  {escape(family)} · {escape(self._scrub(fp))}"))
-            source = row.verification_source or ("verified by AWS console output" if row.verified else "trusted by this computer")
-            if not row.verified or "not verified" in source:
-                fields.append(Static(f"  [dim]Verification:[/dim]\n    [dim]{escape(self._scrub(source))}[/dim]", classes="auto_bind_review_source"))
+            source = row.verification_source or (
+                tr("verified by AWS console output") if row.verified else tr("trusted by this computer")
+            )
+            shown_source = escape(self._scrub(source))
+            # The service says "not verified" in the source it reports.
+            if not row.verified or "not verified" in (row.verification_source or ""):
+                heading_line = tr("Verification:")
+                fields.append(Static(
+                    f"  [dim]{heading_line}[/dim]\n    [dim]{shown_source}[/dim]",
+                    classes="auto_bind_review_source",
+                ))
             else:
-                fields.append(Static(f"  [dim]Source: {escape(self._scrub(source))}[/dim]", classes="auto_bind_review_source"))
+                source_line = tr("Source: {source}", source=shown_source)
+                fields.append(Static(
+                    f"  [dim]{source_line}[/dim]",
+                    classes="auto_bind_review_source",
+                ))
             items.append(Vertical(*fields, classes="auto_bind_review_item"))
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Vertical(*heading),
             body=_AutoBindReviewBody(*items, id="auto_bind_review_scroll"),
             status=Checkbox(
-                "I checked these fingerprints: pin them",
+                tr("I checked these fingerprints: pin them"),
                 value=self._all_verified,
                 id="vault_auto_bind_review_use_trusted",
                 disabled=False,
             ),
             actions=DialogActions(
-                Button(action_label("Cancel", "esc"), id="vault_auto_bind_review_cancel"),
+                Button(action_label(tr("Cancel"), "esc"), id="vault_auto_bind_review_cancel"),
                 Button(
-                    action_label("Bind", "ctrl+s"), variant="primary",
+                    action_label(tr("Bind"), "ctrl+s"), variant="primary",
                     id="vault_auto_bind_review_confirm", disabled=not self._all_verified,
                 ),
                 id="auto_bind_review_actions",
@@ -242,15 +255,15 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("space", "toggle_row", "Select", show=True),
-        Binding("f", "fetch_host_keys", "Fetch host keys", show=True),
-        Binding("r", "reload", "Check again", show=True),
-        Binding("b", "press_button('auto_bind_apply')", "Bind selected", show=True),
-        Binding("a", "press_button('auto_bind_all')", "Select all", show=True),
-        Binding("n", "press_button('auto_bind_none')", "Select none", show=True),
-        Binding("c", "press_button('auto_bind_create_vault')", "Create vault", show=False),
-        Binding("p", "press_button('auto_bind_import_key')", "Import SSH key", show=False),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("space", "toggle_row", tr("Select"), show=True),
+        Binding("f", "fetch_host_keys", tr("Fetch host keys"), show=True),
+        Binding("r", "reload", tr("Check again"), show=True),
+        Binding("b", "press_button('auto_bind_apply')", tr("Bind selected"), show=True),
+        Binding("a", "press_button('auto_bind_all')", tr("Select all"), show=True),
+        Binding("n", "press_button('auto_bind_none')", tr("Select none"), show=True),
+        Binding("c", "press_button('auto_bind_create_vault')", tr("Create vault"), show=False),
+        Binding("p", "press_button('auto_bind_import_key')", tr("Import SSH key"), show=False),
     ]
 
     def __init__(self) -> None:
@@ -265,7 +278,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         self._has_personal_vault: bool = True
         self._team_vault_options_raw: list[tuple[str, str, str]] = []
         self._team_vault_map: dict[str, tuple[str, str, str, str]] = {}
-        self._vault_options: list[tuple[str, str]] = [("Personal vault: binds for you", "personal")]
+        self._vault_options: list[tuple[str, str]] = [(tr("Personal vault: binds for you"), "personal")]
         # Real record (by identity) -> the row as the instance list shows it,
         # so demo mode shows its stand-in names while the real ones are bound.
         self._shown_as: dict[int, Mapping[str, Any]] = {}
@@ -275,26 +288,26 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Auto-bind vault keys")
+        yield WorkspaceControls(tr("Auto-bind vault keys"))
         with Horizontal(id="auto_bind_layout"):
             with Horizontal(id="main-layout", classes="workspace-chat-layout"):
                 yield self.workspace_sidebar()
                 with Vertical(id="auto_bind_content", classes="workspace-content"):
                     with Vertical(id="auto_bind_scope"):
                         with Horizontal(id="auto_bind_heading"):
-                            yield Static("[bold]Auto-bind vault keys[/bold]", id="auto_bind_title")
+                            yield Static(tr("[bold]Auto-bind vault keys[/bold]"), id="auto_bind_title")
                             yield Select[str](
-                                [(Text("Personal vault: binds for you"), "personal")],
+                                [(Text(tr("Personal vault: binds for you")), "personal")],
                                 value="personal",
-                                prompt="Select vault…",
+                                prompt=tr("Select vault…"),
                                 id="auto_bind_vault_select",
                                 allow_blank=False,
                                 compact=True,
                             )
                         yield Static(INTRO, id="auto_bind_intro", markup=False)
                         with Horizontal(id="auto_bind_empty_bridges", classes="-hidden"):
-                            yield Button(action_label("Create vault…", "c"), id="auto_bind_create_vault", variant="primary")
-                            yield Button(action_label("Import SSH key…", "p"), id="auto_bind_import_key", variant="default")
+                            yield Button(action_label(tr("Create vault…"), "c"), id="auto_bind_create_vault", variant="primary")
+                            yield Button(action_label(tr("Import SSH key…"), "p"), id="auto_bind_import_key", variant="default")
                     yield BusyIndicator(id="auto_bind_busy")
                     yield Static("", id="auto_bind_status", markup=False)
                     with Horizontal(id="auto_bind_workspace"):
@@ -302,7 +315,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                             RedrawnTable(id="auto_bind_table", cursor_type="row", zebra_stripes=True),
                             id="auto_bind_records",
                         )
-                        records.border_title = "Server matches"
+                        records.border_title = tr("Server matches")
                         yield records
                         review = Vertical(
                             VerticalScroll(
@@ -310,32 +323,35 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                                 id="auto_bind_detail_scroll",
                             ),
                             _AutoBindTrustCheckbox(
-                                "I checked these host-key fingerprints: pin them",
+                                tr("I checked these host-key fingerprints: pin them"),
                                 id="auto_bind_trust", compact=True,
                             ),
                             id="auto_bind_review",
                         )
-                        review.border_title = "Host-key review"
+                        review.border_title = tr("Host-key review")
                         yield review
                     with Horizontal(id="auto_bind_actions"):
                         with Vertical(id="auto_bind_binding_actions"):
-                            yield Static("Binding", classes="credential_action_heading")
+                            yield Static(tr("Binding"), classes="credential_action_heading")
                             with ActionRow(classes="credential_binding_buttons"):
-                                yield ActionButton("Bind selected", "b", role="primary", id="auto_bind_apply")
-                                yield ActionButton("Fetch host keys", "f", short="Fetch", id="auto_bind_fetch_keys")
+                                yield ActionButton(tr("Bind selected"), "b", role="primary", id="auto_bind_apply")
+                                yield ActionButton(tr("Fetch host keys"), "f", short=tr("Fetch"), id="auto_bind_fetch_keys")
                         with Vertical(id="auto_bind_selection_actions"):
-                            yield Static("Selection", classes="credential_action_heading")
+                            yield Static(tr("Selection"), classes="credential_action_heading")
                             with ActionRow(classes="credential_selection_buttons"):
-                                yield ActionButton("Select all", "a", id="auto_bind_all")
-                                yield ActionButton("Select none", "n", id="auto_bind_none")
-                                yield ActionButton("Back", "esc", id="auto_bind_back")
+                                yield ActionButton(tr("Select all"), "a", id="auto_bind_all")
+                                yield ActionButton(tr("Select none"), "n", id="auto_bind_none")
+                                yield ActionButton(tr("Back"), "esc", id="auto_bind_back")
         yield Footer()
 
 
     def on_mount(self) -> None:
         self._sync_compact_layout()
         table = self.query_one("#auto_bind_table", DataTable)
-        table.add_columns("Bind", "Server", "Status", "Vault key", "Matched by", "Login", "Address")
+        table.add_columns(
+            trc("column: chosen for binding", "Bind"), tr("Server"), tr("Status"), tr("Vault key"),
+            tr("Matched by"), trc("column: user name for SSH", "Login"), tr("Address"),
+        )
         self._sync_apply()
         self._sync_fetch()
         self.action_reload()
@@ -374,11 +390,11 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
     def _build_picker_options(self) -> list[tuple[Text, str]]:
         options: list[tuple[Text, str]] = []
         if self._has_personal_vault:
-            options.append((Text("Personal vault: binds for you"), "personal"))
+            options.append((Text(tr("Personal vault: binds for you")), "personal"))
         for key, slug, raw_name in self._team_vault_options_raw:
             clean_name = self.scrub_for_display(raw_name)
             options.append((
-                Text(f"Team vault: {clean_name} (binds for everyone in it)"),
+                Text(tr("Team vault: {name} (binds for everyone in it)", name=clean_name)),
                 key,
             ))
         return options
@@ -390,12 +406,13 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if self._team:
             clean_team = self.scrub_for_display(self._team_name or self._team)
-            intro.update(
-                f"Each shared server of {clean_team} gets the key from the team vault that is named like its "
+            intro.update(tr(
+                "Each shared server of {team} gets the key from the team vault that is named like its "
                 "key pair (an AWS server's key pair name) or like the server. The host keys pinned are "
                 "the ones this computer already trusts from earlier SSH connections. A server that "
-                "already has a team key is left alone."
-            )
+                "already has a team key is left alone.",
+                team=clean_team,
+            ))
         else:
             intro.update(INTRO)
 
@@ -469,10 +486,10 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             return False, ""
         has_no_host_keys = any(row.status == NO_HOST_KEYS for row in self._rows)
         if not has_no_host_keys:
-            return False, "None of the servers need a host key fetched."
+            return False, tr("None of the servers need a host key fetched.")
         service = self._service()
         if service is None:
-            return False, "Vault services are unavailable."
+            return False, tr("Vault services are unavailable.")
         records = getattr(service, "records_new_host_keys", None)
         can_record = bool(records()) if callable(records) else False
         if not can_record:
@@ -483,9 +500,10 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     mode = conn_svc.host_key_policy().mode
                 except Exception:
                     pass
-            reason = (
-                f"Connecting does not record new host keys with ssh.host_key_checking = {mode}: "
-                "fetch them one by one with Use Vault Key, or paste verified keys."
+            reason = tr(
+                "Connecting does not record new host keys with {setting} = {mode}: "
+                "fetch them one by one with Use Vault Key, or paste verified keys.",
+                setting="ssh.host_key_checking", mode=mode,
             )
             return False, reason
         return True, ""
@@ -500,7 +518,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         can_fetch, reason = self._can_fetch_host_keys()
         btn.disabled = not can_fetch
         btn.tooltip = (
-            reason if not can_fetch and reason else "Connect once to record host keys for servers missing them (f)"
+            reason if not can_fetch and reason else tr("Connect once to record host keys for servers missing them (f)")
         )
 
     def _show_detail(self) -> None:
@@ -512,19 +530,23 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         row = self._rows[table.cursor_row]
         text = f"{self._server_name(row)}: {row.status_text_for('tui')}"
         if row.login and row.login_source:
-            text += f"\nLogin: {row.login} (from {row.login_source})"
+            login_line = tr("Login: {login} (from {source})", login=row.login, source=row.login_source)
+            text += f"\n{login_line}"
         for note in row.notes:
-            text += f"\nNote: {note}"
+            note_line = tr("Note: {note}", note=note)
+            text += f"\n{note_line}"
         if row.host_keys:
             prints = "\n".join(f"  {crypto.ssh_public_fingerprint(key)}" for key in row.host_keys)
             if row.status == READY and not row.verification_source:
-                text += f"\nHost keys this computer trusts for {row.host}:\n{prints}"
+                heading = tr("Host keys this computer trusts for {host}:", host=row.host)
+            elif row.verification_source:
+                heading = tr("Host keys for {host} ({source}):", host=row.host, source=row.verification_source)
             else:
-                source_label = f" ({row.verification_source})" if row.verification_source else ""
-                text += f"\nHost keys for {row.host}{source_label}:\n{prints}"
+                heading = tr("Host keys for {host}:", host=row.host)
+            text += f"\n{heading}\n{prints}"
         elif row.status == NO_HOST_KEYS:
             can_fetch, reason = self._can_fetch_host_keys()
-            if not can_fetch and reason and "No servers" not in reason:
+            if not can_fetch and reason:
                 text += f"\n{reason}"
         detail.update(self.scrub_for_display(text))
 
@@ -533,7 +555,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._busy.holds("#auto_bind_apply"):
             return  # running work gives the button back its state when it ends
         count = len(self._selected)
-        label = f"Bind selected ({count})" if count else "Bind selected"
+        label = tr("Bind selected ({selected})", selected=count) if count else tr("Bind selected")
         if apply.words != label:
             apply.set_text(label)
         apply.disabled = count == 0
@@ -584,15 +606,15 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         service = self._service()
         if service is None:
             self._set_bridge_buttons()
-            self._status("Vault services are unavailable: sign in, then open the Vault screen.")
+            self._status(tr("Vault services are unavailable: sign in, then open the Vault screen."))
             return
         self._set_bridge_buttons()
         self._bridge_creatable = []
-        with self._busy.running("Finding your personal vault…", hold=_ACTIONS) as job:
+        with self._busy.running(tr("Finding your personal vault…"), hold=_ACTIONS) as job:
             try:
                 vaults = await service.list_vaults()
             except Exception as exc:
-                self._status(f"Could not load your vaults ({vault_failure_reason(exc)}).")
+                self._status(tr("Could not load your vaults ({reason}).", reason=vault_failure_reason(exc)))
                 return
 
             personal = [vault for vault in vaults if vault.get("kind") == "personal"]
@@ -643,14 +665,14 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     or team_info.get("name") or v.get("label") or slug
                 )
                 if v.get("my_grant") is None:
-                    not_offered.append(f"{label}: your access to its vault is not granted yet")
+                    not_offered.append(tr("{vault}: your access to its vault is not granted yet", vault=label))
                     continue
                 if team_shared:
                     real_role = str(team_shared[0].get("team_role") or "")
                 elif team_entry is not None:
                     real_role = str(team_entry.get("role") or "")
                 else:
-                    not_offered.append(f"{label}: no shared servers are listed (open the team on the Teams screen)")
+                    not_offered.append(tr("{vault}: no shared servers are listed (open the team on the Teams screen)", vault=label))
                     continue
                 role = real_role.lower()
                 if role in {"owner", "admin"}:
@@ -658,7 +680,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     team_vault_options_raw.append((key, slug, label))
                     team_vault_map[key] = (str(v["vault_id"]), slug, label, real_role)
                 else:
-                    not_offered.append(f"{label}: only a team owner or admin can bind its keys")
+                    not_offered.append(tr("{vault}: only a team owner or admin can bind its keys", vault=label))
 
             self._has_personal_vault = bool(personal_vault_id)
             self._team_vault_options_raw = team_vault_options_raw
@@ -674,12 +696,14 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                         self._bridge_creatable = []
                 can_create = bool(self._bridge_creatable)
                 message = (
-                    "You have no personal vault yet: use Create vault below and import your SSH keys."
+                    tr("You have no personal vault yet: use Create vault below and import your SSH keys.")
                     if can_create
-                    else "You have no personal vault yet: create a vault and import your SSH keys into it."
+                    else tr("You have no personal vault yet: create a vault and import your SSH keys into it.")
                 )
                 if not_offered:
-                    message += " Team vaults not offered: " + "; ".join(not_offered) + "."
+                    reasons = trc("between list items that hold commas", "; ").join(not_offered)
+                    refused = tr("Team vaults not offered: {vaults}.", vaults=reasons)
+                    message = f"{message} {refused}"
                 self._set_bridge_buttons(show_create=can_create)
                 self._status(message)
                 return
@@ -696,9 +720,9 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
 
             if self._selected_target == "personal":
                 if not personal_vault_id:
-                    self._status(
+                    self._status(tr(
                         "You have no personal vault yet: create a personal vault and import your SSH keys into it."
-                    )
+                    ))
                     return
                 self._vault_id = personal_vault_id
                 self._team = None
@@ -712,26 +736,32 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             # Every key's name is decrypted locally to compare it.
             if self._team:
                 clean_team = self.scrub_for_display(self._team_name or self._team)
-                self._busy.say(job, f"Reading the names of team vault SSH keys for {clean_team}…")
+                self._busy.say(job, tr("Reading the names of team vault SSH keys for {team}…", team=clean_team))
             else:
-                self._busy.say(job, "Reading the names of your vault's SSH keys… this can take a few seconds")
+                self._busy.say(job, tr("Reading the names of your vault's SSH keys… this can take a few seconds"))
             try:
                 keys = await service.ssh_key_choices(vault_id=self._vault_id, name_limit=None)
             except Exception as exc:
-                self._status(f"Could not read your vault's SSH keys ({vault_failure_reason(exc)}).")
+                self._status(tr("Could not read your vault's SSH keys ({reason}).", reason=vault_failure_reason(exc)))
                 return
             if not keys:
                 can_import = bool(self._vault_id and callable(getattr(service, "import_keys", None)))
                 self._set_bridge_buttons(show_import=can_import)
                 if self._team:
                     clean_team = self.scrub_for_display(self._team_name or self._team)
-                    suffix = "use Import SSH key below." if can_import else "import keys first."
-                    self._status(f"Team vault for {clean_team} has no SSH key yet: {suffix}")
+                    self._status(
+                        tr("Team vault for {team} has no SSH key yet: use Import SSH key below.", team=clean_team)
+                        if can_import
+                        else tr("Team vault for {team} has no SSH key yet: import keys first.", team=clean_team)
+                    )
                 else:
-                    suffix = "use Import SSH key below." if can_import else "import keys first."
-                    self._status(f"Your personal vault has no SSH key yet: {suffix}")
+                    self._status(
+                        tr("Your personal vault has no SSH key yet: use Import SSH key below.")
+                        if can_import
+                        else tr("Your personal vault has no SSH key yet: import keys first.")
+                    )
                 return
-            self._busy.say(job, "Checking each server's vault key, login and trusted host keys…")
+            self._busy.say(job, tr("Checking each server's vault key, login and trusted host keys…"))
             try:
                 if self._team:
                     team_svc = getattr(self.app, "team_service", None) or getattr(service, "teams", None)
@@ -776,7 +806,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     rows = await plan_auto_bind(service, self._servers(), keys)
             except Exception as exc:
                 logger.warning("Auto-bind review failed: %s", type(exc).__name__)
-                self._status(f"Could not check your servers ({vault_failure_reason(exc)}).")
+                self._status(tr("Could not check your servers ({reason}).", reason=vault_failure_reason(exc)))
                 return
         self._rows = rows
         self._selected = {index for index, row in enumerate(rows) if row.ready}
@@ -786,26 +816,31 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         if not rows:
             if self._team:
                 clean_team = self.scrub_for_display(self._team_name or self._team)
-                self._status(f"Team {clean_team} has no shared servers to bind a key to.")
+                self._status(tr("Team {team} has no shared servers to bind a key to.", team=clean_team))
             else:
-                self._status("You have no servers of your own to bind a key to.")
+                self._status(tr("You have no servers of your own to bind a key to."))
         elif ready:
-            self._status(
-                f"{ready} of {len(rows)} servers can get a vault key. Check their host-key fingerprints "
-                "(shown for the highlighted server), tick the box and press Bind selected."
-            )
+            self._status(trn(
+                "{ready} of {count} server can get a vault key. Check their host-key fingerprints "
+                "(shown for the highlighted server), tick the box and press Bind selected.",
+                "{ready} of {count} servers can get a vault key. Check their host-key fingerprints "
+                "(shown for the highlighted server), tick the box and press Bind selected.",
+                ready=ready, count=len(rows),
+            ))
         else:
             if self._team:
                 clean_team = self.scrub_for_display(self._team_name or self._team)
-                if len(rows) == 1:
-                    self._status(f"The 1 shared server of {clean_team} can't get a vault key automatically: see its status.")
-                else:
-                    self._status(f"None of the {len(rows)} shared servers of {clean_team} can get a vault key automatically: see each status.")
+                self._status(trn(
+                    "The {count} shared server of {team} can't get a vault key automatically: see its status.",
+                    "None of the {count} shared servers of {team} can get a vault key automatically: see each status.",
+                    count=len(rows), team=clean_team,
+                ))
             else:
-                if len(rows) == 1:
-                    self._status("Your 1 server can't get a vault key automatically: see its status.")
-                else:
-                    self._status(f"None of your {len(rows)} servers can get a vault key automatically: see each status.")
+                self._status(trn(
+                    "Your {count} server can't get a vault key automatically: see its status.",
+                    "None of your {count} servers can get a vault key automatically: see each status.",
+                    count=len(rows),
+                ))
 
     # ------------------------------------------------------------------
     # Choosing, fetching, and binding
@@ -839,10 +874,11 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         if not target_rows:
             return
         n = len(target_rows)
-        msg = (
-            f"Connect once to each of {n} servers to read its host key? Nothing is trusted or bound until you review the keys."
-            if n > 1
-            else "Connect once to this server to read its host key? Nothing is trusted or bound until you review the keys."
+        msg = trn(
+            "Connect once to this server to read its host key? Nothing is trusted or bound until you review the keys.",
+            "Connect once to each of {count} servers to read its host key? "
+            "Nothing is trusted or bound until you review the keys.",
+            count=n,
         )
 
         def on_confirmed(confirmed: bool) -> None:
@@ -860,9 +896,9 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         if service is None or not target_rows:
             return
         total = len(target_rows)
-        with self._busy.running(f"Fetching host keys (1 of {total})…", hold=_ACTIONS) as job:
+        with self._busy.running(tr("Fetching host keys ({position} of {total})…", position=1, total=total), hold=_ACTIONS) as job:
             def progress(index: int, row: AutoBindRow) -> None:
-                self._busy.say(job, f"Fetching host keys ({index} of {total})…")
+                self._busy.say(job, tr("Fetching host keys ({position} of {total})…", position=index, total=total))
 
             await fetch_host_keys_for_rows(
                 service,
@@ -878,9 +914,14 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
 
         fetched_count = sum(row.status == FETCHED for row in target_rows)
         failed_count = sum(row.status in {FETCH_FAILED, HOST_KEY_MISMATCH} for row in target_rows)
-        message = f"Fetched host keys for {fetched_count} of {total} servers."
+        message = trn(
+            "Fetched host keys for {fetched} of {count} server.",
+            "Fetched host keys for {fetched} of {count} servers.",
+            fetched=fetched_count, count=total,
+        )
         if failed_count:
-            message += f" {failed_count} failed or mismatched: see status."
+            failures = tr("{failed} failed or mismatched: see status.", failed=failed_count)
+            message = f"{message} {failures}"
         self._status(message)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -912,12 +953,12 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         if not isinstance(choice, Mapping):
             return
         try:
-            with self._busy.running("Creating vault…", hold=_ACTIONS):
+            with self._busy.running(tr("Creating vault…"), hold=_ACTIONS):
                 await service.create_vault(team=choice.get("team"), name=None, grant_policy="auto")
         except Exception as exc:
-            self.app.notify(f"Could not create the vault ({vault_failure_reason(exc)}).", severity="error", markup=False)
+            self.app.notify(tr("Could not create the vault ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
             return
-        self.app.notify("Vault created.", markup=False)
+        self.app.notify(tr("Vault created."), markup=False)
         self.action_reload()
 
     async def _import_key_bridge(self) -> None:
@@ -931,7 +972,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 service,
                 self._vault_id,
                 session_service=getattr(self.app, "bw_session_service", None),
-                vault_name=self.scrub_for_display(self._team_name or self._team or "Personal vault"),
+                vault_name=self.scrub_for_display(self._team_name or self._team or tr("Personal vault")),
                 team_vault=bool(self._team),
             )
         )
@@ -964,7 +1005,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         if not self.query_one("#auto_bind_trust", Checkbox).value:
-            self._status("Check the host-key fingerprints of the selected servers, then tick the box to pin them.")
+            self._status(tr("Check the host-key fingerprints of the selected servers, then tick the box to pin them."))
             return
         self.run_worker(self._bind(chosen, reviewed_fetched=False), group="vault_auto_bind", exclusive=True)
 
@@ -976,12 +1017,21 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if self._team:
             clean_team = self.scrub_for_display(self._team_name or self._team)
-            busy_msg = f"Binding vault keys to {clean_team} shared servers ({len(chosen)} servers)…"
+            busy_msg = trn(
+                "Binding vault keys to {team} shared servers ({count} server)…",
+                "Binding vault keys to {team} shared servers ({count} servers)…",
+                team=clean_team, count=len(chosen),
+            )
         else:
-            busy_msg = f"Binding vault keys ({len(chosen)} servers)…"
+            busy_msg = trn(
+                "Binding vault keys ({count} server)…", "Binding vault keys ({count} servers)…", count=len(chosen),
+            )
         with self._busy.running(busy_msg, hold=_ACTIONS) as job:
             def progress(index: int, row: AutoBindRow) -> None:
-                self._busy.say(job, f"Binding {index + 1} of {len(chosen)}: {self._server_name(row)}…")
+                self._busy.say(job, tr(
+                    "Binding {position} of {total}: {server}…",
+                    position=index + 1, total=len(chosen), server=self._server_name(row),
+                ))
 
             await apply_auto_bind(
                 service,
@@ -1007,9 +1057,14 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
         bound = sum(row.result == "bound" for row in chosen)
         failed = len(chosen) - bound
-        message = f"Bound vault keys to {bound} of {len(chosen)} servers."
+        message = trn(
+            "Bound vault keys to {bound} of {count} server.",
+            "Bound vault keys to {bound} of {count} servers.",
+            bound=bound, count=len(chosen),
+        )
         if failed:
-            message += f" {failed} failed: see their status."
+            failures = tr("{failed} failed: see their status.", failed=failed)
+            message = f"{message} {failures}"
         self._status(message)
         self.app.notify(message, severity="warning" if failed else "information", markup=False)
 

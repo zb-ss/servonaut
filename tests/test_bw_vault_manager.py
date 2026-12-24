@@ -13,7 +13,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from servonaut.screens.bw_vault_manager import BwVaultManagerScreen
+from servonaut.screens.bw_vault_manager import _VERIFY_WORD, BwVaultManagerScreen
+from servonaut.services import bw_ssh_config_service
 from servonaut.services.bw_session_service import BwAuthState, BwItemSummary
 from servonaut.services.vault.personal_targets import custom_binding_id
 
@@ -581,3 +582,10 @@ async def test_the_description_paints_its_key_letters():
         await pilot.pause()
         text = pilot.app.screen.query_one("#bw_vault_mgr_hint").render().plain
         assert "o Open in Bitwarden" in text and "e Manage ref" in text, text
+
+
+def test_every_result_of_a_key_check_has_its_word() -> None:
+    results = {
+        value for name, value in vars(bw_ssh_config_service).items() if name.startswith("STATUS_")
+    }
+    assert results and results <= set(_VERIFY_WORD)

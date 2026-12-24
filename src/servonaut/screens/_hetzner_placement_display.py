@@ -8,12 +8,13 @@ from typing import Any
 from textual.content import Content
 from textual.widgets import Static
 
+from servonaut.i18n import tr
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.utils.markup import single_line_text
 
 
 def placement_display(app: Any, value: object, kind: str = "name") -> str:
-    text = str(value) if value is not None and value != "" else "Unknown"
+    text = str(value) if value is not None and value != "" else tr("Unknown")
     redactor = getattr(app, "redaction_service", None)
     if value not in (None, "") and getattr(app, "demo_mode", False) and redactor is not None:
         if kind == "id":

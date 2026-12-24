@@ -442,7 +442,7 @@ def test_first_connect_toast_is_not_parsed_as_markup() -> None:
     from servonaut.widgets import memory_prompt
 
     source = inspect.getsource(memory_prompt.MemoryPrompt)
-    assert 'app.notify(f"Memory probed for {name}.", markup=False)' in source
+    assert 'app.notify(tr("Memory probed for {server}.", server=name), markup=False)' in source
 
 
 # ---------------------------------------------------------------------------

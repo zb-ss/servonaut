@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
+from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalGroup
@@ -27,7 +28,7 @@ from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 from servonaut.screens.settings.widgets import KeyValueEditor, StringListEditor
 from servonaut.utils.ssh_names import shown, shown_full
-from servonaut.utils.ssh_option_policy import origin_label, set_allowed, team_option_rows
+from servonaut.utils.ssh_option_policy import set_allowed, team_option_rows
 from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
@@ -48,7 +49,7 @@ class ConnectionsPanel(SettingsPanel):
     """
 
     PANEL_ID = "connections"
-    TITLE = "Connections"
+    TITLE = tr("Connections")
 
     DEFAULT_CSS = """
     ConnectionsPanel .conn-section-header {
@@ -114,120 +115,124 @@ class ConnectionsPanel(SettingsPanel):
         """Yield the connection profiles section and connection rules section."""
         with VerticalGroup(classes="settings-access-section"):
             with VerticalGroup(classes="settings-access-context"):
-                yield Static("Connection profiles", classes="conn-section-header")
+                yield Static(tr("Connection profiles"), classes="conn-section-header")
                 yield Static(
-                    "Define SSH bastion/proxy configurations that can be applied to instances.",
+                    tr("Define SSH bastion/proxy configurations that can be applied to instances."),
                     classes="conn-note",
                 )
             with VerticalGroup(classes="settings-access-catalog"):
                 yield RedrawnTable(id="conn_profiles_table")
                 yield Horizontal(
-                    Button("Add", id="btn_profile_add", variant="primary"),
-                    Button("Edit", id="btn_profile_edit"),
-                    Button("Remove", id="btn_profile_remove", variant="error"),
+                    Button(tr("Add"), id="btn_profile_add", variant="primary"),
+                    Button(tr("Edit"), id="btn_profile_edit"),
+                    Button(tr("Remove"), id="btn_profile_remove", variant="error"),
                     classes="conn-action-row",
                 )
             with Vertical(id="profile_form", classes="conn-form"):
                 yield Static("", id="profile_form_title", classes="conn-form-title")
                 yield setting_row(
-                    "Profile name",
-                    Input(placeholder="e.g. prod-bastion", id="pf_name"),
+                    tr("Profile name"),
+                    Input(placeholder=tr("e.g. prod-bastion"), id="pf_name"),
                 )
                 yield setting_row(
-                    "Bastion host",
-                    Input(placeholder="bastion.example.com", id="pf_bastion_host"),
+                    tr("Bastion host"),
+                    Input(placeholder="bastion.example.com", id="pf_bastion_host"),  # not-ui: example host
                 )
                 yield setting_row(
-                    "Bastion user",
-                    Input(placeholder="ec2-user", id="pf_bastion_user"),
+                    tr("Bastion user"),
+                    Input(placeholder="ec2-user", id="pf_bastion_user"),  # not-ui: example user name
                 )
                 yield setting_row(
-                    "Bastion key",
-                    Input(placeholder="~/.ssh/bastion_key.pem", id="pf_bastion_key"),
+                    tr("Bastion key"),
+                    Input(placeholder="~/.ssh/bastion_key.pem", id="pf_bastion_key"),  # not-ui: example path
                 )
                 yield setting_row(
-                    "Username (target)",
-                    Input(placeholder="ec2-user", id="pf_username"),
+                    tr("Username (target)"),
+                    Input(placeholder="ec2-user", id="pf_username"),  # not-ui: example user name
                 )
                 yield setting_row(
-                    "Proxy command",
-                    Input(placeholder="ssh -W %h:%p bastion", id="pf_proxy_command"),
+                    tr("Proxy command"),
+                    Input(placeholder="ssh -W %h:%p bastion", id="pf_proxy_command"),  # not-ui: example command
                 )
                 yield setting_row(
-                    "SSH port (1-65535)",
+                    tr("SSH port (1-65535)"),
                     Input(placeholder="22", id="pf_ssh_port"),
                 )
-                yield Static("Extra SSH options (-o KEY=VALUE)", classes="conn-subsection")
+                yield Static(tr("Extra SSH options (-o KEY=VALUE)"), classes="conn-subsection")
                 yield Static(
-                    "One entry per line, e.g. ServerAliveInterval=60",
+                    tr("One entry per line, e.g. ServerAliveInterval=60"),
                     classes="conn-note",
                 )
                 yield StringListEditor(
-                    placeholder="KEY=VALUE",
+                    placeholder="KEY=VALUE",  # not-ui: option syntax
                     id="pf_extra_ssh_options",
                 )
                 yield Horizontal(
-                    Button("Save profile", id="btn_profile_save", variant="primary"),
-                    Button("Cancel", id="btn_profile_cancel"),
+                    Button(tr("Save profile"), id="btn_profile_save", variant="primary"),
+                    Button(tr("Cancel"), id="btn_profile_cancel"),
                     classes="conn-form-buttons",
                 )
 
         with VerticalGroup(classes="settings-access-section"):
             with VerticalGroup(classes="settings-access-context"):
-                yield Static("Connection rules", classes="conn-section-header")
+                yield Static(tr("Connection rules"), classes="conn-section-header")
                 yield Static(
-                    "Rules map instance match conditions to a connection profile. "
-                    "The first matching rule wins.",
+                    tr(
+                        "Rules map instance match conditions to a connection profile. "
+                        "The first matching rule wins."
+                    ),
                     classes="conn-note",
                 )
             with VerticalGroup(classes="settings-access-catalog"):
                 yield RedrawnTable(id="conn_rules_table")
                 yield Horizontal(
-                    Button("Add", id="btn_rule_add", variant="primary"),
-                    Button("Edit", id="btn_rule_edit"),
-                    Button("Remove", id="btn_rule_remove", variant="error"),
+                    Button(tr("Add"), id="btn_rule_add", variant="primary"),
+                    Button(tr("Edit"), id="btn_rule_edit"),
+                    Button(tr("Remove"), id="btn_rule_remove", variant="error"),
                     classes="conn-action-row",
                 )
             with Vertical(id="rule_form", classes="conn-form"):
                 yield Static("", id="rule_form_title", classes="conn-form-title")
                 yield setting_row(
-                    "Rule name",
-                    Input(placeholder="e.g. private-subnets", id="rl_name"),
+                    tr("Rule name"),
+                    Input(placeholder=tr("e.g. private-subnets"), id="rl_name"),
                 )
-                yield Static("Match conditions", classes="conn-subsection")
+                yield Static(tr("Match conditions"), classes="conn-subsection")
                 yield Static(
-                    "key=value pairs, e.g. name_contains=web  region=us-east-1",
+                    tr("key=value pairs, e.g. name_contains=web  region=us-east-1"),
                     classes="conn-note",
                 )
                 yield KeyValueEditor(
-                    key_placeholder="condition key",
-                    value_placeholder="value",
+                    key_placeholder=tr("condition key"),
+                    value_placeholder=tr("value"),
                     id="rl_match_conditions",
                 )
                 yield setting_row(
-                    "Profile name",
-                    Input(placeholder="profile name", id="rl_profile_name"),
+                    tr("Profile name"),
+                    Input(placeholder=tr("profile name"), id="rl_profile_name"),
                 )
                 yield Horizontal(
-                    Button("Save rule", id="btn_rule_save", variant="primary"),
-                    Button("Cancel", id="btn_rule_cancel"),
+                    Button(tr("Save rule"), id="btn_rule_save", variant="primary"),
+                    Button(tr("Cancel"), id="btn_rule_cancel"),
                     classes="conn-form-buttons",
                 )
 
         # ---- Team options that run programs --------------------------------
         # Shown only while an option from a team is on the list.
         with Vertical(id="team_options_block"):
-            yield Static("Team options that run programs", classes="conn-section-header")
+            yield Static(tr("Team options that run programs"), classes="conn-section-header")
             yield Static(
-                "These SSH options arrived in a team configuration. Servonaut does not use "
-                "one until you allow it; a connection that needs it is refused.",
+                tr(
+                    "These SSH options arrived in a team configuration. Servonaut does not use "
+                    "one until you allow it; a connection that needs it is refused."
+                ),
                 classes="conn-note",
             )
             yield RedrawnTable(id="conn_team_options_table")
             yield Static("", id="conn_team_option_text", classes="conn-note", markup=False)
             yield Horizontal(
-                Button("Allow", id="btn_team_option_allow", variant="primary"),
-                Button("Refuse", id="btn_team_option_refuse"),
+                Button(tr("Allow"), id="btn_team_option_allow", variant="primary"),
+                Button(tr("Refuse"), id="btn_team_option_refuse"),
                 classes="conn-action-row",
             )
 
@@ -246,13 +251,13 @@ class ConnectionsPanel(SettingsPanel):
         profiles_table.clear(columns=True)
         profiles_table.cursor_type = "row"
         profiles_table.add_columns(
-            "Profile name", "Bastion host", "Bastion user", "SSH port"
+            tr("Profile name"), tr("Bastion host"), tr("Bastion user"), tr("SSH port")
         )
 
         rules_table = self.query_one("#conn_rules_table", DataTable)
         rules_table.clear(columns=True)
         rules_table.cursor_type = "row"
-        rules_table.add_columns("Rule name", "Match conditions", "Profile")
+        rules_table.add_columns(tr("Rule name"), tr("Match conditions"), tr("Profile"))
 
         options_table = self.query_one("#conn_team_options_table", DataTable)
         options_table.cursor_type = "row"
@@ -299,8 +304,12 @@ class ConnectionsPanel(SettingsPanel):
             if rule.profile_name not in known_names:
                 raise ValidationError(
                     "rl_profile_name",
-                    f"Rule '{rule.name}' references unknown profile "
-                    f"'{rule.profile_name}'. Add the profile first.",
+                    tr(
+                        "Rule '{rule}' references unknown profile "
+                        "'{profile}'. Add the profile first.",
+                        rule=rule.name,
+                        profile=rule.profile_name,
+                    ),
                 )
         return {
             "connection_profiles": self._profiles,
@@ -314,7 +323,7 @@ class ConnectionsPanel(SettingsPanel):
             connection_profiles=fields["connection_profiles"],
             connection_rules=fields["connection_rules"],
         )
-        self._finish_save("Connection settings saved")
+        self._finish_save(tr("Connection settings saved"))
 
     # ------------------------------------------------------------------
     # DataTable refresh helpers
@@ -332,7 +341,7 @@ class ConnectionsPanel(SettingsPanel):
     def _refresh_profiles_table(self) -> None:
         table = self.query_one("#conn_profiles_table", DataTable)
         table.clear(columns=True)
-        table.add_columns("Profile name", "Bastion host", "Bastion user", "SSH port")
+        table.add_columns(tr("Profile name"), tr("Bastion host"), tr("Bastion user"), tr("SSH port"))
         redaction = (
             getattr(self.app, "redaction_service", None)
             if getattr(self.app, "demo_mode", False) else None
@@ -352,22 +361,30 @@ class ConnectionsPanel(SettingsPanel):
                 str(profile.ssh_port),
             )
 
+    @staticmethod
+    def _team_option_origin(item: Mapping[str, Any], redaction: Any) -> str:
+        """Where the option came from: ``origin_label`` in the interface language."""
+        if item.get("saved_before") is True:
+            return tr("Saved before 2.33.1")
+        name = item.get("team_name")
+        if not isinstance(name, str) or not name:
+            return tr("A team")
+        return tr("Team {team}", team=redaction.redact_name(name) if redaction is not None else shown(name))
+
     def _refresh_team_options(self) -> None:
         """Fill the team options table; the whole block is hidden while it is empty."""
         items = team_option_rows(self.app.config_manager.get().ssh.team_options)
         self.query_one("#team_options_block").display = bool(items)
         table = self.query_one("#conn_team_options_table", DataTable)
         table.clear(columns=True)
-        table.add_columns("Option", "From", "State")
+        table.add_columns(tr("Option"), tr("From"), tr("State"))
         redaction = self._team_option_redaction()
         for item in items:
-            origin = origin_label(item)
-            if redaction is not None and item.get("team_name") and item.get("saved_before") is not True:
-                origin = "Team " + redaction.redact_name(str(item["team_name"]))
+            origin = self._team_option_origin(item, redaction)
             table.add_row(
                 escape(self._team_option_text(item["option"])),
                 escape(origin),
-                "Allowed" if item.get("allowed") is True else "Refused",
+                tr("Allowed") if item.get("allowed") is True else tr("Refused"),
             )
         self._show_team_option_text()
 
@@ -408,7 +425,7 @@ class ConnectionsPanel(SettingsPanel):
         """Allow or refuse the selected option and save it at once."""
         text = self._selected_team_option()
         if text is None:
-            self.app.notify("Select an option first", severity="warning", markup=False)
+            self.app.notify(tr("Select an option first"), severity="warning", markup=False)
             return
         config = self.app.config_manager.get()
         options = [dict(item) for item in config.ssh.team_options if isinstance(item, dict)]
@@ -417,15 +434,18 @@ class ConnectionsPanel(SettingsPanel):
         self._refresh_team_options()
         shown_text = self._team_option_text(text, full=True)
         self.app.notify(
-            f"Allowed: {shown_text}. Connections that use it will run it on this computer."
-            if allowed else f"Refused: {shown_text}.",
+            tr(
+                "Allowed: {option}. Connections that use it will run it on this computer.",
+                option=shown_text,
+            )
+            if allowed else tr("Refused: {option}.", option=shown_text),
             markup=False,
         )
 
     def _refresh_rules_table(self) -> None:
         table = self.query_one("#conn_rules_table", DataTable)
         table.clear(columns=True)
-        table.add_columns("Rule name", "Match conditions", "Profile")
+        table.add_columns(tr("Rule name"), tr("Match conditions"), tr("Profile"))
         redaction = (
             getattr(self.app, "redaction_service", None)
             if getattr(self.app, "demo_mode", False) else None
@@ -497,14 +517,14 @@ class ConnectionsPanel(SettingsPanel):
         """
         name = self.query_one("#pf_name", Input).value.strip()
         if not name:
-            raise ValidationError("pf_name", "Profile name cannot be empty")
+            raise ValidationError("pf_name", tr("Profile name cannot be empty"))
 
         # Duplicate name check — allow the original name when editing
         for i, existing in enumerate(self._profiles):
             if existing.name == name and i != self._editing_profile_idx:
                 raise ValidationError(
                     "pf_name",
-                    f"A profile named '{name}' already exists",
+                    tr("A profile named '{name}' already exists", name=name),
                 )
 
         port_raw = self.query_one("#pf_ssh_port", Input).value.strip() or "22"
@@ -512,11 +532,11 @@ class ConnectionsPanel(SettingsPanel):
             port = int(port_raw)
         except ValueError as exc:
             raise ValidationError(
-                "pf_ssh_port", "SSH port must be a whole number"
+                "pf_ssh_port", tr("SSH port must be a whole number")
             ) from exc
         if not 1 <= port <= 65535:
             raise ValidationError(
-                "pf_ssh_port", "SSH port must be between 1 and 65535"
+                "pf_ssh_port", tr("SSH port must be between 1 and 65535")
             )
 
         return ConnectionProfile(
@@ -566,13 +586,13 @@ class ConnectionsPanel(SettingsPanel):
         """
         name = self.query_one("#rl_name", Input).value.strip()
         if not name:
-            raise ValidationError("rl_name", "Rule name cannot be empty")
+            raise ValidationError("rl_name", tr("Rule name cannot be empty"))
 
         for i, existing in enumerate(self._rules):
             if existing.name == name and i != self._editing_rule_idx:
                 raise ValidationError(
                     "rl_name",
-                    f"A rule named '{name}' already exists",
+                    tr("A rule named '{name}' already exists", name=name),
                 )
 
         try:
@@ -584,19 +604,18 @@ class ConnectionsPanel(SettingsPanel):
             }
         except ValueError as exc:
             raise ValidationError(
-                "rl_match_conditions", f"Invalid match conditions: {exc}"
+                "rl_match_conditions", tr("Invalid match conditions: {error}", error=exc)
             ) from exc
 
         profile_name = self.query_one("#rl_profile_name", Input).value.strip()
         if not profile_name:
-            raise ValidationError("rl_profile_name", "Profile name cannot be empty")
+            raise ValidationError("rl_profile_name", tr("Profile name cannot be empty"))
 
         known = {p.name for p in self._profiles}
         if profile_name not in known:
             raise ValidationError(
                 "rl_profile_name",
-                f"Profile '{profile_name}' does not exist. "
-                "Add the profile first.",
+                tr("Profile '{name}' does not exist. Add the profile first.", name=profile_name),
             )
 
         return ConnectionRule(
@@ -625,30 +644,32 @@ class ConnectionsPanel(SettingsPanel):
         if btn_id == "btn_profile_add":
             self._editing_profile_idx = None
             self._clear_profile_form()
-            self._show_profile_form("Add Connection Profile")
+            self._show_profile_form(tr("Add Connection Profile"))
 
         elif btn_id == "btn_profile_edit":
             idx = self._selected_profiles_row()
             if idx is None:
-                self.app.notify("Select a profile to edit", severity="warning", markup=False)
+                self.app.notify(tr("Select a profile to edit"), severity="warning", markup=False)
                 return
             if getattr(self.app, "demo_mode", False):
                 # The form is bound to the real profile: bastion host, user, key.
                 self.app.notify(
-                    "Editing is disabled in demo mode — the form would show "
-                    "the real values. Press ctrl+shift+d to turn demo mode off.",
+                    tr(
+                        "Editing is disabled in demo mode — the form would show "
+                        "the real values. Press ctrl+shift+d to turn demo mode off."
+                    ),
                     severity="warning",
                     markup=False,
                 )
                 return
             self._editing_profile_idx = idx
             self._populate_profile_form(self._profiles[idx])
-            self._show_profile_form(f"Edit Profile: {self._profiles[idx].name}")
+            self._show_profile_form(tr("Edit Profile: {name}", name=self._profiles[idx].name))
 
         elif btn_id == "btn_profile_remove":
             idx = self._selected_profiles_row()
             if idx is None:
-                self.app.notify("Select a profile to remove", severity="warning", markup=False)
+                self.app.notify(tr("Select a profile to remove"), severity="warning", markup=False)
                 return
             removed_name = self._profiles[idx].name
             # Warn if any rule references this profile
@@ -656,8 +677,15 @@ class ConnectionsPanel(SettingsPanel):
             if referencing:
                 rule_list = ", ".join(referencing)
                 self.app.notify(
-                    f"Profile '{removed_name}' is used by rule(s): {rule_list}. "
-                    "Remove or update those rules first.",
+                    trn(
+                        "Profile '{name}' is used by rule(s): {rules}. "
+                        "Remove or update those rules first.",
+                        "Profile '{name}' is used by rule(s): {rules}. "
+                        "Remove or update those rules first.",
+                        count=len(referencing),
+                        name=removed_name,
+                        rules=rule_list,
+                    ),
                     severity="error",
                     markup=False,
                 )
@@ -676,30 +704,32 @@ class ConnectionsPanel(SettingsPanel):
         elif btn_id == "btn_rule_add":
             self._editing_rule_idx = None
             self._clear_rule_form()
-            self._show_rule_form("Add Connection Rule")
+            self._show_rule_form(tr("Add Connection Rule"))
 
         elif btn_id == "btn_rule_edit":
             if getattr(self.app, "demo_mode", False):
                 # The form is bound to the real rule: names, ids, profile.
                 self.app.notify(
-                    "Editing is disabled in demo mode — the form would show "
-                    "the real values. Press ctrl+shift+d to turn demo mode off.",
+                    tr(
+                        "Editing is disabled in demo mode — the form would show "
+                        "the real values. Press ctrl+shift+d to turn demo mode off."
+                    ),
                     severity="warning",
                     markup=False,
                 )
                 return
             idx = self._selected_rules_row()
             if idx is None:
-                self.app.notify("Select a rule to edit", severity="warning", markup=False)
+                self.app.notify(tr("Select a rule to edit"), severity="warning", markup=False)
                 return
             self._editing_rule_idx = idx
             self._populate_rule_form(self._rules[idx])
-            self._show_rule_form(f"Edit Rule: {self._rules[idx].name}")
+            self._show_rule_form(tr("Edit Rule: {name}", name=self._rules[idx].name))
 
         elif btn_id == "btn_rule_remove":
             idx = self._selected_rules_row()
             if idx is None:
-                self.app.notify("Select a rule to remove", severity="warning", markup=False)
+                self.app.notify(tr("Select a rule to remove"), severity="warning", markup=False)
                 return
             del self._rules[idx]
             self._refresh_rules_table()
@@ -739,7 +769,7 @@ class ConnectionsPanel(SettingsPanel):
         self._hide_profile_form()
         self._dirty_watch()
         self.app.notify(
-            f"Profile '{profile.name}' saved (not yet written — click Save below)",
+            tr("Profile '{name}' saved (not yet written — click Save below)", name=profile.name),
             severity="information",
             markup=False,
         )
@@ -761,7 +791,7 @@ class ConnectionsPanel(SettingsPanel):
         self._hide_rule_form()
         self._dirty_watch()
         self.app.notify(
-            f"Rule '{rule.name}' saved (not yet written — click Save below)",
+            tr("Rule '{name}' saved (not yet written — click Save below)", name=rule.name),
             severity="information",
             markup=False,
         )

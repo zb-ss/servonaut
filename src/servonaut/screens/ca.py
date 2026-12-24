@@ -8,6 +8,7 @@ from collections.abc import Callable, Coroutine, Mapping, Sequence
 from functools import partial
 from typing import Any
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import escape_markup as escape
 from rich.text import Text
 from textual.app import ComposeResult
@@ -36,11 +37,43 @@ from servonaut.widgets.dialogs import DialogActions, DialogBody, DialogFrame, Di
 from servonaut.widgets.safe_header import SafeHeader
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 
-_CHOOSE_TEAM_STATUS = "Choose a team to inspect its CA status."
-_NO_TEAMS_HINT = "You are not in a team yet. Create one in Team management, or ask a team owner or admin to invite you and accept the invitation from its e-mail."
-_NO_SERVERS_HINT = "No shared servers in this team yet: share one from Team management."
-_EVERY_ENROLLED_SERVER_LABEL = "All enrolled servers (KRL delivery and scan only)"
-_NO_BREAK_GLASS = "No break-glass key"
+_CHOOSE_TEAM_STATUS = tr("Choose a team to inspect its CA status.")
+_NO_TEAMS_HINT = tr("You are not in a team yet. Create one in Team management, or ask a team owner or admin to invite you and accept the invitation from its e-mail.")
+_NO_SERVERS_HINT = tr("No shared servers in this team yet: share one from Team management.")
+_EVERY_ENROLLED_SERVER_LABEL = tr("All enrolled servers (KRL delivery and scan only)")
+_NO_BREAK_GLASS = tr("No break-glass key")
+
+# The kind of an enrollment job, as the confirmation shows it.
+_JOB_KINDS = {
+    "enroll": trc("enrollment job", "enroll"),
+    "refresh": trc("enrollment job", "refresh"),
+    "unenroll": trc("enrollment job", "unenroll"),
+}
+_CONFIRM_HEADINGS = {
+    "enroll": tr("[bold]Confirm SSH CA enroll[/bold]"),
+    "refresh": tr("[bold]Confirm SSH CA refresh[/bold]"),
+    "unenroll": tr("[bold]Confirm SSH CA unenroll[/bold]"),
+}
+# What a user CA is for this team, as the CA client describes it.
+_USER_CA_ROLES = {
+    "active (pinned)": tr("active (pinned)"),
+    "next (new)": tr("next (new)"),
+    "retired": trc("role of a CA key", "retired"),
+}
+
+# Keyed by the name of the action that failed.
+_ACTION_FAILED = {
+    "Switching on SSH certificates": lambda reason: tr(
+        "Switching on SSH certificates failed ({reason}).", reason=reason,
+    ),
+    "CA audit": lambda reason: tr("CA audit failed ({reason}).", reason=reason),
+    "CA enrollment": lambda reason: tr("CA enrollment failed ({reason}).", reason=reason),
+    "CA host refresh": lambda reason: tr("CA host refresh failed ({reason}).", reason=reason),
+    "CA unenrollment": lambda reason: tr("CA unenrollment failed ({reason}).", reason=reason),
+    "Certificate revocation": lambda reason: tr("Certificate revocation failed ({reason}).", reason=reason),
+    "KRL delivery": lambda reason: tr("KRL delivery failed ({reason}).", reason=reason),
+    "Break-glass scan": lambda reason: tr("Break-glass scan failed ({reason}).", reason=reason),
+}
 
 
 class _EveryEnrolledServer:
@@ -63,10 +96,10 @@ def _fingerprint(public_line: str) -> str:
         from servonaut.services.vault.crypto import openssh_fingerprint
         parts = public_line.split()
         if len(parts) < 2:
-            raise ValueError("missing public key")
+            raise ValueError("missing public key")  # not-ui: caught here, never shown
         return openssh_fingerprint(base64.b64decode(parts[1], validate=True))
     except Exception:
-        return "invalid public key"
+        return tr("invalid public key")
 
 
 logger = logging.getLogger(__name__)
@@ -75,7 +108,7 @@ logger = logging.getLogger(__name__)
 class CaEnrollmentConfirmModal(ModalScreen[str]):
     """Show verified enrollment consequences before accepting a host name."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
     AUTO_FOCUS = "#ca_confirm_host"
 
     def __init__(self, summary: Mapping[str, Any]) -> None:
@@ -91,34 +124,57 @@ class CaEnrollmentConfirmModal(ModalScreen[str]):
         kind = str(self._summary.get("kind") or params.get("kind") or "enroll")
         roles = self._summary.get("user_ca_roles") if isinstance(self._summary.get("user_ca_roles"), Mapping) else {}
         user_cas = [_fingerprint(str(key)) for key in params.get("user_ca_public_keys") or []]
+        separator = trc("between items of a list", ", ")
+        described = []
+        for fingerprint in user_cas:
+            if fingerprint in roles:
+                role = str(roles[fingerprint])
+                described.append(f"{fingerprint} ({_USER_CA_ROLES.get(role, role)})")
+            else:
+                described.append(tr("{fingerprint} (not a known team CA)", fingerprint=fingerprint))
         details = [
-            f"Job: {kind}",
-            f"Host: {hostname}",
-            "User CA fingerprints: " + (", ".join(
-                f"{fingerprint} ({roles.get(fingerprint, 'not a known team CA')})" for fingerprint in user_cas
-            ) or "missing"),
-            f"Host CA fingerprint: {_fingerprint(str(params.get('host_ca_public_key') or ''))}",
-            f"Managed paths: {MANAGED_PATHS_SUMMARY}",
-            (
-                f"Break-glass: {break_glass.get('public_fingerprint') or break_glass.get('item_id')} for root, from "
-                f"{', '.join(map(str, break_glass.get('from_cidrs') or [])) or 'anywhere'} "
-                f"(appended to {BREAK_GLASS_AUTHORIZED_KEYS})"
-                if break_glass else "Break-glass: none"
+            tr("Job: {kind}", kind=_JOB_KINDS.get(kind, kind)),
+            tr("Host: {host}", host=hostname),
+            (tr("User CA fingerprints: {fingerprints}", fingerprints=separator.join(described))
+             if described else tr("User CA fingerprints: missing")),
+            tr(
+                "Host CA fingerprint: {fingerprint}",
+                fingerprint=_fingerprint(str(params.get("host_ca_public_key") or "")),
             ),
+            tr("Managed paths: {paths}", paths=MANAGED_PATHS_SUMMARY),
+            self._break_glass_line(break_glass),
         ]
         details.extend(
-            f"Login {terminal_safe(login)}: {', '.join(map(terminal_safe, values))}" for login, values in principals.items()
+            tr("Login {login}: {principals}", login=terminal_safe(login),
+               principals=separator.join(map(terminal_safe, values)))
+            for login, values in principals.items()
         )
-        confirm_label = {"refresh": "Refresh host", "unenroll": "Unenroll"}.get(kind, "Enroll")
+        confirm_label = {"refresh": tr("Refresh host"), "unenroll": tr("Unenroll")}.get(kind, tr("Enroll"))
+        heading = _CONFIRM_HEADINGS.get(kind) or tr("[bold]Confirm SSH CA {kind}[/bold]", kind=escape(kind))
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(f"[bold]Confirm SSH CA {escape(kind)}[/bold]"),
+            heading=Static(heading),
             body=DialogBody(*(Static(escape(detail)) for detail in details)),
-            status=Input(placeholder=f"Type {hostname}", id="ca_confirm_host"),
-            actions=DialogActions(Button("Cancel", id="ca_cancel"), Button(confirm_label, id="ca_confirm")),
+            status=Input(placeholder=tr("Type {hostname}", hostname=hostname), id="ca_confirm_host"),
+            actions=DialogActions(Button(tr("Cancel"), id="ca_cancel"), Button(confirm_label, id="ca_confirm")),
             id="ca_confirm_modal",
             size="standard",
+        )
+
+    def _break_glass_line(self, break_glass: Mapping[str, Any] | None) -> str:
+        if not break_glass:
+            return tr("Break-glass: none")
+        key = break_glass.get("public_fingerprint") or break_glass.get("item_id")
+        cidrs = trc("between items of a list", ", ").join(map(str, break_glass.get("from_cidrs") or []))
+        if cidrs:
+            return tr(
+                "Break-glass: {key} for root, from {sources} (appended to {path})",
+                key=key, sources=cidrs, path=BREAK_GLASS_AUTHORIZED_KEYS,
+            )
+        return tr(
+            "Break-glass: {key} for root, from anywhere (appended to {path})",
+            key=key, path=BREAK_GLASS_AUTHORIZED_KEYS,
         )
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -139,8 +195,8 @@ class CaEnableConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     """Ask before switching on SSH certificates for a team."""
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("y", "press_button('ca_enable_confirm')", "Switch on", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("y", "press_button('ca_enable_confirm')", tr("Switch on"), show=False),
     ]
 
     def __init__(self, team_label: str) -> None:
@@ -151,14 +207,17 @@ class CaEnableConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(f"[bold]Switch on SSH certificates for {escape(self._team_label)}?[/bold]", id="ca_enable_title"),
-            body=DialogBody(Static(
+            heading=Static(
+                tr("[bold]Switch on SSH certificates for {team}?[/bold]", team=escape(self._team_label)),
+                id="ca_enable_title",
+            ),
+            body=DialogBody(Static(tr(
                 "Servonaut creates this team's user and host certificate authorities. "
                 "No server changes until you enroll it."
-            )),
+            ))),
             actions=DialogActions(
-                Button("Cancel", id="ca_enable_cancel"),
-                Button(action_label("Switch on", "y"), id="ca_enable_confirm", variant="warning"),
+                Button(tr("Cancel"), id="ca_enable_cancel"),
+                Button(action_label(tr("Switch on"), "y"), id="ca_enable_confirm", variant="warning"),
             ),
             id="ca_enable_modal",
             size="standard",
@@ -174,7 +233,7 @@ class CaEnableConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
 class CaRevokeConfirmModal(ModalScreen[bool]):
     """Second confirmation showing the serial and certificate holder before irreversible KRL revocation."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
     AUTO_FOCUS = "#ca_revoke_final_cancel"
 
     def __init__(
@@ -203,25 +262,26 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
 
     def _raw_summary_lines(self) -> list[str]:
         lines = [
-            f"Team: {self._team}",
-            f"Certificate serial: #{self._serial}",
+            tr("Team: {team}", team=self._team),
+            tr("Certificate serial: #{serial}", serial=self._serial),
         ]
         if isinstance(self._details, Mapping):
             key_id = str(self._details.get("key_id") or "")
             principals = self._details.get("principals") or ()
             member = self._details.get("user_id")
             if key_id:
-                lines.append(f"Holder / key ID: {key_id}")
+                lines.append(tr("Holder / key ID: {key_id}", key_id=key_id))
             if principals:
-                lines.append("Principals: " + ", ".join(str(p) for p in principals))
+                listed = trc("between items of a list", ", ").join(str(p) for p in principals)
+                lines.append(tr("Principals: {principals}", principals=listed))
             if member is not None and not key_id:
-                lines.append(f"Member ID: {member}")
+                lines.append(tr("Member ID: {member}", member=member))
         elif self._lookup_status == "failed":
-            lines.append("Could not look up who holds this certificate.")
+            lines.append(tr("Could not look up who holds this certificate."))
         elif self._lookup_status == "not_found":
-            lines.append("This serial was not found in the team's issued certificate log.")
-        lines.append(f"Reason: {self._note or '(none)'}")
-        lines.append("Revocation adds this serial to the team KRL and cannot be undone.")
+            lines.append(tr("This serial was not found in the team's issued certificate log."))
+        lines.append(tr("Reason: {reason}", reason=self._note) if self._note else tr("Reason: (none)"))
+        lines.append(tr("Revocation adds this serial to the team KRL and cannot be undone."))
         return lines
 
     def compose(self) -> ComposeResult:
@@ -231,11 +291,14 @@ class CaRevokeConfirmModal(ModalScreen[bool]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(f"[bold]Confirm revoke certificate #{self._serial}[/bold]", id="ca_revoke_final_title"),
+            heading=Static(
+                tr("[bold]Confirm revoke certificate #{serial}[/bold]", serial=self._serial),
+                id="ca_revoke_final_title",
+            ),
             body=DialogBody(Static(escape(summary), id="ca_revoke_final_summary")),
             actions=DialogActions(
-                Button("Cancel", id="ca_revoke_final_cancel"),
-                Button("Revoke certificate", id="ca_revoke_final_confirm", variant="error"),
+                Button(tr("Cancel"), id="ca_revoke_final_cancel"),
+                Button(tr("Revoke certificate"), id="ca_revoke_final_confirm", variant="error"),
             ),
             id="ca_revoke_final_modal",
             size="standard",
@@ -282,19 +345,19 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("s", "press_button('ca_enable')", "Switch on", show=False),
-        Binding("a", "press_button('ca_audit')", "Audit", show=False),
-        Binding("e", "press_button('ca_enroll')", "Enroll", show=False),
-        Binding("k", "press_button('ca_krl')", "Deliver KRL", show=False),
-        Binding("b", "press_button('ca_break_glass_scan')", "Scan break-glass use", show=False),
-        Binding("t", "press_button('ca_open_teams')", "Open teams", show=False),
-        Binding("h", "press_button('ca_share_servers')", "Share servers", show=False),
-        Binding("v", "press_button('ca_open_vault')", "Open vault", show=False),
-        Binding("c", "press_button('ca_revoke')", "Revoke certificate", show=False),
-        Binding("f", "press_button('ca_refresh_host')", "Refresh host", show=False),
-        Binding("u", "press_button('ca_unenroll')", "Unenroll", show=False),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("s", "press_button('ca_enable')", tr("Switch on"), show=False),
+        Binding("a", "press_button('ca_audit')", tr("Audit"), show=False),
+        Binding("e", "press_button('ca_enroll')", tr("Enroll"), show=False),
+        Binding("k", "press_button('ca_krl')", tr("Deliver KRL"), show=False),
+        Binding("b", "press_button('ca_break_glass_scan')", tr("Scan break-glass use"), show=False),
+        Binding("t", "press_button('ca_open_teams')", tr("Open teams"), show=False),
+        Binding("h", "press_button('ca_share_servers')", tr("Share servers"), show=False),
+        Binding("v", "press_button('ca_open_vault')", tr("Open vault"), show=False),
+        Binding("c", "press_button('ca_revoke')", tr("Revoke certificate"), show=False),
+        Binding("f", "press_button('ca_refresh_host')", tr("Refresh host"), show=False),
+        Binding("u", "press_button('ca_unenroll')", tr("Unenroll"), show=False),
     ]
 
     # The team picker focuses itself once its teams load. Auto focus would land on
@@ -318,8 +381,8 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
     )
     _PICKER_IDS = ("ca_team", "ca_server", "ca_break_glass")
     _SERVER_LIST_NOT_READY = {
-        "loading": "Wait for this team's servers to load.",
-        "failed": "This team's servers did not load: Refresh to try again.",
+        "loading": tr("Wait for this team's servers to load."),
+        "failed": tr("This team's servers did not load: Refresh to try again."),
         "empty": _NO_SERVERS_HINT,
     }
 
@@ -353,52 +416,52 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls('SSH certificate authority')
+        yield WorkspaceControls(tr('SSH certificate authority'))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Horizontal(id="ca_layout", classes="workspace-content"):
                 with Vertical(id="ca_content"):
                     with Vertical(id="ca_overview"):
-                        yield Static("SSH certificate authority", id="ca_title", classes="screen-title")
+                        yield Static(tr("SSH certificate authority"), id="ca_title", classes="screen-title")
                         yield Static(
-                            "Review a team's certificate authorities, then choose the server and recovery key for an operation.",
+                            tr("Review a team's certificate authorities, then choose the server and recovery key for an operation."),
                             id="ca_description",
                             classes="screen-description",
                         )
                     with Horizontal(id="ca_workspace"):
                         with Vertical(id="ca_setup", classes="access_section"):
-                            yield Static("[bold]Team and target[/bold]", classes="access_heading")
-                            yield Static("Team", classes="access_field_label")
-                            yield Select[str]([], prompt="Loading teams…", id="ca_team", disabled=True)
-                            yield Static("Shared server", classes="access_field_label")
-                            yield Select[str]([], prompt="Choose a team first", id="ca_server", disabled=True)
-                            yield Static("Break-glass key", classes="access_field_label")
-                            yield Select[str]([], prompt="Choose a team first", id="ca_break_glass", disabled=True)
+                            yield Static(tr("[bold]Team and target[/bold]"), classes="access_heading")
+                            yield Static(tr("Team"), classes="access_field_label")
+                            yield Select[str]([], prompt=tr("Loading teams…"), id="ca_team", disabled=True)
+                            yield Static(tr("Shared server"), classes="access_field_label")
+                            yield Select[str]([], prompt=tr("Choose a team first"), id="ca_server", disabled=True)
+                            yield Static(tr("Break-glass key"), classes="access_field_label")
+                            yield Select[str]([], prompt=tr("Choose a team first"), id="ca_break_glass", disabled=True)
                             yield Static("", id="ca_hint")
                             yield ActionRow(
-                                ActionButton("Open teams", "t", id="ca_open_teams"),
-                                ActionButton("Share servers…", "h", id="ca_share_servers"),
-                                ActionButton("Open vault", "v", id="ca_open_vault"),
+                                ActionButton(tr("Open teams"), "t", id="ca_open_teams"),
+                                ActionButton(tr("Share servers…"), "h", id="ca_share_servers"),
+                                ActionButton(tr("Open vault"), "v", id="ca_open_vault"),
                                 id="ca_setup_bridges",
                             )
                         with Vertical(id="ca_report", classes="access_section"):
-                            yield Static("[bold]Certificate authority status[/bold]", classes="access_heading")
+                            yield Static(tr("[bold]Certificate authority status[/bold]"), classes="access_heading")
                             with VerticalScroll(id="ca_status_reader"):
                                 yield Static(_CHOOSE_TEAM_STATUS, id="ca_status")
                             with Vertical(id="ca_actions"):
-                                yield Static("Inspect", classes="credential_action_heading")
+                                yield Static(tr("Inspect"), classes="credential_action_heading")
                                 with ActionRow(id="ca_inspect_actions", keep_hints=True):
-                                    yield ActionButton("Switch on SSH certificates", "s", role="primary", id="ca_enable")
-                                    yield ActionButton("Refresh status", "r", id="ca_refresh")
-                                    yield ActionButton("Audit issuance chain", "a", id="ca_audit")
-                                    yield ActionButton("Revoke certificate…", "c", id="ca_revoke")
-                                yield Static("Server operations", classes="credential_action_heading")
+                                    yield ActionButton(tr("Switch on SSH certificates"), "s", role="primary", id="ca_enable")
+                                    yield ActionButton(tr("Refresh status"), "r", id="ca_refresh")
+                                    yield ActionButton(tr("Audit issuance chain"), "a", id="ca_audit")
+                                    yield ActionButton(tr("Revoke certificate…"), "c", id="ca_revoke")
+                                yield Static(tr("Server operations"), classes="credential_action_heading")
                                 with ActionRow(id="ca_server_actions", keep_hints=True):
-                                    yield ActionButton("Enroll server", "e", id="ca_enroll")
-                                    yield ActionButton("Refresh host", "f", id="ca_refresh_host")
-                                    yield ActionButton("Unenroll server", "u", role="warning", id="ca_unenroll")
-                                    yield ActionButton("Deliver KRL", "k", id="ca_krl")
-                                    yield ActionButton("Scan break-glass use", "b", id="ca_break_glass_scan")
+                                    yield ActionButton(tr("Enroll server"), "e", id="ca_enroll")
+                                    yield ActionButton(tr("Refresh host"), "f", id="ca_refresh_host")
+                                    yield ActionButton(tr("Unenroll server"), "u", role="warning", id="ca_unenroll")
+                                    yield ActionButton(tr("Deliver KRL"), "k", id="ca_krl")
+                                    yield ActionButton(tr("Scan break-glass use"), "b", id="ca_break_glass_scan")
                     yield BusyIndicator(id="ca_busy")
         yield Footer()
 
@@ -532,14 +595,12 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         if keep is not None and any(value == keep for value, _ in options):
             select.value = keep
 
-    def _servers_text(self, servers: Sequence[str]) -> str:
-        """*servers* in words, by their picker labels: ``[]`` is every enrolled server."""
-        if not servers:
-            return "every enrolled server"
-        if len(servers) > 1:
-            return f"{len(servers)} servers"
+    def _server_text(self, server: str) -> str:
+        """*server* by its picker label."""
         labels = dict(self._picker_options.get("ca_server", []))
-        return terminal_safe(labels.get(servers[0]) or "the server")
+        label = labels.get(server)
+        # TRANSLATORS: stands in for the name of a server that is no longer listed.
+        return terminal_safe(label) if label else tr("the server")
 
     def _set_picker_state(self, picker_id: str, state: str) -> None:
         self._picker_state[picker_id] = state
@@ -595,40 +656,43 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         self._teams_listed = False
         self._teams_load_done = False
         self._sync_setup_bridges()
-        self._fill_picker("ca_team", [], prompt="Loading teams…")
+        self._fill_picker("ca_team", [], prompt=tr("Loading teams…"))
         self._set_hint("ca_team", "")
         self.run_worker(self._load_teams(), group="ca_teams", exclusive=True)
 
     async def _load_teams(self) -> None:
         if self._service() is None:
             self._teams_load_done = True
-            self._fill_picker("ca_team", [], prompt="No teams")
-            self._set_status("CA services are unavailable in this session.")
+            self._fill_picker("ca_team", [], prompt=tr("No teams"))
+            self._set_status(tr("CA services are unavailable in this session."))
             self._sync_setup_bridges()
             return
         method = self._service_method("team_choices")
         if method is None:
             self._teams_load_done = True
-            self._fill_picker("ca_team", [], prompt="No teams")
-            self._set_hint("ca_team", "Your teams cannot be listed in this session.")
+            self._fill_picker("ca_team", [], prompt=tr("No teams"))
+            self._set_hint("ca_team", tr("Your teams cannot be listed in this session."))
             self._sync_setup_bridges()
             return
         try:
-            with self._busy.running("Loading your teams…"):
+            with self._busy.running(tr("Loading your teams…")):
                 options = self._choice_options(await self._call(method), "slug")
         except Exception as exc:
             if not self._screen_live():
                 return
             self._teams_load_done = True
-            self._fill_picker("ca_team", [], prompt="Teams unavailable")
-            self._set_hint("ca_team", f"Could not load your teams ({vault_failure_reason(exc)}). Refresh to try again.")
+            self._fill_picker("ca_team", [], prompt=tr("Teams unavailable"))
+            self._set_hint(
+                "ca_team",
+                tr("Could not load your teams ({reason}). Refresh to try again.", reason=vault_failure_reason(exc)),
+            )
             self._sync_setup_bridges()
             return
         if not self._screen_live():
             return
         self._teams_listed = bool(options)
         self._teams_load_done = True
-        self._fill_picker("ca_team", options, prompt="Choose a team" if options else "No teams")
+        self._fill_picker("ca_team", options, prompt=tr("Choose a team") if options else tr("No teams"))
         self._set_hint("ca_team", "" if options else _NO_TEAMS_HINT)
         self._sync_setup_bridges()
         team = self.query_one("#ca_team", Select)
@@ -668,15 +732,15 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         self._set_hint("ca_server", "")
         self._set_hint("ca_break_glass", "")
         if not team:
-            self._fill_picker("ca_server", [], prompt="Choose a team first")
-            self._fill_picker("ca_break_glass", [], prompt="Choose a team first")
+            self._fill_picker("ca_server", [], prompt=tr("Choose a team first"))
+            self._fill_picker("ca_break_glass", [], prompt=tr("Choose a team first"))
             self._set_picker_state("ca_server", "empty")
             self._set_picker_state("ca_break_glass", "empty")
             self._set_status(_CHOOSE_TEAM_STATUS)
             self._sync_setup_bridges()
             return
-        self._fill_picker("ca_server", [], prompt="Loading servers…")
-        self._fill_picker("ca_break_glass", [], prompt="Loading break-glass keys…")
+        self._fill_picker("ca_server", [], prompt=tr("Loading servers…"))
+        self._fill_picker("ca_break_glass", [], prompt=tr("Loading break-glass keys…"))
         self._set_picker_state("ca_server", "loading")
         self._set_picker_state("ca_break_glass", "loading")
         self.run_worker(self._load(team), group="ca_status", exclusive=True)
@@ -685,7 +749,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         )
 
     async def _load_team_options(self, team: str, keep_server: object, keep_break_glass: object) -> None:
-        with self._busy.running("Loading this team's servers and break-glass keys…"):
+        with self._busy.running(tr("Loading this team's servers and break-glass keys…")):
             await asyncio.gather(
                 self._load_servers(team, keep_server), self._load_break_glass_keys(team, keep_break_glass),
             )
@@ -693,8 +757,8 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _load_servers(self, team: str, keep: object) -> None:
         method = self._service_method("shared_server_choices")
         if method is None:
-            self._fill_picker("ca_server", [], prompt="Servers unavailable")
-            self._set_hint("ca_server", "Shared servers cannot be listed in this session.")
+            self._fill_picker("ca_server", [], prompt=tr("Servers unavailable"))
+            self._set_hint("ca_server", tr("Shared servers cannot be listed in this session."))
             self._set_picker_state("ca_server", "failed")
             return
         try:
@@ -702,21 +766,23 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             if not self._screen_live():
                 return
-            self._fill_picker("ca_server", [], prompt="Servers unavailable")
+            self._fill_picker("ca_server", [], prompt=tr("Servers unavailable"))
             self._set_hint(
-                "ca_server", f"Could not load this team's servers ({vault_failure_reason(exc)}). Refresh to try again.",
+                "ca_server",
+                tr("Could not load this team's servers ({reason}). Refresh to try again.",
+                   reason=vault_failure_reason(exc)),
             )
             self._set_picker_state("ca_server", "failed")
             return
         if not self._screen_live():
             return
         if not servers:
-            self._fill_picker("ca_server", [], prompt="No shared servers")
+            self._fill_picker("ca_server", [], prompt=tr("No shared servers"))
             self._set_hint("ca_server", _NO_SERVERS_HINT)
             self._set_picker_state("ca_server", "empty")
             return
         options: list[tuple[object, str]] = [(_EVERY_ENROLLED_SERVER, _EVERY_ENROLLED_SERVER_LABEL), *servers]
-        self._fill_picker("ca_server", options, prompt="Choose a server", keep=keep)
+        self._fill_picker("ca_server", options, prompt=tr("Choose a server"), keep=keep)
         self._set_picker_state("ca_server", "ready")
         if self._shown_ca_status is not None and self._shown_ca_status[0] == team:
             self._show_ca_status(*self._shown_ca_status)
@@ -725,7 +791,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         list_vaults, list_items = self._service_method("vault_choices"), self._service_method("list_items")
         if list_vaults is None or list_items is None:
             self._fill_picker("ca_break_glass", [], prompt=_NO_BREAK_GLASS)
-            self._set_hint("ca_break_glass", "Break-glass keys cannot be listed in this session.")
+            self._set_hint("ca_break_glass", tr("Break-glass keys cannot be listed in this session."))
             self._set_picker_state("ca_break_glass", "failed")
             return
         try:
@@ -734,13 +800,16 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
             if not self._screen_live():
                 return
             self._fill_picker("ca_break_glass", [], prompt=_NO_BREAK_GLASS)
-            self._set_hint("ca_break_glass", f"Could not load break-glass keys ({vault_failure_reason(exc)}).")
+            self._set_hint(
+                "ca_break_glass",
+                tr("Could not load break-glass keys ({reason}).", reason=vault_failure_reason(exc)),
+            )
             self._set_picker_state("ca_break_glass", "failed")
             return
         if not self._screen_live():
             return
         self._fill_picker(
-            "ca_break_glass", options, prompt=_NO_BREAK_GLASS if options else "No break-glass keys in this team",
+            "ca_break_glass", options, prompt=_NO_BREAK_GLASS if options else tr("No break-glass keys in this team"),
             keep=keep,
         )
         self._set_picker_state("ca_break_glass", "ready" if options else "empty")
@@ -767,9 +836,11 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
                 item_id = row.get("item_id")
                 if not isinstance(item_id, str) or not item_id:
                     continue
-                label = f"Break-glass key {row.get('public_fingerprint') or item_id}"
+                key = row.get("public_fingerprint") or item_id
                 if len(vaults) > 1:
-                    label += f" · {vault.get('label') or vault['vault_id']}"
+                    label = tr("Break-glass key {key} · {vault}", key=key, vault=vault.get("label") or vault["vault_id"])
+                else:
+                    label = tr("Break-glass key {key}", key=key)
                 options.append((item_id, label))
         return sorted(options, key=lambda option: option[1].lower())
 
@@ -833,7 +904,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
             self._show_switched_off(team)
             self.app.notify(SSH_CA_SWITCHED_OFF, severity="information", markup=False)
             return
-        self.app.notify(f"{action} failed ({vault_failure_reason(exc)}).", severity="error", markup=False)
+        self.app.notify(_ACTION_FAILED[action](vault_failure_reason(exc)), severity="error", markup=False)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self._run_button(event.button.id)
@@ -856,29 +927,29 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         # The buttons are disabled in these cases; a press already queued must not slip through.
         team = self._team()
         if self._action_running:
-            self.app.notify("Another CA action is still running.", severity="warning", markup=False)
+            self.app.notify(tr("Another CA action is still running."), severity="warning", markup=False)
         elif not team:
-            self.app.notify("Choose a team first.", severity="warning", markup=False)
+            self.app.notify(tr("Choose a team first."), severity="warning", markup=False)
         elif button_id == "ca_enable":
             self._start_action(self._enable(team))
         elif self._not_enabled_team == team:
-            self.app.notify("Switch on SSH certificates for this team first.", severity="warning", markup=False)
+            self.app.notify(tr("Switch on SSH certificates for this team first."), severity="warning", markup=False)
         elif button_id == "ca_audit":
             self._start_action(self._audit(team))
         elif button_id == "ca_revoke":
             self._start_action(self._revoke(team))
         elif self._picker_state.get("ca_server") != "ready":
             self.app.notify(self._SERVER_LIST_NOT_READY.get(
-                self._picker_state.get("ca_server", ""), "Choose a team first.",
+                self._picker_state.get("ca_server", ""), tr("Choose a team first."),
             ), severity="warning", markup=False)
         elif button_id in ("ca_enroll", "ca_refresh_host", "ca_unenroll"):
             server = self._picked("ca_server")
             if server is None:
-                msg = "Choose a server to enroll first." if button_id == "ca_enroll" else "Choose a server first."
+                msg = tr("Choose a server to enroll first.") if button_id == "ca_enroll" else tr("Choose a server first.")
                 self.app.notify(msg, severity="warning", markup=False)
             elif button_id == "ca_enroll":
                 if self._picker_state.get("ca_break_glass") == "loading":
-                    self.app.notify("Wait for this team's break-glass keys to load.", severity="warning", markup=False)
+                    self.app.notify(tr("Wait for this team's break-glass keys to load."), severity="warning", markup=False)
                 else:
                     self._start_action(self._enroll(team, server, self._break_glass_item()))
             elif button_id == "ca_refresh_host":
@@ -888,7 +959,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         else:
             servers = self._chosen_servers()
             if servers is None:
-                self.app.notify("Choose a server, or all enrolled servers, first.", severity="warning", markup=False)
+                self.app.notify(tr("Choose a server, or all enrolled servers, first."), severity="warning", markup=False)
                 return
             work = self._deliver_krl(team, servers) if button_id == "ca_krl" else self._scan_break_glass(team, servers)
             self._start_action(work)
@@ -908,7 +979,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
     def _share_servers(self) -> None:
         team = self._team()
         if not team:
-            self.app.notify("Choose a team first.", severity="warning", markup=False)
+            self.app.notify(tr("Choose a team first."), severity="warning", markup=False)
             return
         self.run_worker(self._share_servers_worker(team), group="ca_share", exclusive=True)
 
@@ -948,10 +1019,13 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         try:
-            with self._busy.running("Checking servers to share…"):
+            with self._busy.running(tr("Checking servers to share…")):
                 shared = await team_svc.list_shared_servers(team)
         except Exception as exc:
-            self.app.notify(f"Could not read shared servers ({vault_failure_reason(exc)}).", severity="error", markup=False)
+            self.app.notify(
+                tr("Could not read shared servers ({reason}).", reason=vault_failure_reason(exc)),
+                severity="error", markup=False,
+            )
             return
         if not self._screen_live():
             return
@@ -978,19 +1052,24 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         try:
-            with self._busy.running(f"Sharing servers with {self._team_label(team)}…"):
+            with self._busy.running(tr("Sharing servers with {team}…", team=self._team_label(team))):
                 results = await team_svc.push_servers(team, [share_payload(row) for row in chosen])
         except Exception as exc:
-            self.app.notify(f"Could not share servers: {vault_failure_reason(exc)}", severity="error", markup=False)
+            self.app.notify(
+                tr("Could not share servers: {reason}", reason=vault_failure_reason(exc)),
+                severity="error", markup=False,
+            )
             return
 
         if not any(r.status == SHARED for r in results):
-            err = next((r.error for r in results if getattr(r, "error", None)), "unknown error")
-            self.app.notify(f"Could not share servers: {err}", severity="error", markup=False)
+            err = next((r.error for r in results if getattr(r, "error", None)), None)
+            message = (tr("Could not share servers: {reason}", reason=err) if err
+                       else tr("Could not share servers: unknown error"))
+            self.app.notify(message, severity="error", markup=False)
             return
 
         try:
-            with self._busy.running("Refreshing shared inventory…"):
+            with self._busy.running(tr("Refreshing shared inventory…")):
                 shared_state = await load_shared_servers(team_svc)
                 set_cached_teams(self.app, team_svc, shared_state.teams)
                 replace_instances(self.app, "shared", shared_state.rows)
@@ -998,7 +1077,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception:  # noqa: BLE001
             pass
 
-        self.app.notify(f"Shared servers with {self._team_label(team)}.", markup=False)
+        self.app.notify(tr("Shared servers with {team}.", team=self._team_label(team)), markup=False)
         if self._screen_live() and self._team() == team:
             self._load_team(team, keep_break_glass=self._break_glass_item())
 
@@ -1029,19 +1108,19 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         elif not self._teams_listed:
             self._start_teams_load()
         else:
-            self.app.notify("Choose a team first.", severity="warning", markup=False)
+            self.app.notify(tr("Choose a team first."), severity="warning", markup=False)
 
     async def _load(self, team: str) -> None:
         service = self._service()
         if service is None:
-            self._set_status("CA services are unavailable in this session.")
+            self._set_status(tr("CA services are unavailable in this session."))
             return
         method = getattr(service, "ca_status", None)
         if method is None:
-            self._set_status("CA status service is unavailable.")
+            self._set_status(tr("CA status service is unavailable."))
             return
         try:
-            with self._busy.running("Loading SSH certificate status…"):
+            with self._busy.running(tr("Loading SSH certificate status…")):
                 result = await self._call(method, team=team)
         except Exception as exc:
             if not self._screen_live():
@@ -1058,7 +1137,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
                 or "no vault identity" in reason.lower()
             )
             self._sync_setup_bridges()
-            self._set_status(f"Could not load CA status ({reason}).")
+            self._set_status(tr("Could not load CA status ({reason}).", reason=reason))
             return
         if not self._screen_live():
             return
@@ -1082,7 +1161,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
             self._set_not_enabled(None if result.get("enabled") else team)
             self._show_ca_status(team, result, hosts=hosts)
         else:
-            self._set_status(str(result) or "No CA status returned.")
+            self._set_status(str(result) or tr("No CA status returned."))
 
     def _team_label(self, team: str) -> str:
         label = dict(self._picker_options.get("ca_team", [])).get(team) or team
@@ -1091,17 +1170,17 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _enable(self, team: str) -> None:
         method = self._service_method("ca_enable")
         if method is None:
-            self.app.notify("SSH certificates cannot be switched on in this session.", severity="warning", markup=False)
+            self.app.notify(tr("SSH certificates cannot be switched on in this session."), severity="warning", markup=False)
             return
         if not await self.app.push_screen_wait(CaEnableConfirmModal(self._team_label(team))) or not self._screen_live():
             return
         try:
-            with self._busy.running("Switching on SSH certificates…"):
+            with self._busy.running(tr("Switching on SSH certificates…")):
                 result = await self._call(method, team=team)
         except Exception as exc:
-            self._notify_failure(team, "Switching on SSH certificates", exc)
+            self._notify_failure(team, "Switching on SSH certificates", exc)  # not-ui: action id
             return
-        self.app.notify(f"SSH certificates are on for {self._team_label(team)}.", markup=False)
+        self.app.notify(tr("SSH certificates are on for {team}.", team=self._team_label(team)), markup=False)
         if not self._screen_live() or self._team() != team:
             return  # screen left or another team is on screen now; its status stays
         if isinstance(result, Mapping):
@@ -1111,17 +1190,17 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _audit(self, team: str) -> None:
         method = self._service_method("ca_audit")
         if method is None:
-            self.app.notify("CA audit service is unavailable.", severity="warning", markup=False)
+            self.app.notify(tr("CA audit service is unavailable."), severity="warning", markup=False)
             return
         try:
-            with self._busy.running("Auditing the certificate issuance chain…"):
+            with self._busy.running(tr("Auditing the certificate issuance chain…")):
                 result = await self._call(method, team=team)
         except Exception as exc:
-            self._notify_failure(team, "CA audit", exc)
+            self._notify_failure(team, "CA audit", exc)  # not-ui: action id
             return
         if not self._screen_live():
             return
-        self._set_status(audit_text(result) if isinstance(result, Mapping) else report_text("CA audit", result))
+        self._set_status(audit_text(result) if isinstance(result, Mapping) else report_text(tr("CA audit"), result))
 
     async def _post_action_status(self, team: str, headline: str) -> None:
         """Show *headline* immediately, then refresh CA and host status below it."""
@@ -1166,24 +1245,35 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         kind: str = "enroll",
     ) -> None:
         method_name = {"refresh": "ca_refresh", "unenroll": "ca_unenroll"}.get(kind, "ca_enroll")
-        label = {"refresh": "CA host refresh", "unenroll": "CA unenrollment"}.get(kind, "CA enrollment")
-        busy_verb = {"refresh": "Refreshing", "unenroll": "Unenrolling"}.get(kind, "Preparing to enroll")
-        ssh_verb = {"refresh": "Refreshing", "unenroll": "Unenrolling"}.get(kind, "Enrolling")
+        label = {"refresh": "CA host refresh", "unenroll": "CA unenrollment"}.get(kind, "CA enrollment")  # not-ui: action ids
         method = self._service_method(method_name)
         if method is None:
-            self.app.notify(f"{label} service is unavailable.", severity="warning", markup=False)
+            unavailable = {
+                "refresh": tr("CA host refresh service is unavailable."),
+                "unenroll": tr("CA unenrollment service is unavailable."),
+            }.get(kind, tr("CA enrollment service is unavailable."))
+            self.app.notify(unavailable, severity="warning", markup=False)
             return
 
-        name = self._servers_text([server])
+        name = self._server_text(server)
+        if kind == "refresh":
+            preparing = tr("Refreshing {server}…", server=name)
+            connecting = tr("Refreshing {server}… this connects over SSH and can take a minute", server=name)
+        elif kind == "unenroll":
+            preparing = tr("Unenrolling {server}…", server=name)
+            connecting = tr("Unenrolling {server}… this connects over SSH and can take a minute", server=name)
+        else:
+            preparing = tr("Preparing to enroll {server}…", server=name)
+            connecting = tr("Enrolling {server}… this connects over SSH and can take a minute", server=name)
         try:
-            with self._busy.running(f"{busy_verb} {name}…") as job:
+            with self._busy.running(preparing) as job:
 
                 async def confirmation(summary: Mapping[str, Any]) -> str:
                     typed = str(await self.app.push_screen_wait(CaEnrollmentConfirmModal(summary)) or "")
                     if not self._screen_live():
                         return ""
                     if typed:
-                        self._busy.say(job, f"{ssh_verb} {name}… this connects over SSH and can take a minute")
+                        self._busy.say(job, connecting)
                     return typed
 
                 kwargs: dict[str, Any] = {"team": team, "server": server, "confirmation": confirmation}
@@ -1195,7 +1285,11 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if not self._screen_live():
             return
-        headline = enroll_text(result, server=name, kind=kind) if isinstance(result, Mapping) else report_text(label, result)
+        if isinstance(result, Mapping):
+            headline = enroll_text(result, server=name, kind=kind)
+        else:
+            title = {"refresh": tr("CA host refresh"), "unenroll": tr("CA unenrollment")}.get(kind, tr("CA enrollment"))
+            headline = report_text(title, result)
         await self._post_action_status(team, headline)
 
     async def _refresh_host(self, team: str, server: str) -> None:
@@ -1207,7 +1301,7 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _revoke(self, team: str) -> None:
         method = self._service_method("ca_revoke")
         if method is None:
-            self.app.notify("Certificate revocation service is unavailable.", severity="warning", markup=False)
+            self.app.notify(tr("Certificate revocation service is unavailable."), severity="warning", markup=False)
             return
         listing = self._service_method("ca_certificates")
         loader = None if listing is None else partial(self._call, listing, team=team)
@@ -1249,59 +1343,89 @@ class CaScreen(ButtonKeysMixin, WorkspaceScreen):
         if not confirmed or not self._screen_live():
             return
         try:
-            with self._busy.running(f"Revoking certificate #{serial}…"):
+            with self._busy.running(tr("Revoking certificate #{serial}…", serial=serial)):
                 result = await self._call(method, team=team, serial=serial, note=note)
         except Exception as exc:
-            self._notify_failure(team, "Certificate revocation", exc)
+            self._notify_failure(team, "Certificate revocation", exc)  # not-ui: action id
             return
-        self.app.notify(f"Revoked certificate serial {serial}.", markup=False)
+        self.app.notify(tr("Revoked certificate serial {serial}.", serial=serial), markup=False)
         if not self._screen_live():
             return
-        await self._post_action_status(team, report_text("Certificate revoked", result))
+        await self._post_action_status(team, report_text(tr("Certificate revoked"), result))
 
     async def _deliver_krl(self, team: str, servers: list[str]) -> None:
         method = self._service_method("ca_deliver_krl")
         if method is None:
-            self.app.notify("KRL delivery service is unavailable.", severity="warning", markup=False)
+            self.app.notify(tr("KRL delivery service is unavailable."), severity="warning", markup=False)
             return
-        try:
-            with self._busy.running(
-                f"Delivering the revocation list to {self._servers_text(servers)}… "
+        if not servers:
+            running = tr(
+                "Delivering the revocation list to every enrolled server… "
                 "this connects over SSH and can take a minute"
-            ):
+            )
+        elif len(servers) > 1:
+            running = trn(
+                "Delivering the revocation list to {count} server… this connects over SSH and can take a minute",
+                "Delivering the revocation list to {count} servers… this connects over SSH and can take a minute",
+                count=len(servers),
+            )
+        else:
+            running = tr(
+                "Delivering the revocation list to {server}… this connects over SSH and can take a minute",
+                server=self._server_text(servers[0]),
+            )
+        try:
+            with self._busy.running(running):
                 result = await self._call(method, team=team, servers=servers)
         except Exception as exc:
-            self._notify_failure(team, "KRL delivery", exc)
+            self._notify_failure(team, "KRL delivery", exc)  # not-ui: action id
             return
         if not self._screen_live():
             return
-        await self._post_action_status(team, report_text("Revocation list delivery", result))
+        await self._post_action_status(team, report_text(tr("Revocation list delivery"), result))
 
     async def _scan_break_glass(self, team: str, servers: list[str]) -> None:
         method = self._service_method("ca_break_glass_scan")
         if method is None:
-            self.app.notify("Break-glass scanning is unavailable.", severity="warning", markup=False)
+            self.app.notify(tr("Break-glass scanning is unavailable."), severity="warning", markup=False)
             return
-        try:
-            with self._busy.running(
-                f"Scanning {self._servers_text(servers)} for break-glass logins… "
+        if not servers:
+            running = tr(
+                "Scanning every enrolled server for break-glass logins… "
                 "this connects over SSH and can take a minute"
-            ):
+            )
+        elif len(servers) > 1:
+            running = trn(
+                "Scanning {count} server for break-glass logins… this connects over SSH and can take a minute",
+                "Scanning {count} servers for break-glass logins… this connects over SSH and can take a minute",
+                count=len(servers),
+            )
+        else:
+            running = tr(
+                "Scanning {server} for break-glass logins… this connects over SSH and can take a minute",
+                server=self._server_text(servers[0]),
+            )
+        try:
+            with self._busy.running(running):
                 result = await self._call(method, team=team, servers=servers or None)
         except Exception as exc:
-            self._notify_failure(team, "Break-glass scan", exc)
+            self._notify_failure(team, "Break-glass scan", exc)  # not-ui: action id
             return
         reported = result.get("reported", 0) if isinstance(result, Mapping) else 0
         if self._screen_live():
-            self._set_status(report_text("Break-glass scan", result))
+            self._set_status(report_text(tr("Break-glass scan"), result))
         if reported:
             self.app.notify(
-                f"Reported {reported} break-glass login(s) to the team.", severity="warning", markup=False,
+                trn(
+                    "Reported {count} break-glass login to the team.",
+                    "Reported {count} break-glass logins to the team.",
+                    count=reported,
+                ), severity="warning", markup=False,
             )
 
     def action_back(self) -> None:
         if self._action_running:
-            self.app.notify("An SSH certificate action is still running: wait for it to finish.",
+            self.app.notify(tr("An SSH certificate action is still running: wait for it to finish."),
                             severity="warning", markup=False)
             return
         self.app.pop_screen()

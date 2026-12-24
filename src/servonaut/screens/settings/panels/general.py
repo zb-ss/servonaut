@@ -16,6 +16,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Static
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 
@@ -24,8 +25,8 @@ class GeneralPanel(SettingsPanel):
     """Top-level scalar settings: username, key, cache TTL, terminal."""
 
     PANEL_ID = "general"
-    TITLE = "General"
-    DESCRIPTION = "Defaults for new connections and this application."
+    TITLE = tr("General")
+    DESCRIPTION = tr("Defaults for new connections and this application.")
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -36,24 +37,24 @@ class GeneralPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Group the existing defaults by their role in the application."""
         with Vertical(classes="settings-form-section"):
-            yield Static("Connection defaults", classes="settings-group-title", markup=False)
+            yield Static(tr("Connection defaults"), classes="settings-group-title", markup=False)
             yield setting_row(
-                "Default username",
-                Input(placeholder="ec2-user", id="general_username"),
+                tr("Default username"),
+                Input(placeholder="ec2-user", id="general_username"),  # not-ui: example username
             )
             yield setting_row(
-                "Default SSH key",
-                Input(placeholder="~/.ssh/id_rsa", id="general_default_key"),
+                tr("Default SSH key"),
+                Input(placeholder="~/.ssh/id_rsa", id="general_default_key"),  # not-ui: file path
             )
         with Vertical(classes="settings-form-section"):
-            yield Static("Application", classes="settings-group-title", markup=False)
+            yield Static(tr("Application"), classes="settings-group-title", markup=False)
             yield setting_row(
-                "Cache TTL (seconds)",
+                tr("Cache TTL (seconds)"),
                 Input(placeholder="3600", id="general_cache_ttl"),
             )
             yield setting_row(
-                "Terminal emulator",
-                Input(placeholder="auto", id="general_terminal"),
+                tr("Terminal emulator"),
+                Input(placeholder="auto", id="general_terminal"),  # not-ui: stored config value
             )
 
     # ------------------------------------------------------------------
@@ -86,18 +87,18 @@ class GeneralPanel(SettingsPanel):
         """
         username = self._field_value("general_username").strip()
         if not username:
-            raise ValidationError("general_username", "Username cannot be empty")
+            raise ValidationError("general_username", tr("Username cannot be empty"))
 
         cache_ttl_raw = self.query_one("#general_cache_ttl", Input).value.strip()
         try:
             cache_ttl = int(cache_ttl_raw)
         except ValueError as exc:
             raise ValidationError(
-                "general_cache_ttl", "Cache TTL must be a whole number"
+                "general_cache_ttl", tr("Cache TTL must be a whole number")
             ) from exc
         if cache_ttl < 0:
             raise ValidationError(
-                "general_cache_ttl", "Cache TTL must be zero or greater"
+                "general_cache_ttl", tr("Cache TTL must be zero or greater")
             )
 
         return {

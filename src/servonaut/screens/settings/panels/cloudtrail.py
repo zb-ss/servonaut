@@ -19,6 +19,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Static
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.forms import setting_row
 
@@ -27,32 +28,32 @@ class CloudtrailPanel(SettingsPanel):
     """Settings panel for AWS CloudTrail event browsing defaults."""
 
     PANEL_ID = "cloudtrail"
-    TITLE = "CloudTrail"
-    DESCRIPTION = "Defaults used when browsing AWS audit events."
+    TITLE = "CloudTrail"  # not-ui: product name
+    DESCRIPTION = tr("Defaults used when browsing AWS audit events.")
 
     def form_rows(self) -> ComposeResult:
         """Yield the CloudTrail form rows."""
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Event browsing", classes="settings-group-title")
+            yield Static(tr("Event browsing"), classes="settings-group-title")
             yield setting_row(
-                "Default region",
+                tr("Default region"),
                 Input(
-                    placeholder="us-east-1  (leave blank to use AWS default)",
+                    placeholder=tr("us-east-1  (leave blank to use AWS default)"),
                     id="cloudtrail_default_region",
                 ),
             )
             yield setting_row(
-                "Max events",
+                tr("Max events"),
                 Input(placeholder="500", id="cloudtrail_max_events"),
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Default time window", classes="settings-group-title")
+            yield Static(tr("Default time window"), classes="settings-group-title")
             yield setting_row(
-                "Default lookback hours",
+                tr("Default lookback hours"),
                 Input(placeholder="24", id="cloudtrail_default_lookback_hours"),
             )
             yield setting_row(
-                "Default lookback minutes",
+                tr("Default lookback minutes"),
                 Input(placeholder="0", id="cloudtrail_default_lookback_minutes"),
             )
 
@@ -109,11 +110,11 @@ class CloudtrailPanel(SettingsPanel):
             max_events = int(max_events_raw)
         except ValueError as exc:
             raise ValidationError(
-                "cloudtrail_max_events", "Max events must be a whole number"
+                "cloudtrail_max_events", tr("Max events must be a whole number")
             ) from exc
         if max_events < 1:
             raise ValidationError(
-                "cloudtrail_max_events", "Max events must be at least 1"
+                "cloudtrail_max_events", tr("Max events must be at least 1")
             )
 
         lookback_hours_raw = self.query_one(
@@ -124,12 +125,12 @@ class CloudtrailPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "cloudtrail_default_lookback_hours",
-                "Lookback hours must be a whole number",
+                tr("Lookback hours must be a whole number"),
             ) from exc
         if lookback_hours < 0:
             raise ValidationError(
                 "cloudtrail_default_lookback_hours",
-                "Lookback hours must be zero or greater",
+                tr("Lookback hours must be zero or greater"),
             )
 
         lookback_minutes_raw = self.query_one(
@@ -140,12 +141,12 @@ class CloudtrailPanel(SettingsPanel):
         except ValueError as exc:
             raise ValidationError(
                 "cloudtrail_default_lookback_minutes",
-                "Lookback minutes must be a whole number",
+                tr("Lookback minutes must be a whole number"),
             ) from exc
         if lookback_minutes < 0:
             raise ValidationError(
                 "cloudtrail_default_lookback_minutes",
-                "Lookback minutes must be zero or greater",
+                tr("Lookback minutes must be zero or greater"),
             )
 
         return {

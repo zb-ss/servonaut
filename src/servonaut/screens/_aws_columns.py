@@ -10,8 +10,8 @@ from typing import Dict, Sequence
 
 from servonaut.screens._cloud_columns import plan_inventory
 
-COLUMNS = ("#", "Name", "ID", "Type", "State", "Public IP", "Region")
-_DROP_ORDER = ("ID", "Region")
+COLUMNS = ("#", "Name", "ID", "Type", "State", "Public IP", "Region")  # not-ui: column ids
+_DROP_ORDER = ("ID", "Region")  # not-ui: column ids
 
 
 def plan_columns(rows: Sequence[Sequence[str]], available: int) -> Dict[str, int]:

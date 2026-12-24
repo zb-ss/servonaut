@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from typing import Any, Optional
 
+from servonaut.i18n import tr
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._demo_resolve import (
     connection_instance,
@@ -99,16 +100,16 @@ async def share_server_with_team_flow(
 
     try:
         if cached_teams_for(app, team_svc) is None:
-            with _run_busy("Loading teams…"):
+            with _run_busy(tr("Loading teams…")):
                 manageable, _teams = await resolve_manageable_teams(app, team_svc)
         else:
             manageable, _teams = await resolve_manageable_teams(app, team_svc)
     except Exception as exc:
-        app.notify(f"Could not load teams ({exc}).", severity="error", markup=False)
+        app.notify(tr("Could not load teams ({error}).", error=exc), severity="error", markup=False)
         return
 
     if not manageable:
-        app.notify("Only team owners or admins can share servers.", severity="warning")
+        app.notify(tr("Only team owners or admins can share servers."), severity="warning")
         return
 
     team = manageable[0]
@@ -122,10 +123,10 @@ async def share_server_with_team_flow(
     team_name = str(team.get("name") or slug)
 
     try:
-        with _run_busy("Checking shared inventory…"):
+        with _run_busy(tr("Checking shared inventory…")):
             shared = await team_svc.list_shared_servers(slug)
     except Exception as exc:
-        app.notify(f"Could not read shared servers ({exc}).", severity="error", markup=False)
+        app.notify(tr("Could not read shared servers ({error}).", error=exc), severity="error", markup=False)
         return
 
     own = server_share_defaults(
@@ -135,9 +136,9 @@ async def share_server_with_team_flow(
     to_share, skipped_existing, skipped_no_ip = share_candidates([own], shared or [])
     if not to_share:
         if skipped_existing:
-            app.notify(f"Already shared with {team_name}.", severity="information", markup=False)
+            app.notify(tr("Already shared with {team}.", team=team_name), severity="information", markup=False)
         else:
-            app.notify("This server has no routable IP address to share.", severity="warning")
+            app.notify(tr("This server has no routable IP address to share."), severity="warning")
         return
 
     chosen = await app.push_screen_wait(
@@ -152,19 +153,23 @@ async def share_server_with_team_flow(
         return
 
     try:
-        with _run_busy("Sharing server with team…"):
+        with _run_busy(tr("Sharing server with team…")):
             results = await team_svc.push_servers(slug, [share_payload(row) for row in chosen])
     except Exception as exc:
-        app.notify(f"Could not share server: {exc}", severity="error", markup=False)
+        app.notify(tr("Could not share server: {error}", error=exc), severity="error", markup=False)
         return
 
     if not any(r.status == SHARED for r in results):
-        err = next((r.error for r in results if getattr(r, "error", None)), "unknown error")
-        app.notify(f"Could not share server: {err}", severity="error", markup=False)
+        err = next((r.error for r in results if getattr(r, "error", None)), None)
+        message = (
+            tr("Could not share server: unknown error") if err is None
+            else tr("Could not share server: {error}", error=err)
+        )
+        app.notify(message, severity="error", markup=False)
         return
 
     try:
-        with _run_busy("Refreshing shared inventory…"):
+        with _run_busy(tr("Refreshing shared inventory…")):
             shared_state = await load_shared_servers(team_svc)
             set_cached_teams(app, team_svc, shared_state.teams)
             replace_instances(app, "shared", shared_state.rows)
@@ -174,4 +179,4 @@ async def share_server_with_team_flow(
 
     if callable(on_shared) and getattr(screen, "is_attached", False):
         on_shared()
-    app.notify(f"Shared with team {team_name}.", markup=False)
+    app.notify(tr("Shared with team {team}.", team=team_name), markup=False)

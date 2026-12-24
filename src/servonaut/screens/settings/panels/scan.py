@@ -22,6 +22,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Label, Static
 
 from servonaut.config.schema import ScanRule
+from servonaut.i18n import tr
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
 from servonaut.screens.settings.widgets import KeyValueEditor, StringListEditor
 
@@ -32,8 +33,8 @@ class ScanPanel(SettingsPanel):
     """Scan configuration: default scan paths and scan rules (full CRUD)."""
 
     PANEL_ID = "scan"
-    TITLE = "Scan"
-    DESCRIPTION = "Default paths and conditional rules for keyword scans."
+    TITLE = tr("Scan")
+    DESCRIPTION = tr("Default paths and conditional rules for keyword scans.")
 
     DEFAULT_CSS = """
     ScanPanel .scan-section-title {
@@ -100,42 +101,44 @@ class ScanPanel(SettingsPanel):
     def form_rows(self) -> ComposeResult:
         """Yield the scan-paths list editor and the scan-rules CRUD panel."""
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Default scan paths", classes="scan-section-title")
+            yield Static(tr("Default scan paths"), classes="scan-section-title")
             yield Static(
-                "Paths scanned on every instance during a global scan.",
+                tr("Paths scanned on every instance during a global scan."),
                 classes="scan-rule-sublabel",
             )
             scan_paths_editor = StringListEditor(
-                placeholder="/path/to/scan",
+                placeholder="/path/to/scan",  # not-ui: example path
                 id="scan_default_paths_editor",
             )
             self._scan_paths_editor = scan_paths_editor
             yield scan_paths_editor
             yield Horizontal(
-                Button("Scan all servers", id="btn_scan_run_global", variant="default"),
+                Button(tr("Scan all servers"), id="btn_scan_run_global", variant="default"),
                 classes="scan-add-rule-row",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Scan rules", classes="scan-section-title")
+            yield Static(tr("Scan rules"), classes="scan-section-title")
             yield Static(
-                "Rules apply conditional scanning based on instance attributes. "
-                "First-match wins when multiple rules target the same instance.",
+                tr(
+                    "Rules apply conditional scanning based on instance attributes. "
+                    "First-match wins when multiple rules target the same instance."
+                ),
                 classes="scan-rule-sublabel",
             )
             rules_container = Vertical(id="scan_rules_container")
             self._rules_container = rules_container
             yield rules_container
             yield Static(
-                "Type a name and press “+ Add rule” to append a new rule above.",
+                tr("Type a name and press “+ Add rule” to append a new rule above."),
                 classes="scan-rule-sublabel",
             )
             yield Horizontal(
                 Input(
-                    placeholder="New rule name…",
+                    placeholder=tr("New rule name…"),
                     id="scan_new_rule_name",
                     classes="scan-new-rule-name",
                 ),
-                Button("+ Add rule", id="scan_btn_add_rule", variant="primary"),
+                Button(tr("+ Add rule"), id="scan_btn_add_rule", variant="primary"),
                 classes="scan-add-rule-row",
             )
 
@@ -177,41 +180,41 @@ class ScanPanel(SettingsPanel):
         self._next_rule_idx += 1
         card_id = f"scan_rule_card_{idx}"
 
-        name_input = Input(value=rule.name, placeholder="Rule name", id=f"scan_rule_name_{idx}")
+        name_input = Input(value=rule.name, placeholder=tr("Rule name"), id=f"scan_rule_name_{idx}")
         conditions_editor = KeyValueEditor(
-            key_placeholder="condition (e.g. name_contains)",
-            value_placeholder="value",
+            key_placeholder=tr("condition (e.g. name_contains)"),
+            value_placeholder=tr("value"),
             id=f"scan_rule_conditions_{idx}",
         )
         conditions_editor.set_map(dict(rule.match_conditions))
 
         paths_editor = StringListEditor(
-            placeholder="/path/to/scan",
+            placeholder="/path/to/scan",  # not-ui: example path
             id=f"scan_rule_paths_{idx}",
         )
         paths_editor.set_values(list(rule.scan_paths))
 
         commands_editor = StringListEditor(
-            placeholder="command to run",
+            placeholder=tr("command to run"),
             id=f"scan_rule_commands_{idx}",
         )
         commands_editor.set_values(list(rule.scan_commands))
 
-        remove_btn = Button("Remove", id=f"scan_rule_remove_{idx}", classes="scan-rule-remove", variant="error")
+        remove_btn = Button(tr("Remove"), id=f"scan_rule_remove_{idx}", classes="scan-rule-remove", variant="error")
 
         card = Vertical(
             Horizontal(
-                Label(escape(rule.name) if rule.name else "(unnamed rule)", id=f"scan_rule_label_{idx}", classes="scan-rule-name-label"),
+                Label(escape(rule.name) if rule.name else tr("(unnamed rule)"), id=f"scan_rule_label_{idx}", classes="scan-rule-name-label"),
                 remove_btn,
                 classes="scan-rule-header",
             ),
-            Static("Name:", classes="scan-rule-sublabel"),
+            Static(tr("Name:"), classes="scan-rule-sublabel"),
             name_input,
-            Static("Match conditions (key → value):", classes="scan-rule-sublabel"),
+            Static(tr("Match conditions (key → value):"), classes="scan-rule-sublabel"),
             conditions_editor,
-            Static("Scan paths:", classes="scan-rule-sublabel"),
+            Static(tr("Scan paths:"), classes="scan-rule-sublabel"),
             paths_editor,
-            Static("Scan commands:", classes="scan-rule-sublabel"),
+            Static(tr("Scan commands:"), classes="scan-rule-sublabel"),
             commands_editor,
             id=card_id,
             classes="scan-rule-card",
@@ -305,7 +308,7 @@ class ScanPanel(SettingsPanel):
             if not rd["name"]:
                 raise ValidationError(
                     rd["name_id"],
-                    f"Scan rule #{i + 1} must have a name",
+                    tr("Scan rule #{number} must have a name", number=i + 1),
                 )
             rules.append(
                 ScanRule(
@@ -342,7 +345,7 @@ class ScanPanel(SettingsPanel):
             event.stop()
             if self.is_dirty():
                 self.notify(
-                    "Save your scan rule changes before scanning all servers.",
+                    tr("Save your scan rule changes before scanning all servers."),
                     severity="warning",
                 )
                 return

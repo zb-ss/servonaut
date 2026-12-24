@@ -10,9 +10,10 @@ from textual.binding import Binding
 from textual.containers import Container, Vertical, Horizontal, ScrollableContainer
 
 from textual.content import Content
+from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens.confirm_action import ConfirmActionScreen
-from servonaut.utils.markup import escape_markup, literal
+from servonaut.utils.markup import cell, escape_markup, literal, message_content
 from servonaut.widgets.action_button import ActionButton, action_label
 from servonaut.widgets.link_button import LinkButton
 from servonaut.widgets.safe_header import SafeHeader
@@ -59,15 +60,15 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("delete", "remove_mapping", "Remove override", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("delete", "remove_mapping", tr("Remove override"), show=True),
         # The screen is mostly a form, so these are ctrl+ keys that work while typing.
-        Binding("ctrl+o", "press_button('btn_keys_open_vault')", "Open vault", show=False),
-        Binding("ctrl+s", "press_button('btn_set_default')", "Set default", show=True),
-        Binding("ctrl+n", "press_button('btn_add_mapping')", "Add mapping", show=False),
-        Binding("ctrl+t", "press_button('btn_add_agent')", "Add to agent", show=False),
-        Binding("ctrl+l", "press_button('btn_list_agent')", "List agent keys", show=False),
+        Binding("ctrl+o", "press_button('btn_keys_open_vault')", tr("Open vault"), show=False),
+        Binding("ctrl+s", "press_button('btn_set_default')", tr("Set default"), show=True),
+        Binding("ctrl+n", "press_button('btn_add_mapping')", tr("Add mapping"), show=False),
+        Binding("ctrl+t", "press_button('btn_add_agent')", tr("Add to agent"), show=False),
+        Binding("ctrl+l", "press_button('btn_list_agent')", tr("List agent keys"), show=False),
     ]
 
     def __init__(self, target_instance_id: Optional[str] = None) -> None:
@@ -83,70 +84,70 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     def compose(self) -> ComposeResult:
         """Separate connection policy from keys available on this computer."""
         yield SafeHeader()
-        yield WorkspaceControls("Local SSH keys")
+        yield WorkspaceControls(tr("Local SSH keys"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with ScrollableContainer(id="keys_container", classes="workspace-content"):
-                yield Static("Local SSH keys", id="keys_header", classes="screen-title")
+                yield Static(tr("Local SSH keys"), id="keys_header", classes="screen-title")
                 yield Static(
-                    "Set your default local key path, then add overrides for individual servers.",
+                    tr("Set your default local key path, then add overrides for individual servers."),
                     id="keys_intro",
                     classes="screen-description",
                 )
                 with Horizontal(id="keys_vault_hint"):
                     yield Static(
-                        "Tip: use Vault to encrypt SSH keys once and share or rotate them across your team.",
+                        tr("Tip: use Vault to encrypt SSH keys once and share or rotate them across your team."),
                         id="keys_vault_text",
                     )
-                    yield LinkButton("Open vault", key="ctrl+o", id="btn_keys_open_vault")
+                    yield LinkButton(tr("Open vault"), key="ctrl+o", id="btn_keys_open_vault")
                 with Horizontal(id="keys_sections"):
                     with Vertical(id="key_connection_column"):
-                        yield Static("Connection keys", classes="key-column-title")
+                        yield Static(tr("Connection keys"), classes="key-column-title")
                         with Vertical(classes="key-section"):
-                            yield Static("Default SSH key", classes="key-section-title")
-                            yield Static("Used when a server has no key override.", classes="key-section-note")
-                            yield Static("Not set", id="current_default_key")
-                            yield Label("Key path")
+                            yield Static(tr("Default SSH key"), classes="key-section-title")
+                            yield Static(tr("Used when a server has no key override."), classes="key-section-note")
+                            yield Static(tr("Not set"), id="current_default_key")
+                            yield Label(tr("Key path"))
                             with Horizontal(classes="setting_row"):
-                                yield Input(placeholder="~/.ssh/id_ed25519", id="input_default_key")
-                                yield Button(action_label("Set default", "ctrl+s"), id="btn_set_default", variant="primary")
+                                yield Input(placeholder="~/.ssh/id_ed25519", id="input_default_key")  # not-ui: a path
+                                yield Button(action_label(tr("Set default"), "ctrl+s"), id="btn_set_default", variant="primary")
                         with Vertical(id="instance_key_section", classes="key-section"):
-                            yield Static("Per-server overrides", classes="key-section-title")
-                            yield Static("Use a different key for a specific instance ID.", classes="key-section-note")
+                            yield Static(tr("Per-server overrides"), classes="key-section-title")
+                            yield Static(tr("Use a different key for a specific instance ID."), classes="key-section-note")
                             yield Select(
                                 [],
-                                prompt="Pick a server to fill ID (optional)…",
+                                prompt=tr("Pick a server to fill ID (optional)…"),
                                 allow_blank=True,
                                 id="select_mapping_server",
                             )
                             with Horizontal(classes="setting_row", id="key_mapping_fields"):
                                 with Vertical(classes="key-field"):
-                                    yield Label("Instance ID")
-                                    yield Input(placeholder="Instance ID", id="input_mapping_instance")
+                                    yield Label(tr("Instance ID"))
+                                    yield Input(placeholder=tr("Instance ID"), id="input_mapping_instance")
                                 with Vertical(classes="key-field"):
-                                    yield Label("Key path")
-                                    yield Input(placeholder="~/.ssh/server_key", id="input_mapping_key")
-                                yield Button(action_label("Add mapping", "ctrl+n"), id="btn_add_mapping", variant="primary")
+                                    yield Label(tr("Key path"))
+                                    yield Input(placeholder="~/.ssh/server_key", id="input_mapping_key")  # not-ui: a path
+                                yield Button(action_label(tr("Add mapping"), "ctrl+n"), id="btn_add_mapping", variant="primary")
                             yield RedrawnTable(id="instance_keys_table", cursor_type="row")
                             yield ActionButton(
-                                "Remove override", "Del", role="error",
+                                tr("Remove override"), "Del", role="error",  # not-ui: key name
                                 id="btn_remove_mapping", disabled=True,
                             )
-                            yield Static("Select a mapping row, then remove its override.", classes="key-section-note")
+                            yield Static(tr("Select a mapping row, then remove its override."), classes="key-section-note")
                     with Vertical(id="key_local_column"):
-                        yield Static("On this computer", classes="key-column-title")
+                        yield Static(tr("On this computer"), classes="key-column-title")
                         with Vertical(id="agent_key_section", classes="key-section"):
-                            yield Static("SSH agent", classes="key-section-title")
-                            yield Static("Status: Checking...", id="agent_status")
-                            yield Label("Key to load into the agent")
+                            yield Static(tr("SSH agent"), classes="key-section-title")
+                            yield Static(tr("Status: Checking..."), id="agent_status")
+                            yield Label(tr("Key to load into the agent"))
                             with Horizontal(classes="setting_row"):
-                                yield Input(placeholder="Path to SSH key", id="input_agent_key")
-                                yield Button(action_label("Add to agent", "ctrl+t"), id="btn_add_agent", variant="primary")
-                            yield Button(action_label("List agent keys", "ctrl+l"), id="btn_list_agent")
+                                yield Input(placeholder=tr("Path to SSH key"), id="input_agent_key")
+                                yield Button(action_label(tr("Add to agent"), "ctrl+t"), id="btn_add_agent", variant="primary")
+                            yield Button(action_label(tr("List agent keys"), "ctrl+l"), id="btn_list_agent")
                             yield Static("", id="agent_keys_output")
                         with Vertical(id="available_key_section", classes="key-section"):
-                            yield Static("Available key files", classes="key-section-title")
-                            yield Static("Discovered in ~/.ssh/ (select a row to fill a key input)", classes="key-section-note")
+                            yield Static(tr("Available key files"), classes="key-section-title")
+                            yield Static(tr("Discovered in ~/.ssh/ (select a row to fill a key input)"), classes="key-section-note")
                             yield RedrawnTable(id="available_keys_table", cursor_type="row")
         yield Footer()
 
@@ -239,7 +240,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         if default_key:
             self.query_one("#current_default_key", Static).update(
-                f"Current: [bold]{escape_markup(_k(default_key))}[/bold]"
+                tr("Current: [bold]{path}[/bold]", path=escape_markup(_k(default_key)))
             )
             # Pre-fill input with current default — not in demo mode, where
             # the editable field would put the real path on screen.
@@ -250,7 +251,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 field.value = ""
         else:
             self.query_one("#current_default_key", Static).update(
-                "[dim]Not set[/dim]"
+                tr("[dim]Not set[/dim]")
             )
 
     def _load_instance_mappings(self) -> None:
@@ -260,7 +261,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         # Clear and setup table
         table.clear(columns=True)
-        table.add_columns("Instance ID", "Key path")
+        table.add_columns(tr("Instance ID"), tr("Key path"))
 
         def _k(x: str) -> str:
             # Key paths carry real names; show the same fake the fleet uses.
@@ -281,12 +282,12 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if config.instance_keys:
             for instance_id, key_path in config.instance_keys.items():
                 row_key = table.add_row(
-                    escape_markup(_i(instance_id)), escape_markup(_k(key_path)),
+                    cell(_i(instance_id)), cell(_k(key_path)),
                 )
                 self._mapping_ids[row_key] = instance_id
         else:
             # Show empty state
-            table.add_row("[dim]No instance-specific keys configured[/dim]", "")
+            table.add_row(tr("[dim]No instance-specific keys configured[/dim]"), "")
 
     def _check_agent_status(self) -> None:
         """Check SSH agent status. Auto-start if not running."""
@@ -298,7 +299,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
             if is_running:
                 self.query_one("#agent_status", Static).update(
-                    "Status: [bold $text-success]Running[/bold $text-success]"
+                    tr("Status: [bold $text-success]Running[/bold $text-success]")
                 )
             else:
                 # Try to auto-start the agent
@@ -306,18 +307,21 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 started = self.app.ssh_service.start_ssh_agent()
                 if started:
                     self.query_one("#agent_status", Static).update(
-                        "Status: [bold $text-success]Running[/bold $text-success] [dim](auto-started)[/dim]"
+                        tr("Status: [bold $text-success]Running[/bold $text-success] [dim](auto-started)[/dim]")
                     )
-                    self.app.notify("SSH agent started automatically")
+                    self.app.notify(tr("SSH agent started automatically"))
                 else:
                     self.query_one("#agent_status", Static).update(
-                        "Status: [bold $text-error]Not running[/bold $text-error] — "
-                        "could not auto-start. Run: eval $(ssh-agent)"
+                        tr(
+                            "Status: [bold $text-error]Not running[/bold $text-error] — "
+                            "could not auto-start. Run: {command}",
+                            command="eval $(ssh-agent)",  # not-ui: a command to type
+                        )
                     )
         except Exception as e:
             logger.error("Error checking SSH agent status: %s", e)
             self.query_one("#agent_status", Static).update(
-                "Status: [$text-warning]Unknown[/$text-warning] — error checking agent"
+                tr("Status: [$text-warning]Unknown[/$text-warning] — error checking agent")
             )
 
     def _load_available_keys(self) -> None:
@@ -327,7 +331,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         # Clear and setup table
         table.clear(columns=True)
-        table.add_columns("Key path")
+        table.add_columns(tr("Key path"))
 
         def _k(x: str) -> str:
             # Key paths carry real names; show the same fake the fleet uses.
@@ -344,17 +348,20 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if keys:
             for key_path in keys:
                 shown = home_relative(str(key_path))
-                suffix = ""
+                insecure = False
                 if os.name != "nt" and callable(check_perms) and Path(str(key_path)).expanduser().exists():
                     try:
                         if not check_perms(str(key_path)):
-                            suffix = " (insecure permissions: expected 0600)"
+                            insecure = True
                     except Exception:
                         pass
-                row_key = table.add_row(escape_markup(_k(shown)) + suffix)
+                cell_text = escape_markup(_k(shown))
+                if insecure:
+                    cell_text = tr("{path} (insecure permissions: expected 0600)", path=cell_text)
+                row_key = table.add_row(cell_text)
                 self._available_key_paths[row_key] = shown
         else:
-            table.add_row("[dim]No SSH keys found in ~/.ssh/[/dim]")
+            table.add_row(tr("[dim]No SSH keys found in ~/.ssh/[/dim]"))
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "select_mapping_server" and isinstance(event.value, str) and event.value:
@@ -364,7 +371,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if event.data_table.id != "available_keys_table":
             return
         if getattr(self.app, "demo_mode", False) and getattr(self.app, "redaction_service", None):
-            self.notify("Autofilling key paths is disabled in demo mode.", severity="warning")
+            self.notify(tr("Autofilling key paths is disabled in demo mode."), severity="warning")
             return
         available = getattr(self, "_available_key_paths", {})
         key_path = available.get(event.row_key)
@@ -374,12 +381,12 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if not default_field.value.strip():
             default_field.value = key_path
             default_field.focus()
-            self.notify("Filled default SSH key path.", severity="information")
+            self.notify(tr("Filled default SSH key path."), severity="information")
         else:
             mapping_field = self.query_one("#input_mapping_key", Input)
             mapping_field.value = key_path
             mapping_field.focus()
-            self.notify("Filled per-server override key path.", severity="information")
+            self.notify(tr("Filled per-server override key path."), severity="information")
         from pathlib import Path
 
         check_perms = getattr(self.app.ssh_service, "check_key_permissions", None)
@@ -387,7 +394,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             try:
                 if not check_perms(key_path):
                     self.notify(
-                        f"Warning: {key_path} has overly open permissions; run chmod 600.",
+                        tr("Warning: {path} has overly open permissions; run chmod 600.", path=key_path),
                         severity="warning",
                         markup=False,
                     )
@@ -426,7 +433,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         key_path = input_field.value.strip()
 
         if not key_path:
-            self.notify("Please enter a key path", severity="warning")
+            self.notify(tr("Please enter a key path"), severity="warning")
             return
 
         # Expand ~ in path
@@ -435,13 +442,13 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         # Check if key exists
         if not expanded_path.exists():
-            self.notify(f"Key file not found: {key_path}", severity="error", markup=False)
+            self.notify(tr("Key file not found: {path}", path=key_path), severity="error", markup=False)
             return
 
         # Check permissions
         if not self.app.ssh_service.check_key_permissions(str(expanded_path)):
             self.notify(
-                "Warning: Key has incorrect permissions (should be 600 or 400)",
+                tr("Warning: Key has incorrect permissions (should be 600 or 400)"),
                 severity="warning"
             )
 
@@ -449,9 +456,9 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             self.app.ssh_service.set_default_key(key_path)
             self._load_default_key()
-            self.notify(f"Default key set to: {key_path}", severity="information", markup=False)
+            self.notify(tr("Default key set to: {path}", path=key_path), severity="information", markup=False)
         except Exception as e:
-            self.notify(f"Error setting default key: {e}", severity="error", markup=False)
+            self.notify(tr("Error setting default key: {error}", error=e), severity="error", markup=False)
 
     def _add_instance_mapping(self) -> None:
         """Add an instance-specific SSH key mapping."""
@@ -461,17 +468,17 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         key_path = self.query_one("#input_mapping_key", Input).value.strip()
 
         if not instance_id:
-            self.notify("Enter an instance ID", severity="warning")
+            self.notify(tr("Enter an instance ID"), severity="warning")
             self.query_one("#input_mapping_instance", Input).focus()
             return
         if not key_path:
-            self.notify("Enter a key path", severity="warning")
+            self.notify(tr("Enter a key path"), severity="warning")
             self.query_one("#input_mapping_key", Input).focus()
             return
 
         expanded = Path(key_path).expanduser()
         if not expanded.exists():
-            self.notify(f"Key file not found: {key_path}", severity="error", markup=False)
+            self.notify(tr("Key file not found: {path}", path=key_path), severity="error", markup=False)
             return
 
         try:
@@ -480,12 +487,12 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self.query_one("#input_mapping_instance", Input).value = ""
             self.query_one("#input_mapping_key", Input).value = ""
             self.notify(
-                f"Key mapping added: {instance_id} → {key_path}",
+                tr("Key mapping added: {instance} → {path}", instance=instance_id, path=key_path),
                 severity="information",
                 markup=False,
             )
         except Exception as e:
-            self.notify(f"Error adding key mapping: {e}", severity="error", markup=False)
+            self.notify(tr("Error adding key mapping: {error}", error=e), severity="error", markup=False)
 
     def action_remove_mapping(self) -> None:
         """Ask before removing the override of the highlighted mapping row."""
@@ -499,13 +506,14 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         shown_id = str(table.get_row(row_key)[0])
         self.app.push_screen(
             ConfirmActionScreen(
-                title="Remove key override",
-                description=Content.assemble(
-                    "Use the default key for ", literal(shown_id, "bold"), " again?",
+                title=tr("Remove key override"),
+                description=message_content(
+                    tr("Use the default key for [bold]{instance}[/bold] again?", instance="${instance}"),
+                    instance=shown_id,
                 ),
-                consequences=["Delete this per-server key override"],
+                consequences=[tr("Delete this per-server key override")],
                 confirm_text="remove",
-                action_label="Remove override",
+                action_label=tr("Remove override"),
             ),
             lambda confirmed: self._remove_confirmed(confirmed, instance_id, shown_id),
         )
@@ -524,7 +532,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if instance_id not in config.instance_keys:
             self._load_instance_mappings()
             self.notify(
-                f"Key override for {display_id} is no longer configured",
+                tr("Key override for {instance} is no longer configured", instance=display_id),
                 severity="warning", markup=False,
             )
             return
@@ -532,7 +540,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         self.app.config_manager.save(config)
         self._load_instance_mappings()
         self.notify(
-            f"Removed key mapping for {display_id}",
+            tr("Removed key mapping for {instance}", instance=display_id),
             severity="information", markup=False,
         )
 
@@ -546,14 +554,14 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         key_path = input_field.value.strip()
 
         if not key_path:
-            self.app.notify("Please enter a key path", severity="warning")
+            self.app.notify(tr("Please enter a key path"), severity="warning")
             input_field.focus()
             return
 
         # Validate key path exists
         expanded_path = Path(key_path).expanduser()
         if not expanded_path.exists():
-            self.app.notify(f"Key file not found: {key_path}", severity="error", markup=False)
+            self.app.notify(tr("Key file not found: {path}", path=key_path), severity="error", markup=False)
             logger.error("Key file not found: %s", key_path)
             return
 
@@ -562,19 +570,19 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             if not self.app.ssh_service.check_ssh_agent():
                 if not self.app.ssh_service.start_ssh_agent():
                     self.app.notify(
-                        "SSH agent is not running and could not be started.",
+                        tr("SSH agent is not running and could not be started."),
                         severity="error"
                     )
                     return
-                self.app.notify("SSH agent started automatically")
+                self.app.notify(tr("SSH agent started automatically"))
                 self._check_agent_status()
         except Exception as e:
             logger.error("Error checking SSH agent: %s", e)
-            self.app.notify("Error checking SSH agent status", severity="error")
+            self.app.notify(tr("Error checking SSH agent status"), severity="error")
             return
 
         # Run in worker to avoid blocking UI
-        self.app.notify("Adding key to SSH agent...", severity="information")
+        self.app.notify(tr("Adding key to SSH agent..."), severity="information")
         self.run_worker(self._add_key_worker(key_path), name="add_key", exclusive=True)
 
     async def _add_key_worker(self, key_path: str) -> bool:
@@ -597,26 +605,26 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if event.worker.name == "add_key" and event.worker.is_finished:
             if event.worker.error:
                 self.notify(
-                    f"Error adding key: {event.worker.error}",
+                    tr("Error adding key: {error}", error=event.worker.error),
                     severity="error",
                     markup=False,
                 )
             elif event.worker.result:
-                self.notify("Key added to SSH agent successfully", severity="information")
+                self.notify(tr("Key added to SSH agent successfully"), severity="information")
                 # Clear input
                 self.query_one("#input_agent_key", Input).value = ""
             else:
-                self.notify("Failed to add key to SSH agent", severity="error")
+                self.notify(tr("Failed to add key to SSH agent"), severity="error")
 
         elif event.worker.name == "list_agent_keys" and event.worker.is_finished:
             if event.worker.error:
                 self.notify(
-                    f"Error listing agent keys: {event.worker.error}",
+                    tr("Error listing agent keys: {error}", error=event.worker.error),
                     severity="error",
                     markup=False,
                 )
             else:
-                output = event.worker.result or "No keys in agent"
+                output = event.worker.result or tr("No keys in agent")
                 # Demo mode scrubs first: escaped text would no longer match.
                 if self.app.demo_mode and self.app.redaction_service:
                     output = self.app.redaction_service.scrub_stream(output)
@@ -634,19 +642,19 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             if not self.app.ssh_service.check_ssh_agent():
                 if not self.app.ssh_service.start_ssh_agent():
                     self.app.notify(
-                        "SSH agent is not running and could not be started.",
+                        tr("SSH agent is not running and could not be started."),
                         severity="error"
                     )
                     return
-                self.app.notify("SSH agent started automatically")
+                self.app.notify(tr("SSH agent started automatically"))
                 self._check_agent_status()
         except Exception as e:
             logger.error("Error checking SSH agent: %s", e)
-            self.app.notify("Error checking SSH agent status", severity="error")
+            self.app.notify(tr("Error checking SSH agent status"), severity="error")
             return
 
         # Run in worker
-        self.app.notify("Listing agent keys...", severity="information")
+        self.app.notify(tr("Listing agent keys..."), severity="information")
         self.run_worker(
             self._list_agent_keys_worker(),
             name="list_agent_keys",
@@ -668,15 +676,15 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             )
 
             if result.returncode == 0:
-                return result.stdout.strip() or "No keys loaded"
+                return result.stdout.strip() or tr("No keys loaded")
             elif result.returncode == 1:
-                return "No keys loaded in agent"
+                return tr("No keys loaded in agent")
             else:
-                return f"Error: {result.stderr.strip()}"
+                return tr("Error: {error}", error=result.stderr.strip())
         except subprocess.TimeoutExpired:
-            return "Error: Command timed out"
+            return tr("Error: Command timed out")
         except Exception as e:
-            return f"Error: {e}"
+            return tr("Error: {error}", error=e)
 
     def action_refresh(self) -> None:
         """Refresh all key information."""
@@ -684,7 +692,7 @@ class KeyManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         self._load_instance_mappings()
         self._check_agent_status()
         self._load_available_keys()
-        self.notify("Key information refreshed", severity="information")
+        self.notify(tr("Key information refreshed"), severity="information")
 
     def action_back(self) -> None:
         """Navigate back to main menu."""

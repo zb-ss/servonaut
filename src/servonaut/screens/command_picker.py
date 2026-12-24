@@ -141,9 +141,10 @@ class CommandPickerModal(ModalScreen[str]):
 
         if not filtered_saved and not filtered_recent:
             if query:
-                all_options.append(Option(tr("  (no matches)"), disabled=True))
+                empty = tr("(no matches)")
             else:
-                all_options.append(Option(tr("  (no commands yet)"), disabled=True))
+                empty = tr("(no commands yet)")
+            all_options.append(Option(f"  {empty}", disabled=True))
 
         # Single DOM operation
         self.query_one("#picker_list", OptionList).set_options(all_options)

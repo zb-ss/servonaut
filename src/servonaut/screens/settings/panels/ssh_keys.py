@@ -22,11 +22,12 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalGroup
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr, trn
 from servonaut.screens.settings.base import SettingsPanel
 
 logger = logging.getLogger(__name__)
 
-_INFO_TEXT = (
+_INFO_TEXT = tr(
     "Per-instance SSH key overrides let you map a specific server ID to a "
     "key file, bypassing the default key. Manage them in the SSH keys screen."
 )
@@ -40,7 +41,7 @@ class SshKeysPanel(SettingsPanel):
     """
 
     PANEL_ID = "ssh_keys"
-    TITLE = "SSH keys"
+    TITLE = tr("SSH keys")
 
     DEFAULT_CSS = """
     SshKeysPanel .ssh-keys-info {
@@ -65,7 +66,7 @@ class SshKeysPanel(SettingsPanel):
             yield Static("", id="ssh_keys_count", classes="ssh-keys-count")
             yield Horizontal(
                 Button(
-                    "Open key management",
+                    tr("Open key management"),
                     id="ssh_keys_open",
                     variant="primary",
                 ),
@@ -140,6 +141,9 @@ class SshKeysPanel(SettingsPanel):
 def _format_count(count: int) -> str:
     """Return a human-readable label for the number of per-instance key overrides."""
     if count == 0:
-        return "Per-instance key overrides: none configured"
-    noun = "override" if count == 1 else "overrides"
-    return f"Per-instance key overrides: {count} {noun} configured"
+        return tr("Per-instance key overrides: none configured")
+    return trn(
+        "Per-instance key overrides: {count} override configured",
+        "Per-instance key overrides: {count} overrides configured",
+        count=count,
+    )

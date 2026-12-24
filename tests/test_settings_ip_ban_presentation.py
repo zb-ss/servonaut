@@ -172,6 +172,20 @@ async def _open_form(app: _IPBanHost, pilot: Pilot, panel, method: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_name_with_square_brackets_is_shown_in_full(monkeypatch, manager) -> None:
+    config = manager.get()
+    config.ip_ban_configs = [
+        IPBanConfig(name="[office] list\\", method="waf", region="eu-west-1", ip_set_name="[a] set"),
+    ]
+    app = _host(monkeypatch, manager, True)
+    async with app.run_test(size=(160, 50)) as pilot:
+        await _ready(app, pilot)
+        await wait_until(lambda: "eu-west-1" in _paint(app))
+        assert "[office] list\\ " in _paint(app)
+        assert "IP Set: [a] set" in _paint(app)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("navigation", [True, False])
 @pytest.mark.parametrize("method", list(METHOD_FIELDS))

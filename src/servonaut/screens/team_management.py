@@ -20,7 +20,8 @@ from textual.widget import Widget
 from textual.widgets import Button, DataTable, Footer, Input, Select, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
-from servonaut.utils.markup import cell, with_bold_values
+from servonaut.i18n import tr, trc, trn
+from servonaut.utils.markup import cell, message_content
 from servonaut.services.plan_labels import billing_url
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -71,10 +72,31 @@ logger = logging.getLogger(__name__)
 # rejected by the invite/update endpoints. See services/team_service.py and
 # backend src/Entity/TeamMember.php.
 _ROLE_OPTIONS: List[Tuple[str, str]] = [
-    ("Viewer", "viewer"),
-    ("Member", "member"),
-    ("Admin", "admin"),
+    (tr("Viewer"), "viewer"),
+    (tr("Member"), "member"),
+    (tr("Admin"), "admin"),
 ]
+
+# Team roles as they are shown, keyed by the stored value.
+_ROLE_NAME = {
+    "owner": tr("Owner"),
+    "admin": tr("Admin"),
+    "member": tr("Member"),
+    "viewer": tr("Viewer"),
+}
+# The sections a pulled team config replaces, keyed by the config key.
+_SECTION_NAME = {
+    "connection_profiles": tr("Connection Profiles"),
+    "connection_rules": tr("Connection Rules"),
+    "scan_rules": tr("Scan Rules"),
+    "custom_servers": tr("Custom Servers"),
+}
+# The notice after a role change: one sentence per role.
+_ROLE_CHANGED = {
+    "admin": lambda email: tr("{email} is now Admin.", email=email),
+    "member": lambda email: tr("{email} is now Member.", email=email),
+    "viewer": lambda email: tr("{email} is now Viewer.", email=email),
+}
 
 # Roles that grant MANAGE_MEMBERS on the team (can invite/remove/change role).
 _MANAGE_MEMBERS_ROLES = frozenset({"owner", "admin"})
@@ -87,9 +109,15 @@ _DETAIL_SECTIONS = (
 )
 
 
-def _kept_key_paths_text(count: int) -> str:
-    """How many pulled entries keep the user's own SSH key path (a push never carries one)."""
-    return "1 entry keeps your own SSH key path" if count == 1 else f"{count} entries keep your own SSH key paths"
+def _role_name(role: object) -> str:
+    """The shown name of a team role; an unknown one as ``role_label`` reads it."""
+    return _ROLE_NAME.get(str(role).strip().lower()) or role_label(role)
+
+
+def _member_address(member: dict) -> str:
+    """The e-mail address or name of a member row, ``""`` when it has neither."""
+    user = member.get("user") or {}
+    return member.get("invitation_email") or member.get("email") or user.get("name") or user.get("email") or ""
 
 
 class _TeamBindPromptModal(ModalScreen[bool]):
@@ -97,7 +125,7 @@ class _TeamBindPromptModal(ModalScreen[bool]):
 
     DEFAULT_CLASSES = "dialog-screen"
     AUTO_FOCUS = "#team_bind_prompt_confirm"
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=False)]
     DEFAULT_CSS = """
     _TeamBindPromptModal #team_bind_prompt_title { text-style: bold; }
     _TeamBindPromptModal #team_bind_prompt_text { height: auto; margin-top: 1; }
@@ -113,20 +141,20 @@ class _TeamBindPromptModal(ModalScreen[bool]):
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Bind team vault key[/bold]", id="team_bind_prompt_title"),
+            heading=Static(tr("[bold]Bind team vault key[/bold]"), id="team_bind_prompt_title"),
             body=DialogBody(
                 Static(
-                    Content.assemble(
-                        "Server ",
-                        terminal_safe(self._server_label),
-                        " is now shared. Bind a team vault SSH key so teammates can connect right away?",
-                    ),
+                    Content(tr(
+                        "Server {server} is now shared. Bind a team vault SSH key so teammates can "
+                        "connect right away?",
+                        server=terminal_safe(self._server_label),
+                    )),
                     id="team_bind_prompt_text",
                 )
             ),
             actions=DialogActions(
-                Button("Not now", id="team_bind_prompt_cancel"),
-                Button("Bind vault key", variant="primary", id="team_bind_prompt_confirm"),
+                Button(tr("Not now"), id="team_bind_prompt_cancel"),
+                Button(tr("Bind vault key"), variant="primary", id="team_bind_prompt_confirm"),
             ),
             id="team_bind_prompt_modal",
         )
@@ -142,35 +170,35 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     """Team management: list teams, manage members, share servers."""
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("l", "press_button('btn_team_open_login')", "Sign in", show=True),
-        Binding("n", "press_button('btn_create_team')", "Create team", show=True),
-        Binding("v", "press_button('btn_view_team')", "View team", show=True),
-        Binding("i", "press_button('btn_invite')", "Invite", show=True),
-        Binding("r", "press_button('btn_change_role')", "Role", show=False),
-        Binding("s", "press_button('btn_resend')", "Resend invite", show=False),
-        Binding("c", "press_button('btn_copy_url')", "Copy URL", show=False),
-        Binding("d", "press_button('btn_remove')", "Remove member", show=False),
-        Binding("o", "press_button('btn_connect_shared')", "Connect", show=True),
-        Binding("h", "press_button('btn_share')", "Share server", show=True),
-        Binding("a", "press_button('btn_share_all')", "Share all", show=False),
-        Binding("b", "press_button('btn_bind_shared_key')", "Bind key", show=False),
-        Binding("x", "press_button('btn_remove_server')", "Remove server", show=False),
-        Binding("X", "press_button('btn_remove_servers')", "Remove servers", show=False),
-        Binding("p", "press_button('btn_push_config')", "Push config", show=True),
-        Binding("u", "press_button('btn_pull_config')", "Pull config", show=False),
-        Binding("g", "press_button('btn_team_onboarding_go')", "Next step", show=False),
-        Binding("z", "press_button('btn_team_onboarding_dismiss')", "Dismiss", show=False),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("l", "press_button('btn_team_open_login')", tr("Sign in"), show=True),
+        Binding("n", "press_button('btn_create_team')", tr("Create team"), show=True),
+        Binding("v", "press_button('btn_view_team')", tr("View team"), show=True),
+        Binding("i", "press_button('btn_invite')", tr("Invite"), show=True),
+        Binding("r", "press_button('btn_change_role')", tr("Role"), show=False),
+        Binding("s", "press_button('btn_resend')", tr("Resend invite"), show=False),
+        Binding("c", "press_button('btn_copy_url')", tr("Copy URL"), show=False),
+        Binding("d", "press_button('btn_remove')", tr("Remove member"), show=False),
+        Binding("o", "press_button('btn_connect_shared')", tr("Connect"), show=True),
+        Binding("h", "press_button('btn_share')", tr("Share server"), show=True),
+        Binding("a", "press_button('btn_share_all')", tr("Share all"), show=False),
+        Binding("b", "press_button('btn_bind_shared_key')", tr("Bind key"), show=False),
+        Binding("x", "press_button('btn_remove_server')", tr("Remove server"), show=False),
+        Binding("X", "press_button('btn_remove_servers')", tr("Remove servers"), show=False),
+        Binding("p", "press_button('btn_push_config')", tr("Push config"), show=True),
+        Binding("u", "press_button('btn_pull_config')", tr("Pull config"), show=False),
+        Binding("g", "press_button('btn_team_onboarding_go')", tr("Next step"), show=False),
+        Binding("z", "press_button('btn_team_onboarding_dismiss')", tr("Dismiss"), show=False),
         # Each open form has its own submit; the mixin skips the ones whose button is not shown.
-        Binding("ctrl+s", "press_button('btn_save_team')", "Save team", show=False),
-        Binding("ctrl+s", "press_button('btn_send_invite')", "Send invite", show=False),
-        Binding("ctrl+s", "press_button('btn_save_role')", "Save role", show=False),
-        Binding("ctrl+s", "press_button('btn_confirm_share')", "Share", show=False),
-        Binding("ctrl+s", "press_button('btn_confirm_push_config')", "Push", show=False),
-        Binding("ctrl+l", "press_button('btn_push_servers_all')", "Select all", show=False),
-        Binding("ctrl+n", "press_button('btn_push_servers_none')", "Select none", show=False),
-        Binding("ctrl+o", "press_button('btn_team_add_custom')", "Add custom server", show=False),
-        Binding("ctrl+t", "press_button('btn_team_conn_settings')", "Connection settings", show=False),
+        Binding("ctrl+s", "press_button('btn_save_team')", tr("Save team"), show=False),
+        Binding("ctrl+s", "press_button('btn_send_invite')", tr("Send invite"), show=False),
+        Binding("ctrl+s", "press_button('btn_save_role')", tr("Save role"), show=False),
+        Binding("ctrl+s", "press_button('btn_confirm_share')", tr("Share"), show=False),
+        Binding("ctrl+s", "press_button('btn_confirm_push_config')", tr("Push"), show=False),
+        Binding("ctrl+l", "press_button('btn_push_servers_all')", tr("Select all"), show=False),
+        Binding("ctrl+n", "press_button('btn_push_servers_none')", tr("Select none"), show=False),
+        Binding("ctrl+o", "press_button('btn_team_add_custom')", tr("Add custom server"), show=False),
+        Binding("ctrl+t", "press_button('btn_team_conn_settings')", tr("Connection settings"), show=False),
     ]
 
     # Below this content width the five member buttons wrap onto a grid (see
@@ -272,43 +300,43 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Teams")
+        yield WorkspaceControls(tr("Teams"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 Container(
-                    Static("[bold]Team management[/bold]", id="team_mgmt_header", classes="screen-title"),
-                    Static("Choose a team to review its members, shared servers and configuration.", id="team_workspace_summary", classes="screen-description"),
+                    Static(tr("[bold]Team management[/bold]"), id="team_mgmt_header", classes="screen-title"),
+                    Static(tr("Choose a team to review its members, shared servers and configuration."), id="team_workspace_summary", classes="screen-description"),
 
                     # No-auth notice (shown when not authenticated)
                     Static(
-                        "Login required to manage teams. Use Sign in below or Account / login in the sidebar.",
+                        tr("Login required to manage teams. Use Sign in below or Account / login in the sidebar."),
                         id="no_auth_notice",
                     ),
                     Horizontal(
-                        Button(action_label("Sign in", "l"), variant="primary", id="btn_team_open_login"),
+                        Button(action_label(tr("Sign in"), "l"), variant="primary", id="btn_team_open_login"),
                         id="no_auth_actions",
                     ),
 
                     # --- Teams section (curved card) ---
                     Container(
-                        Static("[bold]Your teams[/bold]", id="section_teams", classes="section_header"),
-                        Static("Select a team, then View team to open its workspace.", classes="team_section_hint"),
+                        Static(tr("[bold]Your teams[/bold]"), id="section_teams", classes="section_header"),
+                        Static(tr("Select a team, then View team to open its workspace."), classes="team_section_hint"),
                         BusyIndicator(id="team_list_busy"),
                         RedrawnTable(id="teams_table"),
                         Horizontal(
-                            Button(action_label("Create team", "n"), variant="primary", id="btn_create_team"),
-                            Button(action_label("View team", "v"), variant="default", id="btn_view_team"),
+                            Button(action_label(tr("Create team"), "n"), variant="primary", id="btn_create_team"),
+                            Button(action_label(tr("View team"), "v"), variant="default", id="btn_view_team"),
                             classes="add_row",
                             id="team_actions_row",
                         ),
                         Container(
-                            Static("[bold]Create team[/bold]", classes="section_header"),
-                            Static("Team name", classes="team_field_label"),
-                            Input(placeholder="Team name", id="input_team_name"),
+                            Static(tr("[bold]Create team[/bold]"), classes="section_header"),
+                            Static(tr("Team name"), classes="team_field_label"),
+                            Input(placeholder=tr("Team name"), id="input_team_name"),
                             Horizontal(
-                                Button(action_label("Save team", "ctrl+s"), variant="primary", id="btn_save_team"),
-                                Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_create_team"),
+                                Button(action_label(tr("Save team"), "ctrl+s"), variant="primary", id="btn_save_team"),
+                                Button(action_label(tr("Cancel"), "esc"), variant="default", id="btn_cancel_create_team"),
                                 classes="form_actions_row",
                             ),
                             id="create_team_form",
@@ -324,23 +352,23 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                     Horizontal(
                         # --- Members section (curved card) ---
                         Container(
-                            Static("[bold]Members[/bold]", id="section_members", classes="section_header"),
-                            Static("Review member roles and invitation status. Owner and admin permissions govern changes.", classes="team_section_hint"),
+                            Static(tr("[bold]Members[/bold]"), id="section_members", classes="section_header"),
+                            Static(tr("Review member roles and invitation status. Owner and admin permissions govern changes."), classes="team_section_hint"),
                             RedrawnTable(id="members_table"),
                             Horizontal(
-                                Button(action_label("Invite", "i"), variant="primary", id="btn_invite"),
-                                Button(action_label("Change role", "r"), variant="default", id="btn_change_role"),
-                                Button(action_label("Resend", "s"), variant="default", id="btn_resend"),
-                                Button(action_label("Copy URL", "c"), variant="default", id="btn_copy_url"),
-                                Button(action_label("Remove", "d"), variant="error", id="btn_remove"),
+                                Button(action_label(tr("Invite"), "i"), variant="primary", id="btn_invite"),
+                                Button(action_label(tr("Change role"), "r"), variant="default", id="btn_change_role"),
+                                Button(action_label(tr("Resend"), "s"), variant="default", id="btn_resend"),
+                                Button(action_label(tr("Copy URL"), "c"), variant="default", id="btn_copy_url"),
+                                Button(action_label(tr("Remove"), "d"), variant="error", id="btn_remove"),
                                 classes="add_row",
                                 id="member_actions_row",
                             ),
                             Container(
-                                Static("[bold]Invite member[/bold]", classes="section_header"),
-                                Static("Email address", classes="team_field_label"),
-                                Input(placeholder="Email", id="input_invite_email"),
-                                Static("Team role", classes="team_field_label"),
+                                Static(tr("[bold]Invite member[/bold]"), classes="section_header"),
+                                Static(tr("Email address"), classes="team_field_label"),
+                                Input(placeholder=tr("Email"), id="input_invite_email"),
+                                Static(tr("Team role"), classes="team_field_label"),
                                 Select(
                                     options=_ROLE_OPTIONS,
                                     value="member",
@@ -348,15 +376,15 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                                     id="select_invite_role",
                                 ),
                                 Horizontal(
-                                    Button(action_label("Send invite", "ctrl+s"), variant="primary", id="btn_send_invite"),
-                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_invite"),
+                                    Button(action_label(tr("Send invite"), "ctrl+s"), variant="primary", id="btn_send_invite"),
+                                    Button(action_label(tr("Cancel"), "esc"), variant="default", id="btn_cancel_invite"),
                                     classes="form_actions_row",
                                 ),
                                 id="invite_form",
                             ),
                             Container(
-                                Static("[bold]Change role[/bold]", id="change_role_header", classes="section_header"),
-                                Static("New team role", classes="team_field_label"),
+                                Static(tr("[bold]Change role[/bold]"), id="change_role_header", classes="section_header"),
+                                Static(tr("New team role"), classes="team_field_label"),
                                 Select(
                                     options=_ROLE_OPTIONS,
                                     value="member",
@@ -364,8 +392,8 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                                     id="select_change_role",
                                 ),
                                 Horizontal(
-                                    Button(action_label("Save role", "ctrl+s"), variant="primary", id="btn_save_role"),
-                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_change_role"),
+                                    Button(action_label(tr("Save role"), "ctrl+s"), variant="primary", id="btn_save_role"),
+                                    Button(action_label(tr("Cancel"), "esc"), variant="default", id="btn_cancel_change_role"),
                                     classes="form_actions_row",
                                 ),
                                 id="change_role_form",
@@ -376,13 +404,13 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
                         # --- Shared Servers section (curved card) ---
                         Container(
-                            Static("[bold]Shared servers[/bold]", id="section_servers", classes="section_header"),
-                            Static("Connect to a shared server or review the hosts available to this team.", classes="team_section_hint"),
+                            Static(tr("[bold]Shared servers[/bold]"), id="section_servers", classes="section_header"),
+                            Static(tr("Connect to a shared server or review the hosts available to this team."), classes="team_section_hint"),
                             Vertical(
                                 Static("", id="team_onboarding_text"),
                                 Horizontal(
-                                    Button(action_label("Share server", "g"), variant="primary", compact=True, id="btn_team_onboarding_go"),
-                                    Button(action_label("Dismiss", "z"), variant="default", compact=True, id="btn_team_onboarding_dismiss"),
+                                    Button(action_label(tr("Share server"), "g"), variant="primary", compact=True, id="btn_team_onboarding_go"),
+                                    Button(action_label(tr("Dismiss"), "z"), variant="default", compact=True, id="btn_team_onboarding_dismiss"),
                                     classes="team_onboarding_actions",
                                 ),
                                 id="team_onboarding_strip",
@@ -390,53 +418,54 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                             BusyIndicator(id="team_servers_busy"),
                             PlannedTable(id="servers_table"),
                             Horizontal(
-                                Button(action_label("Connect", "o"), variant="success", id="btn_connect_shared"),
-                                Button(action_label("Share server", "h"), variant="primary", id="btn_share"),
-                                Button(action_label("Share all", "a"), variant="default", id="btn_share_all"),
-                                Button(action_label("Bind vault key", "b"), variant="default", id="btn_bind_shared_key"),
+                                Button(action_label(tr("Connect"), "o"), variant="success", id="btn_connect_shared"),
+                                Button(action_label(tr("Share server"), "h"), variant="primary", id="btn_share"),
+                                Button(action_label(tr("Share all"), "a"), variant="default", id="btn_share_all"),
+                                Button(action_label(tr("Bind vault key"), "b"), variant="default", id="btn_bind_shared_key"),
                                 classes="add_row",
                                 id="server_actions_row",
                             ),
                             Horizontal(
-                                Button(action_label("Remove server", "x"), variant="error", id="btn_remove_server"),
-                                Button(action_label("Remove multiple", "X"), variant="error", id="btn_remove_servers"),
+                                Button(action_label(tr("Remove server"), "x"), variant="error", id="btn_remove_server"),
+                                Button(action_label(tr("Remove multiple"), "X"), variant="error", id="btn_remove_servers"),
                                 classes="add_row",
                                 id="server_remove_actions_row",
                             ),
                             Container(
-                                Static("[bold]Share server[/bold]", classes="section_header"),
-                                Static("Server to share", classes="team_field_label"),
+                                Static(tr("[bold]Share server[/bold]"), classes="section_header"),
+                                Static(tr("Server to share"), classes="team_field_label"),
                                 Select(
-                                    options=[("(no servers available)", Select.BLANK)],
+                                    options=[(tr("(no servers available)"), Select.BLANK)],
                                     value=Select.BLANK,
+                                    prompt=tr("Select"),
                                     allow_blank=True,
                                     id="select_share_instance",
                                 ),
                                 Horizontal(
-                                    Button(action_label("Add custom server", "ctrl+o"), variant="default", id="btn_team_add_custom"),
+                                    Button(action_label(tr("Add custom server"), "ctrl+o"), variant="default", id="btn_team_add_custom"),
                                     id="share_empty_actions",
                                 ),
                                 Select(
-                                    [("Public address", "public"), ("Private address", "private")],
+                                    [(tr("Public address"), "public"), (tr("Private address"), "private")],
                                     value="public",
                                     allow_blank=False,
                                     id="select_share_address",
                                 ),
                                 Static("", id="share_address_note"),
-                                Static("SSH username", classes="team_field_label"),
+                                Static(tr("SSH username"), classes="team_field_label"),
                                 Input(
-                                    placeholder="SSH username (optional — leave blank for cloud default)",
+                                    placeholder=tr("SSH username (optional — leave blank for cloud default)"),
                                     id="input_share_username",
                                 ),
-                                Static("SSH port", classes="team_field_label"),
+                                Static(tr("SSH port"), classes="team_field_label"),
                                 Input(
-                                    placeholder="SSH port (default 22)",
+                                    placeholder=tr("SSH port (default 22)"),
                                     id="input_share_port",
                                     type="integer",
                                 ),
                                 Horizontal(
-                                    Button(action_label("Share", "ctrl+s"), variant="primary", id="btn_confirm_share"),
-                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_share"),
+                                    Button(action_label(tr("Share"), "ctrl+s"), variant="primary", id="btn_confirm_share"),
+                                    Button(action_label(tr("Cancel"), "esc"), variant="default", id="btn_cancel_share"),
                                     classes="form_actions_row",
                                 ),
                                 id="share_server_form",
@@ -451,61 +480,61 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                     Horizontal(
                         # --- Shared Configs section (curved card) ---
                         Container(
-                            Static("[bold]Shared configs[/bold]", id="section_configs", classes="section_header"),
+                            Static(tr("[bold]Shared configs[/bold]"), id="section_configs", classes="section_header"),
                             Static(
-                                "[dim]Push a sanitised snapshot of your local config "
-                                "(connection profiles, scan rules, custom servers) so "
-                                "teammates can pull it as a baseline.[/dim]",
+                                tr("[dim]Push a sanitised snapshot of your local config "
+                                   "(connection profiles, scan rules, custom servers) so "
+                                   "teammates can pull it as a baseline.[/dim]"),
                                 id="configs_hint",
                             ),
                             RedrawnTable(id="configs_table"),
                             Horizontal(
-                                Button(action_label("Push current", "p"), variant="primary", id="btn_push_config"),
-                                Button(action_label("Pull latest", "u"), variant="default", id="btn_pull_config"),
+                                Button(action_label(tr("Push current"), "p"), variant="primary", id="btn_push_config"),
+                                Button(action_label(tr("Pull latest"), "u"), variant="default", id="btn_pull_config"),
                                 classes="add_row",
                                 id="config_actions_row",
                             ),
                             Container(
-                                Static("[bold]Push current config[/bold]", classes="section_header"),
+                                Static(tr("[bold]Push current config[/bold]"), classes="section_header"),
                                 Static("", id="push_config_servers_label"),
                                 SelectionList(id="push_config_servers"),
                                 Horizontal(
-                                    Button(action_label("Select all", "ctrl+l"), variant="default", id="btn_push_servers_all"),
-                                    Button(action_label("Select none", "ctrl+n"), variant="default", id="btn_push_servers_none"),
+                                    Button(action_label(tr("Select all"), "ctrl+l"), variant="default", id="btn_push_servers_all"),
+                                    Button(action_label(tr("Select none"), "ctrl+n"), variant="default", id="btn_push_servers_none"),
                                     classes="form_actions_row",
                                     id="push_config_server_actions",
                                 ),
                                 Static("", id="push_config_profiles"),
                                 Static("", id="push_config_preview"),
-                                Static("Description (optional)", classes="team_field_label"),
+                                Static(tr("Description (optional)"), classes="team_field_label"),
                                 Input(
-                                    placeholder="Description (optional — e.g. 'Adds staging bastion')",
+                                    placeholder=tr("Description (optional — e.g. 'Adds staging bastion')"),
                                     id="input_push_description",
                                 ),
                                 Horizontal(
-                                    Button(action_label("Push", "ctrl+s"), variant="primary", id="btn_confirm_push_config"),
-                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_push_config"),
+                                    Button(action_label(tr("Push"), "ctrl+s"), variant="primary", id="btn_confirm_push_config"),
+                                    Button(action_label(tr("Cancel"), "esc"), variant="default", id="btn_cancel_push_config"),
                                     classes="form_actions_row",
                                 ),
                                 id="push_config_form",
                             ),
                             Container(
-                                Static("[bold]Pull latest config[/bold]", classes="section_header"),
+                                Static(tr("[bold]Pull latest config[/bold]"), classes="section_header"),
                                 Static("", id="pull_config_preview"),
                                 Static(
-                                    "[$text-warning]Pulling REPLACES your local connection profiles, "
-                                    "connection rules, scan rules, and custom servers with the "
-                                    "team's version. AI / cloud-provider / personal settings are "
-                                    "untouched.[/$text-warning]",
+                                    tr("[$text-warning]Pulling REPLACES your local connection profiles, "
+                                       "connection rules, scan rules, and custom servers with the "
+                                       "team's version. AI / cloud-provider / personal settings are "
+                                       "untouched.[/$text-warning]"),
                                     id="pull_config_warning",
                                 ),
                                 Horizontal(
-                                    Button(action_label("Open connection settings", "ctrl+t"), variant="default", id="btn_team_conn_settings"),
+                                    Button(action_label(tr("Open connection settings"), "ctrl+t"), variant="default", id="btn_team_conn_settings"),
                                     id="pull_config_refused_actions",
                                 ),
                                 Horizontal(
-                                    Button("Apply", variant="warning", id="btn_confirm_pull_config"),
-                                    Button(action_label("Cancel", "esc"), variant="default", id="btn_cancel_pull_config"),
+                                    Button(tr("Apply"), variant="warning", id="btn_confirm_pull_config"),
+                                    Button(action_label(tr("Cancel"), "esc"), variant="default", id="btn_cancel_pull_config"),
                                     classes="form_actions_row",
                                 ),
                                 id="pull_config_form",
@@ -529,7 +558,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                     id="team_document",
                 ),
                 Horizontal(
-                    Button("Back", variant="default", id="btn_back"),
+                    Button(tr("Back"), variant="default", id="btn_back"),
                     id="team_return_actions",
                 ),
 
@@ -589,28 +618,28 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     def _setup_tables(self) -> None:
         teams_tbl = self.query_one("#teams_table", DataTable)
         teams_tbl.cursor_type = "row"
-        teams_tbl.add_columns("Name", "Role", "Members")
+        teams_tbl.add_columns(tr("Name"), tr("Role"), tr("Members"))
 
         members_tbl = self.query_one("#members_table", DataTable)
         members_tbl.cursor_type = "row"
-        members_tbl.add_columns("Email", "Role", "Status")
+        members_tbl.add_columns(tr("Email"), tr("Role"), tr("Status"))
 
         servers_tbl = self.query_one("#servers_table", DataTable)
         servers_tbl.cursor_type = "row"
-        servers_tbl.add_columns("Name", "Hostname", "Region", "Vault key")
+        servers_tbl.add_columns(tr("Name"), tr("Hostname"), tr("Region"), tr("Vault key"))
         if isinstance(servers_tbl, PlannedTable):
             servers_tbl.set_plan_handler(self._replan_servers_table)
 
         configs_tbl = self.query_one("#configs_table", DataTable)
         configs_tbl.cursor_type = "row"
-        configs_tbl.add_columns("Version", "Description", "Pushed", "Pushed by")
+        configs_tbl.add_columns(tr("Version"), tr("Description"), tr("Pushed"), tr("Pushed by"))
 
     # ------------------------------------------------------------------
     # Visibility helpers
     # ------------------------------------------------------------------
 
     def _show_no_auth_state(self) -> None:
-        self.query_one("#team_workspace_summary", Static).update("Sign in to view your teams and their shared access.")
+        self.query_one("#team_workspace_summary", Static).update(tr("Sign in to view your teams and their shared access."))
         self.query_one("#no_auth_notice").display = True
         self.query_one("#no_auth_actions").display = True
         self.query_one("#section_teams").display = False
@@ -701,9 +730,9 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#share_empty_actions").display = not bool(options)
         self._refresh_onboarding_strip()
         if not options:
-            select.set_options([("(no servers available)", Select.BLANK)])
+            select.set_options([(tr("(no servers available)"), Select.BLANK)])
             select.value = Select.BLANK
-            self.notify("No servers available to share.", severity="warning")
+            self.notify(tr("No servers available to share."), severity="warning")
             return
         select.set_options(options)
         # Default to the first instance with a usable hostname.
@@ -743,17 +772,17 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if not private:
             return
         select.set_options([
-            (Text(f"Public address ({self._display_server_address(public)})"), "public"),
-            (Text(f"Private address ({self._display_server_address(private)})"), "private"),
+            (Text(tr("Public address ({address})", address=self._display_server_address(public))), "public"),
+            (Text(tr("Private address ({address})", address=self._display_server_address(private))), "private"),
         ])
         behind_bastion = defaults.get(SHARE_ADDRESS) == private
         select.value = "private" if behind_bastion else "public"
         note.update(Text(
-            "Your connection rules reach this server through a bastion, so its private address is "
-            "chosen: members need the same rule (push it with the team config)."
+            tr("Your connection rules reach this server through a bastion, so its private address is "
+               "chosen: members need the same rule (push it with the team config).")
             if behind_bastion else
-            "Members connect to the address you share. Choose the private one if they reach the "
-            "server through a bastion."
+            tr("Members connect to the address you share. Choose the private one if they reach the "
+               "server through a bastion.")
         ))
 
     def _share_defaults(self, instance: dict) -> dict:
@@ -816,7 +845,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             else email
         )
         self.query_one("#change_role_header", Static).update(
-            Text(f"Change role: {terminal_safe(display_email)}", style="bold")
+            Text(tr("Change role: {email}", email=terminal_safe(display_email)), style="bold")
         )
         role_select = self.query_one("#select_change_role", Select)
         role_select.set_options(self._role_options_for_caller())
@@ -884,19 +913,19 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             has_local = bool(real_fleet_rows(self.app))
             if not has_local:
                 self._onboarding_action = "add_custom"
-                text.update("Next step: add a custom server or refresh cloud servers to share with this team.")
-                go_btn.label = action_label("Add custom server", "g")
+                text.update(tr("Next step: add a custom server or refresh cloud servers to share with this team."))
+                go_btn.label = action_label(tr("Add custom server"), "g")
             else:
                 self._onboarding_action = "share"
-                text.update("Next step: share a server with your team, then bind a team vault SSH key.")
-                go_btn.label = action_label("Share server", "g")
+                text.update(tr("Next step: share a server with your team, then bind a team vault SSH key."))
+                go_btn.label = action_label(tr("Share server"), "g")
             strip.display = True
             return
-        unbound = any(self._shared_key_status(row) == "Not bound" for row in self._shared_servers)
+        unbound = any(self._is_unbound(row) for row in self._shared_servers)
         if unbound:
             self._onboarding_action = "bind"
-            text.update("Next step: bind a team vault SSH key so members connect without manual key files.")
-            go_btn.label = action_label("Bind vault key", "g")
+            text.update(tr("Next step: bind a team vault SSH key so members connect without manual key files."))
+            go_btn.label = action_label(tr("Bind vault key"), "g")
             strip.display = True
             return
         strip.display = False
@@ -913,13 +942,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         (pending and accepted), plus an optional ``user`` object with ``name``.
         Older shapes used ``email`` directly — we tolerate both.
         """
-        return (
-            member.get("invitation_email")
-            or member.get("email")
-            or (member.get("user") or {}).get("name")
-            or (member.get("user") or {}).get("email")
-            or "unknown"
-        )
+        return _member_address(member) or trc("member without a name", "unknown")
 
     @staticmethod
     def _format_seat_line(team: dict, members: list[dict]) -> str:
@@ -935,29 +958,29 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         used = len(members)
         cap = team.get("max_seats") or 0
         if cap <= 0:
-            return f"Seats: {used} (no active Teams subscription)"
-        return f"Seats: {used} / {cap}"
+            return tr("Seats: {used} (no active Teams subscription)", used=used)
+        return tr("Seats: {used} / {cap}", used=used, cap=cap)
 
     @staticmethod
     def _format_status(member: dict) -> str:
         """Derive Status from ``is_accepted`` + ``invitation_expires_at``."""
         if member.get("is_accepted"):
-            return "Active"
+            return tr("Active")
         expires = member.get("invitation_expires_at")
         if not expires:
-            return "Invited"
+            return tr("Invited")
         try:
             expires_dt = datetime.fromisoformat(expires.replace("Z", "+00:00"))
             remaining = expires_dt - datetime.now(timezone.utc)
             days = remaining.days
             if remaining.total_seconds() <= 0:
-                return "Invited (expired)"
+                return tr("Invited (expired)")
             if days >= 1:
-                return f"Invited (expires in {days}d)"
+                return tr("Invited (expires in {days}d)", days=days)
             hours = max(int(remaining.total_seconds() // 3600), 1)
-            return f"Invited (expires in {hours}h)"
+            return tr("Invited (expires in {hours}h)", hours=hours)
         except (ValueError, AttributeError):
-            return "Invited"
+            return tr("Invited")
 
     # ------------------------------------------------------------------
     # Async workers
@@ -966,11 +989,11 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _load_teams(self) -> None:
         team_svc = getattr(self.app, "team_service", None)
         if team_svc is None:
-            self.query_one("#team_workspace_summary", Static).update("Team service is unavailable.")
-            self.notify("Team service not available.", severity="warning")
+            self.query_one("#team_workspace_summary", Static).update(tr("Team service is unavailable."))
+            self.notify(tr("Team service not available."), severity="warning")
             return
         indicator = self.query_one("#team_list_busy", BusyIndicator)
-        indicator.start("Loading teams…")
+        indicator.start(tr("Loading teams…"))
         try:
             teams = await team_svc.list_teams()
             from servonaut.screens._team_share import set_cached_teams
@@ -983,8 +1006,8 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify(str(exc), severity="warning", timeout=10, markup=False)
         except Exception as exc:
             logger.error("Failed to load teams: %s", exc)
-            self.query_one("#team_workspace_summary", Static).update("Could not load teams. Check the error notification for details.")
-            self.notify(f"Failed to load teams: {exc}", severity="error", markup=False)
+            self.query_one("#team_workspace_summary", Static).update(tr("Could not load teams. Check the error notification for details."))
+            self.notify(tr("Failed to load teams: {error}", error=exc), severity="error", markup=False)
         finally:
             indicator.stop()
 
@@ -998,12 +1021,12 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if keep_view:
             self._team_load_generation += 1
             self._loaded_team_slug = None
-            self._render_team_header("Refreshing team details…")
+            self._render_team_header(tr("Refreshing team details…"))
         else:
             self._invalidate_team_detail(slug)
         generation = self._team_load_generation
         indicator = self.query_one("#team_detail_busy", BusyIndicator)
-        indicator.start("Loading team details…")
+        indicator.start(tr("Loading team details…"))
         try:
             team = await team_svc.get_team(slug)
             members = team.get("members", [])
@@ -1050,11 +1073,11 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             indicator.stop()
             self._loaded_team_slug = None
             if keep_view:
-                self._render_team_header("Could not refresh. Showing the last view; refresh before making server changes.")
+                self._render_team_header(tr("Could not refresh. Showing the last view; refresh before making server changes."))
             else:
                 self._invalidate_team_detail(slug)
             logger.error("Failed to load team detail", exc_info=True)
-            self.notify(f"Failed to load team: {exc}", severity="error", markup=False)
+            self.notify(tr("Failed to load team: {error}", error=exc), severity="error", markup=False)
         finally:
             if generation == self._team_load_generation:
                 indicator.stop()
@@ -1063,13 +1086,16 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         name = terminal_safe(self._current_team_name or self._current_team_slug or "")
         if self.app.demo_mode and self.app.redaction_service:
             name = self.app.redaction_service.redact_name(name)
-        text = Text.assemble((f"Team: {name}", "bold"), f"\n{self._team_seat_line}")
+        text = Text.assemble((tr("Team: {name}", name=name), "bold"), f"\n{self._team_seat_line}")
         if self._has_team_detail:
-            role = role_label(self._current_team_role) or "Unknown"
-            text.append(
-                f"\nYour role: {role}   Members: {len(self._members)}   "
-                f"Shared servers: {len(self._shared_servers)}   Config versions: {len(self._team_configs)}"
+            role = (_role_name(self._current_team_role) if self._current_team_role else "") or tr("Unknown")
+            summary = tr(
+                "Your role: {role}   Members: {members}   "
+                "Shared servers: {servers}   Config versions: {versions}",
+                role=role, members=len(self._members),
+                servers=len(self._shared_servers), versions=len(self._team_configs),
             )
+            text.append(f"\n{summary}")
         if status:
             text.append(f"\n{status}")
         self.query_one("#team_header", Static).update(text)
@@ -1146,7 +1172,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             body[0] = f"[$text-warning]{body[0]}[/$text-warning]"
         elif view["unusable_pattern"]:
             body = [
-                f"[$text-warning]{line}[/$text-warning]" if raw.startswith("No command can run")
+                f"[$text-warning]{line}[/$text-warning]" if raw.startswith("No command can run")  # not-ui: service text
                 else line
                 for raw, line in zip(lines, body)
             ]
@@ -1196,11 +1222,11 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         from servonaut.screens._demo_resolve import real_instance_id
 
         if not self._shared_servers:
-            self.notify("This team shares no servers yet.", severity="warning")
+            self.notify(tr("This team shares no servers yet."), severity="warning")
             return None
         index = self.query_one("#servers_table", DataTable).cursor_row
         if not 0 <= index < len(self._shared_servers):
-            self.notify("Select a shared server first.", severity="warning")
+            self.notify(tr("Select a shared server first."), severity="warning")
             return None
         server_id = str(self._shared_servers[index].get("id") or "")
         for row in getattr(self.app, "instances", None) or []:
@@ -1211,7 +1237,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             ):
                 return row
         self.notify(
-            "That server is not in the server list yet: open the team again.",
+            tr("That server is not in the server list yet: open the team again."),
             severity="warning",
         )
         return None
@@ -1254,7 +1280,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
             clear_cached_teams(self.app)
             self._hide_create_form()
-            self.notify(f"Team '{name}' created.", severity="information", markup=False)
+            self.notify(tr("Team '{team}' created.", team=name), severity="information", markup=False)
             await self._load_teams()
         except APIError as exc:
             # 403 from POST /api/v1/teams has two distinct messages from backend:
@@ -1265,7 +1291,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self.notify(exc.message, severity="error", timeout=10, markup=False)
         except Exception as exc:
             logger.error("Failed to create team: %s", exc)
-            self.notify(f"Failed to create team: {exc}", severity="error", markup=False)
+            self.notify(tr("Failed to create team: {error}", error=exc), severity="error", markup=False)
 
     async def _do_invite_member(self, slug: str, email: str, role: str) -> None:
         team_svc = getattr(self.app, "team_service", None)
@@ -1277,10 +1303,12 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self._notify_invite_outcome(email, response, action="Invite")
             await self._load_team_detail(slug)
         except APIError as exc:
-            self._notify_member_write_error(exc, fallback="Failed to invite member")
+            self._notify_member_write_error(
+                exc, fallback=lambda error: tr("Failed to invite member: {error}", error=error),
+            )
         except Exception as exc:
             logger.error("Failed to invite member: %s", exc)
-            self.notify(f"Failed to invite member: {exc}", severity="error", markup=False)
+            self.notify(tr("Failed to invite member: {error}", error=exc), severity="error", markup=False)
 
     async def _do_resend_invite(self, slug: str, member_id: str, email: str) -> None:
         team_svc = getattr(self.app, "team_service", None)
@@ -1291,12 +1319,14 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self._notify_invite_outcome(email, response, action="Resend")
             await self._load_team_detail(slug)
         except APIError as exc:
-            self._notify_member_write_error(exc, fallback="Failed to resend invite")
+            self._notify_member_write_error(
+                exc, fallback=lambda error: tr("Failed to resend invite: {error}", error=error),
+            )
         except Exception as exc:
             logger.error("Failed to resend invite: %s", exc)
-            self.notify(f"Failed to resend invite: {exc}", severity="error", markup=False)
+            self.notify(tr("Failed to resend invite: {error}", error=exc), severity="error", markup=False)
 
-    def _notify_member_write_error(self, exc: APIError, *, fallback: str) -> None:
+    def _notify_member_write_error(self, exc: APIError, *, fallback: Callable[[str], str]) -> None:
         """Render a context-aware notification for invite/resend API errors.
 
         Backend may now return:
@@ -1314,21 +1344,24 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if exc.status == 402:
             if self._can_manage_admins():
                 # Owner sees the direct billing CTA.
-                hint = f"Manage your subscription at {billing_url()}."
+                notice = tr(
+                    "{message} Manage your subscription at {url}.",
+                    message=exc.message, url=billing_url(),
+                )
             else:
-                hint = "Ask the team owner to renew the Teams subscription."
-            self.notify(f"{exc.message} {hint}", severity="warning", timeout=12, markup=False)
+                notice = tr("{message} Ask the team owner to renew the Teams subscription.", message=exc.message)
+            self.notify(notice, severity="warning", timeout=12, markup=False)
             return
         if exc.status == 422:
             self.notify(
-                f"{exc.message} Remove an existing member, or upgrade the seat cap.",
+                tr("{message} Remove an existing member, or upgrade the seat cap.", message=exc.message),
                 severity="warning",
                 timeout=12,
                 markup=False,
             )
             return
         # All other 4xx — show the server's message rather than the wrapped repr.
-        self.notify(f"{fallback}: {exc.message}", severity="error", markup=False)
+        self.notify(fallback(exc.message), severity="error", markup=False)
 
     async def _do_remove_member(self, slug: str, member_id: str, email: str) -> None:
         team_svc = getattr(self.app, "team_service", None)
@@ -1339,11 +1372,11 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
             await team_svc.remove_member(slug, member_id)
             clear_cached_teams(self.app)
-            self.notify(f"Removed {email}.", severity="information", markup=False)
+            self.notify(tr("Removed {email}.", email=email), severity="information", markup=False)
             await self._load_team_detail(slug)
         except Exception as exc:
             logger.error("Failed to remove member: %s", exc)
-            self.notify(f"Failed to remove member: {exc}", severity="error", markup=False)
+            self.notify(tr("Failed to remove member: {error}", error=exc), severity="error", markup=False)
 
     async def _do_update_role(self, slug: str, member_id: str, email: str, role: str) -> None:
         team_svc = getattr(self.app, "team_service", None)
@@ -1355,13 +1388,16 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             await team_svc.update_role(slug, member_id, role)
             clear_cached_teams(self.app)
             self._hide_change_role_form()
+            changed = _ROLE_CHANGED.get(role)
             self.notify(
-                f"{email} is now {role.capitalize()}.", severity="information", markup=False,
+                changed(email) if changed
+                else tr("{email} is now {role}.", email=email, role=role.capitalize()),
+                severity="information", markup=False,
             )
             await self._load_team_detail(slug)
         except Exception as exc:
             logger.error("Failed to update role: %s", exc)
-            self.notify(f"Failed to update role: {exc}", severity="error", markup=False)
+            self.notify(tr("Failed to update role: {error}", error=exc), severity="error", markup=False)
 
     def _notify_invite_outcome(self, email: str, response: dict, *, action: str) -> None:
         """Render a context-aware notification for invite/resend responses.
@@ -1371,16 +1407,25 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         user toward "Copy accept URL" rather than silently claiming success.
         """
         if isinstance(response, dict) and response.get("email_sent") is False:
-            self.notify(
-                f"{action} recorded for {email} — email delivery failed. "
-                "Use 'Copy accept URL' to share the link manually.",
-                severity="warning",
-                timeout=10,
-                markup=False,
-            )
+            if action == "Invite":  # not-ui: action id
+                notice = tr(
+                    "Invite recorded for {email} — email delivery failed. "
+                    "Use 'Copy accept URL' to share the link manually.",
+                    email=email,
+                )
+            else:
+                notice = tr(
+                    "Resend recorded for {email} — email delivery failed. "
+                    "Use 'Copy accept URL' to share the link manually.",
+                    email=email,
+                )
+            self.notify(notice, severity="warning", timeout=10, markup=False)
         else:
-            verb = "sent" if action == "Invite" else "resent"
-            self.notify(f"Invite {verb} to {email}.", severity="information", markup=False)
+            notice = (
+                tr("Invite sent to {email}.", email=email) if action == "Invite"  # not-ui: action id
+                else tr("Invite resent to {email}.", email=email)
+            )
+            self.notify(notice, severity="information", markup=False)
 
     async def _do_push_server(self, slug: str, server_data: dict) -> None:
         team_svc = getattr(self.app, "team_service", None)
@@ -1390,7 +1435,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             await team_svc.push_server(slug, server_data)
             self._hide_share_server_form()
             self.notify(
-                f"Server '{server_data.get('name', '')}' shared with team.",
+                tr("Server '{server}' shared with team.", server=server_data.get("name", "")),
                 severity="information",
                 markup=False,
             )
@@ -1411,10 +1456,10 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         except APIError as exc:
             logger.error("Failed to share server (%s): %s", exc.status, exc.message)
             # Backend 409 example: "A server with this hostname is already shared."
-            self.notify(f"Failed to share server: {exc.message}", severity="error", markup=False)
+            self.notify(tr("Failed to share server: {error}", error=exc.message), severity="error", markup=False)
         except Exception as exc:
             logger.error("Failed to share server: %s", exc)
-            self.notify(f"Failed to share server: {exc}", severity="error", markup=False)
+            self.notify(tr("Failed to share server: {error}", error=exc), severity="error", markup=False)
 
     # ------------------------------------------------------------------
     # Table population
@@ -1443,7 +1488,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 owned_count += 1
             table.add_row(
                 cell(terminal_safe(_s(team.get("name", "")))),
-                cell(role_label(role)),
+                cell(_role_name(role)),
                 cell(terminal_safe(team.get("member_count", ""))),
                 key=slug,
             )
@@ -1453,8 +1498,12 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         self.query_one("#btn_create_team").display = owned_count == 0
         self.call_after_refresh(self.refresh_bindings)
         self.query_one("#team_workspace_summary", Static).update(
-            f"{len(teams)} team{'s' if len(teams) != 1 else ''} available. Select a team and choose View team."
-            if teams else "No teams yet. Create a team or ask a team owner to invite you."
+            trn(
+                "{count} team available. Select a team and choose View team.",
+                "{count} teams available. Select a team and choose View team.",
+                count=len(teams),
+            )
+            if teams else tr("No teams yet. Create a team or ask a team owner to invite you.")
         )
 
     def _populate_members_table(self, members: list[dict]) -> None:
@@ -1469,7 +1518,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         for member in members:
             table.add_row(
                 cell(terminal_safe(_s(self._member_display_email(member)))),
-                cell(role_label(member.get("role", ""))),
+                cell(_role_name(member.get("role", ""))),
                 self._format_status(member),
             )
 
@@ -1496,12 +1545,12 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 pushed_by = self.app.redaction_service.redact_name(pushed_by)
             created = (cfg.get("created_at") or "")[:10]  # YYYY-MM-DD portion
-            table.add_row(str(version), cell(_s(description)), created, cell(pushed_by), key=str(cfg.get("id", "")))
+            table.add_row(cell(str(version)), cell(_s(description)), cell(created), cell(pushed_by), key=str(cfg.get("id", "")))
 
     def _config_author(self, config: dict) -> str:
         author = config.get("pushed_by")
         if isinstance(author, dict):
-            return str(author.get("name") or author.get("display_name") or author.get("email") or "Unknown member")
+            return str(author.get("name") or author.get("display_name") or author.get("email") or tr("Unknown member"))
         if config.get("pushed_by_name"):
             return str(config["pushed_by_name"])
         for member in self._members:
@@ -1511,7 +1560,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 return str(user.get("name") or user.get("email") or self._member_display_email(member))
         if isinstance(author, str) and author and not author.isdecimal():
             return author
-        return "Former member" if author is not None else "Unknown member"
+        return tr("Former member") if author is not None else tr("Unknown member")
 
     def _hide_push_config_form(self) -> None:
         self.query_one("#push_config_form").display = False
@@ -1532,7 +1581,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         config_manager = getattr(self.app, "config_manager", None)
         config = config_manager.get() if config_manager is not None else None
         if config is None:
-            self.notify("Local config not available.", severity="error")
+            self.notify(tr("Local config not available."), severity="error")
             return
         servers = list(config.custom_servers)
         self._push_server_names = [server.name for server in servers]
@@ -1563,7 +1612,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         names = [_name(server.name) for server in servers]
         # Names padded to the longest one, so the hosts line up in a column.
-        width = max((len(name) for name in names), default=0)
+        width = max((cell_len(name) for name in names), default=0)
         # Pushing one of these would hide the team's row from members behind
         # a copy without the team's key: say so, and never tick it for them.
         shared = set(shared_custom_servers(servers, self._team_shared_servers()))
@@ -1571,8 +1620,8 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         listing.clear_options()
         listing.add_options([
             Selection(
-                f"{markup_literal(name.ljust(width))}  [dim]{markup_literal(_host(server.host))}[/dim]"
-                + ("  [dim](already shared, with the team key)[/dim]"
+                f"{markup_literal(name + ' ' * (width - cell_len(name)))}  [dim]{markup_literal(_host(server.host))}[/dim]"
+                + (f"  [dim]{tr('(already shared, with the team key)')}[/dim]"
                    if server.name in shared else ""),
                 server.name,
                 server.name in selected,
@@ -1584,9 +1633,9 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         listing.display = bool(servers)
         self.query_one("#push_config_server_actions").display = bool(servers)
         self.query_one("#push_config_servers_label", Static).update(
-            "[bold]Custom servers[/bold] [dim]— only the ticked ones are shared[/dim]"
+            tr("[bold]Custom servers[/bold] [dim]— only the ticked ones are shared[/dim]")
             if servers
-            else "[dim]No custom servers in your config.[/dim]"
+            else tr("[dim]No custom servers in your config.[/dim]")
         )
 
     def _team_shared_servers(self) -> list[dict]:
@@ -1599,8 +1648,10 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         """*names* as plain text, demo-safe, the first *limit* of them."""
         demo = self.app.demo_mode and self.app.redaction_service
         shown = [self.app.redaction_service.redact_name(name) if demo else name for name in names[:limit]]
-        text = ", ".join(terminal_safe(str(name)) for name in shown)
-        return text + (f" and {len(names) - limit} more" if len(names) > limit else "")
+        text = trc("between items of a list", ", ").join(terminal_safe(str(name)) for name in shown)
+        if len(names) <= limit:
+            return text
+        return trn("{names} and {count} more", "{names} and {count} more", count=len(names) - limit, names=text)
 
     def _push_selected_servers(self) -> list[str]:
         """Names of the custom servers ticked in the push form."""
@@ -1624,29 +1675,33 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         profiles = payload["connection_profiles"]
         if profiles:
             names = [_name(profile["name"]) for profile in profiles]
-            width = max(len(name) for name in names)
-            lines = ["[bold]Connection profiles[/bold] [dim]— all of them are shared[/dim]"]
+            width = max(cell_len(name) for name in names)
+            lines = [tr("[bold]Connection profiles[/bold] [dim]— all of them are shared[/dim]")]
             lines += [
-                f"  • {markup_literal(name.ljust(width))}  "
+                f"  • {markup_literal(name + ' ' * (width - cell_len(name)))}  "
                 f"[dim]{markup_literal(_host(self._profile_route(profile)))}[/dim]"
                 for name, profile in zip(names, profiles)
             ]
         else:
-            lines = ["[dim]No connection profiles in your config.[/dim]"]
+            lines = [tr("[dim]No connection profiles in your config.[/dim]")]
         self.query_one("#push_config_profiles", Static).update("\n".join(lines))
 
-        preview = (
-            f"Will share: [bold]{summary['custom_servers']}[/bold] of "
-            f"{len(self._push_server_names)} custom servers, "
-            f"[bold]{summary['connection_profiles']}[/bold] connection profiles, "
-            f"[bold]{summary['connection_rules']}[/bold] connection rules, "
-            f"[bold]{summary['scan_rules']}[/bold] scan rules."
+        preview = tr(
+            "Will share: [bold]{servers}[/bold] of {total} custom servers, "
+            "[bold]{profiles}[/bold] connection profiles, "
+            "[bold]{rules}[/bold] connection rules, "
+            "[bold]{scans}[/bold] scan rules.",
+            servers=summary["custom_servers"], total=len(self._push_server_names),
+            profiles=summary["connection_profiles"], rules=summary["connection_rules"],
+            scans=summary["scan_rules"],
         )
         if summary["stripped_paths"]:
-            preview += (
-                f"\n[$text-warning]{summary['stripped_paths']} local SSH key path(s) will be "
-                "stripped — teammates must re-bind them locally.[/$text-warning]"
+            warning = tr(
+                "[$text-warning]{total} local SSH key path(s) will be "
+                "stripped — teammates must re-bind them locally.[/$text-warning]",
+                total=summary["stripped_paths"],
             )
+            preview = f"{preview}\n{warning}"
         self.query_one("#push_config_preview", Static).update(preview)
 
     @staticmethod
@@ -1655,10 +1710,10 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         bastion = profile.get("bastion_host") or ""
         if bastion:
             user = profile.get("bastion_user") or ""
-            return f"bastion {user}@{bastion}" if user else f"bastion {bastion}"
+            return tr("bastion {host}", host=f"{user}@{bastion}" if user else bastion)
         if profile.get("proxy_command"):
-            return f"proxy command {profile['proxy_command']}"
-        return "no bastion"
+            return tr("proxy command {command}", command=profile["proxy_command"])
+        return tr("no bastion")
 
     def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged) -> None:
         """Keep the push preview in step with the ticked custom servers."""
@@ -1675,16 +1730,23 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if not options:
             return []
         lines = [
-            f"This team configuration sets {len(options)} SSH {'option' if len(options) == 1 else 'options'} that run programs on this "
-            "computer. Servonaut will not use them, and connections that need them are refused, "
-            "until you allow each one in Settings > Connections."
+            trn(
+                "This team configuration sets {count} SSH option that runs programs on this "
+                "computer. Servonaut will not use it, and connections that need it are refused, "
+                "until you allow it in Settings > Connections.",
+                "This team configuration sets {count} SSH options that run programs on this "
+                "computer. Servonaut will not use them, and connections that need them are refused, "
+                "until you allow each one in Settings > Connections.",
+                count=len(options),
+            )
         ]
         lines.extend(
             "  • " + markup_literal(terminal_safe(f"{item['where']}: {item['option']}"))
             for item in options[:5]
         )
         if len(options) > 5:
-            lines.append(f"  and {len(options) - 5} more")
+            more = trn("and {count} more", "and {count} more", count=len(options) - 5)
+            lines.append(f"  {more}")
         return lines
 
     def _team_for_options(self) -> dict:
@@ -1700,25 +1762,40 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         config_manager = getattr(self.app, "config_manager", None)
         config = config_manager.get() if config_manager is not None else None
         if config is None:
-            self.notify("Local config not available.", severity="error")
+            self.notify(tr("Local config not available."), severity="error")
             return
         diff = diff_against_local(config, remote_payload, shared_servers=self._team_shared_servers())
-        lines = ["Pull will replace these sections (current → after):"]
+        lines = [tr("Pull will replace these sections (current → after):")]
         for section in ("connection_profiles", "connection_rules", "scan_rules", "custom_servers"):
             d = diff[section]
-            change_hint = "[$text-success]no change[/$text-success]" if d["local"] == d["after"] else f"[bold]{d['local']} → {d['after']}[/bold]"
-            lines.append(f"  • {section.replace('_', ' ').title()}: {change_hint}")
+            if d["local"] == d["after"]:
+                line = tr(
+                    "{section}: [$text-success]no change[/$text-success]",
+                    section=_SECTION_NAME[section],
+                )
+            else:
+                line = tr(
+                    "{section}: [bold]{before} → {after}[/bold]",
+                    section=_SECTION_NAME[section], before=d["local"], after=d["after"],
+                )
+            lines.append(f"  • {line}")
             removed = diff["removed"][section]
             if removed:
-                lines.append(f"      [dim]Removes yours: {markup_literal(self._names_for_display(removed))}[/dim]")
+                note = tr("Removes yours: {names}", names=markup_literal(self._names_for_display(removed)))
+                lines.append(f"      [dim]{note}[/dim]")
         skipped = diff["skipped_custom_servers"]
         if skipped:
-            lines.append(
-                "Not added, the team already shares it (members connect with the team key): "
-                + markup_literal(self._names_for_display(skipped))
-            )
+            lines.append(tr(
+                "Not added, the team already shares it (members connect with the team key): {names}",
+                names=markup_literal(self._names_for_display(skipped)),
+            ))
         if diff["kept_key_paths"]:
-            lines.append(f"  {_kept_key_paths_text(diff['kept_key_paths'])}: a team config never carries key paths.")
+            kept_note = trn(
+                "{count} entry keeps your own SSH key path: a team config never carries key paths.",
+                "{count} entries keep your own SSH key paths: a team config never carries key paths.",
+                count=diff["kept_key_paths"],
+            )
+            lines.append(f"  {kept_note}")
         lines.extend(self._refused_options_lines(diff["refused_options"]))
         self.query_one("#pull_config_preview", Static).update("\n".join(lines))
         self.query_one("#pull_config_refused_actions").display = bool(diff["refused_options"])
@@ -1731,7 +1808,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     @staticmethod
     def _shared_key_status(server: dict, *, redactor: Any = None) -> str:
         if (server.get("ssh_ca") or {}).get("enrolled"):
-            return "SSH CA"
+            return "SSH CA"  # not-ui: product name
         binding = server.get("credential_binding")
         if isinstance(binding, dict) and binding.get("source") == "servonaut_vault":
             raw_label = str(
@@ -1744,13 +1821,21 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             if raw_label and redactor is not None:
                 raw_label = redactor.redact_key_name(raw_label)
             key_label = terminal_safe(raw_label) if raw_label else ""
-            return f"Bound: {key_label}" if key_label else "Bound"
-        return "Not bound"
+            return tr("Bound: {key}", key=key_label) if key_label else tr("Bound")
+        return tr("Not bound")
+
+    @staticmethod
+    def _is_unbound(server: dict) -> bool:
+        """True when the server has neither SSH CA enrolment nor a vault key binding."""
+        if (server.get("ssh_ca") or {}).get("enrolled"):
+            return False
+        binding = server.get("credential_binding")
+        return not (isinstance(binding, dict) and binding.get("source") == "servonaut_vault")
 
     def _plan_server_columns(
         self, raw_rows: list[tuple[str, str, str, str]], available: int,
     ) -> tuple[tuple[int, int, int, int], bool]:
-        headers = ("Name", "Hostname", "Region", "Vault key")
+        headers = (tr("Name"), tr("Hostname"), tr("Region"), tr("Vault key"))
         widths = [
             max([cell_len(headers[i])] + [cell_len(row[i]) for row in raw_rows])
             for i in range(4)
@@ -1827,7 +1912,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if isinstance(table, DataTable):
             saved_row = table.cursor_row
             table.clear(columns=True)
-            table.add_columns("Name", "Hostname", "Region", "Vault key")
+            table.add_columns(tr("Name"), tr("Hostname"), tr("Region"), tr("Vault key"))
         else:
             saved_row = 0
             table.clear()
@@ -1868,7 +1953,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             if self._current_team_slug:
                 self._show_invite_form()
             else:
-                self.notify("Select a team first.", severity="warning")
+                self.notify(tr("Select a team first."), severity="warning")
 
         elif button_id == "btn_send_invite":
             self._submit_invite_member()
@@ -1975,14 +2060,14 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         try:
             row_key = table.get_row_at(row)
         except Exception:
-            self.notify("No team selected.", severity="warning")
+            self.notify(tr("No team selected."), severity="warning")
             return
 
         # Use DataTable coordinate to get the slug key
         cell_key = table.coordinate_to_cell_key(table.cursor_coordinate)
         slug = cell_key.row_key.value if cell_key and cell_key.row_key else None
         if not slug:
-            self.notify("No team selected.", severity="warning")
+            self.notify(tr("No team selected."), severity="warning")
             return
 
         if slug != self._current_team_slug or not self._has_team_detail:
@@ -1996,23 +2081,23 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     def _submit_create_team(self) -> None:
         name = self.query_one("#input_team_name", Input).value.strip()
         if not name:
-            self.notify("Team name is required.", severity="error")
+            self.notify(tr("Team name is required."), severity="error")
             self.query_one("#input_team_name", Input).focus()
             return
         self.run_worker(self._do_create_team(name), exclusive=True, name="create_team")
 
     def _submit_invite_member(self) -> None:
         if not self._current_team_slug:
-            self.notify("No team selected.", severity="warning")
+            self.notify(tr("No team selected."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can invite members.", severity="warning")
+            self.notify(tr("Only owners and admins can invite members."), severity="warning")
             return
         email = self.query_one("#input_invite_email", Input).value.strip()
         role_value = self.query_one("#select_invite_role", Select).value
         role = role_value if isinstance(role_value, str) else "member"
         if not email:
-            self.notify("Email is required.", severity="error")
+            self.notify(tr("Email is required."), severity="error")
             self.query_one("#input_invite_email", Input).focus()
             return
         self.run_worker(
@@ -2031,25 +2116,25 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _action_remove_member(self) -> None:
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can remove members.", severity="warning")
+            self.notify(tr("Only owners and admins can remove members."), severity="warning")
             return
 
         member = self._selected_member()
         if member is None:
-            self.notify("No member selected.", severity="warning")
+            self.notify(tr("No member selected."), severity="warning")
             return
 
         if (member.get("role") or "").lower() == "owner":
-            self.notify("The owner cannot be removed.", severity="warning")
+            self.notify(tr("The owner cannot be removed."), severity="warning")
             return
 
         email = self._member_display_email(member)
         member_id = member.get("id", "")
         if not member_id:
-            self.notify("Cannot resolve member id; refresh the team and try again.", severity="error")
+            self.notify(tr("Cannot resolve member id; refresh the team and try again."), severity="error")
             return
 
         slug = self._current_team_slug
@@ -2057,11 +2142,13 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         async def _confirm_and_remove() -> None:
             confirmed = await self.app.push_screen_wait(
                 ConfirmActionScreen(
-                    title="Remove member",
-                    description=with_bold_values("Remove {} from the team?", email),
-                    consequences=["Member will lose access to all shared servers"],
-                    confirm_text=email,
-                    action_label="Remove",
+                    title=tr("Remove member"),
+                    description=message_content(
+                        tr("Remove [bold]{email}[/bold] from the team?", email="${email}"), email=email,
+                    ),
+                    consequences=[tr("Member will lose access to all shared servers")],
+                    confirm_text=_member_address(member) or "unknown",  # not-ui: typed to confirm
+                    action_label=tr("Remove"),
                     severity="warning",
                 )
             )
@@ -2072,21 +2159,21 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _action_resend_invite(self) -> None:
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can resend invites.", severity="warning")
+            self.notify(tr("Only owners and admins can resend invites."), severity="warning")
             return
         member = self._selected_member()
         if member is None:
-            self.notify("No member selected.", severity="warning")
+            self.notify(tr("No member selected."), severity="warning")
             return
         if member.get("is_accepted"):
-            self.notify("This member has already accepted — nothing to resend.", severity="warning")
+            self.notify(tr("This member has already accepted — nothing to resend."), severity="warning")
             return
         member_id = member.get("id", "")
         if not member_id:
-            self.notify("Cannot resolve member id; refresh the team and try again.", severity="error")
+            self.notify(tr("Cannot resolve member id; refresh the team and try again."), severity="error")
             return
         email = self._member_display_email(member)
         self.run_worker(
@@ -2098,19 +2185,19 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_copy_accept_url(self) -> None:
         member = self._selected_member()
         if member is None:
-            self.notify("No member selected.", severity="warning")
+            self.notify(tr("No member selected."), severity="warning")
             return
         if member.get("is_accepted"):
-            self.notify("This member has already accepted.", severity="warning")
+            self.notify(tr("This member has already accepted."), severity="warning")
             return
         accept_url = member.get("accept_url")
         if not accept_url:
             # accept_url is only populated for owners/admins on pending rows.
             if not self._can_manage_members():
-                self.notify("Only owners and admins can copy accept URLs.", severity="warning")
+                self.notify(tr("Only owners and admins can copy accept URLs."), severity="warning")
             else:
                 self.notify(
-                    "No accept URL available — refresh the team or resend the invite first.",
+                    tr("No accept URL available — refresh the team or resend the invite first."),
                     severity="warning",
                 )
             return
@@ -2118,49 +2205,49 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.copy_to_clipboard(accept_url)
         except Exception as exc:  # noqa: BLE001
             logger.warning("copy_to_clipboard failed: %s", exc)
-            self.notify(f"Could not copy to clipboard: {exc}", severity="error", markup=False)
+            self.notify(tr("Could not copy to clipboard: {error}", error=exc), severity="error", markup=False)
             return
         email = self._member_display_email(member)
         self.notify(
-            f"Accept URL for {email} copied to clipboard.", severity="information", markup=False,
+            tr("Accept URL for {email} copied to clipboard.", email=email), severity="information", markup=False,
         )
 
     def _action_change_role(self) -> None:
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can change roles.", severity="warning")
+            self.notify(tr("Only owners and admins can change roles."), severity="warning")
             return
         member = self._selected_member()
         if member is None:
-            self.notify("No member selected.", severity="warning")
+            self.notify(tr("No member selected."), severity="warning")
             return
         if (member.get("role") or "").lower() == "owner":
-            self.notify("The owner role cannot be changed via the API.", severity="warning")
+            self.notify(tr("The owner role cannot be changed via the API."), severity="warning")
             return
         if (member.get("role") or "").lower() == "admin" and not self._can_manage_admins():
-            self.notify("Only the owner can demote an admin.", severity="warning")
+            self.notify(tr("Only the owner can demote an admin."), severity="warning")
             return
         self._show_change_role_form(member)
 
     def _submit_change_role(self) -> None:
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         member = self._selected_member()
         if member is None:
-            self.notify("No member selected.", severity="warning")
+            self.notify(tr("No member selected."), severity="warning")
             return
         member_id = member.get("id", "")
         if not member_id:
-            self.notify("Cannot resolve member id; refresh the team and try again.", severity="error")
+            self.notify(tr("Cannot resolve member id; refresh the team and try again."), severity="error")
             return
         role_value = self.query_one("#select_change_role", Select).value
         new_role = role_value if isinstance(role_value, str) else "member"
         # Server-side: only owners can assign 'admin'; mirror as a floor.
         if new_role == "admin" and not self._can_manage_admins():
-            self.notify("Only the owner can assign the admin role.", severity="warning")
+            self.notify(tr("Only the owner can assign the admin role."), severity="warning")
             return
         email = self._member_display_email(member)
         self.run_worker(
@@ -2174,14 +2261,14 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._server_busy:
             return
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can share servers.", severity="warning")
+            self.notify(tr("Only owners and admins can share servers."), severity="warning")
             return
         instances = self._share_inventory()
         if not instances:
-            self.notify("No servers available to share.", severity="warning")
+            self.notify(tr("No servers available to share."), severity="warning")
             return
         self._show_share_server_form(instances)
 
@@ -2217,7 +2304,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             self._open_custom_servers_add()
         elif self._onboarding_action == "bind":
             unbound_index = next(
-                (i for i, row in enumerate(self._shared_servers) if self._shared_key_status(row) == "Not bound"),
+                (i for i, row in enumerate(self._shared_servers) if self._is_unbound(row)),
                 None,
             )
             if unbound_index is not None:
@@ -2250,7 +2337,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 for i, s in enumerate(self._shared_servers)
                 if (s.get("hostname") == hostname or s.get("host") == hostname)
                 and (not name or s.get("name") == name)
-                and self._shared_key_status(s) == "Not bound"
+                and self._is_unbound(s)
             ),
             None,
         )
@@ -2279,10 +2366,10 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._server_busy or self._binding_shared_key:
             return
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can bind team vault keys.", severity="warning")
+            self.notify(tr("Only owners and admins can bind team vault keys."), severity="warning")
             return
         row = self._selected_shared_row()
         if row is None:
@@ -2299,7 +2386,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _bind_shared_server_row(self, row: dict) -> None:
         service = getattr(self.app, "vault_command_service", None)
         if service is None:
-            self.notify("Vault services are unavailable.", severity="warning", markup=False)
+            self.notify(tr("Vault services are unavailable."), severity="warning", markup=False)
             return
         if refuse_unresolved(self.app, row):
             return
@@ -2321,19 +2408,19 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             indicator = None
             try:
                 indicator = self.query_one("#team_servers_busy", BusyIndicator)
-                indicator.start("Binding team vault SSH key…")
+                indicator.start(tr("Binding team vault SSH key…"))
             except Exception:
                 pass
             try:
                 result = await apply_vault_binding(self.app, service, real, values, own=own)
             except Exception as exc:
-                self.notify(f"Vault key binding failed: {format_vault_bind_error(exc)}", severity="error", markup=False)
+                self.notify(tr("Vault key binding failed: {error}", error=format_vault_bind_error(exc)), severity="error", markup=False)
                 return
             finally:
                 if indicator is not None:
                     indicator.stop()
             remember_team_vault_binding(self.app, real, result)
-            self.notify("Team vault SSH key bound.", markup=False)
+            self.notify(tr("Team vault SSH key bound."), markup=False)
             if self._current_team_slug:
                 await self._load_team_detail(self._current_team_slug)
         finally:
@@ -2344,24 +2431,24 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     def _action_push_config(self) -> None:
         """Open the push-config form. Only owners/admins reach this button."""
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can push team configs.", severity="warning")
+            self.notify(tr("Only owners and admins can push team configs."), severity="warning")
             return
         self._show_push_config_form()
 
     def _submit_push_config(self) -> None:
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can push team configs.", severity="warning")
+            self.notify(tr("Only owners and admins can push team configs."), severity="warning")
             return
         config_manager = getattr(self.app, "config_manager", None)
         config = config_manager.get() if config_manager is not None else None
         if config is None:
-            self.notify("Local config not available.", severity="error")
+            self.notify(tr("Local config not available."), severity="error")
             return
         from servonaut.services.team_config_subset import build_shareable_subset
         payload, _summary = build_shareable_subset(
@@ -2382,7 +2469,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             result = await team_svc.push_team_config(slug, payload, description)
             self._hide_push_config_form()
             version = result.get("version", "?") if isinstance(result, dict) else "?"
-            self.notify(f"Pushed config version {version}.", severity="information")
+            self.notify(tr("Pushed config version {version}.", version=version), severity="information", markup=False)
             await self._load_team_detail(slug)
         except ClientUpdateRequiredError as exc:
             logger.error("Push team config failed (%s): %s", exc.status, exc.message)
@@ -2391,19 +2478,19 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             logger.error("Push team config failed (%s): %s", exc.status, exc.message)
             if exc.status == 403:
                 self.notify(
-                    "Only team owners and admins can push configs.",
+                    tr("Only team owners and admins can push configs."),
                     severity="error",
                 )
             else:
-                self.notify(f"Push failed: {exc.message}", severity="error", markup=False)
+                self.notify(tr("Push failed: {error}", error=exc.message), severity="error", markup=False)
         except Exception as exc:  # noqa: BLE001
             logger.error("Push team config failed: %s", exc)
-            self.notify(f"Push failed: {exc}", severity="error", markup=False)
+            self.notify(tr("Push failed: {error}", error=exc), severity="error", markup=False)
 
     def _action_pull_config(self) -> None:
         """Fetch the team's latest config and open the apply-confirmation form."""
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         self.run_worker(
             self._do_pull_config(self._current_team_slug),
@@ -2423,23 +2510,23 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         except APIError as exc:
             logger.error("Pull team config failed (%s): %s", exc.status, exc.message)
-            self.notify(f"Pull failed: {exc.message}", severity="error", markup=False)
+            self.notify(tr("Pull failed: {error}", error=exc.message), severity="error", markup=False)
             return
         except Exception as exc:  # noqa: BLE001
             logger.error("Pull team config failed: %s", exc)
-            self.notify(f"Pull failed: {exc}", severity="error", markup=False)
+            self.notify(tr("Pull failed: {error}", error=exc), severity="error", markup=False)
             return
         if latest is None:
-            self.notify("No team config has been pushed yet.", severity="warning")
+            self.notify(tr("No team config has been pushed yet."), severity="warning")
             return
         config_data = latest.get("config_data") if isinstance(latest, dict) else None
         if not isinstance(config_data, dict):
-            self.notify("Team config payload is malformed; cannot apply.", severity="error")
+            self.notify(tr("Team config payload is malformed; cannot apply."), severity="error")
             return
         # The fetch runs in the background: closing a form the user opened since
         # would drop what they typed and send their next letters to screen keys.
         if self._another_form_is_open("pull_config_form"):
-            self.notify("Close the open form, then pull again.", severity="warning")
+            self.notify(tr("Close the open form, then pull again."), severity="warning")
             return
         # Surface the apply preview inline; user confirms via the form's Apply button.
         self._show_pull_config_form(config_data)
@@ -2447,12 +2534,12 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
     def _submit_pull_config(self) -> None:
         """Apply the previously-fetched remote payload over the local config."""
         if self._pending_pull_payload is None:
-            self.notify("Click 'Pull latest' first to fetch the team config.", severity="warning")
+            self.notify(tr("Click 'Pull latest' first to fetch the team config."), severity="warning")
             return
         config_manager = getattr(self.app, "config_manager", None)
         config = config_manager.get() if config_manager is not None else None
         if config is None or config_manager is None:
-            self.notify("Local config manager not available — cannot apply.", severity="error")
+            self.notify(tr("Local config manager not available — cannot apply."), severity="error")
             return
         from servonaut.services.team_config_apply import apply_team_config
         payload = self._pending_pull_payload
@@ -2464,23 +2551,37 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             config_manager.save(config)
         except Exception as exc:  # noqa: BLE001
             logger.error("Apply team config failed: %s", exc)
-            self.notify(f"Apply failed: {exc}", severity="error", markup=False)
+            self.notify(tr("Apply failed: {error}", error=exc), severity="error", markup=False)
             return
         self._pending_pull_payload = None
         self._hide_pull_config_form()
         skipped, kept, refused = applied
-        message = "Team config applied" + (f"; {_kept_key_paths_text(kept)}." if kept else ".")
-        if refused:
-            message += (
-                f" {refused} SSH {'option from the team needs' if refused == 1 else 'options from the team need'} "
-                f"your approval before connections that use {'it' if refused == 1 else 'them'} work: "
-                "Settings > Connections."
+        sentences = [
+            trn(
+                "Team config applied; {count} entry keeps your own SSH key path.",
+                "Team config applied; {count} entries keep your own SSH key paths.",
+                count=kept,
             )
+            if kept else tr("Team config applied.")
+        ]
+        if refused:
+            sentences.append(trn(
+                "{count} SSH option from the team needs your approval before connections that "
+                "use it work: Settings > Connections.",
+                "{count} SSH options from the team need your approval before connections that "
+                "use them work: Settings > Connections.",
+                count=refused,
+            ))
         if skipped:
-            message += (f" Not added, the team already shares {'it' if len(skipped) == 1 else 'them'} "
-                        f"(connect with the team key): {self._names_for_display(skipped)}.")
+            names = self._names_for_display(skipped)
+            sentences.append(
+                tr("Not added, the team already shares it (connect with the team key): {names}.", names=names)
+                if len(skipped) == 1 else
+                tr("Not added, the team already shares them (connect with the team key): {names}.", names=names)
+            )
+        sentences.append(tr("Restart Servonaut for connection-profile changes to take full effect."))
         self.notify(
-            message + " Restart Servonaut for connection-profile changes to take full effect.",
+            " ".join(sentences),
             severity="information",
             timeout=10,
             markup=False,
@@ -2496,14 +2597,14 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._server_busy:
             return
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can share servers.", severity="warning")
+            self.notify(tr("Only owners and admins can share servers."), severity="warning")
             return
         instances = self._share_inventory()
         if not instances:
-            self.notify("No servers available to share.", severity="warning")
+            self.notify(tr("No servers available to share."), severity="warning")
             return
 
         candidates, skipped_existing, skipped_no_ip = share_candidates(instances, self._shared_servers)
@@ -2511,7 +2612,10 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
 
         if not to_share:
             self.notify(
-                f"Nothing to share. Already shared: {skipped_existing}. No IP: {skipped_no_ip}.",
+                tr(
+                    "Nothing to share. Already shared: {shared}. No IP: {no_address}.",
+                    shared=skipped_existing, no_address=skipped_no_ip,
+                ),
                 severity="information",
                 markup=False,
             )
@@ -2542,12 +2646,12 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if not chosen:
             return
         if slug != self._loaded_team_slug or slug != self._current_team_slug:
-            self.notify("Team data changed or is refreshing. Reload the team and reopen Share all.", severity="warning")
+            self.notify(tr("Team data changed or is refreshing. Reload the team and reopen Share all."), severity="warning")
             return
         self._start_server_operation(
             partial(self._do_share_all, slug, chosen, skipped_existing, skipped_no_ip,
                     left_out=offered - len(chosen)),
-            "Preparing to share servers…",
+            tr("Preparing to share servers…"),
         )
 
     async def _do_share_all(
@@ -2563,10 +2667,16 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if team_svc is None:
             return
         indicator = self.query_one("#team_servers_busy", BusyIndicator)
-        indicator.start(f"Sharing 1/{len(instances)} servers…")
+        def sharing(number: int, total: int) -> str:
+            return trn(
+                "Sharing {number}/{count} server…", "Sharing {number}/{count} servers…",
+                count=total, number=number,
+            )
+
+        indicator.start(sharing(1, len(instances)))
 
         def progress(index: int, total: int, _result: ShareResult) -> None:
-            indicator.start(f"Sharing {min(index + 1, total)}/{total} servers…")
+            indicator.start(sharing(min(index + 1, total), total))
 
         results = await team_svc.push_servers(slug, [share_payload(row) for row in instances], on_progress=progress)
         succeeded = sum(result.status == SHARED for result in results)
@@ -2578,19 +2688,24 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         failed = [f"{self._display_server_name(result.payload.get('name', ''))} ({result.error})"
                   for result in results if result.status == FAILED]
 
-        parts = [f"Shared {succeeded}"]
+        parts = [trn("Shared {count}", "Shared {count}", count=succeeded)]
         if shared_private:
-            parts.append(f"{shared_private} under {'its' if shared_private == 1 else 'their'} private address "
-                         "(reached through a bastion)")
+            parts.append(trn(
+                "{count} under its private address (reached through a bastion)",
+                "{count} under their private address (reached through a bastion)",
+                count=shared_private,
+            ))
         if left_out:
-            parts.append(f"left out {left_out}")
+            parts.append(trn("left out {count}", "left out {count}", count=left_out))
         if skipped_existing:
-            parts.append(f"skipped {skipped_existing} already shared")
+            parts.append(trn("skipped {count} already shared", "skipped {count} already shared",
+                             count=skipped_existing))
         if skipped_no_ip:
-            parts.append(f"skipped {skipped_no_ip} without IP")
+            parts.append(trn("skipped {count} without IP", "skipped {count} without IP", count=skipped_no_ip))
         if failed:
-            parts.append(f"failed {len(failed)}")
-        summary = "Share all: " + ", ".join(parts) + "."
+            parts.append(trn("failed {count}", "failed {count}", count=len(failed)))
+        results_text = trc("between items of a list", ", ").join(parts)
+        summary = tr("Share all: {results}.", results=results_text)
         severity = "warning" if failed else "information"
         self.notify(summary, severity=severity, timeout=12 if failed else 6, markup=False)
         if failed:
@@ -2616,7 +2731,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 if any(
                     (s.get("hostname") == host_cand or s.get("host") == host_cand)
                     and (not name_cand or s.get("name") == name_cand)
-                    and self._shared_key_status(s) == "Not bound"
+                    and self._is_unbound(s)
                     for s in self._shared_servers
                 ):
                     self.app.call_later(self._offer_post_share_bind, slug, host_cand, name_cand)
@@ -2627,24 +2742,24 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._server_busy:
             return
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
             return
         if not self._can_manage_members():
-            self.notify("Only owners and admins can share servers.", severity="warning")
+            self.notify(tr("Only owners and admins can share servers."), severity="warning")
             return
         selected_value = self.query_one("#select_share_instance", Select).value
         if selected_value == Select.BLANK or not isinstance(selected_value, str):
-            self.notify("Pick a server to share.", severity="warning")
+            self.notify(tr("Pick a server to share."), severity="warning")
             return
         instance = next(
             (i for i in self._share_inventory() if str(i.get("id")) == selected_value),
             None,
         )
         if instance is None:
-            self.notify("Selected server is no longer in your inventory; refresh and try again.", severity="error")
+            self.notify(tr("Selected server is no longer in your inventory; refresh and try again."), severity="error")
             return
         if instance.get("is_shared") is True or already_shared(instance, self._shared_servers):
-            self.notify("This server is already shared with the team.", severity="warning")
+            self.notify(tr("This server is already shared with the team."), severity="warning")
             return
         hostname = instance.get("public_ip") or instance.get("private_ip") or ""
         _public, private = address_choices(instance)
@@ -2654,7 +2769,10 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             # Defensive — _build_share_options should have filtered this row out,
             # but the inventory may have changed since the form was opened.
             self.notify(
-                f"Instance '{instance.get('name', '?')}' has no public or private IP — cannot share.",
+                tr(
+                    "Instance '{server}' has no public or private IP — cannot share.",
+                    server=instance.get("name", "?"),
+                ),
                 severity="warning",
                 markup=False,
             )
@@ -2672,10 +2790,10 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             try:
                 port = int(port_raw)
             except ValueError:
-                self.notify("Port must be a number between 1 and 65535.", severity="error")
+                self.notify(tr("Port must be a number between 1 and 65535."), severity="error")
                 return
             if not 1 <= port <= 65535:
-                self.notify("Port must be between 1 and 65535.", severity="error")
+                self.notify(tr("Port must be between 1 and 65535."), severity="error")
                 return
         # Backend contract (Api/Team/SharedServerController::create):
         #   required: name, hostname
@@ -2693,7 +2811,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if port is not None and port != 22:
             server_data["port"] = port
         self._start_server_operation(
-            partial(self._do_push_server, self._current_team_slug, server_data), "Sharing the server…",
+            partial(self._do_push_server, self._current_team_slug, server_data), tr("Sharing the server…"),
         )
 
     def _start_server_operation(self, operation: Callable[[], Awaitable[None]], message: str) -> None:
@@ -2717,7 +2835,7 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
                 await operation()
             except Exception as exc:
                 logger.exception("Shared server operation failed")
-                self.notify(f"Could not update the shared servers: {exc}", severity="error", markup=False)
+                self.notify(tr("Could not update the shared servers: {error}", error=exc), severity="error", markup=False)
             finally:
                 indicator.stop()
                 for widget, was_disabled in controls:
@@ -2732,13 +2850,13 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         if self._server_busy:
             return False
         if not self._current_team_slug:
-            self.notify("Select a team first.", severity="warning")
+            self.notify(tr("Select a team first."), severity="warning")
         elif self._loaded_team_slug != self._current_team_slug:
-            self.notify("Load the selected team's shared inventory first.", severity="warning")
+            self.notify(tr("Load the selected team's shared inventory first."), severity="warning")
         elif not self._can_manage_members():
-            self.notify("Only owners and admins can remove shared servers.", severity="warning")
+            self.notify(tr("Only owners and admins can remove shared servers."), severity="warning")
         elif not self._shared_servers:
-            self.notify("No shared servers to remove.", severity="information")
+            self.notify(tr("No shared servers to remove."), severity="information")
         else:
             return True
         return False
@@ -2748,19 +2866,24 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         row = self.query_one("#servers_table", DataTable).cursor_row
         if not 0 <= row < len(self._shared_servers):
-            self.notify("Select a shared server first.", severity="warning")
+            self.notify(tr("Select a shared server first."), severity="warning")
             return
         slug = self._current_team_slug
         server = dict(self._shared_servers[row])
-        label = self._display_server_name(server.get("name") or "Unnamed server")
+        label = self._display_server_name(server.get("name") or tr("Unnamed server"))
 
         async def confirm() -> None:
             if await self.app.push_screen_wait(ConfirmActionScreen(
-                "Remove shared server", f"Remove {markup_literal(label)} from the team's shared inventory?",
-                ["remove this server from the team's shared inventory", "keep your local server and its configuration"],
-                "REMOVE", "Remove", severity="warning",
+                tr("Remove shared server"),
+                tr("Remove {server} from the team's shared inventory?", server=markup_literal(label)),
+                [tr("remove this server from the team's shared inventory"),
+                 tr("keep your local server and its configuration")],
+                "REMOVE",  # not-ui: word the user types to confirm
+                tr("Remove"), severity="warning",
             )):
-                self._start_server_operation(partial(self._do_remove_shared_servers, slug, [server]), "Removing the shared server…")
+                self._start_server_operation(
+                    partial(self._do_remove_shared_servers, slug, [server]), tr("Removing the shared server…"),
+                )
 
         self.run_worker(confirm(), group="team_server_confirm", exclusive=True)
 
@@ -2774,20 +2897,21 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
             if not indices:
                 return
             if slug != self._current_team_slug:
-                self.notify("The selected team changed. Reopen removal and try again.", severity="warning")
+                self.notify(tr("The selected team changed. Reopen removal and try again."), severity="warning")
                 return
             if slug != self._loaded_team_slug:
-                self.notify("Team data is not current. Reload the team before retrying removal.", severity="warning")
+                self.notify(tr("Team data is not current. Reload the team before retrying removal."), severity="warning")
                 return
             chosen = [servers[int(index)] for index in indices]
-            self._start_server_operation(partial(self._do_remove_shared_servers, slug, chosen), "Removing shared servers…")
+            self._start_server_operation(partial(self._do_remove_shared_servers, slug, chosen), tr("Removing shared servers…"))
 
         self.app.push_screen(BulkActionModal(
-            "Remove shared servers",
-            "Remove the selected servers from the team's shared inventory. Hosts and your local configuration stay in place.",
+            tr("Remove shared servers"),
+            tr("Remove the selected servers from the team's shared inventory. Hosts and your local configuration stay in place."),
             [(str(index), f"{server.get('name') or '?'}  {server_address(server)}")
              for index, server in enumerate(servers)],
-            action_label="Remove", confirm_text="REMOVE",
+            action_label=tr("Remove"),
+            confirm_text="REMOVE",  # not-ui: word the user types to confirm
             label_builder=lambda key: f"{self._display_server_name(servers[int(key)].get('name') or '?')}  "
                                       f"{self._display_server_address(server_address(servers[int(key)]))}",
         ), callback=selected)
@@ -2799,15 +2923,20 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         removed = 0
         failures: list[str] = []
         for index, server in enumerate(servers, start=1):
-            self.query_one("#team_servers_busy", BusyIndicator).start(f"Removing {index}/{len(servers)} shared servers…")
+            self.query_one("#team_servers_busy", BusyIndicator).start(trn(
+                "Removing {number}/{count} shared server…", "Removing {number}/{count} shared servers…",
+                count=len(servers), number=index,
+            ))
             failure = await self._remove_one_shared_server(service, slug, server)
             if failure is None:
                 removed += 1
             else:
                 failures.append(failure)
-                logger.warning("Shared server removal failed: %s", failure)
+        sentences = [tr("Removed {total} shared server(s).", total=removed)]
+        if failures:
+            sentences.append(tr("Failed: {total}.", total=len(failures)))
         self.notify(
-            f"Removed {removed} shared server(s)." + (f" Failed: {len(failures)}." if failures else ""),
+            " ".join(sentences),
             severity="warning" if failures else "information", markup=False,
         )
         for failure in failure_details(self.app, failures):
@@ -2818,22 +2947,26 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         name = self._display_server_name(server.get("name") or "")
         try:
             if slug != self._loaded_team_slug or slug != self._current_team_slug:
-                raise ValueError("the selected team's inventory changed; reload and try again")
+                logger.warning("Shared server removal refused: %s: the team's inventory changed", name)
+                return tr("{server}: the selected team's inventory changed; reload and try again", server=name)
             server_id = str(server.get("id") or "")
             if not server_id:
-                raise ValueError("the shared server has no ID; reload and try again")
+                logger.warning("Shared server removal refused: %s: the shared server has no ID", name)
+                return tr("{server}: the shared server has no ID; reload and try again", server=name)
             await service.remove_shared_server(slug, server_id)
         except APIError as exc:
             if exc.status == 404:
                 try:
                     remaining = await service.list_shared_servers(slug)
-                except Exception:
-                    return f"{name}: the team's inventory could not be checked; reload and try again"
+                except Exception as check_error:
+                    logger.warning("Shared server removal could not be checked: %s", name, exc_info=check_error)
+                    return tr("{server}: the team's inventory could not be checked; reload and try again", server=name)
                 if not any(str(row.get("id")) == server_id for row in remaining):
                     return None
+            logger.warning("Shared server removal failed: %s: %s (HTTP %s)", name, exc.message, exc.status)
             return f"{name}: {exc.message}"
         except Exception as exc:
-            logger.warning("Shared server removal failed", exc_info=exc)
+            logger.warning("Shared server removal failed: %s", name, exc_info=exc)
             return f"{name}: {exc}"
         return None
 
@@ -2900,4 +3033,4 @@ class TeamManagementScreen(ButtonKeysMixin, WorkspaceScreen):
         return False
 
     def navigation_hold_reason(self) -> str | None:
-        return "Wait for the server changes to finish before leaving." if self._server_busy else None
+        return tr("Wait for the server changes to finish before leaving.") if self._server_busy else None

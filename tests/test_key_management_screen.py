@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from textual.app import App
-from textual.widgets import Button, DataTable, Input
+from textual.widgets import Button, DataTable, Input, Static
 
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.key_management import KeyManagementScreen
@@ -105,6 +105,21 @@ async def test_remove_mapping_notifies_when_override_disappeared_before_confirm(
             severity == "warning" and "i-0123456789abcdef0" in msg
             for msg, severity in app.notifications
         )
+
+
+@pytest.mark.asyncio
+async def test_a_name_with_square_brackets_is_shown_as_typed_when_its_override_is_removed() -> None:
+    app = _KeyHostApp({"web [blue]": "~/.ssh/[web].pem"})
+    async with app.run_test(size=(140, 44)) as pilot:
+        screen = await _open_remove_dialog(app, pilot)
+        row = screen.query_one("#instance_keys_table", DataTable).get_row_at(0)
+        assert [str(cell) for cell in row] == ["web [blue]", "~/.ssh/[web].pem"]
+        assert any(
+            "Use the default key for web [blue] again?" in str(text.render())
+            for text in app.screen.query(Static)
+        )
+        await _confirm_dialog(app, pilot)
+        assert ("Removed key mapping for web [blue]", "information") in app.notifications
 
 
 @pytest.mark.asyncio

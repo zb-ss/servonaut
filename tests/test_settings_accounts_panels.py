@@ -124,6 +124,13 @@ def _table_rows(panel, provider: str) -> List[List[str]]:
     return [[str(cell) for cell in table.get_row_at(i)] for i in range(table.row_count)]
 
 
+def _drawn(table: DataTable) -> str:
+    """The table as it is painted, not as it was filled."""
+    return "\n".join(
+        "".join(part.text for part in table.render_line(y)) for y in range(table.size.height)
+    )
+
+
 def _problems(panel, provider: str) -> str:
     widget = panel.query_one(f"#{provider}_accounts_problems", Static)
     return str(widget.render()) if widget.display else ""
@@ -206,6 +213,16 @@ class TestAwsAccounts:
             ]
             assert not app.panel.query_one("#aws_account_form").display
             assert _problems(app.panel, "aws") == ""
+
+    async def test_a_name_with_square_brackets_is_shown_in_full(self, tmp_path) -> None:
+        config = _aws_config()
+        config.aws.accounts[0].profile = "[ops] admin\\"
+        app = Host(AwsPanel, _manager(tmp_path, config))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.pause()
+            table = app.panel.query_one("#aws_accounts_table", DataTable)
+            await wait_until(lambda: "eu-west-1" in _drawn(table))
+            assert "[ops] admin\\ " in _drawn(table)
 
     async def test_adding_an_account_saves_it_and_reloads_the_fleet(
         self, tmp_path, monkeypatch

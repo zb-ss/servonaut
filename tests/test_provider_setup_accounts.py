@@ -217,7 +217,7 @@ class TestHetznerAddProject:
             assert app.inventory.fetches == 1
             assert not isinstance(app.screen, HetznerSetupScreen)
             assert "Hetzner project 'staging' saved." in app.messages
-            assert "Hetzner project 'staging': 1 server(s) loaded." in app.messages
+            assert "Hetzner project 'staging': 1 server loaded." in app.messages
             assert app.hetzner_service == "untouched"
         hetzner = _reread(tmp_path).hetzner
         assert hetzner.api_token == PRIMARY_TOKEN
@@ -328,7 +328,7 @@ class TestHetznerPrimary:
             await _settle(pilot)
             assert app.rebuilds == 1
             assert app.inventory.fetches == 1
-            assert "Hetzner enabled — 2 server(s) loaded." in app.messages
+            assert "Hetzner enabled — 2 servers loaded." in app.messages
             assert app.hetzner_service == "untouched"
         hetzner = _reread(tmp_path).hetzner
         assert hetzner.default_username == "admin"

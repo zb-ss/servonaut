@@ -12,6 +12,7 @@ from textual.widgets import Button, Footer, Input, LoadingIndicator, Static
 from servonaut.config.accounts import HETZNER_ROBOT, PROVIDERS
 from servonaut.config.schema import HetznerRobotAccount
 from servonaut.config.secrets import is_secret_ref
+from servonaut.i18n import tr, trn
 from servonaut.screens.settings.accounts import AccountRow, AccountsSection, label_error
 from servonaut.screens.settings.forms import setting_row
 from servonaut.services.hetzner_robot_api import RobotError
@@ -24,12 +25,17 @@ class RobotAccountsSection(AccountsSection):
     """List accounts without displaying login values or references."""
 
     PROVIDER = HETZNER_ROBOT
-    NOUN = "Robot account"
-    HEADING = "Robot dedicated servers"
-    HELP = "Use a separate Robot web-service login for each account. Edit the primary account or add another."
+    NOUN = "Robot account"  # not-ui: key of the account sentences
+    HEADING = tr("Robot dedicated servers")
+    HELP = tr("Use a separate Robot web-service login for each account. Edit the primary account or add another.")
 
     def add_account(self) -> None:
-        if not self.refused_in_demo_mode("Adding a Robot account"):
+        if not self.refused_in_demo_mode(
+            tr(
+                "Adding a Robot account is disabled in demo mode — the form would show the real "
+                "account names. Press ctrl+shift+d to turn demo mode off."
+            )
+        ):
             self._edit(None)
 
     def edit_account(self, row: AccountRow) -> None:
@@ -59,15 +65,15 @@ class RobotAccountsSection(AccountsSection):
                 elif row.index is not None and row.index < len(accounts) and accounts[row.index].label == row.label:
                     accounts[row.index] = result
                 else:
-                    self.notify("The Robot account changed. Reopen the account and try again.", severity="warning")
+                    self.notify(tr("The Robot account changed. Reopen the account and try again."), severity="warning")
                     return
                 block = replace(block, accounts=accounts)
             try:
                 self.app.config_manager.update(hetzner_robot=block)
             except (OSError, ValueError):
-                self.notify("Could not save the Robot account.", severity="error")
+                self.notify(tr("Could not save the Robot account."), severity="error")
                 return
-            self.accounts_changed("Robot account saved.")
+            self.accounts_changed(tr("Robot account saved."))
 
         self.app.push_screen(RobotAccountScreen(row), saved)
 
@@ -75,7 +81,7 @@ class RobotAccountsSection(AccountsSection):
 class RobotAccountScreen(WorkspaceScreen):
     """Edit Robot login references without populating the inputs with saved secrets."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"))]
     AUTO_FOCUS = "#robot_label, #robot_settings_cancel"
     CHAT_REFLOW = True
     CHAT_MIN_CONTENT_WIDTH = 56
@@ -103,35 +109,35 @@ class RobotAccountScreen(WorkspaceScreen):
         except RobotError:
             current = None
         yield SafeHeader()
-        yield WorkspaceControls("Robot web-service login")
+        yield WorkspaceControls(tr("Robot web-service login"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with VerticalScroll(classes="workspace-content robot-settings-content"):
                 if current is None:
                     yield Static(
-                        "The Robot account changed. Go back and reopen it.",
+                        tr("The Robot account changed. Go back and reopen it."),
                         classes="robot-settings-note", markup=False,
                     )
                 else:
                     yield from self._form(current)
                 with Horizontal(classes="robot-settings-actions"):
-                    yield Button("Cancel", id="robot_settings_cancel")
+                    yield Button(tr("Cancel"), id="robot_settings_cancel")
                     if current is not None:
-                        yield Button("Test connection", id="robot_test_connection")
-                        yield Button("Save account", id="robot_save_account", variant="primary")
+                        yield Button(tr("Test connection"), id="robot_test_connection")
+                        yield Button(tr("Save account"), id="robot_save_account", variant="primary")
         yield Footer()
 
     @staticmethod
     def _form(current: HetznerRobotAccount) -> ComposeResult:
         yield Static(
-            "Use $VARIABLE or file:/path references. Leave a login field blank to keep its saved reference.",
+            tr("Use $VARIABLE or file:/path references. Leave a login field blank to keep its saved reference."),
             classes="robot-settings-note", markup=False,
         )
-        yield setting_row("Account label", Input(current.label, id="robot_label"))
-        yield setting_row("Username reference", Input(id="robot_username", password=True))
-        yield setting_row("Password reference", Input(id="robot_password", password=True))
-        yield setting_row("SSH username", Input(current.default_username, id="robot_ssh_username"))
-        yield setting_row("Local SSH key path", Input(current.default_local_ssh_key, id="robot_ssh_key"))
+        yield setting_row(tr("Account label"), Input(current.label, id="robot_label"))
+        yield setting_row(tr("Username reference"), Input(id="robot_username", password=True))
+        yield setting_row(tr("Password reference"), Input(id="robot_password", password=True))
+        yield setting_row(tr("SSH username"), Input(current.default_username, id="robot_ssh_username"))
+        yield setting_row(tr("Local SSH key path"), Input(current.default_local_ssh_key, id="robot_ssh_key"))
         yield LoadingIndicator(id="robot_settings_loading")
         yield Static("", id="robot_settings_status", classes="robot-settings-status", markup=False)
 
@@ -143,26 +149,26 @@ class RobotAccountScreen(WorkspaceScreen):
             return block
         index = self._row.index
         if index is None or index >= len(block.accounts) or block.accounts[index].label != self._row.label:
-            raise RobotError("The Robot account changed. Reopen it to continue.")
+            raise RobotError(tr("The Robot account changed. Reopen it to continue."))
         return block.accounts[index]
 
     def _values(self) -> HetznerRobotAccount:
         if self.app.demo_mode:
-            raise RobotError("Turn off demo mode to edit the Robot login.")
+            raise RobotError(tr("Turn off demo mode to edit the Robot login."))
         current = self._current()
         label = self._value("robot_label")
         config = self.app.config_manager.get()
         index = len(config.hetzner_robot.accounts) if self._row is None else self._row.index
         if label.lower() in PROVIDERS:
-            raise RobotError("Choose a label other than a provider name.")
+            raise RobotError(tr("Choose a label other than a provider name."))
         if error := label_error(config, HETZNER_ROBOT, label, index=index):
             raise RobotError(error)
         username = self._value("robot_username")
         password = self._value("robot_password") or current.password
         if username and not is_secret_ref(username):
-            raise RobotError("Enter an environment variable or file reference for the username.")
+            raise RobotError(tr("Enter an environment variable or file reference for the username."))
         if not (username or current.username) or not is_secret_ref(password):
-            raise RobotError("Set the Robot username and a protected password reference.")
+            raise RobotError(tr("Set the Robot username and a protected password reference."))
         return HetznerRobotAccount(
             label, username or current.username, password,
             self._value("robot_ssh_key"), self._value("robot_ssh_username"),
@@ -190,7 +196,7 @@ class RobotAccountScreen(WorkspaceScreen):
             self.dismiss(values)
             return
         self._set_testing(True)
-        self._status("Testing Robot connection…")
+        self._status(tr("Testing Robot connection…"))
         self.run_worker(self._test(values), group="robot-settings-test", exit_on_error=False)
 
     async def _test(self, values: HetznerRobotAccount) -> None:
@@ -199,7 +205,13 @@ class RobotAccountScreen(WorkspaceScreen):
             result = await HetznerRobotService(replace(
                 block, enabled=True, label=values.label, username=values.username, password=values.password,
             )).test_connection()
-            self._status(f"Robot connection succeeded. {result['server_count']} dedicated servers.")
+            self._status(
+                trn(
+                    "Robot connection succeeded. {count} dedicated server.",
+                    "Robot connection succeeded. {count} dedicated servers.",
+                    count=result['server_count'],
+                )
+            )
         except RobotError as exc:
             self._status(str(exc))
         finally:

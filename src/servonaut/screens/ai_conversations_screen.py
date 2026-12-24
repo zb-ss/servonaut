@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import escape_markup
 from rich.text import Text
 from textual.app import ComposeResult
@@ -51,6 +52,20 @@ logger = logging.getLogger(__name__)
 # of the "load more" sentinel button.
 _PAGE_LIMIT = 25
 
+# Recency buckets (the keys of ``_group_by_date``) and the words shown for them.
+_GROUP_WORDS = {
+    "Today": tr("Today"),
+    "Yesterday": tr("Yesterday"),
+    "Earlier this week": tr("Earlier this week"),
+    "Older": tr("Older"),
+}
+# Conversation states the server reports; any other value is shown as it is.
+_STATUS_WORDS = {
+    "active": trc("conversation state", "active"),
+    "archived": trc("conversation state", "archived"),
+    "deleted": trc("conversation state", "deleted"),
+}
+
 
 class _ExportPathModal(ModalScreen[Optional[str]]):
     """Single-field input prompting for the export Markdown filename.
@@ -61,7 +76,7 @@ class _ExportPathModal(ModalScreen[Optional[str]]):
     here so users can correct typos without a network round-trip.
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
 
     def __init__(self, default_name: str) -> None:
         super().__init__(classes="dialog-screen")
@@ -70,15 +85,15 @@ class _ExportPathModal(ModalScreen[Optional[str]]):
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold $text-accent]Export conversation to Markdown[/bold $text-accent]"),
-            body=DialogBody(Static(
+            heading=Static(tr("[bold $text-accent]Export conversation to Markdown[/bold $text-accent]")),
+            body=DialogBody(Static(tr(
                 "[dim]Path is resolved relative to the current directory. "
                 "Must stay inside CWD or ~/Downloads.[/dim]"
-            )),
+            ))),
             status=Vertical(Input(value=self._default, id="export_path_input")),
             actions=DialogActions(
-                Button("Save", variant="primary", id="btn_export_save"),
-                Button("Cancel", id="btn_export_cancel"),
+                Button(tr("Save"), variant="primary", id="btn_export_save"),
+                Button(tr("Cancel"), id="btn_export_cancel"),
             ),
             id="export_modal",
             size="compact",
@@ -118,9 +133,9 @@ class _ConfirmModal(ModalScreen[bool]):
     """
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("y", "confirm", "Yes", show=False),
-        Binding("n", "cancel", "No", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("y", "confirm", tr("Yes"), show=False),
+        Binding("n", "cancel", tr("No"), show=False),
     ]
 
     def __init__(self, title: str, message: str, danger: bool = False) -> None:
@@ -136,11 +151,11 @@ class _ConfirmModal(ModalScreen[bool]):
             body=DialogBody(Static(self._message)),
             actions=DialogActions(
                 Button(
-                    "Confirm",
+                    tr("Confirm"),
                     variant="error" if self._danger else "primary",
                     id="btn_yes",
                 ),
-                Button("Cancel", id="btn_no"),
+                Button(tr("Cancel"), id="btn_no"),
             ),
             id="confirm_box",
             size="compact",
@@ -188,13 +203,13 @@ class AIConversationsScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 110
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
-        Binding("a", "archive", "Archive", show=True),
-        Binding("d", "delete", "Delete", show=True),
-        Binding("e", "export", "Export to Markdown", show=True),
-        Binding("slash", "focus_filter", "Filter", show=True),
-        Binding("enter", "open_selected", "Open", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
+        Binding("a", "archive", tr("Archive"), show=True),
+        Binding("d", "delete", tr("Delete"), show=True),
+        Binding("e", "export", tr("Export to Markdown"), show=True),
+        Binding("slash", "focus_filter", trc("verb", "Filter"), show=True),
+        Binding("enter", "open_selected", trc("verb", "Open"), show=True),
     ]
 
     def __init__(self) -> None:
@@ -242,27 +257,29 @@ class AIConversationsScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Previous chats")
+        yield WorkspaceControls(tr("Previous chats"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="convs_container", classes="workspace-content"):
-                yield Static("Previous chats", id="convs_title", classes="screen-title")
+                yield Static(tr("Previous chats"), id="convs_title", classes="screen-title")
                 yield Static(
-                    "Cloud chats are uploaded by Servonaut AI turns. "
-                    "Local chats stay on this machine.",
+                    tr(
+                        "Cloud chats are uploaded by Servonaut AI turns. "
+                        "Local chats stay on this machine."
+                    ),
                     id="convs_subtitle",
                     classes="screen-description",
                 )
                 with TabbedContent(
                     initial=self._initial_tab(), id="convs_tabs",
                 ):
-                    with TabPane("Cloud", id="tab_cloud"):
+                    with TabPane(trc("tab title", "Cloud"), id="tab_cloud"):
                         with Horizontal(id="convs_search"):
                             yield Input(
-                                placeholder="Filter by title…",
+                                placeholder=tr("Filter by title…"),
                                 id="convs_filter",
                             )
-                            yield ActionButton("Refresh", "r", id="btn_convs_refresh")
+                            yield ActionButton(tr("Refresh"), "r", id="btn_convs_refresh")
                         yield ProgressIndicator()
                         with Horizontal(id="convs_workspace"):
                             with Vertical(id="convs_listing"):
@@ -275,19 +292,19 @@ class AIConversationsScreen(WorkspaceScreen):
                                     yield Static("", id="convs_empty")
                                 with Horizontal(id="convs_pager"):
                                     yield Static("", id="convs_status")
-                                    yield ActionButton("Load more", id="btn_convs_more")
+                                    yield ActionButton(tr("Load more"), id="btn_convs_more")
                             with ActionRow(id="convs_actions", keep_hints=True):
-                                yield ActionButton("Open", "enter", role="primary", id="btn_convs_open")
-                                yield ActionButton("Archive", "a", id="btn_convs_archive")
-                                yield ActionButton("Delete", "d", role="error", id="btn_convs_delete")
-                                yield ActionButton("Export to Markdown", "e", short="Export", id="btn_convs_export")
-                    with TabPane("Local", id="tab_local"):
+                                yield ActionButton(trc("verb", "Open"), "enter", role="primary", id="btn_convs_open")
+                                yield ActionButton(tr("Archive"), "a", id="btn_convs_archive")
+                                yield ActionButton(tr("Delete"), "d", role="error", id="btn_convs_delete")
+                                yield ActionButton(tr("Export to Markdown"), "e", short=trc("short button label", "Export"), id="btn_convs_export")
+                    with TabPane(trc("tab title", "Local"), id="tab_local"):
                         with Horizontal(id="local_search"):
                             yield Input(
-                                placeholder="Filter by title…",
+                                placeholder=tr("Filter by title…"),
                                 id="local_filter",
                             )
-                            yield ActionButton("Refresh", "r", id="btn_local_refresh")
+                            yield ActionButton(tr("Refresh"), "r", id="btn_local_refresh")
                         with Horizontal(id="local_workspace"):
                             with Vertical(id="local_listing"):
                                 with VerticalScroll(id="local_scroll"):
@@ -299,10 +316,10 @@ class AIConversationsScreen(WorkspaceScreen):
                                     yield Static("", id="local_empty")
                                 with Horizontal(id="local_pager"):
                                     yield Static("", id="local_status")
-                                    yield ActionButton("Load more", id="btn_local_more")
+                                    yield ActionButton(tr("Load more"), id="btn_local_more")
                             with ActionRow(id="local_actions", keep_hints=True):
-                                yield ActionButton("Open", "enter", role="primary", id="btn_local_open")
-                                yield ActionButton("Delete", "d", role="error", id="btn_local_delete")
+                                yield ActionButton(trc("verb", "Open"), "enter", role="primary", id="btn_local_open")
+                                yield ActionButton(tr("Delete"), "d", role="error", id="btn_local_delete")
         yield Footer()
 
     def sync_workspace_controls(self) -> None:
@@ -313,10 +330,12 @@ class AIConversationsScreen(WorkspaceScreen):
         follow_theme(self, "#convs_table", self._render_table)
         follow_theme(self, "#local_table", self._render_local_table)
         sync_compact_buttons(self)
-        self.query_one("#convs_scroll").border_title = "Cloud conversations"
-        self.query_one("#local_scroll").border_title = "Local sessions"
+        self.query_one("#convs_scroll").border_title = tr("Cloud conversations")
+        self.query_one("#local_scroll").border_title = tr("Local sessions")
         table = self.query_one("#convs_table", DataTable)
-        table.add_columns("Title", "Last activity", "Messages", "Model", "Status")
+        table.add_columns(
+            tr("Title"), tr("Last activity"), tr("Messages"), tr("Model"), tr("Status"),
+        )
         self.query_one("#convs_empty", Static).update("")
 
         # Local-tab columns. "Where" surfaces the paired/local distinction
@@ -324,7 +343,8 @@ class AIConversationsScreen(WorkspaceScreen):
         # whether a row is uploaded.
         local_table = self.query_one("#local_table", DataTable)
         local_table.add_columns(
-            "Title", "Last activity", "Messages", "Provider", "Where",
+            tr("Title"), tr("Last activity"), tr("Messages"), tr("Provider"),
+            trc("column title", "Where"),
         )
         self.query_one("#local_empty", Static).update("")
 
@@ -374,15 +394,15 @@ class AIConversationsScreen(WorkspaceScreen):
             return
         client = self._client()
         if client is None:
-            self._set_status(
+            self._set_status(tr(
                 "[$text-error]AI conversations client is not available. "
                 "Sign in to access hosted AI history.[/$text-error]"
-            )
+            ))
             return
 
         self._loading = True
         progress = self.query_one(ProgressIndicator)
-        progress.start("Loading conversations…")
+        progress.start(tr("Loading conversations…"))
 
         try:
             page = await client.list(limit=_PAGE_LIMIT, before=before, status="active")
@@ -399,14 +419,14 @@ class AIConversationsScreen(WorkspaceScreen):
             # The status line below interpolates into Rich markup so it
             # uses ``escape_markup`` instead.
             self.app.notify(
-                f"Failed to load conversations: {self._short_err(exc)}",
+                tr("Failed to load conversations: {error}", error=self._short_err(exc)),
                 severity="error",
                 markup=False,
             )
-            self._set_status(
-                f"[$text-error]Failed to load conversations: "
-                f"{escape_markup(self._short_err(exc))}[/$text-error]"
-            )
+            self._set_status(tr(
+                "[$text-error]Failed to load conversations: {error}[/$text-error]",
+                error=escape_markup(self._short_err(exc)),
+            ))
             return
         finally:
             progress.stop()
@@ -460,7 +480,7 @@ class AIConversationsScreen(WorkspaceScreen):
             return x
 
         groups = self._group_by_date(items)
-        for group_name in ("Today", "Yesterday", "Earlier this week", "Older"):
+        for group_name in _GROUP_WORDS:
             bucket = groups.get(group_name) or []
             if not bucket:
                 continue
@@ -471,7 +491,7 @@ class AIConversationsScreen(WorkspaceScreen):
             for conv in bucket:
                 # Scrub the conversation title — it may contain server names
                 # or other PII the user typed as part of the chat topic.
-                safe_conv_title = _scrub(conv.title or "(untitled)")
+                safe_conv_title = _scrub(conv.title or tr("(untitled)"))
                 scrubbed_conv = type("_SC", (), {
                     "title": safe_conv_title,
                     "updated_at": conv.updated_at,
@@ -496,12 +516,14 @@ class AIConversationsScreen(WorkspaceScreen):
         as a dim prefix on the row's title. It's not perfect but it keeps
         the user oriented when paginating long lists.
         """
-        title = escape_markup(conv.title or "(untitled)")
-        return f"[dim]{group}[/dim] · {title}" if group else title
+        title = escape_markup(conv.title or tr("(untitled)"))
+        word = _GROUP_WORDS.get(group, group)
+        return f"[dim]{word}[/dim] · {title}" if group else title
 
     def _format_status_cell(self, status: str) -> Text:
         tokens = {"active": "$text-success", "archived": "$text-warning", "deleted": "$text-error"}
-        return themed_text(self.app, status or "—", tokens.get(status, ""))
+        word = _STATUS_WORDS.get(status, status)
+        return themed_text(self.app, word or "—", tokens.get(status, ""))
 
     @staticmethod
     def _format_age(ts: str) -> str:
@@ -512,13 +534,13 @@ class AIConversationsScreen(WorkspaceScreen):
         delta = now - dt
         total = delta.total_seconds()
         if total < 60:
-            return f"{int(total)}s ago"
+            return tr("{seconds}s ago", seconds=int(total))
         if total < 3600:
-            return f"{int(total // 60)}m ago"
+            return tr("{minutes}m ago", minutes=int(total // 60))
         if total < 86_400:
-            return f"{int(total // 3600)}h ago"
+            return tr("{hours}h ago", hours=int(total // 3600))
         if total < 86_400 * 7:
-            return f"{int(total // 86_400)}d ago"
+            return tr("{days}d ago", days=int(total // 86_400))
         return dt.strftime("%Y-%m-%d")
 
     def _group_by_date(self, items: List[Any]) -> Dict[str, List[Any]]:
@@ -557,11 +579,11 @@ class AIConversationsScreen(WorkspaceScreen):
         empty = self.query_one("#convs_empty", Static)
         if not self._conversations:
             empty.update(
-                "[dim italic]No previous chats yet — start one from the chat panel.[/dim italic]"
+                tr("[dim italic]No previous chats yet — start one from the chat panel.[/dim italic]")
             )
         else:
             empty.update(
-                "[dim italic]No conversations match your filter.[/dim italic]"
+                tr("[dim italic]No conversations match your filter.[/dim italic]")
             )
 
     def _set_status(self, markup: str) -> None:
@@ -577,11 +599,22 @@ class AIConversationsScreen(WorkspaceScreen):
             self._set_status("")
             return
         if shown == n:
-            tail = "" if self._exhausted else " · more available — press [bold]Load more[/bold]"
-            self._set_status(f"[dim]{n} conversation{'s' if n != 1 else ''}{tail}[/dim]")
+            if self._exhausted:
+                status = trn(
+                    "[dim]{count} conversation[/dim]",
+                    "[dim]{count} conversations[/dim]",
+                    count=n,
+                )
+            else:
+                status = trn(
+                    "[dim]{count} conversation · more available — press [bold]Load more[/bold][/dim]",
+                    "[dim]{count} conversations · more available — press [bold]Load more[/bold][/dim]",
+                    count=n,
+                )
+            self._set_status(status)
         else:
             self._set_status(
-                f"[dim]Showing {shown} of {n} (filtered)[/dim]"
+                tr("[dim]Showing {shown} of {total} (filtered)[/dim]", shown=shown, total=n)
             )
 
     @staticmethod
@@ -702,7 +735,7 @@ class AIConversationsScreen(WorkspaceScreen):
 
     def _load_more(self) -> None:
         if self._exhausted:
-            self.app.notify("No more conversations to load.", severity="information")
+            self.app.notify(tr("No more conversations to load."), severity="information")
             return
         if self._before_cursor is None:
             return
@@ -718,7 +751,7 @@ class AIConversationsScreen(WorkspaceScreen):
             return
         conv = self._selected()
         if conv is None:
-            self.app.notify("Select a conversation first.", severity="warning")
+            self.app.notify(tr("Select a conversation first."), severity="warning")
             return
         # Walk the screen stack — `app.query_one()` only sees the active
         # screen, but the chat panel was mounted on whatever screen the
@@ -734,13 +767,13 @@ class AIConversationsScreen(WorkspaceScreen):
             except Exception:
                 pass
             self.app.notify(
-                f"Opening conversation: {conv.title or conv.id}",
+                tr("Opening conversation: {title}", title=conv.title or conv.id),
                 severity="information",
                 markup=False,
             )
         else:
             self.app.notify(
-                "Chat panel not mounted — open it with F2 first.",
+                tr("Chat panel not mounted — open it with {key} first.", key="F2"),
                 severity="warning",
             )
 
@@ -779,24 +812,25 @@ class AIConversationsScreen(WorkspaceScreen):
             # concept (hide-from-list), so on the Local tab the key
             # quietly no-ops with a hint instead of falling through.
             self.app.notify(
-                "Archive is a Cloud-only feature.",
+                tr("Archive is a Cloud-only feature."),
                 severity="information",
             )
             return
         conv = self._selected()
         if conv is None:
-            self.app.notify("Select a conversation first.", severity="warning")
+            self.app.notify(tr("Select a conversation first."), severity="warning")
             return
         title = conv.title or conv.id
+        question = tr("Archive [bold]{title}[/bold]?", title=escape_markup(title))
+        note = tr(
+            "[dim]Archived conversations stay on the server but are "
+            "hidden from this list. You can restore them via the "
+            "API.[/dim]"
+        )
         self.app.push_screen(
             _ConfirmModal(
-                title="Archive conversation",
-                message=(
-                    f"Archive [bold]{escape_markup(title)}[/bold]?\n"
-                    "[dim]Archived conversations stay on the server but are "
-                    "hidden from this list. You can restore them via the "
-                    "API.[/dim]"
-                ),
+                title=tr("Archive conversation"),
+                message=f"{question}\n{note}",
             ),
             callback=lambda ok: self._after_archive_confirm(conv, ok),
         )
@@ -816,7 +850,7 @@ class AIConversationsScreen(WorkspaceScreen):
             logger.exception("Archive failed")
             # A5 — short_err carries server-controlled APIError.message.
             self.app.notify(
-                f"Archive failed: {self._short_err(exc)}",
+                tr("Archive failed: {error}", error=self._short_err(exc)),
                 severity="error",
                 markup=False,
             )
@@ -826,7 +860,7 @@ class AIConversationsScreen(WorkspaceScreen):
         self._render_table()
         self._update_status()
         self.app.notify(
-            f"Archived: {conv.title or conv.id}",
+            tr("Archived: {title}", title=conv.title or conv.id),
             severity="information",
             markup=False,
         )
@@ -837,16 +871,15 @@ class AIConversationsScreen(WorkspaceScreen):
             return
         conv = self._selected()
         if conv is None:
-            self.app.notify("Select a conversation first.", severity="warning")
+            self.app.notify(tr("Select a conversation first."), severity="warning")
             return
         title = conv.title or conv.id
+        question = tr("Permanently delete [bold]{title}[/bold]?", title=escape_markup(title))
+        note = tr("[dim]This cannot be undone from the TUI.[/dim]")
         self.app.push_screen(
             _ConfirmModal(
-                title="Delete conversation",
-                message=(
-                    f"Permanently delete [bold]{escape_markup(title)}[/bold]?\n"
-                    "[dim]This cannot be undone from the TUI.[/dim]"
-                ),
+                title=tr("Delete conversation"),
+                message=f"{question}\n{note}",
                 danger=True,
             ),
             callback=lambda ok: self._after_delete_confirm(conv, ok),
@@ -867,7 +900,7 @@ class AIConversationsScreen(WorkspaceScreen):
             logger.exception("Delete failed")
             # A5 — short_err carries server-controlled APIError.message.
             self.app.notify(
-                f"Delete failed: {self._short_err(exc)}",
+                tr("Delete failed: {error}", error=self._short_err(exc)),
                 severity="error",
                 markup=False,
             )
@@ -876,7 +909,7 @@ class AIConversationsScreen(WorkspaceScreen):
         self._render_table()
         self._update_status()
         self.app.notify(
-            f"Deleted: {conv.title or conv.id}",
+            tr("Deleted: {title}", title=conv.title or conv.id),
             severity="information",
             markup=False,
         )
@@ -887,13 +920,13 @@ class AIConversationsScreen(WorkspaceScreen):
             # endpoint, which only knows about Cloud rows. Surface that
             # constraint instead of silently routing to /dev/null.
             self.app.notify(
-                "Export is a Cloud-only feature.",
+                tr("Export is a Cloud-only feature."),
                 severity="information",
             )
             return
         conv = self._selected()
         if conv is None:
-            self.app.notify("Select a conversation first.", severity="warning")
+            self.app.notify(tr("Select a conversation first."), severity="warning")
             return
         # Suggest a sensible default filename. The user can edit before submit.
         slug = self._slugify(conv.title or conv.id)
@@ -925,14 +958,14 @@ class AIConversationsScreen(WorkspaceScreen):
             # ``markup=False`` policy uniform so future code paths can't
             # accidentally reintroduce the injection vector.
             self.app.notify(
-                f"Export rejected: {self._short_err(exc)}",
+                tr("Export rejected: {error}", error=self._short_err(exc)),
                 severity="error",
                 markup=False,
             )
             return
         except FileExistsError as exc:
             self.app.notify(
-                f"Export rejected: {self._short_err(exc)}",
+                tr("Export rejected: {error}", error=self._short_err(exc)),
                 severity="warning",
                 markup=False,
             )
@@ -941,13 +974,13 @@ class AIConversationsScreen(WorkspaceScreen):
             logger.exception("Export failed")
             # A5 — APIError.message can carry server-controlled markup.
             self.app.notify(
-                f"Export failed: {self._short_err(exc)}",
+                tr("Export failed: {error}", error=self._short_err(exc)),
                 severity="error",
                 markup=False,
             )
             return
         self.app.notify(
-            f"Exported to {saved}",
+            tr("Exported to {path}", path=saved),
             severity="information",
             timeout=8,
             markup=False,
@@ -1029,9 +1062,9 @@ class AIConversationsScreen(WorkspaceScreen):
         if not items:
             empty = self.query_one("#local_empty", Static)
             empty.update(
-                "[dim italic]No local sessions yet — start one from the chat panel.[/dim italic]"
+                tr("[dim italic]No local sessions yet — start one from the chat panel.[/dim italic]")
                 if not self._local_sessions else
-                "[dim italic]No sessions match your filter.[/dim italic]"
+                tr("[dim italic]No sessions match your filter.[/dim italic]")
             )
             return
         self.query_one("#local_empty", Static).update("")
@@ -1044,12 +1077,12 @@ class AIConversationsScreen(WorkspaceScreen):
         for s in items:
             paired = bool(s.get("remote_conversation_id"))
             where = (
-                themed_text(self.app, "uploaded", "$text-accent") if paired
-                else themed_text(self.app, "local only", "dim")
+                themed_text(self.app, trc("chat storage", "uploaded"), "$text-accent") if paired
+                else themed_text(self.app, trc("chat storage", "local only"), "dim")
             )
             provider = s.get("last_provider") or "—"
             table.add_row(
-                escape_markup(_scrub(s.get("title") or "(untitled)")),
+                escape_markup(_scrub(s.get("title") or tr("(untitled)"))),
                 self._format_age(s.get("updated_at") or ""),
                 str(s.get("message_count", 0)),
                 escape_markup(provider),
@@ -1063,17 +1096,23 @@ class AIConversationsScreen(WorkspaceScreen):
         if n == 0:
             self._set_local_status("")
             return
-        tail = (
-            "" if self._local_exhausted else
-            " · more available — press [bold]Load more[/bold]"
-        )
         if shown == n:
-            self._set_local_status(
-                f"[dim]{n} local session{'s' if n != 1 else ''}{tail}[/dim]"
-            )
+            if self._local_exhausted:
+                status = trn(
+                    "[dim]{count} local session[/dim]",
+                    "[dim]{count} local sessions[/dim]",
+                    count=n,
+                )
+            else:
+                status = trn(
+                    "[dim]{count} local session · more available — press [bold]Load more[/bold][/dim]",
+                    "[dim]{count} local sessions · more available — press [bold]Load more[/bold][/dim]",
+                    count=n,
+                )
+            self._set_local_status(status)
         else:
             self._set_local_status(
-                f"[dim]Showing {shown} of {n} (filtered)[/dim]"
+                tr("[dim]Showing {shown} of {total} (filtered)[/dim]", shown=shown, total=n)
             )
 
     def _set_local_status(self, markup: str) -> None:
@@ -1104,12 +1143,12 @@ class AIConversationsScreen(WorkspaceScreen):
     def action_open_local(self) -> None:
         row = self._selected_local()
         if row is None:
-            self.app.notify("Select a session first.", severity="warning")
+            self.app.notify(tr("Select a session first."), severity="warning")
             return
         chat_panel = self._find_chat_panel()
         if chat_panel is None or not hasattr(chat_panel, "load_local_session"):
             self.app.notify(
-                "Chat panel not mounted — open it with F2 first.",
+                tr("Chat panel not mounted — open it with {key} first.", key="F2"),
                 severity="warning",
             )
             return
@@ -1118,7 +1157,7 @@ class AIConversationsScreen(WorkspaceScreen):
         except Exception:
             logger.exception("load_local_session raised")
             self.app.notify(
-                "Failed to load local session.", severity="error",
+                tr("Failed to load local session."), severity="error",
                 markup=False,
             )
             return
@@ -1127,7 +1166,7 @@ class AIConversationsScreen(WorkspaceScreen):
         except Exception:
             pass
         self.app.notify(
-            f"Opening: {row.get('title') or row['id']}",
+            tr("Opening: {title}", title=row.get('title') or row['id']),
             severity="information",
             markup=False,
         )
@@ -1135,23 +1174,22 @@ class AIConversationsScreen(WorkspaceScreen):
     def action_delete_local(self) -> None:
         row = self._selected_local()
         if row is None:
-            self.app.notify("Select a session first.", severity="warning")
+            self.app.notify(tr("Select a session first."), severity="warning")
             return
         title = row.get("title") or row["id"]
         paired = bool(row.get("remote_conversation_id"))
-        msg = (
-            f"Permanently delete [bold]{escape_markup(title)}[/bold]?\n"
-            "[dim]Local file will be removed."
-            + (
-                " The paired Cloud conversation will also be deleted."
-                if paired else ""
+        question = tr("Permanently delete [bold]{title}[/bold]?", title=escape_markup(title))
+        note = (
+            tr(
+                "[dim]Local file will be removed. "
+                "The paired Cloud conversation will also be deleted.[/dim]"
             )
-            + "[/dim]"
+            if paired else tr("[dim]Local file will be removed.[/dim]")
         )
         self.app.push_screen(
             _ConfirmModal(
-                title="Delete local session",
-                message=msg,
+                title=tr("Delete local session"),
+                message=f"{question}\n{note}",
                 danger=True,
             ),
             callback=lambda ok: self._after_local_delete_confirm(row, ok),
@@ -1172,7 +1210,7 @@ class AIConversationsScreen(WorkspaceScreen):
         svc = self._chat_service()
         if svc is None:
             self.app.notify(
-                "Chat service not available.", severity="error",
+                tr("Chat service not available."), severity="error",
                 markup=False,
             )
             return
@@ -1188,8 +1226,10 @@ class AIConversationsScreen(WorkspaceScreen):
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("Paired remote delete failed")
                     self.app.notify(
-                        "Local deleted; cloud delete failed: "
-                        f"{self._short_err(exc)}",
+                        tr(
+                            "Local deleted; cloud delete failed: {error}",
+                            error=self._short_err(exc),
+                        ),
                         severity="warning",
                         markup=False,
                     )
@@ -1198,7 +1238,7 @@ class AIConversationsScreen(WorkspaceScreen):
         except Exception as exc:  # noqa: BLE001
             logger.exception("Local delete failed")
             self.app.notify(
-                f"Delete failed: {self._short_err(exc)}",
+                tr("Delete failed: {error}", error=self._short_err(exc)),
                 severity="error",
                 markup=False,
             )
@@ -1216,7 +1256,7 @@ class AIConversationsScreen(WorkspaceScreen):
                 pass
         self._reload_local_table()
         self.app.notify(
-            f"Deleted: {row.get('title') or row['id']}",
+            tr("Deleted: {title}", title=row.get('title') or row['id']),
             severity="information",
             markup=False,
         )
@@ -1229,7 +1269,7 @@ class AIConversationsScreen(WorkspaceScreen):
     def _local_load_more(self) -> None:
         if self._local_exhausted:
             self.app.notify(
-                "No more local sessions to load.", severity="information",
+                tr("No more local sessions to load."), severity="information",
             )
             return
         self._local_offset += _PAGE_LIMIT

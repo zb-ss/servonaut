@@ -38,9 +38,10 @@ from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, DataTable, Footer, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._busy_work import BusyWork
-from servonaut.utils.markup import with_bold_values
+from servonaut.utils.markup import message_content
 from servonaut.screens._demo_resolve import reconcile_team_memory, replace_instances
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -93,9 +94,9 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 88
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("ctrl+s", "press_button('btn_aws_create_submit')", "Launch", show=True),
-        Binding("r", "press_button('btn_aws_refresh_keys')", "Refresh keys", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("ctrl+s", "press_button('btn_aws_create_submit')", tr("Launch"), show=True),
+        Binding("r", "press_button('btn_aws_refresh_keys')", tr("Refresh keys"), show=True),
     ]
 
     # Label of the AWS account to launch in ("" = the default account).
@@ -135,44 +136,49 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Create AWS server")
+        yield WorkspaceControls(tr("Create AWS server"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield ScrollableContainer(
                 BusyIndicator(id="read_loading", classes="read-loading"),
                 Vertical(
                     Static(
-                        "Launch EC2 instance",
+                        tr("Launch EC2 instance"),
                         id="aws_create_title",
                         classes="screen-title",
                     ),
                     Static(
-                        "AWS EC2: choose a region before selecting regional resources.",
+                        tr("AWS EC2: choose a region before selecting regional resources."),
                         classes="compute-form-context",
                     ),
                     classes="compute-workflow-heading",
                 ),
                 Horizontal(
                     Vertical(
-                        Static("Identity and location", classes="compute-section-title"),
-                        Static("[bold]Instance name[/bold]", classes="section_header"),
+                        Static(tr("Identity and location"), classes="compute-section-title"),
+                        Static(tr("[bold]Instance name[/bold]"), classes="section_header"),
                         Static(
-                            "[dim]Display name for the new instance — stored as the "
-                            "[b]Name[/b] tag and visible in the EC2 console and "
-                            "Servonaut's instance list.[/dim]",
+                            tr(
+                                "[dim]Display name for the new instance — stored as the "
+                                "[b]{tag}[/b] tag and visible in the EC2 console and "
+                                "Servonaut's instance list.[/dim]",
+                                tag="Name",  # not-ui: AWS tag key
+                            ),
                             classes="note",
                         ),
-                        Input(placeholder="e.g. web-prod-01", id="aws_input_name"),
+                        Input(placeholder=tr("e.g. web-prod-01"), id="aws_input_name"),
                         AccountPicker(
                             provider_accounts(self.app, "aws"),
-                            label="Select account",
+                            label=tr("Select account"),
                             id="aws_create_account",
                         ),
-                        Static("[bold]Select region[/bold]", classes="section_header"),
+                        Static(tr("[bold]Select region[/bold]"), classes="section_header"),
                         Static(
-                            "[dim]Pick a region first — AMI / instance-type / "
-                            "key-pair / subnet / SG tables reload automatically "
-                            "when the region row changes.[/dim]",
+                            tr(
+                                "[dim]Pick a region first — AMI / instance-type / "
+                                "key-pair / subnet / SG tables reload automatically "
+                                "when the region row changes.[/dim]"
+                            ),
                             classes="note",
                         ),
                         RedrawnTable(id="aws_regions_table"),
@@ -180,55 +186,66 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                     ),
                     Vertical(
                         Vertical(
-                            Static("Image and compute", classes="compute-section-title"),
-                            Static("[bold]Search AMI[/bold]", classes="section_header"),
+                            Static(tr("Image and compute"), classes="compute-section-title"),
+                            Static(tr("[bold]Search AMI[/bold]"), classes="section_header"),
                             Static(
-                                "[dim]Filter by name substring (e.g. \"al2023\" or "
-                                "\"ubuntu-22\"). Only public Amazon-owned AMIs are "
-                                "shown by default. Leave blank to list the 50 most "
-                                "recent.[/dim]",
+                                tr(
+                                    "[dim]Filter by name substring (e.g. \"{first}\" or "
+                                    "\"{second}\"). Only public Amazon-owned AMIs are "
+                                    "shown by default. Leave blank to list the 50 most "
+                                    "recent.[/dim]",
+                                    first="al2023",  # not-ui: example search text
+                                    second="ubuntu-22",  # not-ui: example search text
+                                ),
                                 classes="note",
                             ),
-                            Input(placeholder="Filter by name…", id="aws_input_ami_search"),
-                            Static("[bold]Select AMI[/bold]", classes="section_header"),
+                            Input(placeholder=tr("Filter by name…"), id="aws_input_ami_search"),
+                            Static(tr("[bold]Select AMI[/bold]"), classes="section_header"),
                             RedrawnTable(id="aws_amis_table"),
-                            Static("[bold]Select instance type[/bold]",
+                            Static(tr("[bold]Select instance type[/bold]"),
                                    classes="section_header"),
                             RedrawnTable(id="aws_types_table"),
                             classes="compute-form-section",
                         ),
                         Vertical(
-                            Static("Access and network", classes="compute-section-title"),
-                            Static("[bold]Select key pair[/bold]", classes="section_header"),
+                            Static(tr("Access and network"), classes="compute-section-title"),
+                            Static(tr("[bold]Select key pair[/bold]"), classes="section_header"),
                             Static(
-                                "[dim]EC2 key pair whose public key will be injected "
-                                "into the instance. The private key must be on your "
-                                "local machine (~/.ssh/).[/dim]",
+                                tr(
+                                    "[dim]EC2 key pair whose public key will be injected "
+                                    "into the instance. The private key must be on your "
+                                    "local machine ({path}).[/dim]",
+                                    path="~/.ssh/",
+                                ),
                                 classes="note",
                             ),
                             Static("", id="aws_keys_hint", classes="note hidden"),
                             RedrawnTable(id="aws_keys_table"),
                             Button(
-                                action_label("Refresh key pairs", "r"),
+                                action_label(tr("Refresh key pairs"), "r"),
                                 id="btn_aws_refresh_keys",
                                 classes="hidden",
                             ),
-                            Static("[bold]Select subnet[/bold]", classes="section_header"),
+                            Static(tr("[bold]Select subnet[/bold]"), classes="section_header"),
                             Static(
-                                "[dim]VPC subnet for network placement. Choose one in "
-                                "the availability zone you want. A public subnet gives "
-                                "the instance a public IP automatically (depending on "
-                                "the subnet's auto-assign setting).[/dim]",
+                                tr(
+                                    "[dim]VPC subnet for network placement. Choose one in "
+                                    "the availability zone you want. A public subnet gives "
+                                    "the instance a public IP automatically (depending on "
+                                    "the subnet's auto-assign setting).[/dim]"
+                                ),
                                 classes="note",
                             ),
                             RedrawnTable(id="aws_subnets_table"),
-                            Static("[bold]Select security group[/bold]",
+                            Static(tr("[bold]Select security group[/bold]"),
                                    classes="section_header"),
                             Static(
-                                "[dim]The security group controls inbound/outbound "
-                                "firewall rules. Only one group is supported here; "
-                                "you can attach additional groups from the console "
-                                "after launch.[/dim]",
+                                tr(
+                                    "[dim]The security group controls inbound/outbound "
+                                    "firewall rules. Only one group is supported here; "
+                                    "you can attach additional groups from the console "
+                                    "after launch.[/dim]"
+                                ),
                                 classes="note",
                             ),
                             RedrawnTable(id="aws_sg_table"),
@@ -240,14 +257,16 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 ),
                 Vertical(
                     Static(
-                        "Review the selected configuration in the confirmation "
-                        "dialog before launch.",
+                        tr(
+                            "Review the selected configuration in the confirmation "
+                            "dialog before launch."
+                        ),
                         classes="compute-review-note",
                     ),
                     Horizontal(
-                        Button(action_label("Launch", "ctrl+s"), variant="primary",
+                        Button(action_label(tr("Launch"), "ctrl+s"), variant="primary",
                                id="btn_aws_create_submit"),
-                        Button("Back", variant="default",
+                        Button(tr("Back"), variant="default",
                                id="btn_aws_create_back"),
                         id="aws_create_actions",
                     ),
@@ -275,9 +294,12 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                     "#aws_create_container", ScrollableContainer,
                 ).mount(
                     Static(
-                        "[$text-error]AWS is not configured. Ensure boto3 credentials "
-                        "are available (env vars, ~/.aws/, or an IAM role) "
-                        "and restart Servonaut.[/$text-error]",
+                        tr(
+                            "[$text-error]AWS is not configured. Ensure boto3 credentials "
+                            "are available (env vars, {path}, or an IAM role) "
+                            "and restart Servonaut.[/$text-error]",
+                            path="~/.aws/",
+                        ),
                         id="aws_not_configured_error",
                     )
                 )
@@ -301,31 +323,33 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _setup_tables(self) -> None:
         regions_tbl = self.query_one("#aws_regions_table", DataTable)
-        regions_tbl.add_columns("Region")
+        regions_tbl.add_columns(tr("Region"))
         regions_tbl.cursor_type = "row"
 
         amis_tbl = self.query_one("#aws_amis_table", DataTable)
         amis_tbl.add_columns(
-            "AMI ID", "Name", "Arch", "Virt", "Created",
+            # TRANSLATORS: "Virt" is the virtualization type of a machine image.
+            tr("AMI ID"), tr("Name"), tr("Arch"), tr("Virt"), tr("Created"),
         )
         amis_tbl.cursor_type = "row"
 
         types_tbl = self.query_one("#aws_types_table", DataTable)
-        types_tbl.add_columns("Type", "vCPUs", "RAM (MiB)")
+        types_tbl.add_columns(tr("Type"), tr("vCPUs"), tr("RAM (MiB)"))
         types_tbl.cursor_type = "row"
 
         keys_tbl = self.query_one("#aws_keys_table", DataTable)
-        keys_tbl.add_columns("Key name", "ID", "Fingerprint")
+        keys_tbl.add_columns(tr("Key name"), tr("ID"), tr("Fingerprint"))
         keys_tbl.cursor_type = "row"
 
         subnets_tbl = self.query_one("#aws_subnets_table", DataTable)
         subnets_tbl.add_columns(
-            "Subnet ID", "VPC", "AZ", "CIDR", "Free IPs",
+            # TRANSLATORS: "AZ" is short for availability zone.
+            tr("Subnet ID"), tr("VPC"), tr("AZ"), tr("CIDR"), tr("Free IPs"),
         )
         subnets_tbl.cursor_type = "row"
 
         sg_tbl = self.query_one("#aws_sg_table", DataTable)
-        sg_tbl.add_columns("Group ID", "Name", "Description", "VPC")
+        sg_tbl.add_columns(tr("Group ID"), tr("Name"), tr("Description"), tr("VPC"))
         sg_tbl.cursor_type = "row"
 
     # ------------------------------------------------------------------
@@ -356,7 +380,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             pass
         try:
             svc = self._service()
-            with self._read_loading.running('Loading regions…'):
+            with self._read_loading.running(tr("Loading regions…")):
                 self._regions = await svc.list_regions(
                     bootstrap_region=default_region or "us-east-1"
                 )
@@ -373,7 +397,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 exc_msg = self.app.redaction_service.scrub_stream(exc_msg)
             self.notify(
-                f"Could not load regions: {exc_msg}",
+                tr("Could not load regions: {error}", error=exc_msg),
                 severity="error", markup=False,
             )
 
@@ -432,7 +456,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             svc = self._service()
-            with self._read_loading.running('Loading images…'):
+            with self._read_loading.running(tr("Loading images…")):
                 self._amis = await svc.list_amis(region, name_filter=name_filter)
             for ami in self._amis:
                 tbl.add_row(
@@ -451,7 +475,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 exc_msg = self.app.redaction_service.scrub_stream(exc_msg)
             self.notify(
-                f"Could not load AMIs: {exc_msg}",
+                tr("Could not load AMIs: {error}", error=exc_msg),
                 severity="error", markup=False,
             )
 
@@ -463,7 +487,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             svc = self._service()
-            with self._read_loading.running('Loading server types…'):
+            with self._read_loading.running(tr("Loading server types…")):
                 self._instance_types = await svc.list_instance_types(region)
             for it in self._instance_types:
                 tbl.add_row(
@@ -482,7 +506,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 exc_msg = self.app.redaction_service.scrub_stream(exc_msg)
             self.notify(
-                f"Could not load instance types: {exc_msg}",
+                tr("Could not load instance types: {error}", error=exc_msg),
                 severity="error", markup=False,
             )
 
@@ -501,7 +525,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             svc = self._service()
-            with self._read_loading.running('Loading SSH keys…'):
+            with self._read_loading.running(tr("Loading SSH keys…")):
                 self._key_pairs = await svc.list_key_pairs(region)
             for kp in self._key_pairs:
                 tbl.add_row(
@@ -516,11 +540,12 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 tbl.move_cursor(row=0)
             else:
                 hint.update(
-                    self._demo_text(
-                        f"[$text-warning]No EC2 key pairs found in {region}. "
+                    self._demo_text(tr(
+                        "[$text-warning]No EC2 key pairs found in {region}. "
                         "Create one in the AWS EC2 console, then click "
-                        "Refresh key pairs.[/$text-warning]"
-                    )
+                        "Refresh key pairs.[/$text-warning]",
+                        region=region,
+                    ))
                 )
                 hint.remove_class("hidden")
                 hint.display = True
@@ -532,7 +557,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 exc_msg = self.app.redaction_service.scrub_stream(exc_msg)
             self.notify(
-                f"Could not load key pairs: {exc_msg}",
+                tr("Could not load key pairs: {error}", error=exc_msg),
                 severity="error", markup=False,
             )
 
@@ -544,7 +569,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             svc = self._service()
-            with self._read_loading.running('Loading subnets…'):
+            with self._read_loading.running(tr("Loading subnets…")):
                 self._subnets = await svc.list_subnets(region)
             for sn in self._subnets:
                 tbl.add_row(
@@ -563,7 +588,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 exc_msg = self.app.redaction_service.scrub_stream(exc_msg)
             self.notify(
-                f"Could not load subnets: {exc_msg}",
+                tr("Could not load subnets: {error}", error=exc_msg),
                 severity="error", markup=False,
             )
 
@@ -575,7 +600,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             svc = self._service()
-            with self._read_loading.running('Loading security groups…'):
+            with self._read_loading.running(tr("Loading security groups…")):
                 self._security_groups = await svc.list_security_groups(region)
             for sg in self._security_groups:
                 tbl.add_row(
@@ -595,7 +620,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 exc_msg = self.app.redaction_service.scrub_stream(exc_msg)
             self.notify(
-                f"Could not load security groups: {exc_msg}",
+                tr("Could not load security groups: {error}", error=exc_msg),
                 severity="error", markup=False,
             )
 
@@ -688,7 +713,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                     name="aws_create_load_keys",
                 )
             else:
-                self.notify("Select a region first.", severity="warning", markup=False)
+                self.notify(tr("Select a region first."), severity="warning", markup=False)
         elif event.button.id == "btn_aws_create_submit":
             self.run_worker(
                 self._on_create(),
@@ -738,7 +763,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         name = self.query_one("#aws_input_name", Input).value.strip()
         if not name:
             self.notify(
-                "Please enter an instance name.",
+                tr("Please enter an instance name."),
                 severity="warning", markup=False,
             )
             return
@@ -747,7 +772,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         region = self._current_region()
         if not region:
             self.notify(
-                "Please select a region.",
+                tr("Please select a region."),
                 severity="warning", markup=False,
             )
             return
@@ -756,7 +781,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         ami_row = self.query_one("#aws_amis_table", DataTable).cursor_row
         if ami_row < 0 or ami_row >= len(self._amis):
             self.notify(
-                "Please select an AMI.", severity="warning", markup=False,
+                tr("Please select an AMI."), severity="warning", markup=False,
             )
             return
 
@@ -764,7 +789,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         type_row = self.query_one("#aws_types_table", DataTable).cursor_row
         if type_row < 0 or type_row >= len(self._instance_types):
             self.notify(
-                "Please select an instance type.",
+                tr("Please select an instance type."),
                 severity="warning", markup=False,
             )
             return
@@ -773,7 +798,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         key_row = self.query_one("#aws_keys_table", DataTable).cursor_row
         if key_row < 0 or key_row >= len(self._key_pairs):
             self.notify(
-                "Please select a key pair.",
+                tr("Please select a key pair."),
                 severity="warning", markup=False,
             )
             return
@@ -782,7 +807,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         subnet_row = self.query_one("#aws_subnets_table", DataTable).cursor_row
         if subnet_row < 0 or subnet_row >= len(self._subnets):
             self.notify(
-                "Please select a subnet.",
+                tr("Please select a subnet."),
                 severity="warning", markup=False,
             )
             return
@@ -791,7 +816,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         sg_row = self.query_one("#aws_sg_table", DataTable).cursor_row
         if sg_row < 0 or sg_row >= len(self._security_groups):
             self.notify(
-                "Please select a security group.",
+                tr("Please select a security group."),
                 severity="warning", markup=False,
             )
             return
@@ -813,24 +838,38 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
         from servonaut.screens.confirm_action import ConfirmActionScreen
 
         # With several accounts, say which one gets billed.
-        places = [region]
+        values = {
+            "server": name, "region": region, "type": type_name, "ami": ami_id,
+            "key": key_name, "subnet": subnet_id, "group": sg_id,
+        }
+        holes = {key: f"${{{key}}}" for key in values}
         if len(provider_accounts(self.app, "aws")) > 1:
-            places.insert(0, shown_label(self.app, self._account))
+            values["account"] = shown_label(self.app, self._account)
+            question = tr(
+                "Launch [bold]{server}[/bold] in [bold]{account}[/bold], [bold]{region}[/bold] "
+                "as [bold]{type}[/bold] with AMI [bold]{ami}[/bold], key [bold]{key}[/bold], "
+                "subnet [bold]{subnet}[/bold], SG [bold]{group}[/bold].",
+                account="${account}",
+                **holes,
+            )
+        else:
+            question = tr(
+                "Launch [bold]{server}[/bold] in [bold]{region}[/bold] "
+                "as [bold]{type}[/bold] with AMI [bold]{ami}[/bold], key [bold]{key}[/bold], "
+                "subnet [bold]{subnet}[/bold], SG [bold]{group}[/bold].",
+                **holes,
+            )
         confirmed = await self.app.push_screen_wait(
             ConfirmActionScreen(
-                title="Launch EC2 instance",
-                description=with_bold_values(
-                    "Launch {} in " + ", ".join(["{}"] * len(places))
-                    + " as {} with AMI {}, key {}, subnet {}, SG {}.",
-                    name, *places, type_name, ami_id, key_name, subnet_id, sg_id,
-                ),
+                title=tr("Launch EC2 instance"),
+                description=message_content(question, **values),
                 consequences=[
-                    "EC2 billing starts immediately once the instance reaches running state",
-                    "Charges continue until the instance is stopped or terminated",
-                    "Data on instance-store volumes is lost on stop/terminate",
+                    tr("EC2 billing starts immediately once the instance reaches running state"),
+                    tr("Charges continue until the instance is stopped or terminated"),
+                    tr("Data on instance-store volumes is lost on stop/terminate"),
                 ],
                 confirm_text="launch",
-                action_label="Launch instance",
+                action_label=tr("Launch instance"),
                 severity="warning",
             )
         )
@@ -845,7 +884,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         if svc is None:
             self.notify(
-                "AWS service is not available.",
+                tr("AWS service is not available."),
                 severity="error", markup=False,
             )
             return
@@ -874,7 +913,7 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
             if self.app.demo_mode and self.app.redaction_service:
                 exc_msg = self.app.redaction_service.scrub_stream(exc_msg)
             self.notify(
-                f"Launch failed: {exc_msg}",
+                tr("Launch failed: {error}", error=exc_msg),
                 severity="error", markup=False,
             )
             if submit_btn is not None:
@@ -904,12 +943,15 @@ class AWSCreateScreen(ButtonKeysMixin, WorkspaceScreen):
                 logger.error("Failed to write AWS audit row: %s", exc)
 
         launched_id = new_instances[0].get("id", "") if new_instances else ""
-        self.notify(
-            f"Instance '{name}' launching "
-            f"{'(ID: ' + launched_id + ')' if launched_id else ''}. "
-            "Refreshing instance list…",
-            severity="information", markup=False,
-        )
+        if launched_id:
+            notice = tr(
+                "Instance '{name}' launching (ID: {identifier}). Refreshing instance list…",
+                name=name,
+                identifier=launched_id,
+            )
+        else:
+            notice = tr("Instance '{name}' launching . Refreshing instance list…", name=name)
+        self.notify(notice, severity="information", markup=False)
 
         # Refresh the manager's list so the new instance appears without
         # the user having to press R. Best-effort — failures here don't

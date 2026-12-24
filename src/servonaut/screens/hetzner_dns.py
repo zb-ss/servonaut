@@ -11,13 +11,14 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Select, Static
 
 from servonaut.config.accounts import HETZNER, primary_label
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._hetzner_dns_dialogs import (
-    DNSActionForm, DNSChoiceDialog, DNSReviewDialog, base_arguments, redact_dns, ttl_description, values_description,
+    DNSActionForm, DNSChoiceDialog, DNSReviewDialog, action_name, base_arguments, redact_dns, ttl_description,
+    values_description,
 )
 from servonaut.screens._hetzner_receipt_acknowledgement import HetznerReceiptAcknowledgement
 from servonaut.screens._provider_accounts import UnknownAccountError, account_service, provider_accounts, registry_for, show_account_labels
-from servonaut.utils.hetzner_dns import DNS_ACTION_LABELS
 from servonaut.utils.markup import cell, literal, single_line_text
 from servonaut.widgets.account_picker import AccountPicker
 from servonaut.widgets.action_button import ActionButton, ActionRow
@@ -29,11 +30,24 @@ _ZONE_ACTIONS = ("set_zone_ttl", "protect_zone", "delete_zone", "create_rrset")
 _RECORD_ACTIONS = ("edit_record", "add_record", "remove_record", "set_records", "set_rrset_ttl", "protect_rrset", "delete_rrset")
 _DIRECT_ACTIONS = {"delete_zone", "delete_rrset", "protect_zone", "protect_rrset", "remove_record"}
 _STATUS = {
-    "unknown": "DNS outcome unknown. Check Pending operations before retrying.",
-    "pending": "DNS change pending. Check Pending operations.",
-    "failed": "Hetzner reported a DNS failure.",
-    "success": "DNS change completed.",
-    "unchanged": "The DNS state already matches the review.",
+    "unknown": tr("DNS outcome unknown. Check Pending operations before retrying."),
+    "pending": tr("DNS change pending. Check Pending operations."),
+    "failed": tr("Hetzner reported a DNS failure."),
+    "success": tr("DNS change completed."),
+    "unchanged": tr("The DNS state already matches the review."),
+}
+_PROVIDER_STATUS = {
+    "unknown": trc("provider action status", "unknown"),
+    "pending": trc("provider action status", "pending"),
+    "failed": trc("provider action status", "failed"),
+    "success": trc("provider action status", "success"),
+    "unchanged": trc("provider action status", "unchanged"),
+}
+_ZONE_MODE = {"primary": trc("DNS zone mode", "primary"), "secondary": trc("DNS zone mode", "secondary")}
+_ZONE_STATUS = {
+    "ok": trc("DNS zone status", "ok"),
+    "updating": trc("DNS zone status", "updating"),
+    "error": trc("DNS zone status", "error"),
 }
 
 
@@ -43,7 +57,7 @@ class HetznerDNSScreen(WorkspaceScreen):
     CHAT_MIN_CONTENT_WIDTH = 56
     CONTENT_NARROW_WIDTH = 104
     VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
-    BINDINGS = [Binding("escape", "back", "Back"), Binding("f5", "refresh", "Refresh")]
+    BINDINGS = [Binding("escape", "back", tr("Back")), Binding("f5", "refresh", tr("Refresh"))]
 
     def __init__(self, account: str | None = None) -> None:
         super().__init__()
@@ -60,29 +74,33 @@ class HetznerDNSScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner DNS")
+        yield WorkspaceControls(tr("Hetzner DNS"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_dns_workspace", classes="workspace-content provider-inspect"):
-                yield Static("Hetzner DNS", classes="screen-title")
+                yield Static(tr("Hetzner DNS"), classes="screen-title")
                 yield AccountPicker(provider_accounts(self.app, HETZNER), value=self._account,
-                                    label="Project", id="hetzner_dns_project", always_show=True)
+                                    label=tr("Project"), id="hetzner_dns_project", always_show=True)
                 yield ActionRow(
-                    ActionButton("Refresh", "f5", id="btn_hetzner_dns_refresh"),
-                    ActionButton("Inspect zone", short="Inspect", id="btn_hetzner_dns_inspect", disabled=True),
-                    ActionButton("New zone", short="New", id="btn_hetzner_dns_create", disabled=True),
-                    ActionButton("Zone actions", short="Zone", id="btn_hetzner_dns_zone_actions", disabled=True),
-                    ActionButton("Record actions", short="Record", id="btn_hetzner_dns_record_actions", disabled=True),
-                    ActionButton("Pending operations", short="Pending", id="btn_hetzner_dns_pending", disabled=True),
-                    ActionButton("Back", "esc", id="btn_hetzner_dns_back"), id="hetzner_dns_actions", classes="provider-inspect-copy",
+                    ActionButton(tr("Refresh"), "f5", id="btn_hetzner_dns_refresh"),
+                    ActionButton(tr("Inspect zone"), short=tr("Inspect"), id="btn_hetzner_dns_inspect", disabled=True),
+                    ActionButton(tr("New zone"), short=trc("short button label", "New"),
+                                 id="btn_hetzner_dns_create", disabled=True),
+                    ActionButton(tr("Zone actions"), short=trc("short button label", "Zone"),
+                                 id="btn_hetzner_dns_zone_actions", disabled=True),
+                    ActionButton(tr("Record actions"), short=trc("short button label", "Record"),
+                                 id="btn_hetzner_dns_record_actions", disabled=True),
+                    ActionButton(tr("Pending operations"), short=trc("short button label", "Pending"), id="btn_hetzner_dns_pending", disabled=True),
+                    ActionButton(tr("Back"), "esc", id="btn_hetzner_dns_back"), id="hetzner_dns_actions",
+                    classes="provider-inspect-copy",
                 )
                 yield Static(id="hetzner_dns_status", classes="provider-inspect-copy")
                 with Horizontal(id="hetzner_dns_body", classes="provider-inspect-body provider-inspect-split"):
                     zones = RedrawnTable(id="hetzner_dns_zones", classes="provider-inspect-list", cursor_type="row", zebra_stripes=True)
-                    zones.border_title = "Zones"
+                    zones.border_title = tr("Zones")
                     yield zones
                     with Vertical(id="hetzner_dns_inspector", classes="provider-inspect-panel dns-record-panel") as inspector:
-                        inspector.border_title = "Record sets"
+                        inspector.border_title = tr("Record sets")
                         yield RedrawnTable(id="hetzner_dns_rrsets", classes="dns-record-table", cursor_type="row", zebra_stripes=True)
                         yield VerticalScroll(
                             Static(id="hetzner_dns_detail", classes="provider-inspect-copy"), id="hetzner_dns_detail_panel",
@@ -90,8 +108,8 @@ class HetznerDNSScreen(WorkspaceScreen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#hetzner_dns_zones", DataTable).add_columns("ID", "Zone", "Mode")
-        self.query_one("#hetzner_dns_rrsets", DataTable).add_columns("Name", "Type", "Values", "TTL")
+        self.query_one("#hetzner_dns_zones", DataTable).add_columns(tr("ID"), tr("Zone"), tr("Mode"))
+        self.query_one("#hetzner_dns_rrsets", DataTable).add_columns(tr("Name"), tr("Type"), tr("Values"), tr("TTL"))
         picker = self.query_one(AccountPicker)
         self._account = picker.account
         show_account_labels(picker)
@@ -162,9 +180,9 @@ class HetznerDNSScreen(WorkspaceScreen):
         self._render_inventory()
         service = self._service()
         if service is None:
-            self._set_status("Hetzner project unavailable. Check Settings → Hetzner.", error=True)
+            self._set_status(tr("Hetzner project unavailable. Check Settings → Hetzner."), error=True)
             return
-        self._set_status("Loading DNS zones…", receipt=receipt)
+        self._set_status(tr("Loading DNS zones…"), receipt=receipt)
         self.run_worker(self._load(service, self._account, self._request, receipt), group="dns reads", exclusive=True)
 
     async def _load(self, service, account: str, request: int, receipt: dict | None) -> None:
@@ -179,7 +197,11 @@ class HetznerDNSScreen(WorkspaceScreen):
         if self._current(account, service, request):
             self._zones, self._view_scope = zones, scope
             self._render_inventory()
-            self._set_status(f"{len(zones)} DNS zone{'s' if len(zones) != 1 else ''}." if zones else "No DNS zones in this project.", receipt=receipt)
+            self._set_status(
+                trn("{count} DNS zone.", "{count} DNS zones.", count=len(zones)) if zones
+                else tr("No DNS zones in this project."),
+                receipt=receipt,
+            )
 
     def action_inspect(self) -> None:
         zone, service = self._selected_zone(), self._service()
@@ -188,13 +210,13 @@ class HetznerDNSScreen(WorkspaceScreen):
         self._request += 1
         self._zone, self._records = None, []
         self._render_inventory()
-        self._set_status("Loading zone and record sets…", receipt=self._receipt)
+        self._set_status(tr("Loading zone and record sets…"), receipt=self._receipt)
         self.run_worker(self._inspect(service, self._account, self._request, zone["id"]), group="dns reads", exclusive=True)
 
     @staticmethod
     async def _verify_scope(service, expected: str | None) -> None:
         if expected is None or await service.dns_review_scope() != expected:
-            raise ValueError("The Hetzner project connection changed. Refresh DNS and review again.")
+            raise ValueError(tr("The Hetzner project connection changed. Refresh DNS and review again."))
 
     async def _inspect(self, service, account: str, request: int, zone_id: int) -> None:
         try:
@@ -209,7 +231,7 @@ class HetznerDNSScreen(WorkspaceScreen):
         if self._current(account, service, request):
             self._zone, self._records = zone, records
             self._render_inventory()
-            self._set_status(f"{len(records)} record set{'s' if len(records) != 1 else ''}.", receipt=self._receipt)
+            self._set_status(trn("{count} record set.", "{count} record sets.", count=len(records)), receipt=self._receipt)
 
     def _render_inventory(self) -> None:
         zones = self.query_one("#hetzner_dns_zones", DataTable)
@@ -218,7 +240,8 @@ class HetznerDNSScreen(WorkspaceScreen):
         zones.clear()
         rrsets.clear()
         for zone in self._zones:
-            zones.add_row(cell(redact_dns(self.app, zone["id"], identifier=True)), cell(redact_dns(self.app, zone["name"])), cell(zone["mode"]))
+            zones.add_row(cell(redact_dns(self.app, zone["id"], identifier=True)), cell(redact_dns(self.app, zone["name"])),
+                          cell(_ZONE_MODE.get(zone["mode"], zone["mode"])))
         for record in self._records:
             rrsets.add_row(cell(redact_dns(self.app, record["name"])), cell(record["record_type"]),
                            cell(str(len(record["records"]))), cell(ttl_description(record)))
@@ -233,20 +256,28 @@ class HetznerDNSScreen(WorkspaceScreen):
         detail = self.query_one("#hetzner_dns_detail", Static)
         zone = self._zone
         if zone is None:
-            detail.update("Inspect a zone to see its record sets.")
+            detail.update(tr("Inspect a zone to see its record sets."))
             return
-        lines = [f"{redact_dns(self.app, zone['name'])} · {zone['mode']} · {zone.get('status') or 'Unknown'}",
-                 f"Zone ID {redact_dns(self.app, zone['id'], identifier=True)} · TTL {ttl_description(zone)}"]
+        status = zone.get("status")
+        status_word = _ZONE_STATUS.get(status, status) if status else tr("Unknown")
+        lines = [f"{redact_dns(self.app, zone['name'])} · {_ZONE_MODE.get(zone['mode'], zone['mode'])} · {status_word}",
+                 tr("Zone ID {id} · TTL {ttl}", id=redact_dns(self.app, zone["id"], identifier=True),
+                    ttl=ttl_description(zone))]
         if zone.get("delete_protected"):
-            lines.append("Deletion protected")
+            lines.append(tr("Deletion protected"))
         if zone["mode"] == "secondary":
-            lines.append(f"Transfer status {zone.get('transfer_status') or 'Unknown'} · Records managed on the primary nameserver")
-            lines.extend(f"Primary nameserver {redact_dns(self.app, server.get('address'))}" for server in zone.get("primary_nameservers", []))
+            transfer = zone.get("transfer_status")
+            lines.append(
+                tr("Transfer status {status} · Records managed on the primary nameserver", status=transfer) if transfer
+                else tr("Transfer status Unknown · Records managed on the primary nameserver")
+            )
+            lines.extend(tr("Primary nameserver {address}", address=redact_dns(self.app, server.get("address")))
+                         for server in zone.get("primary_nameservers", []))
         record = self._selected_record()
         if record is not None:
             lines.append(f"{redact_dns(self.app, record['name'])} {record['record_type']} · {ttl_description(record)}")
             if record.get("change_protected"):
-                lines.append("Changes protected")
+                lines.append(tr("Changes protected"))
             lines.extend(values_description(self.app, record["records"]))
         detail.update(literal("\n".join(lines)))
 
@@ -266,17 +297,20 @@ class HetznerDNSScreen(WorkspaceScreen):
     def _redraw_status(self) -> None:
         text = self._status_text
         if self._status_error and getattr(self.app, "demo_mode", False):
-            text = "DNS request failed in the selected project."
+            text = tr("DNS request failed in the selected project.")
         receipt = self._receipt
         if receipt is not None:
             if (receipt.get("operator_disposition") or {}).get("fence_active") is False:
-                heading = f"Receipt acknowledged locally. Provider status remains {receipt['status']}."
+                heading = tr("Receipt acknowledged locally. Provider status remains {status}.",
+                             status=_PROVIDER_STATUS.get(receipt["status"], receipt["status"]))
             else:
-                heading = _STATUS.get(receipt["status"], "Check this DNS receipt.")
-            actions = ", ".join(redact_dns(self.app, action["id"], identifier=True) for action in receipt.get("actions", []))
+                heading = _STATUS.get(receipt["status"], tr("Check this DNS receipt."))
+            actions = trc("between items of a list", ", ").join(
+                redact_dns(self.app, action["id"], identifier=True) for action in receipt.get("actions", [])
+            )
             text = f"{heading} {text}".strip()
             if actions:
-                text += f" Action IDs {actions}."
+                text += f" {tr('Action IDs {ids}.', ids=actions)}"
             if receipt.get("error") and not getattr(self.app, "demo_mode", False):
                 text += f" {receipt['error']}"
         self.query_one("#hetzner_dns_status", Static).update(literal(single_line_text(text)))
@@ -311,7 +345,7 @@ class HetznerDNSScreen(WorkspaceScreen):
             if selected is None or not current():
                 return
             operation, arguments = selected
-            self._set_status("Checking the current DNS state…")
+            self._set_status(tr("Checking the current DNS state…"))
             await self._verify_scope(service, scope)
             if not current():
                 return
@@ -325,9 +359,9 @@ class HetznerDNSScreen(WorkspaceScreen):
             if not current():
                 return
             if not approved:
-                self._set_status("DNS review cancelled.")
+                self._set_status(tr("DNS review cancelled."))
                 return
-            self._set_status("Submitting the DNS change…")
+            self._set_status(tr("Submitting the DNS change…"))
             await self._verify_scope(service, scope)
             if not current():
                 return
@@ -353,14 +387,14 @@ class HetznerDNSScreen(WorkspaceScreen):
                 operations = ("protect_rrset",)
             if not rrset and zone.get("delete_protected") is not False:
                 operations = tuple(item for item in operations if item != "delete_zone")
-            options = [(DNS_ACTION_LABELS[item], item) for item in operations]
-            operation = await self.app.push_screen_wait(DNSChoiceDialog("DNS actions", lambda: options))
+            options = [(action_name(item), item) for item in operations]
+            operation = await self.app.push_screen_wait(DNSChoiceDialog(tr("DNS actions"), lambda: options))
         if operation is None or not current():
             return None
         record = None
         if operation in {"edit_record", "remove_record"}:
             records = rrset["records"]
-            index = await self.app.push_screen_wait(DNSChoiceDialog("Choose a value", lambda: list(zip(values_description(self.app, records), range(len(records))))))
+            index = await self.app.push_screen_wait(DNSChoiceDialog(tr("Choose a value"), lambda:list(zip(values_description(self.app, records), range(len(records))))))
             if index is None or not current():
                 return None
             record = records[index]
@@ -382,17 +416,17 @@ class HetznerDNSScreen(WorkspaceScreen):
             return self._current(account, service, request)
 
         try:
-            self._set_status("Loading pending DNS operations…")
+            self._set_status(tr("Loading pending DNS operations…"))
             scope = await service.dns_review_scope()
             receipts = await service.list_pending_dns_actions()
             await self._verify_scope(service, scope)
             if not current():
                 return
             if not receipts:
-                self._set_status("No pending DNS operations in this project.")
+                self._set_status(tr("No pending DNS operations in this project."))
                 return
-            selected = await self.app.push_screen_wait(DNSChoiceDialog("Pending DNS operations", lambda: [
-                (f"{DNS_ACTION_LABELS.get(row['operation'], 'DNS change')} · {redact_dns(self.app, row['target'])}", index)
+            selected = await self.app.push_screen_wait(DNSChoiceDialog(tr("Pending DNS operations"), lambda: [
+                (f"{action_name(row['operation'])} · {redact_dns(self.app, row['target'])}", index)
                 for index, row in enumerate(receipts)
             ], allow_acknowledgement=True))
             if selected is None or not current():
@@ -402,9 +436,9 @@ class HetznerDNSScreen(WorkspaceScreen):
                 if result is not None and current():
                     self.action_refresh(receipt=result)
                 elif current():
-                    self._set_status("DNS acknowledgement cancelled.")
+                    self._set_status(tr("DNS acknowledgement cancelled."))
                 return
-            self._set_status("Checking DNS status…")
+            self._set_status(tr("Checking DNS status…"))
             await self._verify_scope(service, scope)
             if not current():
                 return
@@ -423,12 +457,12 @@ class HetznerDNSScreen(WorkspaceScreen):
             return None
         account = account or primary_label(HETZNER, self.app.config_manager.get())
         marker = receipt["submission_id"]
-        self._set_status("Preparing DNS acknowledgement…")
+        self._set_status(tr("Preparing DNS acknowledgement…"))
         review = await service.prepare_dns_acknowledgement(marker, account=account)
         if not current() or getattr(self.app, "demo_mode", False):
             return None
         confirmed = await self.app.push_screen_wait(HetznerReceiptAcknowledgement(
-            review, repeat_warning="Repeating this request may duplicate the earlier DNS change.",
+            review, repeat_warning=tr("Repeating this request may duplicate the earlier DNS change."),
         ))
         if not confirmed or not current() or getattr(self.app, "demo_mode", False):
             return None

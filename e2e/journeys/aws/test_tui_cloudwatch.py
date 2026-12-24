@@ -50,7 +50,7 @@ async def _open_waf_group(t) -> None:
     await t.nav("nav_cloudwatch")
     await t.wait_for_screen("CloudWatchBrowserScreen")
     # The configured default region is preselected and its groups load.
-    await t.wait_for_toast(r"Found 2 log group\(s\)\.")
+    await t.wait_for_toast(r"Found 2 log groups\.")
     await choose(t, "#cw_select_log_group", WAF_GROUP)
 
 

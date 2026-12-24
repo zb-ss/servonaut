@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
+from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -40,8 +41,8 @@ class SecretsListScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 48
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("r", "refresh", "Refresh", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("r", "refresh", tr("Refresh"), show=True),
     ]
 
     def __init__(self) -> None:
@@ -56,24 +57,24 @@ class SecretsListScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Stored secrets")
+        yield WorkspaceControls(tr("Stored secrets"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="secrets_list_container", classes="workspace-content"):
                 with Vertical(classes="secrets_list_heading"):
-                    yield Static("Stored secrets", id="secrets_list_title", classes="screen-title")
+                    yield Static(tr("Stored secrets"), id="secrets_list_title", classes="screen-title")
                     yield Static(
-                        "Only secret names are listed. Values are never fetched or displayed.",
+                        tr("Only secret names are listed. Values are never fetched or displayed."),
                         id="secrets_list_subtitle",
                         classes="screen-description",
                     )
                 with Vertical(id="secrets_list_records"):
                     with Horizontal(id="secrets_list_toolbar"):
-                        yield Static("Secret names", classes="secrets_section_title")
-                        yield Button("Refresh", id="secrets_names_refresh")
-                        yield Button("Back", id="secrets_names_back")
-                    yield Static("Filter names", classes="secrets_names_filter_label")
-                    yield Input(placeholder="Type part of a name…", id="secrets_list_filter")
+                        yield Static(tr("Secret names"), classes="secrets_section_title")
+                        yield Button(tr("Refresh"), id="secrets_names_refresh")
+                        yield Button(tr("Back"), id="secrets_names_back")
+                    yield Static(tr("Filter names"), classes="secrets_names_filter_label")
+                    yield Input(placeholder=tr("Type part of a name…"), id="secrets_list_filter")
                     yield Static("", id="secrets_list_summary")
                     yield VerticalScroll(id="secrets_list_body")
         yield Footer()
@@ -113,7 +114,7 @@ class SecretsListScreen(WorkspaceScreen):
         body = self.query_one("#secrets_list_body", VerticalScroll)
         body.remove_children()
         body.mount(Container(
-            Static("[dim]Loading names…[/dim]"),
+            Static(tr("[dim]Loading names…[/dim]")),
             classes="secrets_list_card",
         ))
         self.query_one("#secrets_list_summary", Static).update("")
@@ -144,13 +145,20 @@ class SecretsListScreen(WorkspaceScreen):
         summary = self.query_one("#secrets_list_summary", Static)
         total = len(self._all_names)
         shown = len(names)
-        suffix = (
-            f" (showing {shown} of {total})" if shown != total else ""
-        )
-        summary.update(
-            f"[bold]{escape(provider_label)}[/bold] — "
-            f"{total} secret{'s' if total != 1 else ''}{suffix}",
-        )
+        provider_shown = escape(provider_label)
+        if shown != total:
+            counted = trn(
+                "[bold]{provider}[/bold] — {count} secret (showing {shown} of {count})",
+                "[bold]{provider}[/bold] — {count} secrets (showing {shown} of {count})",
+                count=total, provider=provider_shown, shown=shown,
+            )
+        else:
+            counted = trn(
+                "[bold]{provider}[/bold] — {count} secret",
+                "[bold]{provider}[/bold] — {count} secrets",
+                count=total, provider=provider_shown,
+            )
+        summary.update(counted)
         if not self._all_names:
             body.mount(Container(
                 Static(self._empty_state_message(provider_label)),
@@ -159,7 +167,7 @@ class SecretsListScreen(WorkspaceScreen):
             return
         if not names:
             body.mount(Container(
-                Static("[dim]No names match the filter.[/dim]"),
+                Static(tr("[dim]No names match the filter.[/dim]")),
                 classes="secrets_list_card",
             ))
             return
@@ -182,34 +190,36 @@ class SecretsListScreen(WorkspaceScreen):
     def _empty_state_message(self, provider_label: str) -> str:
         """Provider-aware hint for an empty secret store."""
         if provider_label == "bitwarden":
-            return (
+            return tr(
                 "[dim]No secrets stored in this Bitwarden project. Push one "
-                "with [bold]`bws secret create`[/bold] or via the Bitwarden "
-                "web UI; refresh ([$text-accent]r[/$text-accent]) to re-read.[/dim]"
+                "with [bold]`{command}`[/bold] or via the Bitwarden "
+                "web UI; refresh ([$text-accent]r[/$text-accent]) to re-read.[/dim]",
+                command="bws secret create",  # not-ui: a command to type
             )
         if provider_label == "local":
-            return (
+            return tr(
                 "[dim]No secrets stored in the local store at "
-                "[bold]~/.servonaut/secrets.json[/bold]. Servonaut writes "
+                "[bold]{path}[/bold]. Servonaut writes "
                 "to this file when it caches SSH keys retrieved from a "
                 "team provider; for free-form named secrets the local "
-                "provider is read-only from the TUI for now.[/dim]"
+                "provider is read-only from the TUI for now.[/dim]",
+                path="~/.servonaut/secrets.json",
             )
-        return "[dim]No secrets stored.[/dim]"
+        return tr("[dim]No secrets stored.[/dim]")
 
     def _render_error(self, message: str) -> None:
         body = self.query_one("#secrets_list_body", VerticalScroll)
         body.remove_children()
+        causes = (
+            tr("bws CLI not installed (Bitwarden)."),
+            tr("{name} env var unset.", name="BWS_ACCESS_TOKEN"),
+            tr("Network failure reaching the Bitwarden API."),
+        )
         body.mount(Container(
             Static(
-                f"[$text-error]Could not list secrets:[/$text-error] {escape(message)}",
+                tr("[$text-error]Could not list secrets:[/$text-error] {reason}", reason=escape(message)),
             ),
-            Static(
-                "\n[dim]Common causes:[/dim]\n"
-                "  • bws CLI not installed (Bitwarden).\n"
-                "  • BWS_ACCESS_TOKEN env var unset.\n"
-                "  • Network failure reaching the Bitwarden API.",
-            ),
+            Static("\n".join(["", tr("[dim]Common causes:[/dim]"), *(f"  • {cause}" for cause in causes)])),
             classes="secrets_list_card",
         ))
 
@@ -228,7 +238,7 @@ class SecretsListScreen(WorkspaceScreen):
         auth = getattr(self.app, "auth_service", None)
         guard = getattr(self.app, "entitlement_guard", None)
         if auth is None or guard is None:
-            self._render_error("Auth service not ready.")
+            self._render_error(tr("Auth service not ready."))
             return
         try:
             from servonaut.services.secret_provider_resolver import (
@@ -236,10 +246,10 @@ class SecretsListScreen(WorkspaceScreen):
             )
             provider = resolve_secret_provider(auth, guard)
             if provider is None:
-                self._render_error(
+                self._render_error(tr(
                     "No active provider. Sign in and configure a team or "
                     "use the local store."
-                )
+                ))
                 return
             names = await provider.list_secrets()
             self._render_names(names, provider.provider_name)

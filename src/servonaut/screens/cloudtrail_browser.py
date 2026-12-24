@@ -10,6 +10,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
+from rich.cells import cell_len
 from rich.text import Text
 
 from textual.app import ComposeResult
@@ -17,6 +18,7 @@ from textual.binding import Binding
 from textual.content import Content
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, inert_text, literal
 from servonaut.widgets.action_button import ActionButton, ActionRow
 from servonaut.widgets.safe_header import SafeHeader
@@ -29,7 +31,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Label, Select, Sta
 
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._fetch_focus import FetchFocusMixin
-from servonaut.screens._cloudtrail_columns import COLUMNS, fit_cell, plan_columns
+from servonaut.screens._cloudtrail_columns import COLUMNS, HEADERS, fit_cell, plan_columns
 from servonaut.screens._provider_accounts import (
     cloudtrail_service,
     provider_accounts,
@@ -43,39 +45,39 @@ import re
 _EC2_ID_RE = re.compile(r"i-[0-9a-f]{8,17}")
 
 _AWS_REGIONS = [
-    ("US East (N. Virginia)", "us-east-1"),
-    ("US East (Ohio)", "us-east-2"),
-    ("US West (N. California)", "us-west-1"),
-    ("US West (Oregon)", "us-west-2"),
-    ("EU (Ireland)", "eu-west-1"),
-    ("EU (Frankfurt)", "eu-central-1"),
-    ("EU (London)", "eu-west-2"),
-    ("EU (Paris)", "eu-west-3"),
-    ("EU (Stockholm)", "eu-north-1"),
-    ("EU (Milan)", "eu-south-1"),
-    ("Asia Pacific (Tokyo)", "ap-northeast-1"),
-    ("Asia Pacific (Seoul)", "ap-northeast-2"),
-    ("Asia Pacific (Singapore)", "ap-southeast-1"),
-    ("Asia Pacific (Sydney)", "ap-southeast-2"),
-    ("Asia Pacific (Mumbai)", "ap-south-1"),
-    ("Asia Pacific (Hong Kong)", "ap-east-1"),
-    ("Canada (Central)", "ca-central-1"),
-    ("South America (São Paulo)", "sa-east-1"),
-    ("Middle East (Bahrain)", "me-south-1"),
-    ("Africa (Cape Town)", "af-south-1"),
+    (tr("US East (N. Virginia)"), "us-east-1"),
+    (tr("US East (Ohio)"), "us-east-2"),
+    (tr("US West (N. California)"), "us-west-1"),
+    (tr("US West (Oregon)"), "us-west-2"),
+    (tr("EU (Ireland)"), "eu-west-1"),
+    (tr("EU (Frankfurt)"), "eu-central-1"),
+    (tr("EU (London)"), "eu-west-2"),
+    (tr("EU (Paris)"), "eu-west-3"),
+    (tr("EU (Stockholm)"), "eu-north-1"),
+    (tr("EU (Milan)"), "eu-south-1"),
+    (tr("Asia Pacific (Tokyo)"), "ap-northeast-1"),
+    (tr("Asia Pacific (Seoul)"), "ap-northeast-2"),
+    (tr("Asia Pacific (Singapore)"), "ap-southeast-1"),
+    (tr("Asia Pacific (Sydney)"), "ap-southeast-2"),
+    (tr("Asia Pacific (Mumbai)"), "ap-south-1"),
+    (tr("Asia Pacific (Hong Kong)"), "ap-east-1"),
+    (tr("Canada (Central)"), "ca-central-1"),
+    (tr("South America (São Paulo)"), "sa-east-1"),
+    (tr("Middle East (Bahrain)"), "me-south-1"),
+    (tr("Africa (Cape Town)"), "af-south-1"),
 ]
 
 _TIME_RANGE_OPTIONS = [
-    ("Last 1 hour", 60),
-    ("Last 2 hours", 120),
-    ("Last 6 hours", 360),
-    ("Last 12 hours", 720),
-    ("Last 24 hours", 1440),
-    ("Last 48 hours", 2880),
-    ("Last 7 days", 10080),
-    ("Last 14 days", 20160),
-    ("Last 30 days", 43200),
-    ("Last 90 days", 129600),
+    (tr("Last 1 hour"), 60),
+    (tr("Last 2 hours"), 120),
+    (tr("Last 6 hours"), 360),
+    (tr("Last 12 hours"), 720),
+    (tr("Last 24 hours"), 1440),
+    (tr("Last 48 hours"), 2880),
+    (tr("Last 7 days"), 10080),
+    (tr("Last 14 days"), 20160),
+    (tr("Last 30 days"), 43200),
+    (tr("Last 90 days"), 129600),
 ]
 
 # Chosen from the picker to type a value the loaded events do not contain.
@@ -89,6 +91,43 @@ _FILTER_FIELDS = (
 )
 _PAGE_SIZE = 100
 
+# The pager's line about the loaded events, per (narrowed by a filter, note).
+_PAGER_SUMMARIES = {
+    (False, ""): lambda shown, total: trn("{count} event", "{count} events", count=total),
+    (True, ""): lambda shown, total: trn(
+        "{shown} of {count} loaded event", "{shown} of {count} loaded events",
+        count=total, shown=shown,
+    ),
+    (False, "loading"): lambda shown, total: trn(
+        "{count} event - loading more...", "{count} events - loading more...", count=total,
+    ),
+    (True, "loading"): lambda shown, total: trn(
+        "{shown} of {count} loaded event - loading more...",
+        "{shown} of {count} loaded events - loading more...",
+        count=total, shown=shown,
+    ),
+    (False, "more"): lambda shown, total: trn(
+        "{count} event - more in this window, press Next",
+        "{count} events - more in this window, press Next",
+        count=total,
+    ),
+    (True, "more"): lambda shown, total: trn(
+        "{shown} of {count} loaded event - more in this window, press Next",
+        "{shown} of {count} loaded events - more in this window, press Next",
+        count=total, shown=shown,
+    ),
+    (False, "cap"): lambda shown, total: trn(
+        "{count} event (cap reached - narrow the range or filters, then Fetch)",
+        "{count} events (cap reached - narrow the range or filters, then Fetch)",
+        count=total,
+    ),
+    (True, "cap"): lambda shown, total: trn(
+        "{shown} of {count} loaded event (cap reached - narrow the range or filters, then Fetch)",
+        "{shown} of {count} loaded events (cap reached - narrow the range or filters, then Fetch)",
+        count=total, shown=shown,
+    ),
+}
+
 
 class FilterValueModal(ModalScreen[Optional[str]]):
     """Ask for a filter value the loaded events do not contain.
@@ -98,29 +137,31 @@ class FilterValueModal(ModalScreen[Optional[str]]):
     API, which searches the whole window for it.
     """
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=True)]
+    BINDINGS = [Binding("escape", "cancel", tr("Cancel"), show=True)]
 
-    def __init__(self, field_label: str, example: str) -> None:
+    def __init__(self, heading: str, example: str) -> None:
         super().__init__(classes="dialog-screen")
-        self._field_label = field_label
+        self._heading = heading
         self._example = example
 
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(
-                f"[bold $text-accent]Filter by {self._field_label}[/bold $text-accent]",
+                f"[bold $text-accent]{self._heading}[/bold $text-accent]",
                 id="ct_value_modal_title",
             ),
             body=DialogBody(Static(
-                "[dim]Matched exactly, and case-sensitively, against the whole "
-                "time range.[/dim]",
+                tr(
+                    "[dim]Matched exactly, and case-sensitively, against the whole "
+                    "time range.[/dim]"
+                ),
                 id="ct_value_modal_hint",
             )),
             status=Vertical(Input(placeholder=self._example, id="ct_value_input")),
             actions=DialogActions(
-                Button("Search", variant="primary", id="btn_ct_value_ok"),
-                Button("Cancel", id="btn_ct_value_cancel"),
+                Button(trc("verb", "Search"), variant="primary", id="btn_ct_value_ok"),
+                Button(tr("Cancel"), id="btn_ct_value_cancel"),
                 id="ct_value_modal_buttons",
             ),
             id="ct_value_modal",
@@ -155,11 +196,11 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 125
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("f5", "fetch", "Fetch", show=True),
-        Binding("y", "copy_output", "Copy", show=True),
-        Binding("n", "next_page", "Next", show=True),
-        Binding("p", "prev_page", "Prev", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("f5", "fetch", tr("Fetch"), show=True),
+        Binding("y", "copy_output", trc("verb", "Copy"), show=True),
+        Binding("n", "next_page", tr("Next"), show=True),
+        Binding("p", "prev_page", trc("short for previous page", "Prev"), show=True),
     ]
 
     # Filter columns follow the available workspace content width; the
@@ -210,13 +251,13 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("CloudTrail events")
+        yield WorkspaceControls(tr("CloudTrail events"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="cloudtrail_container", classes="workspace-content"):
                 yield Horizontal(
-                    Label("[bold]CloudTrail events[/bold]", id="cloudtrail_title", classes="screen-title"),
-                    Static("No events loaded", id="cloudtrail_context", classes="screen-status"),
+                    Label(tr("[bold]CloudTrail events[/bold]"), id="cloudtrail_title", classes="screen-title"),
+                    Static(tr("No events loaded"), id="cloudtrail_context", classes="screen-status"),
                     id="cloudtrail_heading",
                 )
                 yield Container(
@@ -224,17 +265,17 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                     # stylesheet then gives the grid a column for it.
                     AccountPicker(provider_accounts(self.app, "aws"), id="ct_filter_account"),
                     Vertical(
-                        Label("Region"),
+                        Label(tr("Region")),
                         Select(
                             [(f"{label} ({value})", value) for label, value in _AWS_REGIONS],
-                            prompt="All regions",
+                            prompt=tr("All regions"),
                             id="ct_select_region",
                             allow_blank=True,
                         ),
                         id="ct_filter_region",
                     ),
                     Vertical(
-                        Label("Time range"),
+                        Label(tr("Time range")),
                         Select(
                             _TIME_RANGE_OPTIONS,
                             value=1440,
@@ -244,38 +285,38 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                         id="ct_filter_time_range",
                     ),
                     Vertical(
-                        Label("Event"),
+                        Label(tr("Event")),
                         Select(
                             [],
-                            prompt="All events",
+                            prompt=tr("All events"),
                             id="ct_select_event_name",
                             allow_blank=True,
                         ),
                         id="ct_filter_event_name",
                     ),
                     Vertical(
-                        Label("User"),
+                        Label(tr("User")),
                         Select(
                             [],
-                            prompt="All users",
+                            prompt=tr("All users"),
                             id="ct_select_username",
                             allow_blank=True,
                         ),
                         id="ct_filter_username",
                     ),
                     Vertical(
-                        Label("Resource type"),
+                        Label(tr("Resource type")),
                         Select(
                             [],
-                            prompt="All types",
+                            prompt=tr("All types"),
                             id="ct_select_resource_type",
                             allow_blank=True,
                         ),
                         id="ct_filter_resource_type",
                     ),
                     ActionRow(
-                        ActionButton("Fetch", "f5", role="primary", id="ct_btn_fetch"),
-                        ActionButton("Back", "esc", id="ct_btn_back"),
+                        ActionButton(tr("Fetch"), "f5", role="primary", id="ct_btn_fetch"),
+                        ActionButton(tr("Back"), "esc", id="ct_btn_back"),
                         id="ct_filter_actions",
                     ),
                     id="cloudtrail_filters",
@@ -284,16 +325,19 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                     yield Vertical(
                         PlannedTable(id="cloudtrail_table"),
                         Horizontal(
-                            ActionButton("Previous", "p", short="Prev", compact=True, id="ct_btn_prev"),
+                            ActionButton(
+                                tr("Previous"), "p", short=trc("short for previous page", "Prev"),
+                                compact=True, id="ct_btn_prev",
+                            ),
                             Static("", id="ct_page_info"),
-                            ActionButton("Next", "n", compact=True, id="ct_btn_next"),
+                            ActionButton(tr("Next"), "n", compact=True, id="ct_btn_next"),
                             id="cloudtrail_pager",
                         ),
                         id="cloudtrail_results",
                     )
                     yield VerticalScroll(
                         Static(
-                            "Select an event to view details.",
+                            tr("Select an event to view details."),
                             id="event_detail_text",
                         ),
                         id="event_detail",
@@ -301,9 +345,9 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#cloudtrail_filters").border_title = "Search activity"
-        self.query_one("#cloudtrail_results").border_title = "Events"
-        self.query_one("#event_detail").border_title = "Selected event"
+        self.query_one("#cloudtrail_filters").border_title = tr("Search activity")
+        self.query_one("#cloudtrail_results").border_title = tr("Events")
+        self.query_one("#event_detail").border_title = tr("Selected event")
         table = self.query_one("#cloudtrail_table", PlannedTable)
         table.cursor_type = "row"
         # The columns follow the room the table itself has.
@@ -423,8 +467,8 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                     )
                     options.append((cell(f"{shown}  (0)"), previous))
                 else:
-                    options.append((cell(f"{previous}  (typed)"), previous))
-            options.append(("Type a value...", _TYPE_A_VALUE))
+                    options.append((cell(tr("{value}  (typed)", value=previous)), previous))
+            options.append((tr("Type a value..."), _TYPE_A_VALUE))
             self._suppress_filter_events = True
             try:
                 select.set_options(options)
@@ -434,14 +478,16 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                 self._suppress_filter_events = False
 
     _VALUE_PROMPTS = {
-        "ct_select_event_name": ("event name", "e.g. TerminateInstances"),
-        "ct_select_username": ("user", "an IAM user name or an instance ID"),
-        "ct_select_resource_type": ("resource type", "e.g. AWS::EC2::Instance"),
+        "ct_select_event_name": (tr("Filter by event name"), tr("e.g. TerminateInstances")),
+        "ct_select_username": (tr("Filter by user"), tr("an IAM user name or an instance ID")),
+        "ct_select_resource_type": (
+            tr("Filter by resource type"), tr("e.g. AWS::EC2::Instance"),
+        ),
     }
 
     def _prompt_for_value(self, widget_id: str) -> None:
         """Ask for a value, then search the window for it."""
-        label, example = self._VALUE_PROMPTS.get(widget_id, ("value", ""))
+        heading, example = self._VALUE_PROMPTS.get(widget_id, (tr("Filter by value"), ""))
         select = self.query_one(f"#{widget_id}", Select)
 
         def _apply(value: Optional[str]) -> None:
@@ -456,8 +502,8 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                     if val is not Select.NULL and val != _TYPE_A_VALUE
                 ]
                 if value not in [val for _, val in options]:
-                    options.append((cell(f"{value}  (typed)"), value))
-                options.append(("Type a value...", _TYPE_A_VALUE))
+                    options.append((cell(tr("{value}  (typed)", value=value)), value))
+                options.append((tr("Type a value..."), _TYPE_A_VALUE))
                 select.set_options(options)
                 select.value = value
             finally:
@@ -467,7 +513,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
                 # narrowing locally would just empty the table; ask the API.
                 self.action_fetch()
 
-        self.app.push_screen(FilterValueModal(label, example), _apply)
+        self.app.push_screen(FilterValueModal(heading, example), _apply)
 
     def _apply_filters(self) -> None:
         """Narrow the loaded events to the current selections.
@@ -491,7 +537,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         ):
             self._selected_event = None
             self.query_one("#event_detail_text", Static).update(
-                "Select an event to view details."
+                tr("Select an event to view details.")
             )
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -526,20 +572,29 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         loaded = len(self._events)
         shown = len(self._visible)
         self.query_one("#cloudtrail_context", Static).update(
-            f"{shown:,} of {loaded:,} events" if loaded else "No events loaded"
+            trn(
+                "{shown} of {total} event", "{shown} of {total} events",
+                count=loaded, shown=f"{shown:,}", total=f"{loaded:,}",
+            )
+            if loaded else tr("No events loaded")
         )
-        if not loaded:
-            summary = ""
-        elif shown != loaded:
-            summary = f"{shown} of {loaded} loaded events"
-        else:
-            summary = f"{loaded} events"
         if self._loading_more:
-            summary += " - loading more..." if summary else "loading more..."
+            note = "loading"
         elif self._next_token:
-            summary += " - more in this window, press Next"
-        elif summary and self._cap_reached:
-            summary += " (cap reached - narrow the range or filters, then Fetch)"
+            note = "more"
+        elif loaded and self._cap_reached:
+            note = "cap"
+        else:
+            note = ""
+        if loaded:
+            summary = _PAGER_SUMMARIES[shown != loaded, note](shown, loaded)
+        elif note == "loading":
+            summary = tr("loading more...")
+        elif note == "more":
+            tail = tr("- more in this window, press Next")
+            summary = f" {tail}"
+        else:
+            summary = ""
 
         # Next also reads the next page when one exists, so it stays live on
         # the last page of what is loaded.
@@ -549,9 +604,8 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             prev_btn.disabled = True
             next_btn.disabled = not more_available
         else:
-            page_info.update(
-                f"Page {self._current_page + 1} of {total}   [dim]{summary}[/dim]"
-            )
+            position = tr("Page {page} of {total}", page=self._current_page + 1, total=total)
+            page_info.update(f"{position}   [dim]{summary}[/dim]")
             prev_btn.disabled = self._current_page == 0
             next_btn.disabled = self._current_page >= total - 1 and not more_available
 
@@ -570,7 +624,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             except Exception:  # noqa: BLE001 - never fall back to raw private text
                 message = None
             if not isinstance(message, str):
-                message = "CloudTrail fetch failed: details unavailable in demo mode."
+                message = tr("CloudTrail fetch failed: details unavailable in demo mode.")
                 can_notify = False
         self.query_one("#event_detail_text", Static).update(Text(message))
         return can_notify
@@ -592,7 +646,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         widths = plan_columns(rows, plannable_width(table))
         table.clear(columns=True)
         for label, width in widths.items():
-            table.add_column(label, width=width)
+            table.add_column(HEADERS[label], width=width)
         for row in rows:
             shown = dict(zip(COLUMNS, row))
             table.add_row(
@@ -650,7 +704,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             self._loading_more = False
             self._update_pager()
             self.app.notify(
-                f"Could not load more CloudTrail events: {exc}",
+                tr("Could not load more CloudTrail events: {error}", error=exc),
                 severity="error", markup=False,
             )
             return
@@ -672,8 +726,12 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         self._update_pager()
         added = len(self._events) - before
         self.app.notify(
-            f"Loaded {added} more events ({len(self._events)} total)."
-            if added else "No further events in this window."
+            trn(
+                "Loaded {count} more event ({total} total).",
+                "Loaded {count} more events ({total} total).",
+                count=added, total=len(self._events),
+            )
+            if added else tr("No further events in this window.")
         )
 
     def action_prev_page(self) -> None:
@@ -721,21 +779,21 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
 
         raw_event = event.get("raw_event", "")
         fields = (
-            ("Event", event.get("event_name", "")),
-            ("Time", event_time),
-            ("User", self._user_detail(event.get("username", ""))),
-            ("Source IP", _s(event.get("source_ip", ""))),
-            ("Resource type", _s(event.get("resource_type", ""))),
-            ("Resource name", _s(event.get("resource_name", ""))),
-            ("Region", event.get("region", "")),
-            ("Error", event.get("error_code", "") or "(none)"),
+            (tr("Event:"), event.get("event_name", "")),
+            (tr("Time:"), event_time),
+            (tr("User:"), self._user_detail(event.get("username", ""))),
+            (tr("Source IP:"), _s(event.get("source_ip", ""))),
+            (tr("Resource type:"), _s(event.get("resource_type", ""))),
+            (tr("Resource name:"), _s(event.get("resource_name", ""))),
+            (tr("Region:"), event.get("region", "")),
+            (tr("Error:"), event.get("error_code", "") or tr("(none)")),
         )
         lines = [
-            Content.assemble(literal(f"{name}:", "bold"), " ", literal(str(value)), "\n")
+            Content.assemble(literal(name, "bold"), " ", literal(str(value)), "\n")
             for name, value in fields
         ]
         self.query_one("#event_detail_text", Static).update(Content.assemble(
-            *lines, "\n", literal("Raw event:", "bold"), "\n", literal(str(_s(raw_event))),
+            *lines, "\n", literal(tr("Raw event:"), "bold"), "\n", literal(str(_s(raw_event))),
         ))
 
     # ------------------------------------------------------------------
@@ -755,20 +813,24 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             event_time = event.get("event_time", "")
             if hasattr(event_time, "strftime"):
                 event_time = event_time.strftime("%Y-%m-%d %H:%M:%S")
+            fields = (
+                (tr("Event:"), event.get("event_name", "")),
+                (tr("Time:"), event_time),
+                (tr("User:"), self._u(event.get("username", ""))),
+                (tr("Source IP:"), _s(event.get("source_ip", ""))),
+                (tr("Resource type:"), _s(event.get("resource_type", ""))),
+                (tr("Resource name:"), _s(event.get("resource_name", ""))),
+                (tr("Region:"), event.get("region", "")),
+                (tr("Error:"), event.get("error_code", "") or tr("(none)")),
+            )
+            column = max(cell_len(name) for name, _ in fields) + 2
             lines = [
-                f"Event:          {event.get('event_name', '')}",
-                f"Time:           {event_time}",
-                f"User:           {self._u(event.get('username', ''))}",
-                f"Source IP:      {_s(event.get('source_ip', ''))}",
-                f"Resource type:  {_s(event.get('resource_type', ''))}",
-                f"Resource name:  {_s(event.get('resource_name', ''))}",
-                f"Region:         {event.get('region', '')}",
-                f"Error:          {event.get('error_code', '') or '(none)'}",
+                f"{name}{' ' * (column - cell_len(name))}{value}" for name, value in fields
             ]
             raw = event.get("raw_event", "")
             if raw:
                 lines.append("")
-                lines.append("Raw event:")
+                lines.append(tr("Raw event:"))
                 lines.append(_s(str(raw)))
             text = "\n".join(lines)
         else:
@@ -778,16 +840,16 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             )
 
         if not text:
-            self.app.notify("Nothing to copy.", severity="warning")
+            self.app.notify(tr("Nothing to copy."), severity="warning")
             return
 
         from servonaut.utils.platform_utils import copy_to_clipboard
 
         if copy_to_clipboard(text):
-            self.app.notify("Copied to clipboard.")
+            self.app.notify(tr("Copied to clipboard."))
         else:
             self.app.copy_to_clipboard(text)
-            self.app.notify("Copied to clipboard.")
+            self.app.notify(tr("Copied to clipboard."))
 
     # ------------------------------------------------------------------
     # Fetch / Back
@@ -865,7 +927,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
 
         self._fetch_error = None
         self._hold_fetch()
-        self.query_one("#event_detail_text", Static).update("Loading...")
+        self.query_one("#event_detail_text", Static).update(tr("Loading..."))
         self.query_one("#cloudtrail_table", DataTable).clear()
         self._events = []
         self._visible = []
@@ -908,7 +970,7 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
             page = await self._cloudtrail().lookup_page(**self._fetch_args)
             events = page.events
         except Exception as exc:
-            message = f"CloudTrail fetch failed: {exc}"
+            message = tr("CloudTrail fetch failed: {error}", error=exc)
             self._fetch_error = message
             if self._render_fetch_error():
                 self.app.notify(message, severity="error", markup=False)
@@ -929,10 +991,12 @@ class CloudTrailBrowserScreen(FetchFocusMixin, WorkspaceScreen):
         self._finish_fetch(found=bool(events))
         count = len(events)
         if count == 0:
-            self.query_one("#event_detail_text", Static).update("No events found.")
-            self.app.notify("No events found for the given filters.", severity="warning")
+            self.query_one("#event_detail_text", Static).update(tr("No events found."))
+            self.app.notify(tr("No events found for the given filters."), severity="warning")
         else:
             self.query_one("#event_detail_text", Static).update(
-                "Select an event to view details."
+                tr("Select an event to view details.")
             )
-            self.app.notify(f"Loaded {count} CloudTrail events.")
+            self.app.notify(trn(
+                "Loaded {count} CloudTrail event.", "Loaded {count} CloudTrail events.", count=count,
+            ))

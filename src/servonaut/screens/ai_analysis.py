@@ -17,10 +17,11 @@ from textual.widgets import Footer, Static, Button, TextArea, Input, Label
 
 
 from servonaut.config.secrets import resolve_secret, is_secret_ref
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens.log_picker import LogPickerModal, AddPathModal, ADD_PATH_SENTINEL
 from servonaut.utils.formatting import format_tokens_remaining
-from servonaut.utils.markup import escape_markup as escape, literal
+from servonaut.utils.markup import escape_markup as escape, literal, message_content
 from servonaut.utils.ssh_names import SSHRefusal
 from servonaut.utils.ssh_utils import run_ssh_subprocess
 from servonaut.widgets.progress_indicator import ProgressIndicator
@@ -46,9 +47,9 @@ class AIAnalysisScreen(WorkspaceScreen):
     CONTENT_NARROW_WIDTH = 90
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("f5", "run_analyze", "Analyze", show=True),
-        Binding("y", "copy_output", "Copy", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("f5", "run_analyze", tr("Analyze"), show=True),
+        Binding("y", "copy_output", trc("verb", "Copy"), show=True),
     ]
 
     def __init__(self, text: str = "", instance: Optional[Dict] = None) -> None:
@@ -69,22 +70,22 @@ class AIAnalysisScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("AI log analysis")
+        yield WorkspaceControls(tr("AI log analysis"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Container(id="ai_container", classes="workspace-content"):
-                yield Static("[bold $text-accent]AI log analysis[/bold $text-accent]", id="ai_header")
+                yield Static(tr("[bold $text-accent]AI log analysis[/bold $text-accent]"), id="ai_header")
                 yield Static("", id="ai_provider_info")
                 with Horizontal(id="ai_workbench"):
                     with Vertical(id="ai_source_panel"):
                         yield TextArea("", id="ai_text_input", tab_behavior="focus", soft_wrap=False)
                         yield Horizontal(
                             Input(
-                                placeholder="Filter lines (substring or /regex/)",
+                                placeholder=tr("Filter lines (substring or /regex/)"),
                                 id="ai_filter_input",
                             ),
-                            Button("Apply", id="btn_filter_apply", variant="default"),
-                            Button("Clear", id="btn_filter_clear", variant="default"),
+                            Button(tr("Apply"), id="btn_filter_apply", variant="default"),
+                            Button(tr("Clear"), id="btn_filter_clear", variant="default"),
                             id="ai_filter_row",
                         )
                         yield Static("", id="ai_token_estimate")
@@ -95,15 +96,15 @@ class AIAnalysisScreen(WorkspaceScreen):
                 yield Static("", id="ai_cost_info")
                 with Container(id="ai_run_controls"):
                     with Vertical(id="ai_prompt_control"):
-                        yield Label("Analysis instructions", classes="analysis_field_label")
+                        yield Label(tr("Analysis instructions"), classes="analysis_field_label")
                         yield Input(
-                            placeholder="Custom prompt (leave empty for default analysis)",
+                            placeholder=tr("Custom prompt (leave empty for default analysis)"),
                             id="ai_user_prompt",
                         )
                     with Horizontal(id="ai_action_row"):
-                        yield Button("Fetch logs", id="btn_fetch_logs", variant="default")
-                        yield Button("Analyze (F5)", id="btn_analyze", variant="primary")
-                        yield Button("Back", id="btn_back")
+                        yield Button(tr("Fetch logs"), id="btn_fetch_logs", variant="default")
+                        yield Button(tr("Analyze ({key})", key="F5"), id="btn_analyze", variant="primary")
+                        yield Button(tr("Back"), id="btn_back")
         yield Footer()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -112,8 +113,8 @@ class AIAnalysisScreen(WorkspaceScreen):
         return check_action_passthrough(self, action, parameters)
 
     def on_mount(self) -> None:
-        self.query_one("#ai_source_panel").border_title = "Source text"
-        self.query_one("#ai_result_panel").border_title = "Analysis output"
+        self.query_one("#ai_source_panel").border_title = tr("Source text")
+        self.query_one("#ai_result_panel").border_title = tr("Analysis output")
         self._update_provider_info()
 
         if not self._instance:
@@ -126,12 +127,16 @@ class AIAnalysisScreen(WorkspaceScreen):
             self._raw_text = self._text
 
             status = self.query_one("#ai_status", Static)
-            status.update(Content.assemble("Text loaded. Press Analyze or F5 to start."))
+            status.update(Content.assemble(tr("Text loaded. Press Analyze or {key} to start.", key="F5")))
 
             tokens = self.app.ai_analysis_service.estimate_tokens(self._text)
             if tokens > 8000:
                 self.app.notify(
-                    f"~{tokens} tokens is a large input. Analysis may be slow or costly.",
+                    trn(
+                        "~{count} token is a large input. Analysis may be slow or costly.",
+                        "~{count} tokens is a large input. Analysis may be slow or costly.",
+                        count=tokens,
+                    ),
                     severity="warning",
                 )
 
@@ -173,16 +178,18 @@ class AIAnalysisScreen(WorkspaceScreen):
         )
         key_status = self._key_status_markup(ai_config)
 
-        lines.append(
-            f"Provider: [$text-accent]{provider}[/$text-accent]  "
-            f"Model: [$text-accent]{model}[/$text-accent]  "
-            f"API Key: {key_status}"
+        selection = tr(
+            "Provider: [$text-accent]{provider}[/$text-accent]  "
+            "Model: [$text-accent]{model}[/$text-accent]",
+            provider=provider,
+            model=model,
         )
+        lines.append(f"{selection}  {key_status}")
         return lines
 
     @staticmethod
     def _key_status_markup(ai_config) -> str:
-        """Rich markup for the selected provider's API key state.
+        """Rich markup for the "API Key" field of the selected provider.
 
         Reads the key via ``key_for`` so per-provider keys count (the
         legacy shared field is only a fallback). Ollama needs a key only
@@ -190,13 +197,15 @@ class AIAnalysisScreen(WorkspaceScreen):
         """
         provider = (ai_config.provider or "").strip().lower()
         if provider == "servonaut":
-            return "[dim]OAuth bearer[/dim]"
+            return tr("API Key: [dim]OAuth bearer[/dim]")
         api_key = ai_config.key_for(provider)
         if not api_key:
-            return "[dim]n/a[/dim]" if provider == "ollama" else "[$text-error]not set[/$text-error]"
+            if provider == "ollama":
+                return tr("API Key: [dim]n/a[/dim]")
+            return tr("API Key: [$text-error]not set[/$text-error]")
         if is_secret_ref(api_key) and not resolve_secret(api_key):
-            return "[$text-warning]ref unresolved[/$text-warning]"
-        return "[$text-success]set[/$text-success]"
+            return tr("API Key: [$text-warning]ref unresolved[/$text-warning]")
+        return tr("API Key: [$text-success]set[/$text-success]")
 
     def _compose_servonaut_row(self, auth) -> str:
         """Render the dedicated "Servonaut AI" row at the top of the picker.
@@ -211,7 +220,7 @@ class AIAnalysisScreen(WorkspaceScreen):
         we fall back to a dim placeholder rather than crash the picker.
         """
         if auth is None or not getattr(auth, "is_authenticated", False):
-            return (
+            return tr(
                 "[bold]Servonaut AI[/bold]: [$text-warning]🔒[/$text-warning] "
                 "[dim]Login required[/dim]"
             )
@@ -220,7 +229,7 @@ class AIAnalysisScreen(WorkspaceScreen):
         except Exception:
             has_premium = False
         if not has_premium:
-            return (
+            return tr(
                 "[bold]Servonaut AI[/bold]: [$text-warning]🔒[/$text-warning] "
                 "[dim]Solo or Teams[/dim]"
             )
@@ -228,10 +237,10 @@ class AIAnalysisScreen(WorkspaceScreen):
         quota_str = self._inline_quota_summary(auth)
         if quota_str:
             return (
-                "[bold]Servonaut AI[/bold]: [$text-success]✓[/$text-success] "
+                "[bold]Servonaut AI[/bold]: [$text-success]✓[/$text-success] "  # not-ui: product name and a tick
                 f"{quota_str}"
             )
-        return "[bold]Servonaut AI[/bold]: [$text-success]✓[/$text-success] [dim]ready[/dim]"
+        return tr("[bold]Servonaut AI[/bold]: [$text-success]✓[/$text-success] [dim]ready[/dim]")
 
     @staticmethod
     def _inline_quota_summary(auth) -> str:
@@ -262,26 +271,32 @@ class AIAnalysisScreen(WorkspaceScreen):
         rendered = format_tokens_remaining(used, limit, topup)
         if not rendered or rendered == "—":
             return ""
-        return f"[$text-accent]{escape(rendered)}[/$text-accent] tokens left"
+        return tr("[$text-accent]{tokens}[/$text-accent] tokens left", tokens=escape(rendered))
 
     def _update_token_estimate(self) -> None:
         text = self._get_input_text()
         service = self.app.ai_analysis_service
         tokens = service.estimate_tokens(text)
         chunks = len(service.chunk_text(text))
-        chunk_note = f"  ({chunks} chunk{'s' if chunks != 1 else ''})" if chunks > 1 else ""
+        parts = [message_content(
+            trn(
+                "Input: ~[bold]{tokens}[/bold] token",
+                "Input: ~[bold]{tokens}[/bold] tokens",
+                count=tokens,
+                tokens="${tokens}",
+            ),
+            tokens=tokens,
+        )]
+        if chunks > 1:
+            parts += ["  ", trn("({count} chunk)", "({count} chunks)", count=chunks)]
 
         # Show filtered line count when filter is active
         if self._filter_pattern:
             filtered_count = len(text.splitlines()) if text else 0
             total_count = len(self._raw_text.splitlines()) if self._raw_text else 0
-            line_info = f"  ({filtered_count}/{total_count} lines)"
-        else:
-            line_info = ""
+            parts += ["  ", tr("({shown}/{total} lines)", shown=filtered_count, total=total_count)]
 
-        self.query_one("#ai_token_estimate", Static).update(
-            Content.assemble("Input: ~", (str(tokens), "bold"), f" tokens{chunk_note}{line_info}")
-        )
+        self.query_one("#ai_token_estimate", Static).update(Content.assemble(*parts))
 
     def _get_input_text(self) -> str:
         return self.query_one("#ai_text_input", TextArea).text
@@ -296,7 +311,7 @@ class AIAnalysisScreen(WorkspaceScreen):
             # placeholder mirrors ``ServonautProvider.DEFAULT_MODEL``.
             'servonaut': 'servonaut-auto',
         }
-        return defaults.get(provider, 'unknown')
+        return defaults.get(provider, trc("model name", "unknown"))
 
     def action_run_analyze(self) -> None:
         self._run_analysis()
@@ -344,11 +359,11 @@ class AIAnalysisScreen(WorkspaceScreen):
         filter_input = self.query_one("#ai_filter_input", Input)
         pattern = filter_input.value.strip()
         if not pattern:
-            self.app.notify("Enter a filter pattern first.", severity="warning")
+            self.app.notify(tr("Enter a filter pattern first."), severity="warning")
             return
 
         if not self._raw_text.strip():
-            self.app.notify("No text to filter.", severity="warning")
+            self.app.notify(tr("No text to filter."), severity="warning")
             return
 
         # Parse regex syntax: /pattern/
@@ -357,7 +372,7 @@ class AIAnalysisScreen(WorkspaceScreen):
             try:
                 compiled = re.compile(regex_match.group(1), re.IGNORECASE)
             except re.error as e:
-                self.app.notify(f"Invalid regex: {e}", severity="error", markup=False)
+                self.app.notify(tr("Invalid regex: {error}", error=e), severity="error", markup=False)
                 return
             filtered = [
                 line for line in self._raw_text.splitlines()
@@ -390,13 +405,13 @@ class AIAnalysisScreen(WorkspaceScreen):
 
     def _fetch_recent_logs(self) -> None:
         if not self._instance:
-            self.app.notify("No server context available.", severity="warning")
+            self.app.notify(tr("No server context available."), severity="warning")
             return
 
-        self.query_one("#ai_status", Static).update(Content.assemble("Probing available logs..."))
+        self.query_one("#ai_status", Static).update(Content.assemble(tr("Probing available logs...")))
 
         progress = self.query_one(ProgressIndicator)
-        progress.start("Probing logs...")
+        progress.start(tr("Probing logs..."))
 
         self._set_buttons_disabled(True)
         self.run_worker(self._do_probe_and_pick(), name="fetch_logs", exclusive=True)
@@ -416,7 +431,7 @@ class AIAnalysisScreen(WorkspaceScreen):
                 self.app.connection_service,
             )
             if not conn["host"]:
-                status.update(Content.assemble(("No IP address available for this instance.", "bold")))
+                status.update(Content.assemble((tr("No IP address available for this instance."), "bold")))
                 return
 
             # Probe for readable log files
@@ -429,7 +444,7 @@ class AIAnalysisScreen(WorkspaceScreen):
             self._available_logs = available
 
             if not available:
-                status.update(Content.assemble(("No readable log files found on this server.", "bold")))
+                status.update(Content.assemble((tr("No readable log files found on this server."), "bold")))
                 return
 
             progress.stop()
@@ -466,7 +481,9 @@ class AIAnalysisScreen(WorkspaceScreen):
             exc_str = str(exc)
             if self.app.demo_mode and self.app.redaction_service:
                 exc_str = self.app.redaction_service.scrub_stream(exc_str)
-            status.update(Content.assemble(("Error:", "bold"), f" {exc_str}"))
+            status.update(message_content(
+                tr("[bold]Error:[/bold] {error}", error="${error}"), error=exc_str,
+            ))
         finally:
             progress.stop()
             self._set_buttons_disabled(False)
@@ -510,10 +527,12 @@ class AIAnalysisScreen(WorkspaceScreen):
 
     def _fetch_log_file(self, log_path: str) -> None:
         """Fetch a specific log file from the server."""
-        self.query_one("#ai_status", Static).update(Content.assemble("Fetching ", log_path, "..."))
+        self.query_one("#ai_status", Static).update(
+            Content.assemble(tr("Fetching {path}...", path=log_path))
+        )
 
         progress = self.query_one(ProgressIndicator)
-        progress.start("Fetching log...")
+        progress.start(tr("Fetching log..."))
 
         self._set_buttons_disabled(True)
         self.run_worker(
@@ -580,12 +599,15 @@ class AIAnalysisScreen(WorkspaceScreen):
                 text_area.load_text(display_log_text)
                 self._raw_text = display_log_text
                 self._update_token_estimate()
-                status.update(
-                    Content.assemble(
-                        f"Fetched {len(display_log_text.splitlines())} lines from {display_log_path}. "
-                        "Press ", ("Analyze", "bold"), " to send to AI.",
-                    )
-                )
+                status.update(message_content(
+                    trn(
+                        "Fetched {count} line from {path}. Press [bold]Analyze[/bold] to send to AI.",
+                        "Fetched {count} lines from {path}. Press [bold]Analyze[/bold] to send to AI.",
+                        count=len(display_log_text.splitlines()),
+                        path="${path}",
+                    ),
+                    path=display_log_path,
+                ))
             else:
                 err_text = stderr.decode("utf-8", errors="replace").strip()
                 if err_text:
@@ -593,16 +615,17 @@ class AIAnalysisScreen(WorkspaceScreen):
                     # Scrub before embedding in the status widget.
                     if self.app.demo_mode and self.app.redaction_service:
                         err_text = self.app.redaction_service.scrub_stream(err_text)
-                    status.update(
-                        Content.assemble(("No logs fetched.", "bold"), f" {err_text}")
-                    )
+                    status.update(message_content(
+                        tr("[bold]No logs fetched.[/bold] {error}", error="${error}"),
+                        error=err_text,
+                    ))
                 else:
                     status.update(
-                        Content.assemble(("Log file is empty or not readable.", "bold"))
+                        Content.assemble((tr("Log file is empty or not readable."), "bold"))
                     )
 
         except asyncio.TimeoutError:
-            status.update(Content.assemble(("Timed out fetching logs from server.", "bold")))
+            status.update(Content.assemble((tr("Timed out fetching logs from server."), "bold")))
         except SSHRefusal as exc:
             # A connection Servonaut will not start: say why, as it is.
             logger.warning("Log fetch refused: %s", exc)
@@ -618,7 +641,9 @@ class AIAnalysisScreen(WorkspaceScreen):
             exc_str = str(exc)
             if self.app.demo_mode and self.app.redaction_service:
                 exc_str = self.app.redaction_service.scrub_stream(exc_str)
-            status.update(Content.assemble(("Error:", "bold"), f" {exc_str}"))
+            status.update(message_content(
+                tr("[bold]Error:[/bold] {error}", error="${error}"), error=exc_str,
+            ))
         finally:
             progress.stop()
             self._set_buttons_disabled(False)
@@ -629,7 +654,7 @@ class AIAnalysisScreen(WorkspaceScreen):
         text = self._get_input_text()
         if not text.strip():
             self.app.notify(
-                "No text to analyze. Paste text or press 'Fetch logs'.",
+                tr("No text to analyze. Paste text or press 'Fetch logs'."),
                 severity="warning",
             )
             return
@@ -643,7 +668,7 @@ class AIAnalysisScreen(WorkspaceScreen):
         self._output_text = ""
 
         progress = self.query_one(ProgressIndicator)
-        progress.start("Analyzing with AI...")
+        progress.start(tr("Analyzing with AI..."))
 
         self._set_buttons_disabled(True)
         self.run_worker(
@@ -662,7 +687,7 @@ class AIAnalysisScreen(WorkspaceScreen):
             result = await self.app.ai_analysis_service.analyze_text(
                 text, system_prompt=system_prompt
             )
-            status.update(Content.assemble(("Analysis complete.", "bold"), " Select text to copy."))
+            status.update(message_content(tr("[bold]Analysis complete.[/bold] Select text to copy.")))
             # Demo-mode: scrub AI output before displaying and before storing
             # in _output_text (which feeds action_copy_output). Display-only.
             ai_content = result['content']
@@ -678,18 +703,31 @@ class AIAnalysisScreen(WorkspaceScreen):
             cost = result.get('estimated_cost')
 
             if cost is None:
-                cost_str = "pricing unavailable"
+                cost_field = message_content(tr("Est. cost: [bold]pricing unavailable[/bold]"))
             elif cost == 0:
-                cost_str = "free (local)"
+                cost_field = message_content(tr("Est. cost: [bold]free (local)[/bold]"))
             else:
-                cost_str = f"${cost:.4f}"
-            cost_info.update(
-                Content.assemble(
-                    "Tokens: ", (str(input_tok), "bold"), " in / ",
-                    (str(output_tok), "bold"), " out (", (str(total_tok), "bold"),
-                    " total)  Model: ", (str(model), "bold"),
-                    "  Est. cost: ", (cost_str, "bold"),
+                cost_field = message_content(
+                    tr("Est. cost: [bold]{cost}[/bold]", cost="${cost}"),
+                    cost=f"${cost:.4f}",
                 )
+            usage_field = message_content(
+                tr(
+                    "Tokens: [bold]{input}[/bold] in / [bold]{output}[/bold] out "
+                    "([bold]{total}[/bold] total)",
+                    input="${input}",
+                    output="${output}",
+                    total="${total}",
+                ),
+                input=input_tok,
+                output=output_tok,
+                total=total_tok,
+            )
+            model_field = message_content(
+                tr("Model: [bold]{model}[/bold]", model="${model}"), model=model,
+            )
+            cost_info.update(
+                Content.assemble(usage_field, "  ", model_field, "  ", cost_field)
             )
         except Exception as exc:
             # Demo-mode: scrub exception text before constructing status content.
@@ -698,7 +736,9 @@ class AIAnalysisScreen(WorkspaceScreen):
             exc_str = str(exc)
             if self.app.demo_mode and self.app.redaction_service:
                 exc_str = self.app.redaction_service.scrub_stream(exc_str)
-            status.update(Content.assemble(("Error:", "bold"), f" {exc_str}"))
+            status.update(message_content(
+                tr("[bold]Error:[/bold] {error}", error="${error}"), error=exc_str,
+            ))
         finally:
             progress.stop()
             self._set_buttons_disabled(False)
@@ -716,10 +756,10 @@ class AIAnalysisScreen(WorkspaceScreen):
         if selected:
             from servonaut.utils.platform_utils import copy_to_clipboard
             if copy_to_clipboard(selected):
-                self.notify("Copied to clipboard")
+                self.notify(tr("Copied to clipboard"))
             else:
                 self.app.copy_to_clipboard(selected)
-                self.notify("Copied to clipboard")
+                self.notify(tr("Copied to clipboard"))
 
     def action_copy_output(self) -> None:
         """Copy selected text (or full output) to the clipboard."""
@@ -727,12 +767,12 @@ class AIAnalysisScreen(WorkspaceScreen):
         selected = output.selected_text
         if selected:
             self.app.copy_to_clipboard(selected)
-            self.notify("Selection copied to clipboard")
+            self.notify(tr("Selection copied to clipboard"))
         elif self._output_text:
             self.app.copy_to_clipboard(self._output_text)
-            self.notify("Full output copied to clipboard")
+            self.notify(tr("Full output copied to clipboard"))
         else:
-            self.notify("Nothing to copy", severity="warning")
+            self.notify(tr("Nothing to copy"), severity="warning")
 
     def action_back(self) -> None:
         self.app.pop_screen()

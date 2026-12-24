@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import escape_markup as escape
 from textual import work
 from textual.binding import Binding
@@ -69,8 +70,8 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
     """Pick an SSH key from an own-server-eligible Vault and return only its name and public key."""
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("ctrl+s", "press_button('vault_pubkey_confirm')", "Use public key", show=False),
+        Binding("escape", "cancel", tr("Cancel"), show=True),
+        Binding("ctrl+s", "press_button('vault_pubkey_confirm')", tr("Use public key"), show=False),
     ]
     AUTO_FOCUS = "#vault_pubkey_vault"
     VERTICAL_BREAKPOINTS = DIALOG_VERTICAL_BREAKPOINTS
@@ -85,17 +86,17 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static("[bold]Pick public key from vault[/bold]", id="vault_pubkey_title"),
+            heading=Static(tr("[bold]Pick public key from vault[/bold]"), id="vault_pubkey_title"),
             body=DialogBody(
-                Static("[dim]Loading vaults…[/dim]", id="vault_pubkey_status"),
-                Label("Vault"),
-                Select([], prompt="Pick a vault…", allow_blank=True, id="vault_pubkey_vault"),
-                Label("SSH key"),
-                Select([], prompt="Pick an SSH key…", allow_blank=True, id="vault_pubkey_item"),
+                Static(tr("[dim]Loading vaults…[/dim]"), id="vault_pubkey_status"),
+                Label(tr("Vault")),
+                Select([], prompt=tr("Pick a vault…"), allow_blank=True, id="vault_pubkey_vault"),
+                Label(tr("SSH key")),
+                Select([], prompt=tr("Pick an SSH key…"), allow_blank=True, id="vault_pubkey_item"),
             ),
             actions=DialogActions(
-                Button("Cancel", id="vault_pubkey_cancel"),
-                Button(action_label("Use public key", "ctrl+s"), id="vault_pubkey_confirm", variant="primary", disabled=True),
+                Button(tr("Cancel"), id="vault_pubkey_cancel"),
+                Button(action_label(tr("Use public key"), "ctrl+s"), id="vault_pubkey_confirm", variant="primary", disabled=True),
             ),
             id="vault_pubkey_modal",
             size="standard",
@@ -131,10 +132,10 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
             if demo:
                 kind = str(vault.get("kind") or "")
                 if kind == "personal":
-                    label = "Personal vault"
+                    label = tr("Personal vault")
                 else:
                     raw_label = str(vault.get("label") or f"team-vault-{index:02d}")
-                    label = redactor.redact_name(raw_label) if redactor else f"Team vault {index:02d}"
+                    label = redactor.redact_name(raw_label) if redactor else tr("Team vault {number}", number=f"{index:02d}")
             else:
                 label = str(vault.get("label") or vault_id)
             options.append((label, vault_id))
@@ -181,7 +182,7 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
     async def _load_vaults(self) -> None:
         svc = self._service()
         if svc is None:
-            self._set_status("[$text-warning]Vault is not available in this session.[/$text-warning]")
+            self._set_status(tr("[$text-warning]Vault is not available in this session.[/$text-warning]"))
             return
         try:
             if hasattr(svc, "is_unlocked") and not svc.is_unlocked and hasattr(svc, "unlock_existing_identity"):
@@ -189,15 +190,15 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
             self._vaults = list(await svc.vault_choices())
         except Exception as exc:
             logger.info("Failed to load vaults for public key picker: %s", exc)
-            self._set_status(f"[$text-error]Could not read vaults: {self._safe_error(exc)}[/$text-error]")
+            self._set_status(tr("[$text-error]Could not read vaults: {reason}[/$text-error]", reason=self._safe_error(exc)))
             return
         vault_sel = self.query_one("#vault_pubkey_vault", Select)
         opts = self._vault_options()
         vault_sel.set_options(opts)
         if not opts:
-            self._set_status("[$text-warning]No eligible vaults available. Set up or unlock a vault first.[/$text-warning]")
+            self._set_status(tr("[$text-warning]No eligible vaults available. Set up or unlock a vault first.[/$text-warning]"))
             return
-        self._set_status("[dim]Choose a vault and SSH key.[/dim]")
+        self._set_status(tr("[dim]Choose a vault and SSH key.[/dim]"))
         if len(opts) == 1:
             vault_sel.value = opts[0][1]
 
@@ -206,22 +207,22 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
         svc = self._service()
         if svc is None:
             return
-        self._set_status("[dim]Loading SSH keys in vault…[/dim]")
+        self._set_status(tr("[dim]Loading SSH keys in vault…[/dim]"))
         try:
             self._keys = list(await svc.ssh_key_choices(vault_id=vault_id))
         except Exception as exc:
             logger.info("Failed to list SSH keys for vault %s: %s", vault_id, exc)
             self._keys = []
             self.query_one("#vault_pubkey_item", Select).set_options([])
-            self._set_status(f"[$text-error]Could not load SSH keys: {self._safe_error(exc)}[/$text-error]")
+            self._set_status(tr("[$text-error]Could not load SSH keys: {reason}[/$text-error]", reason=self._safe_error(exc)))
             return
         opts = self._key_options()
         key_sel = self.query_one("#vault_pubkey_item", Select)
         key_sel.set_options(opts)
         if not opts:
-            self._set_status("[$text-warning]No SSH keys found in this vault.[/$text-warning]")
+            self._set_status(tr("[$text-warning]No SSH keys found in this vault.[/$text-warning]"))
         else:
-            self._set_status("[dim]Select an SSH key and click Use public key.[/dim]")
+            self._set_status(tr("[dim]Select an SSH key and click Use public key.[/dim]"))
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "vault_pubkey_vault":
@@ -252,12 +253,12 @@ class VaultPublicKeyPickerModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, 
             return
         confirm = self.query_one("#vault_pubkey_confirm", Button)
         confirm.disabled = True
-        self._set_status("[dim]Reading SSH public key…[/dim]")
+        self._set_status(tr("[dim]Reading SSH public key…[/dim]"))
         try:
             picked = await svc.get_ssh_public_key(vault_id=vault_id, item_id=item_id)
         except Exception as exc:
             logger.info("Failed to read vault SSH public key %s: %s", item_id, exc)
-            self._set_status(f"[$text-error]Could not read public key: {self._safe_error(exc)}[/$text-error]")
+            self._set_status(tr("[$text-error]Could not read public key: {reason}[/$text-error]", reason=self._safe_error(exc)))
             confirm.disabled = self.query_one("#vault_pubkey_item", Select).value is Select.NULL
             return
         self.dismiss(picked)
@@ -312,7 +313,7 @@ def apply_picked_public_key(
         notify = getattr(screen, "notify", None) or getattr(screen.app, "notify", None)
         if callable(notify):
             notify(
-                "Autofilling SSH public keys is disabled in demo mode.",
+                tr("Autofilling SSH public keys is disabled in demo mode."),
                 severity="warning",
                 markup=False,
             )

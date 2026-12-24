@@ -17,8 +17,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from typing import Any, Coroutine, Dict, Optional
+from typing import Any, Callable, Coroutine, Dict, Optional
 
+from servonaut.i18n import tr, trn
 from servonaut.utils.markup import escape_markup as escape
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -52,16 +53,16 @@ logger = logging.getLogger(__name__)
 # worth choosing from a TUI: the multi-gigabyte ones are reachable by
 # editing config.json but do not belong in a dropdown on a laptop.
 _MODEL_OPTIONS = [
-    ("tiny — fastest, least accurate", "tiny"),
-    ("base — fast", "base"),
-    ("small — recommended", "small"),
-    ("distil-small.en — English only, ~2x faster than small", "distil-small.en"),
-    ("medium — slow, most accurate here", "medium"),
+    (tr("tiny — fastest, least accurate"), "tiny"),
+    (tr("base — fast"), "base"),
+    (tr("small — recommended"), "small"),
+    (tr("distil-small.en — English only, ~2x faster than small"), "distil-small.en"),
+    (tr("medium — slow, most accurate here"), "medium"),
 ]
 
 # Glyphs for the readiness rows. Plain characters only: emoji carrying a
 # VS16 variant selector corrupt row rendering in some terminals.
-_OK = "[$text-success]OK[/$text-success]"
+_OK = tr("[$text-success]OK[/$text-success]")
 _MISSING = "[$text-error]--[/$text-error]"
 
 _MAX_RECORDING_CEILING = 600
@@ -75,7 +76,7 @@ _ENGINE_OPTIONS = [
 # Streaming chunk sizes. Smaller shows words sooner; all are the same
 # download, so the only trade is latency against a little accuracy.
 _LATENCY_OPTIONS = [
-    (f"{ms} ms" + (" — recommended" if ms == 320 else ""), ms)
+    (tr("{ms} ms — recommended", ms=ms) if ms == 320 else tr("{ms} ms", ms=ms), ms)
     for ms in NEMOTRON_LATENCY_OPTIONS
 ]
 
@@ -88,7 +89,28 @@ _TTS_SPEED_MAX = TTS_SPEED_MAX
 # pip extra that carries the speech-synthesis runtime — the last-resort
 # copy beside an unmet packages row, used only when no setup service is
 # around to build the install-method-aware command.
-_TTS_INSTALL_HINT = "pip install 'servonaut[voice-output]'"
+_TTS_INSTALL_HINT = "pip install 'servonaut[voice-output]'"  # not-ui: command
+
+
+# Keyed by (accent, gender, is the default voice).
+_VOICE_LABELS: Dict[tuple, Callable[[str], str]] = {
+    ("american", "female", False): lambda name: tr("{name} (American female)", name=name),
+    ("american", "male", False): lambda name: tr("{name} (American male)", name=name),
+    ("british", "female", False): lambda name: tr("{name} (British female)", name=name),
+    ("british", "male", False): lambda name: tr("{name} (British male)", name=name),
+    ("american", "female", True): lambda name: tr(
+        "{name} (American female) — default", name=name
+    ),
+    ("american", "male", True): lambda name: tr(
+        "{name} (American male) — default", name=name
+    ),
+    ("british", "female", True): lambda name: tr(
+        "{name} (British female) — default", name=name
+    ),
+    ("british", "male", True): lambda name: tr(
+        "{name} (British male) — default", name=name
+    ),
+}
 
 
 def tts_voice_label(name: str) -> str:
@@ -98,10 +120,9 @@ def tts_voice_label(name: str) -> str:
     female, ``bm_`` British male, …); spelling that out beats asking the
     user to decode a naming scheme they have never seen.
     """
-    accent = "American" if name.startswith("a") else "British"
+    accent = "american" if name.startswith("a") else "british"
     gender = "female" if len(name) > 1 and name[1] == "f" else "male"
-    suffix = " — default" if name == DEFAULT_TTS_VOICE else ""
-    return f"{name} ({accent} {gender}){suffix}"
+    return _VOICE_LABELS[accent, gender, name == DEFAULT_TTS_VOICE](name)
 
 
 _TTS_VOICE_OPTIONS = [(tts_voice_label(name), name) for name in KOKORO_VOICES]
@@ -119,7 +140,7 @@ def parse_tts_speed(raw: str) -> float:
     value = float(raw)
     if not _TTS_SPEED_MIN <= value <= _TTS_SPEED_MAX:
         raise ValueError(
-            f"speed {value} is outside {_TTS_SPEED_MIN}-{_TTS_SPEED_MAX}"
+            f"speed {value} is outside {_TTS_SPEED_MIN}-{_TTS_SPEED_MAX}"  # not-ui: exception text, not shown
         )
     return value
 
@@ -138,7 +159,7 @@ def parse_vad_silence_ms(raw: str) -> int:
     value = int(raw)
     if not VAD_SILENCE_MS_MIN <= value <= VAD_SILENCE_MS_MAX:
         raise ValueError(
-            f"silence {value} is outside "
+            f"silence {value} is outside "  # not-ui: exception text, not shown
             f"{VAD_SILENCE_MS_MIN}-{VAD_SILENCE_MS_MAX}"
         )
     return value
@@ -157,7 +178,7 @@ def parse_conversation_idle_seconds(raw: str) -> int:
     value = int(raw)
     if not CONVERSATION_IDLE_SECONDS_MIN <= value <= CONVERSATION_IDLE_SECONDS_MAX:
         raise ValueError(
-            f"idle window {value} is outside "
+            f"idle window {value} is outside "  # not-ui: exception text, not shown
             f"{CONVERSATION_IDLE_SECONDS_MIN}-{CONVERSATION_IDLE_SECONDS_MAX}"
         )
     return value
@@ -172,10 +193,11 @@ def vad_model_action(model_ok: bool, download_hint: str = "") -> tuple:
     """
     if model_ok:
         return (
-            "Remove voice-detection model", "voice_btn_vad_remove", "error",
+            tr("Remove voice-detection model"), "voice_btn_vad_remove", "error",
         )
     return (
-        f"Download voice-detection model ({download_hint or 'small'})",
+        tr("Download voice-detection model ({size})", size=download_hint)
+        if download_hint else tr("Download voice-detection model (small)"),
         "voice_btn_vad_download",
         "primary",
     )
@@ -191,7 +213,7 @@ def tts_package_note(packages_ok: bool, install_command: str = "") -> str:
             that would target the wrong interpreter.
     """
     if packages_ok:
-        return "installed"
+        return tr("installed")
     return install_command or _TTS_INSTALL_HINT
 
 
@@ -204,7 +226,7 @@ def tts_package_action(packages_ok: bool) -> Optional[tuple]:
     """
     if packages_ok:
         return None
-    return ("Install speech packages", "voice_btn_tts_install", "primary")
+    return (tr("Install speech packages"), "voice_btn_tts_install", "primary")
 
 
 def tts_model_note(model_ok: bool, *, on_disk: int, download_hint: str) -> str:
@@ -218,7 +240,7 @@ def tts_model_note(model_ok: bool, *, on_disk: int, download_hint: str) -> str:
             cost in view.
     """
     if model_ok:
-        return f"cached, {human_bytes(on_disk)} on disk"
+        return tr("cached, {size} on disk", size=human_bytes(on_disk))
     return download_hint
 
 
@@ -230,9 +252,12 @@ def tts_model_action(model_ok: bool) -> tuple:
     testable without mounting the panel.
     """
     if model_ok:
-        return ("Remove speech model", "voice_btn_tts_remove", "error")
+        return (tr("Remove speech model"), "voice_btn_tts_remove", "error")
     return (
-        f"Download speech model (~{human_bytes(KOKORO_TTS_SPEC.total_download_bytes)})",
+        tr(
+            "Download speech model (~{size})",
+            size=human_bytes(KOKORO_TTS_SPEC.total_download_bytes),
+        ),
         "voice_btn_tts_download",
         "primary",
     )
@@ -259,15 +284,17 @@ def requirement_note(
         The note, or an empty string for an unknown requirement.
     """
     if requirement == "packages":
-        return "installed" if readiness.packages_ok else f"{download_hint} download"
+        if readiness.packages_ok:
+            return tr("installed")
+        return tr("{size} download", size=download_hint)
     if requirement == "portaudio":
-        return "found" if readiness.portaudio_ok else "system package, needs sudo"
+        return tr("found") if readiness.portaudio_ok else tr("system package, needs sudo")
     if requirement == "device":
         if readiness.device_ok:
-            return "detected"
+            return tr("detected")
         if not readiness.portaudio_ok:
-            return "not checked yet"
-        return "none found — expected when running over SSH"
+            return tr("not checked yet")
+        return tr("none found — expected when running over SSH")
     return ""
 
 
@@ -297,8 +324,8 @@ class VoicePanel(SettingsPanel):
     """
 
     PANEL_ID = "voice"
-    TITLE = "Voice input"
-    DESCRIPTION = "Local dictation, spoken replies and hands-free conversation."
+    TITLE = tr("Voice input")
+    DESCRIPTION = tr("Local dictation, spoken replies and hands-free conversation.")
 
     DEFAULT_CSS = """
     VoicePanel .voice-section-header {
@@ -378,19 +405,21 @@ class VoicePanel(SettingsPanel):
         with Vertical(classes="settings-form-section settings-analysis-section settings-analysis-context"):
             yield Static("", id="voice_status_banner")
             yield setting_row(
-                "Enable voice input",
+                tr("Enable voice input"),
                 Switch(value=False, id="voice_enabled"),
             )
             yield Static(
-                "Speech is transcribed on this machine — audio is never uploaded. "
-                "Turning this on adds a microphone button to the chat panel; it "
-                "downloads nothing by itself.",
+                tr(
+                    "Speech is transcribed on this machine — audio is never uploaded. "
+                    "Turning this on adds a microphone button to the chat panel; it "
+                    "downloads nothing by itself."
+                ),
                 classes="voice-help",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Setup", classes="voice-section-header")
+            yield Static(tr("Setup"), classes="voice-section-header")
             yield Static(
-                "These actions run immediately and are not part of Save.",
+                tr("These actions run immediately and are not part of Save."),
                 classes="voice-help",
             )
             yield Vertical(id="voice_requirements")
@@ -400,127 +429,148 @@ class VoicePanel(SettingsPanel):
                     total=None, show_eta=True, id="voice_download_bar"
                 )
             yield Horizontal(
-                Button("Re-check", id="voice_btn_recheck", variant="default"),
+                Button(tr("Re-check"), id="voice_btn_recheck", variant="default"),
                 classes="voice-action-row",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Transcription", classes="voice-section-header")
+            yield Static(tr("Transcription"), classes="voice-section-header")
             yield setting_row(
-                "Engine",
+                tr("Engine"),
                 Select(_ENGINE_OPTIONS, id="voice_engine", allow_blank=False),
             )
             yield Static("", id="voice_engine_summary", classes="voice-help")
             yield setting_row(
-                "Model size (Whisper only)",
+                tr("Model size (Whisper only)"),
                 Select(_MODEL_OPTIONS, id="voice_model_size", allow_blank=False),
             )
             yield setting_row(
-                "Latency (streaming only)",
+                tr("Latency (streaming only)"),
                 Select(_LATENCY_OPTIONS, id="voice_latency", allow_blank=False),
             )
             yield setting_row(
-                "Language (ISO code, or 'auto')",
-                Input(placeholder="en", id="voice_language"),
+                tr("Language (ISO code, or 'auto')"),
+                Input(placeholder="en", id="voice_language"),  # not-ui: language code
             )
             yield Static(
-                "Pin the language when you know it — 'auto' costs an extra "
-                "detection pass and misfires on short phrases.",
+                tr(
+                    "Pin the language when you know it — 'auto' costs an extra "
+                    "detection pass and misfires on short phrases."
+                ),
                 classes="voice-help",
             )
             yield setting_row(
-                "Input device (blank = system default)",
-                Input(placeholder="default", id="voice_input_device"),
+                tr("Input device (blank = system default)"),
+                Input(placeholder=tr("default"), id="voice_input_device"),
             )
             yield setting_row(
-                "Max seconds per recording",
+                tr("Max seconds per recording"),
                 Input(placeholder="60", id="voice_max_recording_seconds"),
             )
             yield setting_row(
-                "Send dictation automatically",
+                tr("Send dictation automatically"),
                 Switch(value=False, id="voice_auto_submit"),
             )
             yield Static(
-                "Off by default: the assistant can run commands, and with this on "
-                "a misheard word reaches it unedited. Leave it off to review each "
-                "transcript in the input box before sending.",
+                tr(
+                    "Off by default: the assistant can run commands, and with this on "
+                    "a misheard word reaches it unedited. Leave it off to review each "
+                    "transcript in the input box before sending."
+                ),
                 classes="voice-help",
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Spoken replies", classes="voice-section-header")
+            yield Static(tr("Spoken replies"), classes="voice-section-header")
             yield setting_row(
-                "Read replies aloud",
+                tr("Read replies aloud"),
                 Switch(value=False, id="voice_tts_enabled"),
             )
             yield Static(
-                "Replies are synthesised on this machine — text is never sent to "
-                "a speech service. Needs the speech model below; while playing, "
-                "ctrl+o in the chat panel stops it.",
+                tr(
+                    "Replies are synthesised on this machine — text is never sent to "
+                    "a speech service. Needs the speech model below; while playing, "
+                    "ctrl+o in the chat panel stops it."
+                ),
                 classes="voice-help",
             )
             yield Vertical(id="voice_tts_requirements")
             yield setting_row(
-                "Voice",
+                tr("Voice"),
                 Select(_TTS_VOICE_OPTIONS, id="voice_tts_voice", allow_blank=False),
             )
             yield setting_row(
-                f"Speed ({_TTS_SPEED_MIN}-{_TTS_SPEED_MAX}, 1.0 = normal)",
+                tr(
+                    "Speed ({min}-{max}, 1.0 = normal)",
+                    min=_TTS_SPEED_MIN,
+                    max=_TTS_SPEED_MAX,
+                ),
                 Input(placeholder="1.0", id="voice_tts_speed"),
             )
             yield setting_row(
-                "Output device (blank = system default)",
-                Input(placeholder="default", id="voice_output_device"),
+                tr("Output device (blank = system default)"),
+                Input(placeholder=tr("default"), id="voice_output_device"),
             )
         with Vertical(classes="settings-form-section settings-analysis-section"):
-            yield Static("Conversation", classes="voice-section-header")
+            yield Static(tr("Conversation"), classes="voice-section-header")
             yield setting_row(
-                "Hands-free conversation on open",
+                tr("Hands-free conversation on open"),
                 Switch(value=False, id="voice_conversation_mode"),
             )
             yield Static(
-                "When on, opening a new chat panel starts the hands-free loop if "
-                "voice setup is ready: the microphone stays open between "
-                "turns, what you said is sent automatically when you stop "
-                "talking, and — "
-                "when spoken replies are enabled above — the reply is read "
-                "aloud before listening resumes. F2 or Ctrl+G collapses chat and "
-                "stops listening and speech while keeping your draft and text "
-                "reply. Restoring chat does not restart listening or playback. "
-                "Ctrl+N in chat starts or stops hands-free mode; during a spoken "
-                "reply it interrupts the reply and resumes listening. Needs the small "
-                "voice-detection model below on top of the transcription model "
-                "above (plus the speech model when replies are spoken).",
+                tr(
+                    "When on, opening a new chat panel starts the hands-free loop if "
+                    "voice setup is ready: the microphone stays open between "
+                    "turns, what you said is sent automatically when you stop "
+                    "talking, and — "
+                    "when spoken replies are enabled above — the reply is read "
+                    "aloud before listening resumes. F2 or Ctrl+G collapses chat and "
+                    "stops listening and speech while keeping your draft and text "
+                    "reply. Restoring chat does not restart listening or playback. "
+                    "Ctrl+N in chat starts or stops hands-free mode; during a spoken "
+                    "reply it interrupts the reply and resumes listening. Needs the small "
+                    "voice-detection model below on top of the transcription model "
+                    "above (plus the speech model when replies are spoken)."
+                ),
                 classes="voice-help",
             )
             yield Vertical(id="voice_vad_requirements")
             yield setting_row(
-                f"End a turn after silence (ms, "
-                f"{VAD_SILENCE_MS_MIN}-{VAD_SILENCE_MS_MAX})",
+                tr(
+                    "End a turn after silence (ms, {min}-{max})",
+                    min=VAD_SILENCE_MS_MIN,
+                    max=VAD_SILENCE_MS_MAX,
+                ),
                 Input(placeholder="800", id="voice_vad_silence_ms"),
             )
             yield setting_row(
-                f"Stop listening after quiet (seconds, "
-                f"{CONVERSATION_IDLE_SECONDS_MIN}-"
-                f"{CONVERSATION_IDLE_SECONDS_MAX})",
+                tr(
+                    "Stop listening after quiet (seconds, {min}-{max})",
+                    min=CONVERSATION_IDLE_SECONDS_MIN,
+                    max=CONVERSATION_IDLE_SECONDS_MAX,
+                ),
                 Input(placeholder="60", id="voice_conversation_idle_seconds"),
             )
             yield Static(
-                "The loop closes the microphone and drops back to idle after "
-                "this long with no speech, so walking away never leaves a hot "
-                "mic behind.",
+                tr(
+                    "The loop closes the microphone and drops back to idle after "
+                    "this long with no speech, so walking away never leaves a hot "
+                    "mic behind."
+                ),
                 classes="voice-help",
             )
             yield setting_row(
-                "Interrupt by speaking (needs headphones)",
+                tr("Interrupt by speaking (needs headphones)"),
                 Switch(value=False, id="voice_barge_in"),
             )
             yield Static(
-                "When on, speaking over a reply cuts it short and the loop "
-                "listens to you instead. While the reply plays the microphone "
-                "is open for voice detection only — nothing is transcribed. "
-                "Wear headphones: on speakers the microphone hears the "
-                "assistant's own voice, so it interrupts its own replies. "
-                "Leave it off to keep the microphone fully closed while the "
-                "assistant thinks and speaks.",
+                tr(
+                    "When on, speaking over a reply cuts it short and the loop "
+                    "listens to you instead. While the reply plays the microphone "
+                    "is open for voice detection only — nothing is transcribed. "
+                    "Wear headphones: on speakers the microphone hears the "
+                    "assistant's own voice, so it interrupts its own replies. "
+                    "Leave it off to keep the microphone fully closed while the "
+                    "assistant thinks and speaks."
+                ),
                 classes="voice-help",
             )
 
@@ -540,7 +590,7 @@ class VoicePanel(SettingsPanel):
         latency_select = self.query_one("#voice_latency", Select)
         offered_latencies = {value for _label, value in _LATENCY_OPTIONS}
         if latency not in offered_latencies:
-            latency_select.set_options([(f"{latency} ms (from config)", latency),
+            latency_select.set_options([(tr("{ms} ms (from config)", ms=latency), latency),
                                         *_LATENCY_OPTIONS])
         latency_select.value = latency
 
@@ -552,7 +602,7 @@ class VoicePanel(SettingsPanel):
         if size in offered:
             select.value = size
         else:
-            select.set_options([(f"{size} (from config)", size), *_MODEL_OPTIONS])
+            select.set_options([(tr("{name} (from config)", name=size), size), *_MODEL_OPTIONS])
             select.value = size
 
         self.query_one("#voice_language", Input).value = voice.language or ""
@@ -572,7 +622,7 @@ class VoicePanel(SettingsPanel):
         # same stance the model-size dropdown takes above.
         if tts_voice not in KOKORO_VOICES:
             voice_select.set_options(
-                [(f"{tts_voice} (from config)", tts_voice), *_TTS_VOICE_OPTIONS]
+                [(tr("{name} (from config)", name=tts_voice), tts_voice), *_TTS_VOICE_OPTIONS]
             )
         voice_select.value = tts_voice
         self.query_one("#voice_tts_speed", Input).value = (
@@ -656,7 +706,7 @@ class VoicePanel(SettingsPanel):
         if language != "auto" and not (2 <= len(language) <= 5):
             raise ValidationError(
                 "voice_language",
-                "Language must be an ISO code such as 'en', or 'auto'.",
+                tr("Language must be an ISO code such as 'en', or 'auto'."),
             )
 
         seconds_raw = values["max_recording_seconds"] or "60"
@@ -664,12 +714,12 @@ class VoicePanel(SettingsPanel):
             seconds = int(seconds_raw)
         except ValueError:
             raise ValidationError(
-                "voice_max_recording_seconds", "Max seconds must be a whole number."
+                "voice_max_recording_seconds", tr("Max seconds must be a whole number.")
             ) from None
         if not 1 <= seconds <= _MAX_RECORDING_CEILING:
             raise ValidationError(
                 "voice_max_recording_seconds",
-                f"Max seconds must be between 1 and {_MAX_RECORDING_CEILING}.",
+                tr("Max seconds must be between 1 and {max}.", max=_MAX_RECORDING_CEILING),
             )
 
         speed_raw = values["tts_speed"] or "1.0"
@@ -681,8 +731,11 @@ class VoicePanel(SettingsPanel):
             # telling them the accepted window.
             raise ValidationError(
                 "voice_tts_speed",
-                f"Speed must be a number between {_TTS_SPEED_MIN} and "
-                f"{_TTS_SPEED_MAX}.",
+                tr(
+                    "Speed must be a number between {min} and {max}.",
+                    min=_TTS_SPEED_MIN,
+                    max=_TTS_SPEED_MAX,
+                ),
             ) from None
 
         silence_raw = values["vad_silence_ms"] or "800"
@@ -694,8 +747,12 @@ class VoicePanel(SettingsPanel):
             # just typed is worse than naming the accepted window.
             raise ValidationError(
                 "voice_vad_silence_ms",
-                f"Silence must be a whole number of milliseconds between "
-                f"{VAD_SILENCE_MS_MIN} and {VAD_SILENCE_MS_MAX}.",
+                tr(
+                    "Silence must be a whole number of milliseconds between "
+                    "{min} and {max}.",
+                    min=VAD_SILENCE_MS_MIN,
+                    max=VAD_SILENCE_MS_MAX,
+                ),
             ) from None
 
         idle_raw = values["conversation_idle_seconds"] or "60"
@@ -704,9 +761,12 @@ class VoicePanel(SettingsPanel):
         except ValueError:
             raise ValidationError(
                 "voice_conversation_idle_seconds",
-                f"The quiet window must be a whole number of seconds between "
-                f"{CONVERSATION_IDLE_SECONDS_MIN} and "
-                f"{CONVERSATION_IDLE_SECONDS_MAX}.",
+                tr(
+                    "The quiet window must be a whole number of seconds between "
+                    "{min} and {max}.",
+                    min=CONVERSATION_IDLE_SECONDS_MIN,
+                    max=CONVERSATION_IDLE_SECONDS_MAX,
+                ),
             ) from None
 
         return {
@@ -823,7 +883,12 @@ class VoicePanel(SettingsPanel):
                 self.app.notify("; ".join(failures), severity="error", markup=False)
             else:
                 self.app.notify(
-                    f"Removed {len(stale)} unused model(s), freeing {human_bytes(freed)}.",
+                    trn(
+                        "Removed {count} unused model(s), freeing {size}.",
+                        "Removed {count} unused model(s), freeing {size}.",
+                        count=len(stale),
+                        size=human_bytes(freed),
+                    ),
                     severity="information",
                     markup=False,
                 )
@@ -989,7 +1054,9 @@ class VoicePanel(SettingsPanel):
         except Exception as exc:  # noqa: BLE001 — UI boundary; must never end the app
             reason = scrub_credentials(str(exc))
             logger.error("Applying voice settings to the worker raised: %s", reason)
-            success, message = False, f"Voice settings were saved but not applied: {reason}"
+            success, message = False, tr(
+                "Voice settings were saved but not applied: {reason}", reason=reason
+            )
         if not success:
             self.app.notify(message, severity="warning", markup=False)
 
@@ -1154,9 +1221,13 @@ class VoicePanel(SettingsPanel):
             banner = self.query_one("#voice_status_banner", Static)
         except Exception:
             return
-        message = "Voice setup is unavailable in this build."
         if detail:
-            message = f"{message} ({escape(detail)})"
+            message = tr(
+                "Voice setup is unavailable in this build. ({detail})",
+                detail=escape(detail),
+            )
+        else:
+            message = tr("Voice setup is unavailable in this build.")
         banner.update(f"[$text-warning]{message}[/$text-warning]")
 
     def _render_banner(self) -> None:
@@ -1176,18 +1247,30 @@ class VoicePanel(SettingsPanel):
 
         enabled = self.query_one("#voice_enabled", Switch).value
         if readiness.is_ready and enabled:
-            banner.update("[$text-success]Ready — press the microphone in the chat panel, or ctrl+t.[/$text-success]")
+            banner.update(
+                tr("[$text-success]Ready — press the microphone in the chat panel, or ctrl+t.[/$text-success]")
+            )
         elif readiness.is_ready:
-            banner.update("[$text-warning]Set up, but switched off. Enable it above and save.[/$text-warning]")
+            banner.update(
+                tr("[$text-warning]Set up, but switched off. Enable it above and save.[/$text-warning]")
+            )
         else:
-            labels = {
-                "packages": "the Python packages are not installed",
-                "portaudio": "the PortAudio system library is missing",
-                "device": "no microphone was detected",
-                "model": "the speech model is not downloaded yet",
+            messages = {
+                "packages": tr(
+                    "[$text-warning]Not ready — the Python packages are not installed.[/$text-warning]"
+                ),
+                "portaudio": tr(
+                    "[$text-warning]Not ready — the PortAudio system library is missing.[/$text-warning]"
+                ),
+                "device": tr("[$text-warning]Not ready — no microphone was detected.[/$text-warning]"),
+                "model": tr(
+                    "[$text-warning]Not ready — the speech model is not downloaded yet.[/$text-warning]"
+                ),
             }
-            reason = labels.get(readiness.next_step, "setup is incomplete")
-            banner.update(f"[$text-warning]Not ready — {escape(reason)}.[/$text-warning]")
+            banner.update(
+                messages.get(readiness.next_step)
+                or tr("[$text-warning]Not ready — setup is incomplete.[/$text-warning]")
+            )
 
     def _render_requirements(self) -> None:
         """Rebuild the per-requirement rows and their action buttons."""
@@ -1205,7 +1288,7 @@ class VoicePanel(SettingsPanel):
         # --- Python packages ---
         container.mount(
             self._requirement_row(
-                "Python packages",
+                tr("Python packages"),
                 readiness.packages_ok,
                 requirement_note(
                     "packages", readiness,
@@ -1234,7 +1317,7 @@ class VoicePanel(SettingsPanel):
                 if not service.runtime.is_frozen:
                     container.mount(
                         Horizontal(
-                            Button("Copy command", id="voice_btn_copy_install"),
+                            Button(tr("Copy command"), id="voice_btn_copy_install"),
                             classes="voice-action-row",
                         )
                     )
@@ -1243,7 +1326,7 @@ class VoicePanel(SettingsPanel):
         if readiness.packages_ok or not readiness.portaudio_ok:
             container.mount(
                 self._requirement_row(
-                    "PortAudio library",
+                    tr("PortAudio library"),
                     readiness.portaudio_ok,
                     requirement_note("portaudio", readiness),
                 )
@@ -1254,7 +1337,7 @@ class VoicePanel(SettingsPanel):
                 )
                 container.mount(
                     Horizontal(
-                        Button("Copy command", id="voice_btn_copy_portaudio"),
+                        Button(tr("Copy command"), id="voice_btn_copy_portaudio"),
                         classes="voice-action-row",
                     )
                 )
@@ -1262,7 +1345,7 @@ class VoicePanel(SettingsPanel):
         # --- Microphone ---
         container.mount(
             self._requirement_row(
-                "Microphone", readiness.device_ok, requirement_note("device", readiness)
+                tr("Microphone"), readiness.device_ok, requirement_note("device", readiness)
             )
         )
 
@@ -1304,26 +1387,32 @@ class VoicePanel(SettingsPanel):
             footprint = service.model_bytes_for(
                 engine_id, model_size=size, latency_ms=self._selected_latency()
             )
-            return f"cached, {self._human_bytes(footprint)} on disk"
+            return tr("cached, {size} on disk", size=self._human_bytes(footprint))
         hint = service.download_size_hint_for(engine_id, model_size=size)
-        return f"{hint} download" if downloadable else f"{hint}, downloads on first use"
+        if downloadable:
+            return tr("{size} download", size=hint)
+        return tr("{size}, downloads on first use", size=hint)
 
     def _model_action(self, service: Any, cached: bool, downloadable: bool) -> Optional[Button]:
         """Remove or download button for the selected model; none when neither applies."""
         if cached:
-            return Button("Remove model", id="voice_btn_remove_model", variant="error")
+            return Button(tr("Remove model"), id="voice_btn_remove_model", variant="error")
         if not downloadable:
             return None
         hint = service.download_size_hint_for(
             self._selected_engine(), model_size=self._selected_model_size()
         )
-        return Button(f"Download model ({hint})", id="voice_btn_download", variant="primary")
+        return Button(
+            tr("Download model ({size})", size=hint),
+            id="voice_btn_download",
+            variant="primary",
+        )
 
     @staticmethod
     def _install_row() -> Horizontal:
         """The package install button, stating its size first."""
         return Horizontal(
-            Button("Install packages (~200 MB)", id="voice_btn_install", variant="primary"),
+            Button(tr("Install packages (~200 MB)"), id="voice_btn_install", variant="primary"),
             classes="voice-action-row",
         )
 
@@ -1341,10 +1430,13 @@ class VoicePanel(SettingsPanel):
         if not readiness.packages_ok and state != "broken":
             container.mount(self._install_row())
             return
-        repair = "Update voice runtime" if state == "update_available" else "Repair voice runtime"
+        repair = (
+            tr("Update voice runtime")
+            if state == "update_available" else tr("Repair voice runtime")
+        )
         container.mount(Horizontal(
             Button(repair, id="voice_btn_repair_runtime"),
-            Button("Remove voice runtime", id="voice_btn_remove_runtime", variant="error"),
+            Button(tr("Remove voice runtime"), id="voice_btn_remove_runtime", variant="error"),
             classes="voice-action-row",
         ))
 
@@ -1370,7 +1462,7 @@ class VoicePanel(SettingsPanel):
         packages_ok = bool(getattr(readiness, "tts_packages_ok", False))
         container.mount(
             self._requirement_row(
-                "Speech packages",
+                tr("Speech packages"),
                 packages_ok,
                 tts_package_note(packages_ok, service.tts_manual_install_command()),
             )
@@ -1389,7 +1481,7 @@ class VoicePanel(SettingsPanel):
         elif package_action is not None and service.runtime.is_frozen:
             container.mount(
                 Static(
-                    "Spoken replies are unavailable until this packaged runtime includes them.",
+                    tr("Spoken replies are unavailable until this packaged runtime includes them."),
                     classes="voice-command",
                 )
             )
@@ -1399,7 +1491,7 @@ class VoicePanel(SettingsPanel):
         model_ok = bool(service.is_tts_model_present())
         container.mount(
             self._requirement_row(
-                "Speech model",
+                tr("Speech model"),
                 model_ok,
                 tts_model_note(
                     model_ok,
@@ -1442,12 +1534,12 @@ class VoicePanel(SettingsPanel):
         hint = service.vad_download_size_hint()
         container.mount(
             self._requirement_row(
-                "Voice-detection model",
+                tr("Voice-detection model"),
                 model_ok,
                 tts_model_note(
                     model_ok,
                     on_disk=service.vad_model_bytes() if model_ok else 0,
-                    download_hint=f"{hint} download — a small single file",
+                    download_hint=tr("{size} download — a small single file", size=hint),
                 ),
             )
         )
@@ -1480,12 +1572,16 @@ class VoicePanel(SettingsPanel):
 
         total = sum(model.size_bytes for model in installed)
         container.mount(Static(
-            f"On disk: {escape(human_bytes(total))} across "
-            f"{len(installed)} model(s)",
+            trn(
+                "On disk: {size} across {count} model(s)",
+                "On disk: {size} across {count} model(s)",
+                count=len(installed),
+                size=escape(human_bytes(total)),
+            ),
             classes="voice-section-header",
         ))
         for model in installed:
-            suffix = " [dim](in use)[/dim]" if model.in_use else ""
+            suffix = f" [dim]{tr('(in use)')}[/dim]" if model.in_use else ""
             container.mount(Horizontal(
                 Static(escape(model.label), classes="voice-req-label"),
                 Static(
@@ -1499,7 +1595,12 @@ class VoicePanel(SettingsPanel):
             freed = human_bytes(sum(model.size_bytes for model in stale))
             container.mount(Horizontal(
                 Button(
-                    f"Remove {len(stale)} unused ({freed})",
+                    trn(
+                        "Remove {count} unused ({size})",
+                        "Remove {count} unused ({size})",
+                        count=len(stale),
+                        size=freed,
+                    ),
                     id="voice_btn_prune",
                     variant="warning",
                 ),
@@ -1522,9 +1623,9 @@ class VoicePanel(SettingsPanel):
         value = float(size)
         for unit in ("B", "KB", "MB", "GB"):
             if value < 1024 or unit == "GB":
-                return f"{value:.0f} {unit}" if unit != "GB" else f"{value:.1f} GB"
+                return f"{value:.0f} {unit}" if unit != "GB" else f"{value:.1f} GB"  # not-ui: unit symbol
             value /= 1024
-        return f"{value:.1f} GB"
+        return f"{value:.1f} GB"  # not-ui: unit symbol
 
     # ------------------------------------------------------------------
     # Actions
@@ -1540,7 +1641,7 @@ class VoicePanel(SettingsPanel):
         if button_id == "voice_btn_recheck":
             event.stop()
             self._refresh_readiness(force=True)
-            self.app.notify("Re-checked voice setup.", severity="information", markup=False)
+            self.app.notify(tr("Re-checked voice setup."), severity="information", markup=False)
         elif button_id == "voice_btn_install":
             event.stop()
             self._start_install()
@@ -1590,10 +1691,10 @@ class VoicePanel(SettingsPanel):
         from servonaut.utils.platform_utils import copy_to_clipboard
 
         if copy_to_clipboard(text):
-            self.app.notify("Command copied to the clipboard.", severity="information", markup=False)
+            self.app.notify(tr("Command copied to the clipboard."), severity="information", markup=False)
         else:
             self.app.notify(
-                f"Could not reach the clipboard. Run: {text}",
+                tr("Could not reach the clipboard. Run: {command}", command=text),
                 severity="warning",
                 markup=False,
             )
@@ -1635,7 +1736,13 @@ class VoicePanel(SettingsPanel):
         except Exception:  # noqa: BLE001 — panel closed mid-download
             return
         if total:
-            text.update(escape(f"{label} — {human_bytes(done)} of {human_bytes(total)}"))
+            progress = tr(
+                "{label} — {done} of {total}",
+                label=label,
+                done=human_bytes(done),
+                total=human_bytes(total),
+            )
+            text.update(escape(progress))
             bar.update(total=total, progress=done)
         else:
             text.update(escape(f"{label} — {human_bytes(done)}" if done else label))
@@ -1650,7 +1757,7 @@ class VoicePanel(SettingsPanel):
         self._busy = True
         self._set_actions_enabled(False)
         self.app.notify(
-            "Installing voice packages — this can take a few minutes.",
+            tr("Installing voice packages — this can take a few minutes."),
             severity="information",
             markup=False,
         )
@@ -1665,7 +1772,7 @@ class VoicePanel(SettingsPanel):
         except Exception as exc:  # noqa: BLE001 — the installer surface is broad
             reason = scrub_credentials(str(exc))
             logger.error("Voice package install raised: %s", reason)
-            success, message = False, f"Install failed: {reason}"
+            success, message = False, tr("Install failed: {reason}", reason=reason)
         finally:
             self._busy = False
 
@@ -1702,8 +1809,11 @@ class VoicePanel(SettingsPanel):
             return
         self._busy = True
         self._set_actions_enabled(False)
-        verb = "Repairing" if action == "repair" else "Removing"
-        self.app.notify(f"{verb} the voice runtime.", severity="information", markup=False)
+        started = (
+            tr("Repairing the voice runtime.")
+            if action == "repair" else tr("Removing the voice runtime.")
+        )
+        self.app.notify(started, severity="information", markup=False)
         self._run_app_worker(self._do_runtime_action(service, action), f"voice_runtime_{action}")
 
     async def _do_runtime_action(self, service: Any, action: str) -> None:
@@ -1717,7 +1827,11 @@ class VoicePanel(SettingsPanel):
         except Exception as exc:  # noqa: BLE001 — UI boundary; must never end the app
             reason = scrub_credentials(str(exc))
             logger.error("Voice runtime %s raised: %s", action, reason)
-            success, message = False, f"Voice runtime {action} failed: {reason}"
+            success = False
+            if action == "repair":
+                message = tr("Voice runtime repair failed: {reason}", reason=reason)
+            else:
+                message = tr("Voice runtime remove failed: {reason}", reason=reason)
         finally:
             self._busy = False
 
@@ -1739,7 +1853,7 @@ class VoicePanel(SettingsPanel):
         self._busy = True
         self._set_actions_enabled(False)
         self.app.notify(
-            "Installing speech packages — this can take a few minutes.",
+            tr("Installing speech packages — this can take a few minutes."),
             severity="information",
             markup=False,
         )
@@ -1754,7 +1868,7 @@ class VoicePanel(SettingsPanel):
         except Exception as exc:  # noqa: BLE001 — the installer surface is broad
             reason = scrub_credentials(str(exc))
             logger.error("Speech package install raised: %s", reason)
-            success, message = False, f"Install failed: {reason}"
+            success, message = False, tr("Install failed: {reason}", reason=reason)
         finally:
             self._busy = False
 
@@ -1781,9 +1895,9 @@ class VoicePanel(SettingsPanel):
         hint = service.download_size_hint_for(engine_id, model_size=size)
         self._busy = True
         self._set_actions_enabled(False)
-        self._show_download_progress(f"Starting {label} ({hint})")
+        self._show_download_progress(tr("Starting {model} ({size})", model=label, size=hint))
         self.app.notify(
-            f"Downloading {label} ({hint}).",
+            tr("Downloading {model} ({size}).", model=label, size=hint),
             severity="information",
             markup=False,
         )
@@ -1801,12 +1915,14 @@ class VoicePanel(SettingsPanel):
                 size, progress=self._on_download_progress
             )
         except asyncio.CancelledError:
-            self._notify_stopped("The model download")
+            self._notify_stopped(
+                tr("The model download stopped before it finished; start it again from Settings.")
+            )
             raise
         except Exception as exc:  # noqa: BLE001 — hub/network/disk errors
             reason = scrub_credentials(str(exc))
             logger.error("Voice model download raised: %s", reason)
-            success, message = False, f"Download failed: {reason}"
+            success, message = False, tr("Download failed: {reason}", reason=reason)
         finally:
             self._busy = False
 
@@ -1827,9 +1943,9 @@ class VoicePanel(SettingsPanel):
         hint = service.tts_download_size_hint()
         self._busy = True
         self._set_actions_enabled(False)
-        self._show_download_progress(f"Starting speech model ({hint})")
+        self._show_download_progress(tr("Starting speech model ({size})", size=hint))
         self.app.notify(
-            f"Downloading the speech model ({hint}).",
+            tr("Downloading the speech model ({size}).", size=hint),
             severity="information",
             markup=False,
         )
@@ -1847,12 +1963,14 @@ class VoicePanel(SettingsPanel):
                 progress=self._on_download_progress
             )
         except asyncio.CancelledError:
-            self._notify_stopped("The speech model download")
+            self._notify_stopped(
+                tr("The speech model download stopped before it finished; start it again from Settings.")
+            )
             raise
         except Exception as exc:  # noqa: BLE001 — network/disk errors vary widely
             reason = scrub_credentials(str(exc))
             logger.error("Speech model download raised: %s", reason)
-            success, message = False, f"Download failed: {reason}"
+            success, message = False, tr("Download failed: {reason}", reason=reason)
         finally:
             self._busy = False
 
@@ -1873,9 +1991,9 @@ class VoicePanel(SettingsPanel):
         hint = service.vad_download_size_hint()
         self._busy = True
         self._set_actions_enabled(False)
-        self._show_download_progress(f"Starting voice-detection model ({hint})")
+        self._show_download_progress(tr("Starting voice-detection model ({size})", size=hint))
         self.app.notify(
-            f"Downloading the voice-detection model ({hint}).",
+            tr("Downloading the voice-detection model ({size}).", size=hint),
             severity="information",
             markup=False,
         )
@@ -1893,12 +2011,17 @@ class VoicePanel(SettingsPanel):
                 progress=self._on_download_progress
             )
         except asyncio.CancelledError:
-            self._notify_stopped("The voice-detection model download")
+            self._notify_stopped(
+                tr(
+                    "The voice-detection model download stopped before it finished; "
+                    "start it again from Settings."
+                )
+            )
             raise
         except Exception as exc:  # noqa: BLE001 — network/disk errors vary widely
             reason = scrub_credentials(str(exc))
             logger.error("Voice-detection model download raised: %s", reason)
-            success, message = False, f"Download failed: {reason}"
+            success, message = False, tr("Download failed: {reason}", reason=reason)
         finally:
             self._busy = False
 
@@ -1911,11 +2034,11 @@ class VoicePanel(SettingsPanel):
         self._refresh_readiness(force=True)
         self._set_actions_enabled(True)
 
-    def _notify_stopped(self, what: str) -> None:
-        """Say that *what* stopped part-way because Settings closed or the app exited."""
+    def _notify_stopped(self, message: str) -> None:
+        """Say that an action stopped part-way because Settings closed or the app exited."""
         try:
             self.app.notify(
-                f"{what} stopped before it finished; start it again from Settings.",
+                message,
                 severity="warning",
                 markup=False,
             )
@@ -1925,13 +2048,13 @@ class VoicePanel(SettingsPanel):
     def _remove_vad_model(self) -> None:
         """Delete the voice-activity model from disk."""
         self._remove_model_by_engine(
-            "silero-vad", "The voice-detection model is not on disk."
+            "silero-vad", tr("The voice-detection model is not on disk.")
         )
 
     def _remove_tts_model(self) -> None:
         """Delete the speech-synthesis model from disk."""
         self._remove_model_by_engine(
-            "kokoro", "The speech model is not on disk."
+            "kokoro", tr("The speech model is not on disk.")
         )
 
     def _remove_model_by_engine(self, engine: str, absent_message: str) -> None:

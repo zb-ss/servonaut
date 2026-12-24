@@ -277,7 +277,7 @@ async def test_setup_screen_tests_and_saves_a_token(tui, seed, providers):
 
         await t.click("#btn_hetzner_save")
         await t.wait_for_toast(r"^Hetzner configuration saved\.$")
-        await t.wait_for_toast(r"Hetzner enabled — 2 server\(s\) loaded\.")
+        await t.wait_for_toast(r"Hetzner enabled — 2 servers loaded\.")
 
     saved = seed.read_config()["hetzner"]
     assert saved["enabled"] is True

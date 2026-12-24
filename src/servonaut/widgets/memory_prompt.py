@@ -23,9 +23,10 @@ from textual.events import Key
 from textual.widget import Widget
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.widgets.action_button import ActionButton
 
-from servonaut.utils.markup import literal
+from servonaut.utils.markup import message_content
 
 logger = logging.getLogger(__name__)
 
@@ -70,9 +71,9 @@ class MemoryPrompt(Widget):
 
     BINDINGS = [
         # Capitals: the fleet table binds y and n to Copy row and Add server.
-        Binding("B", "accept", "Build memory", show=True),
-        Binding("N", "dismiss_banner", "Not now", show=True),
-        Binding("escape", "dismiss_banner", "Dismiss", show=False),
+        Binding("B", "accept", tr("Build memory"), show=True),
+        Binding("N", "dismiss_banner", tr("Not now"), show=True),
+        Binding("escape", "dismiss_banner", tr("Dismiss"), show=False),
     ]
 
     can_focus = True
@@ -88,22 +89,21 @@ class MemoryPrompt(Widget):
         shown literally without mounting the widget inside a Textual pilot app.
         """
         name = self._instance.get("name") or self._instance.get("id", "server")
-        return Content.assemble(
-            Content.styled("Build memory", "bold"),
-            " for ",
-            literal(str(name), "$text-accent"),
-            "?  Press ",
-            Content.styled("B", "bold $text-warning"),
-            " to probe, ",
-            Content.styled("N", "bold"),
-            " to dismiss.",
+        return message_content(
+            tr(
+                "[bold]Build memory[/bold] for [$text-accent]{server}[/$text-accent]?  "
+                "Press [bold $text-warning]{probe_key}[/bold $text-warning] to probe, "
+                "[bold]{dismiss_key}[/bold] to dismiss.",
+                server="${server}", probe_key="B", dismiss_key="N",
+            ),
+            server=name,
         )
 
     def compose(self) -> ComposeResult:
         yield Horizontal(
             Static(self._label_content(), id="memory_prompt_label"),
-            ActionButton("Build", "B", role="primary", id="memory_prompt_accept"),
-            ActionButton("Dismiss", "N", id="memory_prompt_dismiss"),
+            ActionButton(trc("verb", "Build"), "B", role="primary", id="memory_prompt_accept"),
+            ActionButton(tr("Dismiss"), "N", id="memory_prompt_dismiss"),
             id="memory_prompt_row",
         )
 
@@ -148,7 +148,7 @@ class MemoryPrompt(Widget):
         app = self.app
         memory_service = getattr(app, "memory_service", None)
         if memory_service is None:
-            app.notify("Memory service not available.", severity="warning")
+            app.notify(tr("Memory service not available."), severity="warning")
             return
         instance = self._instance
         name = instance.get("name") or instance.get("id", "server")
@@ -156,10 +156,14 @@ class MemoryPrompt(Widget):
         async def _run_build() -> None:
             try:
                 await memory_service.build(instance)
-                app.notify(f"Memory probed for {name}.", markup=False)
+                app.notify(tr("Memory probed for {server}.", server=name), markup=False)
             except (OSError, RuntimeError, ValueError) as exc:
                 logger.warning("First-connect build failed for %s: %s", name, exc)
-                app.notify(f"Memory probe failed: {exc}", severity="error", markup=False)
+                app.notify(
+                    tr("Memory probe failed: {error}", error=str(exc)),
+                    severity="error",
+                    markup=False,
+                )
 
         # Spawn the worker on the *app*, not on this widget. The caller
         # (action_accept) immediately hides the banner with self.remove(),

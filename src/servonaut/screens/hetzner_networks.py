@@ -14,6 +14,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, DataTable, Footer, Select, Static
 
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
@@ -46,9 +47,9 @@ if TYPE_CHECKING:
     from servonaut.services.hetzner_service import HetznerService
 
 
-_UNAVAILABLE = "Hetzner project unavailable. Check Settings → Hetzner."
-_DETAIL_PROMPT = "Select a network to inspect."
-_LOADING_NETWORKS = "Loading networks…"
+_UNAVAILABLE = tr("Hetzner project unavailable. Check Settings → Hetzner.")
+_DETAIL_PROMPT = tr("Select a network to inspect.")
+_LOADING_NETWORKS = tr("Loading networks…")
 _PENDING = {"pending", "unknown"}
 
 
@@ -126,8 +127,8 @@ class HetznerNetworksScreen(WorkspaceScreen):
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back"),
-        Binding("f5", "refresh", "Refresh"),
+        Binding("escape", "back", tr("Back")),
+        Binding("f5", "refresh", tr("Refresh")),
     ]
 
     @property
@@ -150,39 +151,39 @@ class HetznerNetworksScreen(WorkspaceScreen):
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Hetzner networks")
+        yield WorkspaceControls(tr("Hetzner networks"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             with Vertical(id="hetzner_networks_workspace", classes="workspace-content"):
-                yield Static("Hetzner networks", classes="screen-title")
+                yield Static(tr("Hetzner networks"), classes="screen-title")
                 yield AccountPicker(
-                    provider_accounts(self.app, "hetzner"), value=self._initial_account, label="Project",
+                    provider_accounts(self.app, "hetzner"), value=self._initial_account, label=tr("Project"),
                     id="hetzner_networks_project", always_show=True,
                 )
                 yield ActionRow(
-                    ActionButton("Refresh", "f5", id="btn_hetzner_networks_refresh"),
-                    ActionButton("New network", short="New", role="primary", id="btn_hetzner_networks_new"),
-                    ActionButton("Inspect", "enter", id="btn_hetzner_networks_inspect", disabled=True),
-                    ActionButton("Actions", id="btn_hetzner_networks_actions", disabled=True),
-                    ActionButton("Check status", short="Check", id="btn_hetzner_networks_check", classes="hidden"),
-                    ActionButton("Back", "esc", id="btn_hetzner_networks_back"),
+                    ActionButton(tr("Refresh"), "f5", id="btn_hetzner_networks_refresh"),
+                    ActionButton(tr("New network"), short=trc("short button label", "New"), role="primary", id="btn_hetzner_networks_new"),
+                    ActionButton(tr("Inspect"), "enter", id="btn_hetzner_networks_inspect", disabled=True),
+                    ActionButton(tr("Actions"), id="btn_hetzner_networks_actions", disabled=True),
+                    ActionButton(tr("Check status"), short=trc("short button label", "Check"), id="btn_hetzner_networks_check", classes="hidden"),
+                    ActionButton(tr("Back"), "esc", id="btn_hetzner_networks_back"),
                     id="hetzner_networks_actions",
                 )
                 yield Static("", id="hetzner_networks_status", markup=False)
                 with Horizontal(id="hetzner_networks_body"):
                     table = RedrawnTable(id="hetzner_networks_table", zebra_stripes=True, cursor_type="row")
-                    table.border_title = "Private networks"
+                    table.border_title = tr("Private networks")
                     yield table
                     detail = VerticalScroll(
                         Static(_DETAIL_PROMPT, id="hetzner_networks_detail", markup=False),
                         id="hetzner_networks_detail_panel",
                     )
-                    detail.border_title = "Network details"
+                    detail.border_title = tr("Network details")
                     yield detail
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one(DataTable).add_columns("ID", "Name", "Range")
+        self.query_one(DataTable).add_columns(tr("ID"), tr("Name"), trc("IP address range", "Range"))
         picker = self.query_one(AccountPicker)
         self._account = picker.account
         show_account_labels(picker)
@@ -253,7 +254,7 @@ class HetznerNetworksScreen(WorkspaceScreen):
         if network_id is None or service is None or not self._project_selected(self._account):
             return
         self._request += 1
-        self._set_detail(network_id, status="Loading network details…")
+        self._set_detail(network_id, status=tr("Loading network details…"))
         self.run_worker(
             self._load_detail(service, self._account, self._request, network_id),
             group="hetzner_network_read", name="hetzner_networks_detail", exclusive=True,
@@ -290,7 +291,7 @@ class HetznerNetworksScreen(WorkspaceScreen):
             networks = await service.list_networks()
         except Exception:  # noqa: BLE001 — transport and optional SDK boundary
             if self._is_current(account, service, request):
-                message = "Could not load networks. Press F5 to retry."
+                message = tr("Could not load networks. Press {key} to retry.", key="F5")
                 if self._result is not None:
                     self.notify(message, severity="error", markup=False)
                 elif self._status_text() == _LOADING_NETWORKS:
@@ -303,7 +304,7 @@ class HetznerNetworksScreen(WorkspaceScreen):
         if self._result is None and self._status_text() == _LOADING_NETWORKS:
             self._set_status(_inventory_status(networks))
         if selected_id is not None and any(row["id"] == selected_id for row in networks):
-            self._set_detail(selected_id, status="Loading network details…")
+            self._set_detail(selected_id, status=tr("Loading network details…"))
             await self._load_detail(service, account, request, selected_id)
 
     async def _load_detail(
@@ -312,10 +313,10 @@ class HetznerNetworksScreen(WorkspaceScreen):
         try:
             detail = await service.get_network(network_id)
             if detail["id"] != network_id:
-                raise HetznerError("Hetzner returned a different network.")
+                raise HetznerError("Hetzner returned a different network.")  # not-ui: caught below, never shown
             status = ""
         except Exception:  # noqa: BLE001 — transport and optional SDK boundary
-            detail, status = None, "Could not load network details. Inspect the network to retry."
+            detail, status = None, tr("Could not load network details. Inspect the network to retry.")
         if self._is_current(account, service, request) and self._selected_id() == network_id:
             self._set_detail(network_id, detail, status)
 
@@ -349,16 +350,24 @@ class HetznerNetworksScreen(WorkspaceScreen):
 
     def redact_detail(self, network: dict) -> str:
         ip_range = redact_network_address(self.app, network["ip_range"])
-        protected = "Yes" if network.get("delete_protected") else "No"
+        protection = tr("Deletion protected: Yes") if network.get("delete_protected") else tr("Deletion protected: No")
         subnets = [redact_network_subnet(self.app, item) for item in network["subnets"]]
         routes = [
-            f"{redact_network_address(self.app, item['destination'])} via "
-            f"{redact_network_address(self.app, item['gateway'])}" for item in network["routes"]
+            tr(
+                "{destination} via {gateway}",
+                destination=redact_network_address(self.app, item["destination"]),
+                gateway=redact_network_address(self.app, item["gateway"]),
+            ) for item in network["routes"]
         ]
         members = [redact_network_member(self.app, member) for member in network["members"]]
-        headers = [f"Range: {ip_range}", f"Deletion protected: {protected}"]
-        for title, values in (("Subnets", subnets), ("Routes", routes), ("Members", members)):
-            headers.extend(("", f"{title} ({len(values)})", *(values or ["None"])))
+        headers = [tr("Range: {range}", range=ip_range), protection]
+        sections = (
+            (trn("Subnets ({count})", "Subnets ({count})", count=len(subnets)), subnets),
+            (trn("Routes ({count})", "Routes ({count})", count=len(routes)), routes),
+            (trn("Members ({count})", "Members ({count})", count=len(members)), members),
+        )
+        for heading, values in sections:
+            headers.extend(("", heading, *(values or [trc("empty list", "None")])))
         return "\n".join(headers)
 
     def refresh_after_demo_toggle(self) -> None:
@@ -399,22 +408,22 @@ class HetznerNetworksScreen(WorkspaceScreen):
             if network_id is None:
                 network, operation = None, "create"
             else:
-                self._set_status("Loading network actions…")
+                self._set_status(tr("Loading network actions…"))
                 network = await service.get_network(network_id)
                 if not is_current():
                     return
                 if network["id"] != network_id:
-                    raise HetznerError("Hetzner returned a different network. Select the network again.")
+                    raise HetznerError(tr("Hetzner returned a different network. Select the network again."))
                 operation = await self.app.push_screen_wait(HetznerNetworkActionsModal(account, network))
             if operation is None or not is_current():
                 return
             arguments = await self._collect_arguments(service, account, operation, network, is_current)
             if arguments is None or not is_current():
                 return
-            self._set_status("Preparing network review…")
+            self._set_status(tr("Preparing network review…"))
             preview = await service.prepare_network_action(operation, **arguments)
             if preview["operation"] != operation or preview["network"].get("id") != network_id:
-                raise HetznerError("Hetzner returned a different network review. Select the network again.")
+                raise HetznerError(tr("Hetzner returned a different network review. Select the network again."))
             if not is_current():
                 return
             draft = _NetworkOperation(
@@ -425,7 +434,7 @@ class HetznerNetworksScreen(WorkspaceScreen):
                 return
             if not is_current():
                 return
-            self._set_status("Submitting network operation…")
+            self._set_status(tr("Submitting network operation…"))
             receipt = await self._submit(draft, preview, arguments)
             if self._same_project(account, service):
                 self._record_result(receipt)
@@ -442,7 +451,7 @@ class HetznerNetworksScreen(WorkspaceScreen):
         arguments = {"network_id": network["id"]} if network is not None else {}
         if operation == "delete":
             return arguments
-        self._set_status("Loading network form…")
+        self._set_status(tr("Loading network form…"))
         choices = await _network_choices(service, operation, network)
         if not is_current():
             return None
@@ -475,7 +484,7 @@ class HetznerNetworksScreen(WorkspaceScreen):
 
     def _check_conflicts(self, draft: _NetworkOperation) -> None:
         if any(_conflicts(entry, draft) for entry in self._project_operations()):
-            raise HetznerError("A related network operation is still unresolved. Use Check status.")
+            raise HetznerError(tr("A related network operation is still unresolved. Use Check status."))
 
     def _pending_delete(self, network_id: int) -> bool:
         return any(
@@ -524,7 +533,7 @@ class HetznerNetworksScreen(WorkspaceScreen):
             operations = _OPERATIONS.setdefault(self.app, [])
             if entry not in operations or entry.receipt is not original:
                 return
-            self._set_status("Checking network status…")
+            self._set_status(tr("Checking network status…"))
             result = await service.get_network_action_status(original)
             if entry not in operations or entry.receipt is not original:
                 return
@@ -546,7 +555,7 @@ class HetznerNetworksScreen(WorkspaceScreen):
         if self.is_attached and not self.is_being_dismantled():
             self._sync_actions()
             if self._same_project(account, service) and self._status_text() in {
-                "Loading network actions…", "Loading network form…", "Preparing network review…",
+                tr("Loading network actions…"), tr("Loading network form…"), tr("Preparing network review…"),
             }:
                 self._set_status(_inventory_status(self._networks))
 
@@ -560,18 +569,22 @@ class HetznerNetworksScreen(WorkspaceScreen):
     def _show_result(self, result: dict) -> None:
         status = result["status"]
         message = {
-            "pending": "Network operation pending. Use Check status to refresh.",
-            "unknown": "Network outcome unknown. Use Check status before submitting again.",
-            "success": "Network operation completed.",
-            "failed": "Hetzner reported a network operation failure.",
+            "pending": tr("Network operation pending. Use Check status to refresh."),
+            "unknown": tr("Network outcome unknown. Use Check status before submitting again."),
+            "success": tr("Network operation completed."),
+            "failed": tr("Hetzner reported a network operation failure."),
         }[status]
-        for key, label in (("network_id", "Network"), ("action_id", "Action")):
+        identifier_lines = (
+            ("network_id", lambda identifier: tr("Network: {identifier}.", identifier=identifier)),
+            ("action_id", lambda identifier: tr("Action: {id}.", id=identifier)),
+        )
+        for key, line in identifier_lines:
             if (value := result.get(key)) is not None:
-                message += f" {label}: {redact_network_value(self.app, value, identifier=True)}."
+                message += f" {line(redact_network_value(self.app, value, identifier=True))}"
         observation = self.redact_observation(result)
         if observation:
             if result.get("error") and status in _PENDING:
-                observation = f"Last known observation: {observation}"
+                observation = tr("Last known observation: {observation}", observation=observation)
             message += f" {observation}"
         if status == "failed" and result.get("error") and not self.app.demo_mode:
             message += f" {single_line_text(str(result['error']))}"
@@ -582,23 +595,35 @@ class HetznerNetworksScreen(WorkspaceScreen):
         observed = result.get("observed")
         operation = result["operation"]
         target = "subnet" if operation.endswith("_subnet") else "route" if operation.endswith("_route") else "network"
+        present = {
+            "subnet": tr("The subnet is present."),
+            "route": tr("The route is present."),
+            "network": tr("The network is present."),
+        }
+        absent = {
+            "subnet": tr("The subnet is absent."),
+            "route": tr("The route is absent."),
+            "network": tr("The network is absent."),
+        }
         observation = {
-            "network_present": "Matching network observed.",
-            "network_changed": "A network with this name has a different range.",
-            "present": f"The {target} is present.",
-            "absent": f"The {target} is absent.",
+            "network_present": tr("Matching network observed."),
+            "network_changed": tr("A network with this name has a different range."),
+            "present": present[target],
+            "absent": absent[target],
         }.get(observed, "")
         if (observed_id := result.get("observed_network_id")) is not None:
             identifier = redact_network_value(self.app, observed_id, identifier=True)
-            observation = f"{observation} Observed network ID: {identifier}.".strip()
+            line = tr("Observed network ID: {identifier}.", identifier=identifier)
+            observation = f"{observation} {line}".strip()
         if member := result.get("member"):
-            observation = f"{observation} Observed member: {redact_network_member(self.app, member)}.".strip()
+            line = tr("Observed member: {member}.", member=redact_network_member(self.app, member))
+            observation = f"{observation} {line}".strip()
         elif "member" in result and not observed and not result.get("error"):
-            observation = "No matching network membership observed."
+            observation = tr("No matching network membership observed.")
         return observation
 
     def _show_error(self, error: Exception) -> None:
-        message = "Hetzner could not complete the network request."
+        message = tr("Hetzner could not complete the network request.")
         if isinstance(error, (HetznerError, ValueError)) and not self.app.demo_mode:
             message = single_line_text(str(error))
         self._set_status(message, error=True)
@@ -615,8 +640,8 @@ class HetznerNetworksScreen(WorkspaceScreen):
 
 def _inventory_status(networks: list[dict]) -> str:
     if not networks:
-        return "No networks in this project."
-    return f"{len(networks)} {'network' if len(networks) == 1 else 'networks'}."
+        return tr("No networks in this project.")
+    return trn("{count} network.", "{count} networks.", count=len(networks))
 
 
 def _conflicts(prior: _NetworkOperation, draft: _NetworkOperation) -> bool:

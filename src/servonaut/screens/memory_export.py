@@ -17,6 +17,7 @@ from textual.containers import Container, Horizontal, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import Button, Footer, Input, Label, Static
 
+from servonaut.i18n import tr, trc
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._compact_actions import sync_compact_buttons
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -31,10 +32,10 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?$"
 )
-_DEFAULT_EXPORT_PROMPT = (
+_DEFAULT_EXPORT_PROMPT = tr(
     "Choose the optional date range, then start the export. The signature verification result appears here."
 )
-_UNCONFIGURED_EXPORT_PROMPT = (
+_UNCONFIGURED_EXPORT_PROMPT = tr(
     "Memory Sync is not set up on this device yet. Open Memory Sync first, then return here to export."
 )
 
@@ -63,7 +64,7 @@ def _parse_iso_bound(raw: str, *, end_of_day: bool) -> datetime:
             tzinfo=timezone.utc,
         )
     if not _ISO_DATETIME_RE.fullmatch(text):
-        raise ValueError("Unsupported ISO-8601 format")
+        raise ValueError("Unsupported ISO-8601 format")  # not-ui: caught, never shown
     normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     parsed_dt = datetime.fromisoformat(normalized)
     if parsed_dt.tzinfo is None:
@@ -79,9 +80,11 @@ def _normalize_export_range(
         start_dt = _parse_iso_bound(from_val, end_of_day=False) if from_val else None
         end_dt = _parse_iso_bound(to_val, end_of_day=True) if to_val else None
     except ValueError:
-        return None, None, "[$text-error]Invalid ISO-8601 date. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ.[/$text-error]"
+        return None, None, tr(
+            "[$text-error]Invalid ISO-8601 date. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ.[/$text-error]"
+        )
     if start_dt is not None and end_dt is not None and start_dt > end_dt:
-        return None, None, "[$text-error]From date must not be after To date.[/$text-error]"
+        return None, None, tr("[$text-error]From date must not be after To date.[/$text-error]")
     norm_from = start_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if start_dt is not None else None
     norm_to = end_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if end_dt is not None else None
     return norm_from, norm_to, None
@@ -92,49 +95,66 @@ class _MemoryExportContentMixin:
 
     def _compose_export_body(self, *, show_back: bool = True, extra_classes: str = "") -> ComposeResult:
         scroll_kwargs = {"classes": extra_classes} if extra_classes else {}
-        buttons: list[Button] = [Button("Start export", variant="primary", id="btn-export-start")]
+        buttons: list[Button] = [Button(tr("Start export"), variant="primary", id="btn-export-start")]
         if show_back:
-            buttons.append(Button("Back", variant="default", id="btn-export-back"))
+            buttons.append(Button(tr("Back"), variant="default", id="btn-export-back"))
         yield VerticalScroll(
             Container(
                 Container(
                     Static(
-                        "[bold]Compliance memory export[/bold]",
+                        tr("[bold]Compliance memory export[/bold]"),
                         id="export-title",
                         classes="screen-title",
                     ),
                     Static(
-                        "[dim]Export a signed archive of all memory envelopes for audit "
-                        "or compliance purposes.  The archive is verified with an "
-                        "Ed25519 signature from the server.[/dim]",
+                        tr(
+                            "[dim]Export a signed archive of all memory envelopes for audit "
+                            "or compliance purposes.  The archive is verified with an "
+                            "Ed25519 signature from the server.[/dim]"
+                        ),
                         id="export-description",
                     ),
                     id="export-context",
                 ),
                 Horizontal(
                     Container(
-                        Static("Archive date range", classes="memory-secondary-heading"),
+                        Static(tr("Archive date range"), classes="memory-secondary-heading"),
                         Horizontal(
                             ActionRow(
-                                ActionButton("Last 7d", "1", short="7d", id="btn-export-preset-7d"),
-                                ActionButton("Last 30d", "2", short="30d", id="btn-export-preset-30d"),
-                                ActionButton("Last 90d", "3", short="90d", id="btn-export-preset-90d"),
-                                ActionButton("All time", "4", short="All", id="btn-export-preset-all"),
-                                ActionButton("Open Memory Sync", "y", short="Sync", id="btn-export-open-sync"),
+                                ActionButton(
+                                    tr("Last 7d"), "1",
+                                    short=trc("short button label", "7d"), id="btn-export-preset-7d",
+                                ),
+                                ActionButton(
+                                    tr("Last 30d"), "2",
+                                    short=trc("short button label", "30d"), id="btn-export-preset-30d",
+                                ),
+                                ActionButton(
+                                    tr("Last 90d"), "3",
+                                    short=trc("short button label", "90d"), id="btn-export-preset-90d",
+                                ),
+                                ActionButton(
+                                    tr("All time"), "4",
+                                    short=trc("short button label", "All"), id="btn-export-preset-all",
+                                ),
+                                ActionButton(
+                                    tr("Open Memory Sync"), "y",
+                                    short=trc("short button label", "Sync"), id="btn-export-open-sync",
+                                ),
                                 id="export-presets",
                             ),
                             Container(
-                                Label("From date (ISO-8601, optional)"),
+                                Label(tr("From date (ISO-8601, optional)")),
                                 Input(
-                                    placeholder="e.g. 2024-01-01T00:00:00Z",
+                                    placeholder=tr("e.g. {example}", example="2024-01-01T00:00:00Z"),
                                     id="export-from-input",
                                 ),
                                 classes="export-field-row",
                             ),
                             Container(
-                                Label("To date (ISO-8601, optional)"),
+                                Label(tr("To date (ISO-8601, optional)")),
                                 Input(
-                                    placeholder="e.g. 2024-12-31T23:59:59Z",
+                                    placeholder=tr("e.g. {example}", example="2024-12-31T23:59:59Z"),
                                     id="export-to-input",
                                 ),
                                 classes="export-field-row",
@@ -145,7 +165,7 @@ class _MemoryExportContentMixin:
                         id="export-range-panel",
                     ),
                     Container(
-                        Static("Archive verification", classes="memory-secondary-heading"),
+                        Static(tr("Archive verification"), classes="memory-secondary-heading"),
                         Static(_DEFAULT_EXPORT_PROMPT, id="export-status"),
                         id="export-result-panel",
                     ),
@@ -219,7 +239,7 @@ class _MemoryExportContentMixin:
         export_service = getattr(self.app, "export_service", None)
         status = self.query_one("#export-status", Static)
         if export_service is None:
-            status.update("[$text-error]Export service not available.[/$text-error]")
+            status.update(tr("[$text-error]Export service not available.[/$text-error]"))
             return
         _, _, err = self._normalized_bounds()
         if err is not None:
@@ -248,28 +268,36 @@ class _MemoryExportContentMixin:
             return x
 
         try:
-            status.update("[$text-warning]Starting export…[/$text-warning]")
+            status.update(tr("[$text-warning]Starting export…[/$text-warning]"))
             tarball_path = await export_service.export(from_=from_val, to_=to_val)
             display_path = escape_markup(_s(str(tarball_path)))
-            status.update(f"[$text-warning]Verifying signature: {display_path}…[/$text-warning]")
+            status.update(tr(
+                "[$text-warning]Verifying signature: {path}…[/$text-warning]", path=display_path,
+            ))
             valid = await export_service.verify_export(tarball_path)
             if valid:
-                status.update(
-                    f"[$text-success]Export verified: {display_path}[/$text-success]"
-                )
-                self.app.notify(f"Export saved and verified: {tarball_path}", markup=False)
-            else:
-                status.update(
-                    f"[$text-error]Signature INVALID: {display_path}[/$text-error]"
-                )
+                status.update(tr(
+                    "[$text-success]Export verified: {path}[/$text-success]", path=display_path,
+                ))
                 self.app.notify(
-                    "Export signature verification FAILED — archive may be corrupt.",
+                    tr("Export saved and verified: {path}", path=str(tarball_path)), markup=False,
+                )
+            else:
+                status.update(tr(
+                    "[$text-error]Signature INVALID: {path}[/$text-error]", path=display_path,
+                ))
+                self.app.notify(
+                    tr("Export signature verification FAILED — archive may be corrupt."),
                     severity="error",
                 )
         except Exception as exc:
             logger.error("Export failed: %s", exc)
-            status.update(f"[$text-error]Export failed: {escape_markup(str(exc))}[/$text-error]")
-            self.app.notify(f"Export failed: {exc}", severity="error", markup=False)
+            status.update(tr(
+                "[$text-error]Export failed: {error}[/$text-error]", error=escape_markup(str(exc)),
+            ))
+            self.app.notify(
+                tr("Export failed: {error}", error=str(exc)), severity="error", markup=False,
+            )
 
     def _handle_export_button(self, button_id: Optional[str]) -> bool:
         preset_days: dict[str, Optional[int]] = {
@@ -319,14 +347,14 @@ class MemoryExportScreen(ButtonKeysMixin, _MemoryExportContentMixin, WorkspaceSc
     CONTENT_NARROW_WIDTH = 80
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=True),
-        Binding("ctrl+s", "start_export", "Export", show=True),
+        Binding("escape", "back", tr("Back"), show=True),
+        Binding("ctrl+s", "start_export", tr("Export"), show=True),
         # The date fields take digits and y while they have focus (the guard holds these back).
-        Binding("1", "press_button('btn-export-preset-7d')", "Last 7d", show=False),
-        Binding("2", "press_button('btn-export-preset-30d')", "Last 30d", show=False),
-        Binding("3", "press_button('btn-export-preset-90d')", "Last 90d", show=False),
-        Binding("4", "press_button('btn-export-preset-all')", "All time", show=False),
-        Binding("y", "press_button('btn-export-open-sync')", "Memory Sync", show=True),
+        Binding("1", "press_button('btn-export-preset-7d')", tr("Last 7d"), show=False),
+        Binding("2", "press_button('btn-export-preset-30d')", tr("Last 30d"), show=False),
+        Binding("3", "press_button('btn-export-preset-90d')", tr("Last 90d"), show=False),
+        Binding("4", "press_button('btn-export-preset-all')", tr("All time"), show=False),
+        Binding("y", "press_button('btn-export-open-sync')", tr("Memory Sync"), show=True),
     ]
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
@@ -342,7 +370,7 @@ class MemoryExportScreen(ButtonKeysMixin, _MemoryExportContentMixin, WorkspaceSc
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
-        yield WorkspaceControls("Memory export")
+        yield WorkspaceControls(tr("Memory export"))
         with Horizontal(id="main-layout", classes="workspace-chat-layout"):
             yield self.workspace_sidebar()
             yield from self._compose_export_body(show_back=True, extra_classes="workspace-content")

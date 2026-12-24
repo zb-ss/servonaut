@@ -27,6 +27,7 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Input, Select, Static, Switch
 
+from servonaut.i18n import tr
 from servonaut.screens.settings.accounts import rebuild_accounts, refresh_provider_fleet
 from servonaut.screens.settings.aws_accounts import AwsAccountsSection
 from servonaut.screens.settings.base import SettingsPanel, ValidationError
@@ -49,7 +50,7 @@ class AwsPanel(SettingsPanel):
     """AWS provider settings: EC2, S3, and control-plane IAM roles."""
 
     PANEL_ID = "aws"
-    TITLE = "AWS"
+    TITLE = "AWS"  # not-ui: a product name
 
     # Identifiers demo mode hides; see SettingsPanel.DEMO_REDACTED_FIELDS.
     DEMO_REDACTED_FIELDS = {
@@ -89,63 +90,65 @@ class AwsPanel(SettingsPanel):
         """Yield the AWS form rows."""
         with Vertical(classes="settings-form-section"):
             yield Static(
-                "AWS EC2 and S3 credentials. Leave blank to use the boto3 default "
-                "credential chain (env vars, ~/.aws/credentials, IAM role).",
+                tr(
+                    "AWS EC2 and S3 credentials. Leave blank to use the boto3 default "
+                    "credential chain (env vars, ~/.aws/credentials, IAM role)."
+                ),
                 classes="aws-help",
             )
             yield Static("", id="aws_status_label", classes="aws-status")
 
             # --- Enabled switch -------------------------------------------------
             yield setting_row(
-                "AWS enabled",
+                tr("AWS enabled"),
                 Switch(id="aws_enabled"),
             )
         with Vertical(classes="settings-form-section settings-provider-section"):
             # --- EC2 / instance list --------------------------------------------
-            yield Static("EC2", classes="aws-subheader settings-group-title")
+            yield Static("EC2", classes="aws-subheader settings-group-title")  # not-ui: product name
             yield setting_row(
-                "Default region",
+                tr("Default region"),
                 Input(placeholder=_DEFAULT_REGION_HINT, id="aws_default_region"),
             )
             yield setting_row(
-                "Cache TTL (seconds)",
+                tr("Cache TTL (seconds)"),
                 Input(placeholder="300", id="aws_cache_ttl"),
             )
             yield setting_row(
-                "Cache path",
+                tr("Cache path"),
                 Input(
-                    placeholder="~/.servonaut/aws_cache.json",
+                    placeholder="~/.servonaut/aws_cache.json",  # not-ui: default path
                     id="aws_cache_path",
                 ),
             )
             yield setting_row(
-                "Audit path",
+                tr("Audit path"),
                 Input(
-                    placeholder="~/.servonaut/aws_audit.jsonl",
+                    placeholder="~/.servonaut/aws_audit.jsonl",  # not-ui: default path
                     id="aws_audit_path",
                 ),
             )
         with Vertical(classes="settings-form-section settings-provider-section"):
             # --- S3 object storage ----------------------------------------------
-            yield Static("S3 object storage", classes="aws-subheader settings-group-title")
+            yield Static(tr("S3 object storage"), classes="aws-subheader settings-group-title")
             yield setting_row(
-                "Access key",
+                tr("Access key"),
                 EnvVarInput(
-                    placeholder="AKIA... or $AWS_ACCESS_KEY_ID or file:/path",
+                    placeholder=tr("AKIA... or $AWS_ACCESS_KEY_ID or file:/path"),
                     password=True,
                     id="aws_s3_access_key",
                 ),
             )
             yield setting_row(
-                "Secret key",
+                tr("Secret key"),
                 EnvVarInput(
-                    placeholder="your-secret or $AWS_SECRET_ACCESS_KEY or file:/path",
+                    placeholder=tr("your-secret or $AWS_SECRET_ACCESS_KEY or file:/path"),
                     password=True,
                     id="aws_s3_secret_key",
                 ),
             )
             yield setting_row(
-                "S3 region",
+                tr("S3 region"),
                 Select(
                     [(label, code) for label, code in AWS_S3_REGIONS],
                     value=AWS_S3_DEFAULT_REGION,
@@ -154,56 +157,56 @@ class AwsPanel(SettingsPanel):
                 ),
             )
             yield setting_row(
-                "S3 endpoint URL",
+                tr("S3 endpoint URL"),
                 Input(
-                    placeholder="https://... (leave blank for AWS S3)",
+                    placeholder=tr("https://... (leave blank for AWS S3)"),
                     id="aws_s3_endpoint_url",
                 ),
             )
         with Vertical(classes="settings-form-section settings-provider-section"):
             # --- Control-plane IAM roles (read) ---------------------------------
-            yield Static("Control-plane IAM (read)", classes="aws-subheader settings-group-title")
+            yield Static(tr("Control-plane IAM (read)"), classes="aws-subheader settings-group-title")
             yield setting_row(
-                "Role ARN",
+                tr("Role ARN"),
                 Input(
-                    placeholder="arn:aws:iam::123456789:role/ReadRole (leave blank to use ambient creds)",
+                    placeholder=tr("arn:aws:iam::123456789:role/ReadRole (leave blank to use ambient creds)"),
                     id="aws_ctrl_role_arn",
                 ),
             )
-            yield Static("Per-account role ARNs (account_id → role_arn):", classes="label")
+            yield Static(tr("Per-account role ARNs (account_id → role_arn):"), classes="label")
             yield KeyValueEditor(
                 key_placeholder="account_id",
-                value_placeholder="arn:aws:iam::...:role/...",
+                value_placeholder="arn:aws:iam::...:role/...",  # not-ui: example value
                 id="aws_ctrl_plane_arns",
             )
             yield setting_row(
-                "External ID",
+                tr("External ID"),
                 EnvVarInput(
-                    placeholder="ExternalId or $CTRL_PLANE_EXTERNAL_ID",
+                    placeholder=tr("ExternalId or $CTRL_PLANE_EXTERNAL_ID"),
                     id="aws_ctrl_external_id",
                 ),
             )
             yield setting_row(
-                "Session name",
+                tr("Session name"),
                 Input(
-                    placeholder="servonaut-control-plane",
+                    placeholder="servonaut-control-plane",  # not-ui: default session name
                     id="aws_ctrl_session_name",
                 ),
             )
         with Vertical(classes="settings-form-section settings-provider-section"):
             # --- Control-plane IAM roles (mutate) -------------------------------
-            yield Static("Control-plane IAM (mutate write path)", classes="aws-subheader settings-group-title")
+            yield Static(tr("Control-plane IAM (mutate write path)"), classes="aws-subheader settings-group-title")
             yield setting_row(
-                "Mutate role ARN",
+                tr("Mutate role ARN"),
                 Input(
-                    placeholder="arn:aws:iam::123456789:role/WriteRole (leave blank → ambient creds for writes)",
+                    placeholder=tr("arn:aws:iam::123456789:role/WriteRole (leave blank → ambient creds for writes)"),
                     id="aws_mutate_role_arn",
                 ),
             )
-            yield Static("Per-account mutate ARNs (account_id → role_arn):", classes="label")
+            yield Static(tr("Per-account mutate ARNs (account_id → role_arn):"), classes="label")
             yield KeyValueEditor(
                 key_placeholder="account_id",
-                value_placeholder="arn:aws:iam::...:role/...",
+                value_placeholder="arn:aws:iam::...:role/...",  # not-ui: example value
                 id="aws_mutate_arns",
             )
 
@@ -301,11 +304,11 @@ class AwsPanel(SettingsPanel):
             cache_ttl = int(cache_ttl_raw)
         except ValueError as exc:
             raise ValidationError(
-                "aws_cache_ttl", "Cache TTL must be a whole number"
+                "aws_cache_ttl", tr("Cache TTL must be a whole number")
             ) from exc
         if cache_ttl < 0:
             raise ValidationError(
-                "aws_cache_ttl", "Cache TTL must be zero or greater"
+                "aws_cache_ttl", tr("Cache TTL must be zero or greater")
             )
 
         s3_region_sel = self.query_one("#aws_s3_region", Select)
@@ -385,7 +388,7 @@ class AwsPanel(SettingsPanel):
             refresh_provider_fleet(self.app, "aws")
         self.query_one(AwsAccountsSection).refresh_accounts()
         self._update_status_label(new_aws)
-        self._finish_save("AWS settings saved")
+        self._finish_save(tr("AWS settings saved"))
 
     # ------------------------------------------------------------------
     # Side-effect helpers
@@ -399,12 +402,13 @@ class AwsPanel(SettingsPanel):
             return
         s3 = aws_config.object_storage
         if s3.access_key or s3.secret_key:
-            label.update("[$text-success]Status: S3 credentials configured[/$text-success]")
+            label.update(f"[$text-success]{tr('Status: S3 credentials configured')}[/$text-success]")
         else:
-            label.update(
-                "[dim]Status: Using boto3 default credential chain "
-                "(env vars / ~/.aws/credentials / IAM role)[/dim]"
+            chain = tr(
+                "Status: Using boto3 default credential chain "
+                "(env vars / ~/.aws/credentials / IAM role)"
             )
+            label.update(f"[dim]{chain}[/dim]")
 
     # ------------------------------------------------------------------
     # Dirty marker refresh

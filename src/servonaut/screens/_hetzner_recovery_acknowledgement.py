@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from servonaut.i18n import tr, trc
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.utils.hetzner_recovery_acknowledgement import format_provider_ids, release_target_label
 from servonaut.utils.markup import literal, single_line_text
@@ -16,30 +17,49 @@ if TYPE_CHECKING:
     from servonaut.services.hetzner_service import HetznerService
 
 
+_OBSERVATION_LINES: dict[str, Callable[[object, object], str]] = {
+    "placement_group": lambda ident, finding: tr(
+        "Reviewed placement group ID {id}: {finding}", id=ident, finding=finding),
+    "rebuild_source_image": lambda ident, finding: tr(
+        "Rebuild source image ID {id}: {finding}", id=ident, finding=finding),
+    "source_server": lambda ident, finding: tr(
+        "Snapshot source server ID {id}: {finding}", id=ident, finding=finding),
+    "rebuild_target": lambda ident, finding: tr(
+        "Rebuild target server ID {id}: {finding}", id=ident, finding=finding),
+    "recorded_server": lambda ident, finding: tr("Recorded server ID {id}: {finding}", id=ident, finding=finding),
+    "recorded_image": lambda ident, finding: tr("Recorded snapshot ID {id}: {finding}", id=ident, finding=finding),
+    "recorded_action": lambda ident, finding: tr(
+        "Recorded provider action ID {id}: {finding}", id=ident, finding=finding),
+}
+
+
+def _placement_finding(detail: dict[str, Any]) -> str:
+    group_id = detail["placement_group_id"]
+    differs = detail.get("marker_matches") is False
+    if group_id is None:
+        if differs:
+            return tr("currently outside a placement group, and the current recovery marker differs")
+        return tr("currently outside a placement group")
+    if differs:
+        return tr("currently in placement group {group}, and the current recovery marker differs", group=group_id)
+    return tr("currently in placement group {group}", group=group_id)
+
+
 def _review_observations(review: dict[str, Any]) -> list[str]:
     overview = review.get("overview") or {}
-    labels = {
-        "placement_group": "Reviewed placement group", "rebuild_source_image": "Rebuild source image",
-        "source_server": "Snapshot source server", "rebuild_target": "Rebuild target server",
-        "recorded_server": "Recorded server", "recorded_image": "Recorded snapshot",
-        "recorded_action": "Recorded provider action",
-    }
     lines = []
-    for key, label in labels.items():
+    for key, describe in _OBSERVATION_LINES.items():
         if detail := overview.get(key):
             if detail.get("observation") == "not_found":
-                finding = "Hetzner did not return this resource"
+                finding = tr("Hetzner did not return this resource")
             elif key == "recorded_server" and "placement_group_id" in detail:
-                group_id = detail["placement_group_id"]
-                finding = f"currently in placement group {group_id}" if group_id is not None else "currently outside a placement group"
-                if detail.get("marker_matches") is False:
-                    finding += ", and the current recovery marker differs"
+                finding = _placement_finding(detail)
             else:
-                finding = detail.get("status", "verified")
-            lines.append(f"{label} ID {detail['id']}: {finding}")
+                finding = detail["status"] if "status" in detail else trc("resource check", "verified")
+            lines.append(describe(detail["id"], finding))
     for resource in overview.get("observed_resources", []):
         if resource.get("name"):
-            lines.append(f"Observed server ID {resource['id']}: {resource['name']}")
+            lines.append(tr("Observed server ID {id}: {name}", id=resource["id"], name=resource["name"]))
     return [single_line_text(line) for line in lines]
 
 
@@ -56,27 +76,28 @@ async def acknowledge_cloud_receipt(
     if not can_acknowledge():
         return None
     phrase = review["confirmation_target"]
-    description = review.get("impact") or "The original Hetzner request may have taken effect or incurred charges."
+    description = review.get("impact") or tr("The original Hetzner request may have taken effect or incurred charges.")
     if observations := _review_observations(review):
         description = "\n".join([description, *observations])
     if observed_ids := (review.get("evidence") or {}).get("observed_ids"):
-        description += "\nObserved provider IDs: " + ", ".join(map(str, observed_ids))
+        joined_ids = trc("between items of a list", ", ").join(map(str, observed_ids))
+        description = "\n".join([description, tr("Observed provider IDs: {ids}", ids=joined_ids)])
     def close_in_demo() -> Content:
         if getattr(screen.app, "demo_mode", False):
             dialog.dismiss(False)
-            return literal("Acknowledgement is unavailable in demo mode.")
+            return literal(tr("Acknowledgement is unavailable in demo mode."))
         return literal(description)
 
     dialog = ConfirmActionScreen(
-        title="Acknowledge unknown outcome",
+        title=tr("Acknowledge unknown outcome"),
         description=literal(description),
         consequences=[
-            "Record the acknowledgement and release the local submission hold.",
-            "Keep the provider outcome marked unknown.",
-            "Require a separate review before any later submission.",
+            tr("Record the acknowledgement and release the local submission hold."),
+            tr("Keep the provider outcome marked unknown."),
+            tr("Require a separate review before any later submission."),
         ],
         confirm_text=phrase,
-        action_label="Acknowledge",
+        action_label=tr("Acknowledge"),
         severity="warning",
         description_on_demo_toggle=close_in_demo,
     )
@@ -92,13 +113,19 @@ def _release_description(review: dict[str, Any]) -> str:
     release = review.get("release") or {}
     submitted = release.get("submitted_around")
     ids = release.get("provider_ids") or {}
+    operation, name = release.get("operation"), release.get("name")
+    target_line = (
+        tr("Operation: {operation} · Server: {name}", operation=operation, name=name)
+        if release_target_label(release) == "Server"  # not-ui: compared value
+        else tr("Operation: {operation} · Name: {name}", operation=operation, name=name)
+    )
     lines = [
-        review.get("notice") or "The current token can't check the outcome of this submission.",
-        f"Operation: {release.get('operation')} · {release_target_label(release)}: {release.get('name')}",
-        f"Submitted around {submitted}" if submitted else "Submission time was not recorded.",
-        "Saved provider IDs: " + format_provider_ids(ids)
-        if ids else "No provider IDs were saved from the original reply.",
-        "Check the Hetzner Console first:",
+        review.get("notice") or tr("The current token can't check the outcome of this submission."),
+        target_line,
+        tr("Submitted around {time}", time=submitted) if submitted else tr("Submission time was not recorded."),
+        tr("Saved provider IDs: {ids}", ids=format_provider_ids(ids))
+        if ids else tr("No provider IDs were saved from the original reply."),
+        tr("Check the Hetzner Console first:"),
         *release.get("checklist", []),
         review.get("impact") or "",
     ]
@@ -123,19 +150,19 @@ async def release_cloud_receipt(
     def close_in_demo() -> Content:
         if getattr(screen.app, "demo_mode", False):
             dialog.dismiss(False)
-            return literal("Release is unavailable in demo mode.")
+            return literal(tr("Release is unavailable in demo mode."))
         return literal(description)
 
     dialog = ConfirmActionScreen(
-        title="Release unverified hold",
+        title=tr("Release unverified hold"),
         description=literal(description),
         consequences=[
-            "Record the hold as released without provider evidence.",
-            "Keep the provider outcome marked unknown.",
-            "Require a fresh quote and a typed confirmation before any repeat.",
+            tr("Record the hold as released without provider evidence."),
+            tr("Keep the provider outcome marked unknown."),
+            tr("Require a fresh quote and a typed confirmation before any repeat."),
         ],
         confirm_text=phrase,
-        action_label="Release",
+        action_label=tr("Release"),
         severity="warning",
         description_on_demo_toggle=close_in_demo,
     )

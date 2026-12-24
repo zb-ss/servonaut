@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from textual.widgets import Static
+from textual.widgets import DataTable, Static
 
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.screens.vault import VaultMemberApprovalModal
@@ -95,3 +95,24 @@ async def test_clicking_a_hostile_vault_name_in_a_dialog_does_nothing() -> None:
     async with app.run_test(size=(160, 50)) as pilot:
         await ready(app, pilot)
         assert await steps(app, pilot, service) == (True, [], 0)
+
+
+async def test_demo_mode_hides_this_computers_name_in_the_device_list() -> None:
+    service = FakeVaultService(device_names=["owner-laptop", "build box", "old box"])
+    service.default_device_name = lambda: "owner-laptop"
+    app = VaultHost(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await ready(app, pilot)
+        screen.action_devices()
+        await wait_until(lambda: screen._table_mode == "devices" and not screen._busy_work)
+        table = screen.query_one("#vault_table", DataTable)
+
+        def names() -> list[str]:
+            return [str(table.get_row_at(row)[0]) for row in range(table.row_count)]
+
+        assert names() == ["owner-laptop", "build box", "old box"]
+        app.demo_mode = True
+        screen.refresh_after_demo_toggle()
+        assert names() == ["this computer", "build box", "old box"]
+        await pilot.pause()
+        assert "owner-laptop" not in _plain(screen.query_one("#vault_inspector_facts", Static))

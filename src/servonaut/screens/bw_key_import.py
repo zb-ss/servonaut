@@ -40,6 +40,7 @@ from servonaut.widgets.filterable_selection import (
 )
 from textual.widgets import Button, Static
 
+from servonaut.i18n import tr
 from servonaut.screens.bw_passphrase_modal import BwPassphraseModal
 from servonaut.services.bw_errors import BwError
 from servonaut.services.bw_key_import import (
@@ -56,9 +57,9 @@ from servonaut.services.bw_session_service import BwSessionService
 from servonaut.services.vault.display import markup_literal, terminal_safe
 
 # NOTE: U+1F512 has no VS16 variant selector — safe in labels per project rule.
-_ENCRYPTED_MARKER = "🔒 encrypted"
+_ENCRYPTED_MARKER = tr("🔒 encrypted")
 
-_SEMANTICS_TEXT = (
+_SEMANTICS_TEXT = tr(
     "Imported keys become native Bitwarden SSH items protected by your vault's "
     "encryption — the original file passphrase is NOT kept on the copy. Your "
     "local key files are left untouched. Selected keys are uploaded to your "
@@ -76,7 +77,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
     DEFAULT_CLASSES = "dialog-screen"
 
     BINDINGS = [
-        Binding("escape", "cancel", "Cancel"),
+        Binding("escape", "cancel", tr("Cancel")),
         *PICKER_BINDINGS,
     ]
 
@@ -102,7 +103,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
         self._scan_complete: bool = False
         self._scan_failed: bool = False
         # Last status text before demo scrubbing, so a toggle can redraw it.
-        self._status_raw: str = "Scanning…"
+        self._status_raw: str = tr("Scanning…")
         self._importing: bool = False
 
     def _service(self) -> Optional[BwSessionService]:
@@ -117,7 +118,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
         yield DialogFrame(
             heading=Vertical(
                 Static(
-                    "[bold $text-accent]Import SSH keys into Bitwarden[/bold $text-accent]",
+                    tr("[bold $text-accent]Import SSH keys into Bitwarden[/bold $text-accent]"),
                     id="bw_import_title",
                 ),
                 Static(markup_literal(_SEMANTICS_TEXT), id="bw_import_semantics"),
@@ -126,15 +127,15 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
                 FilterableSelection(
                     prefix="bw_import",
                     sort_orders=(
-                        SortOrder("name", "Name"),
-                        SortOrder("fingerprint", "Fingerprint"),
+                        SortOrder("name", tr("Name")),
+                        SortOrder("fingerprint", tr("Fingerprint")),
                     ),
                 ),
             ),
-            status=Static("[dim]Scanning…[/dim]", id="bw_import_status"),
+            status=Static(tr("[dim]Scanning…[/dim]"), id="bw_import_status"),
             actions=DialogActions(
-                Button("Cancel", variant="default", id="bw_import_cancel_btn"),
-                Button("Import", variant="primary", id="bw_import_btn"),
+                Button(tr("Cancel"), variant="default", id="bw_import_cancel_btn"),
+                Button(tr("Import"), variant="primary", id="bw_import_btn"),
                 classes="bw_import_actions",
             ),
             size="large",
@@ -185,7 +186,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
         except Exception:  # noqa: BLE001 - dialog closed before the refresh
             return
         count = len(self._selected_indices())
-        button.label = f"Import ({count})"
+        button.label = tr("Import ({selected})", selected=count)
         button.disabled = count == 0
         # A label change alone keeps the button's old width and clips the count.
         button.refresh(layout=True)
@@ -219,10 +220,11 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
             # "no keys found" would send the user down the wrong path.
             self._scan_complete = True
             self._scan_failed = True
-            self._set_status(
-                f"Could not read directory {self._directory} — check permissions, "
-                "then cancel and retry."
-            )
+            self._set_status(tr(
+                "Could not read directory {directory} — check permissions, "
+                "then cancel and retry.",
+                directory=self._directory,
+            ))
             self._update_import_button()
             return
 
@@ -231,7 +233,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
         listing_ok = False
         if svc is None:
             self.app.notify(
-                "Bitwarden session service unavailable.", severity="error", markup=False
+                tr("Bitwarden session service unavailable."), severity="error", markup=False
             )
         else:
             try:
@@ -244,7 +246,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
                 self.app.notify(exc.message, severity="warning", markup=False)
             except Exception as exc:  # noqa: BLE001
                 self.app.notify(
-                    f"Could not list vault items: {exc}", severity="warning", markup=False
+                    tr("Could not list vault items: {error}", error=exc), severity="warning", markup=False
                 )
         self._existing = existing
         self._existing_ok = listing_ok
@@ -294,16 +296,19 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
         self._update_import_button()
 
         if not self._keys:
-            self._set_status(f"No SSH private keys found in {self._directory}.")
+            self._set_status(tr("No SSH private keys found in {directory}.", directory=self._directory))
         elif not self._existing_ok:
-            self._set_status(
-                f"{len(self._keys)} key(s) found — could not check the vault for "
-                "duplicates, import is blocked. Cancel and retry."
-            )
+            self._set_status(tr(
+                "{total} key(s) found — could not check the vault for "
+                "duplicates, import is blocked. Cancel and retry.",
+                total=len(self._keys),
+            ))
         else:
-            self._set_status(
-                f"{len(self._keys)} key(s) found — {in_vault} already in vault."
-            )
+            self._set_status(tr(
+                "{total} key(s) found — {in_vault} already in vault.",
+                total=len(self._keys),
+                in_vault=in_vault,
+            ))
 
     def _search_text(self, key: ScannedKey) -> str:
         """Plain text the filter matches: what the row shows, demo-scrubbed."""
@@ -320,7 +325,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
             if key.encrypted:
                 pieces.append(_ENCRYPTED_MARKER)
             if key.fingerprint and key.fingerprint in self._existing:
-                pieces.append("already in vault")
+                pieces.append(tr("already in vault"))
         return " ".join(pieces)
 
     def _row_for(self, key: ScannedKey) -> Tuple[str, bool, bool]:
@@ -343,7 +348,9 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
         label = "  ".join(parts)
 
         if key.fingerprint and key.fingerprint in self._existing:
-            return f"[dim]{label} — already in vault[/dim]", False, False
+            # The filter looks for the same words.
+            note = tr("already in vault")
+            return f"[dim]{label} — {note}[/dim]", False, False
         # Encrypted keys are deliberate opt-in; unencrypted default ON.
         return label, True, not key.encrypted
 
@@ -365,7 +372,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
             data = await asyncio.to_thread(read_key_bytes, key.path)
         except KeyImportError:
             self.app.notify(
-                self._display_name(f"{key.filename}: could not read file."),
+                self._display_name(tr("{file}: could not read file.", file=key.filename)),
                 severity="warning",
                 markup=False,
             )
@@ -411,7 +418,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
         svc = self._service()
         if svc is None:
             self.app.notify(
-                "Bitwarden session service unavailable.", severity="error", markup=False
+                tr("Bitwarden session service unavailable."), severity="error", markup=False
             )
             return
         if not self._existing_ok:
@@ -419,15 +426,17 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
             # importing anyway would create duplicate items, contradicting the
             # documented "duplicates are skipped" guarantee. Block instead.
             self.app.notify(
-                "Could not check the vault for existing keys — import is blocked "
-                "to avoid duplicates. Cancel and reopen to retry.",
+                tr(
+                    "Could not check the vault for existing keys — import is blocked "
+                    "to avoid duplicates. Cancel and reopen to retry."
+                ),
                 severity="error",
                 markup=False,
             )
             return
         indices = self._selected_indices()
         if not indices:
-            self.app.notify("Select at least one key to import.", severity="warning", markup=False)
+            self.app.notify(tr("Select at least one key to import."), severity="warning", markup=False)
             return
 
         self._importing = True
@@ -445,7 +454,7 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
                 if idx < 0 or idx >= len(self._keys):
                     continue
                 key = self._keys[idx]
-                self._set_status(f"Importing {key.filename}…")
+                self._set_status(tr("Importing {file}…", file=key.filename))
 
                 # Pre-decrypt dedupe when the scan already knows the fingerprint.
                 if key.fingerprint and key.fingerprint in self._existing:
@@ -489,9 +498,9 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
                     continue
                 self._existing.add(decrypted.fingerprint)
                 counts["imported"] += 1
-                self._set_status(f"Imported {key.filename}.")
+                self._set_status(tr("Imported {file}.", file=key.filename))
 
-            self._set_status("Syncing vault…")
+            self._set_status(tr("Syncing vault…"))
             await svc.sync_now()
             self.dismiss(counts)
         finally:
@@ -509,13 +518,13 @@ class BwKeyImportModal(PickerActions, ModalScreen[Optional[dict]]):
                 return
             if not self._scan_complete:
                 self.app.notify(
-                    "Scan in progress — please wait.", severity="warning", markup=False
+                    tr("Scan in progress — please wait."), severity="warning", markup=False
                 )
                 return
             self.run_worker(self._do_import(), group="bw_key_import", exclusive=True)
 
     def action_cancel(self) -> None:
         if self._importing:
-            self.app.notify("Import in progress — please wait.", severity="warning", markup=False)
+            self.app.notify(tr("Import in progress — please wait."), severity="warning", markup=False)
             return
         self.dismiss(None)

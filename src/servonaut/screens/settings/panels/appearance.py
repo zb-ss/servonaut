@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
+from rich.cells import cell_len
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -25,6 +26,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Static
 
 from servonaut.config.paths import tildify
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.theme_name_prompt import ThemeNamePromptScreen
 from servonaut.styles.readability import MIN_CONTRAST, Reading, readings_for, token_colour, worst_reading
@@ -58,30 +60,32 @@ CARD_MIN_WIDTH = 34
 MAX_CARD_COLUMNS = 3
 # At this panel width the preview sits beside the cards instead of below them.
 SIDE_DETAILS_MIN_WIDTH = 104
-# Below this panel width the three action buttons drop their borders to fit one row.
-COMPACT_ACTIONS_MAX_WIDTH = 64
 DETAILS_WIDTH = 36
-# At this panel width the title, hint and the three buttons share one row.
-HEADER_ROW_MIN_WIDTH = 120
 SWATCH_MIN_CELLS = 2
+_EDIT_LABEL = tr("Edit file")
 # The room the "Edit file" link and its gap need beside a path.
-EDIT_LINK_CELLS = 11
+EDIT_LINK_CELLS = cell_len(_EDIT_LABEL) + 2
 
 
 def _path_for_row(path: Path, room: int) -> str:
     """The whole path when it fits beside the Edit link, otherwise just the file name."""
     full = tildify(str(path))
-    return full if room <= 0 or len(full) + EDIT_LINK_CELLS <= room else path.name
+    return full if room <= 0 or cell_len(full) + EDIT_LINK_CELLS <= room else path.name
 _SWATCH_ROLES = ("background", "surface", "panel", "primary", "accent", "warning", "error", "success")
 _ANSI_SWATCHES = ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white")
 
 
 # Button id -> (label, short label for a narrow panel).
 _ACTION_LABELS = {
-    "appearance_new": ("New theme from current…", "New theme…"),
-    "appearance_open": ("Open themes folder", "Folder"),
-    "appearance_reload": ("Reload themes", "Reload"),
+    "appearance_new": (tr("New theme from current…"), tr("New theme…")),
+    "appearance_open": (tr("Open themes folder"), trc("short button label", "Folder")),
+    "appearance_reload": (tr("Reload themes"), tr("Reload")),
 }
+# Below this panel width the three action buttons take their short labels: the full
+# ones with their padding and gaps no longer fit one row.
+COMPACT_ACTIONS_MAX_WIDTH = sum(cell_len(label) for label, _short in _ACTION_LABELS.values()) + 10
+# At this panel width the title, hint and the three buttons share one row.
+HEADER_ROW_MIN_WIDTH = COMPACT_ACTIONS_MAX_WIDTH + 56
 
 
 def _swatch_fills(theme: Theme) -> List[str]:
@@ -97,7 +101,8 @@ def swatch_strip(theme: Theme, width: int) -> Content:
     fills = _swatch_fills(theme)
     base, extra = divmod(max(width, SWATCH_MIN_CELLS * len(fills)), len(fills))
     return Content.assemble(*[
-        (" " * (base + (1 if index < extra else 0)), f"on {fill}") for index, fill in enumerate(fills)
+        (" " * (base + (1 if index < extra else 0)), f"on {fill}")  # not-ui: colour style
+        for index, fill in enumerate(fills)
     ])
 
 
@@ -134,13 +139,13 @@ class ThemeCard(Vertical):
 
     can_focus = True
     BINDINGS = [
-        Binding("enter", "choose", "Apply", show=True),
-        Binding("left", "move('left')", "Previous", show=False),
-        Binding("right", "move('right')", "Next", show=False),
-        Binding("up", "move('up')", "Row up", show=False),
-        Binding("down", "move('down')", "Row down", show=False),
-        Binding("home", "move('first')", "First", show=False),
-        Binding("end", "move('last')", "Last", show=False),
+        Binding("enter", "choose", tr("Apply"), show=True),
+        Binding("left", "move('left')", tr("Previous"), show=False),
+        Binding("right", "move('right')", tr("Next"), show=False),
+        Binding("up", "move('up')", tr("Row up"), show=False),
+        Binding("down", "move('down')", tr("Row down"), show=False),
+        Binding("home", "move('first')", trc("first item", "First"), show=False),
+        Binding("end", "move('last')", trc("last item", "Last"), show=False),
     ]
 
     class Chosen(Message):
@@ -193,17 +198,18 @@ class ThemeCard(Vertical):
     def _title(self) -> Content:
         parts: List[object] = [(self._info.label, "bold")]
         if self._info.source == SOURCE_USER:
-            parts.append((" · yours", "$text-muted"))
+            parts.append((f" · {trc('theme made by the user', 'yours')}", "$text-muted"))
         if self.has_class("-active"):
-            parts.append((" ✓ active", "$text-accent"))
+            parts.append((f" ✓ {trc('theme', 'active')}", "$text-accent"))
         return Content.assemble(*parts)
 
     def _detail(self) -> Content:
         info = self._info
         if info.source == SOURCE_USER and info.path is not None:
             return Content(_path_for_row(info.path, self._room))
-        kind = "follows your terminal" if info.theme.ansi else ("dark" if info.theme.dark else "light")
-        return Content(f"Built in · {kind}")
+        if info.theme.ansi:
+            return Content(tr("Built in · follows your terminal"))
+        return Content(tr("Built in · dark") if info.theme.dark else tr("Built in · light"))
 
     def action_choose(self) -> None:
         self.post_message(self.Chosen(self.theme_name))
@@ -225,7 +231,12 @@ class ThemeCard(Vertical):
 
 
 def _shortfall(reading: Reading) -> str:
-    return f"{reading.label} is {reading.ratio:.1f}:1 (needs {MIN_CONTRAST}:1)"
+    return tr(
+        "{label} is {ratio}:1 (needs {minimum}:1)",
+        label=reading.label,
+        ratio=f"{reading.ratio:.1f}",
+        minimum=MIN_CONTRAST,
+    )
 
 
 def _warning_text(reading: Reading) -> str:
@@ -246,7 +257,7 @@ class EditFileButton(Button):
     """Opens the theme file for editing; one row, so it sits on the path line."""
 
     def __init__(self, path: Path) -> None:
-        super().__init__("Edit file", classes="theme-edit-file", compact=True)
+        super().__init__(_EDIT_LABEL, classes="theme-edit-file", compact=True)
         self.path = path
         self.styles.line_pad = 0
 
@@ -262,10 +273,13 @@ CARD_PROBLEMS_SHOWN = 3
 def _problem_lines(errors: List[ThemeError]) -> List[str]:
     """The first few problems of one file as lines, then a count of the others."""
     real = [e for e in errors if not is_more_problems_note(e)]
-    lines = [f"Line {e.line}: {e.message}" if e.line else e.message for e in real[:CARD_PROBLEMS_SHOWN]]
+    lines = [
+        tr("Line {line}: {problem}", line=e.line, problem=e.message) if e.line else e.message
+        for e in real[:CARD_PROBLEMS_SHOWN]
+    ]
     more = problem_count(errors) - len(lines)
     if more > 0:
-        lines.append(f"…and {more} more problems")
+        lines.append(trn("…and {count} more problem", "…and {count} more problems", count=more))
     return lines
 
 
@@ -287,11 +301,11 @@ class ThemeErrorCard(Vertical):
 
     def compose(self) -> ComposeResult:
         yield Static(
-            Content.assemble((self._errors[0].file, "bold"), (" · not loaded", "$text-error")),
+            Content.assemble((self._errors[0].file, "bold"), (f" · {trc('theme file', 'not loaded')}", "$text-error")),
             classes="theme-card-title",
         )
         yield Static(
-            Content("\n".join(_problem_lines(self._errors) + ["Fix the file, then choose Reload themes."])),
+            Content("\n".join(_problem_lines(self._errors) + [tr("Fix the file, then choose Reload themes.")])),
             classes="theme-card-detail",
         )
         if _can_edit(self._path):
@@ -299,24 +313,24 @@ class ThemeErrorCard(Vertical):
                 yield Static(Content(_path_for_row(self._path, self._room)), classes="theme-card-detail")
                 yield EditFileButton(self._path)
         elif self._path.is_symlink():
-            yield Static("This file is a link, so it cannot be opened from here.", classes="theme-card-detail")
+            yield Static(tr("This file is a link, so it cannot be opened from here."), classes="theme-card-detail")
 
 
 class AppearancePanel(LayoutRefitMixin, SettingsPanel):
     """Colour themes: built-in, yours, and the files that did not load."""
 
     PANEL_ID = "appearance"
-    TITLE = "Appearance"
-    DESCRIPTION = "Applies at once and is saved to your config."
-    READABILITY_NOTE = (
+    TITLE = tr("Appearance")
+    DESCRIPTION = tr("Applies at once and is saved to your config.")
+    READABILITY_NOTE = tr(
         "Themes set the core colours plus optional extras (borders, cursor, terminal palette for "
         "command output). Check a theme file from the shell with: servonaut theme check <file>"
     )
 
     BINDINGS = [
-        Binding("n", "new_theme", "New from current", show=True),
-        Binding("o", "open_folder", "Open folder", show=True),
-        Binding("ctrl+r", "reload_themes", "Reload", show=True),
+        Binding("n", "new_theme", tr("New from current"), show=True),
+        Binding("o", "open_folder", tr("Open folder"), show=True),
+        Binding("ctrl+r", "reload_themes", tr("Reload"), show=True),
     ]
 
     def __init__(self) -> None:
@@ -357,7 +371,8 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
 
     def _hint(self) -> str:
         """What the panel does and where themes live, plus any problem with the folder itself."""
-        notes = [f"{self.DESCRIPTION} Your themes live in {tildify(str(themes_dir()))}."]
+        where = tr("Your themes live in {folder}.", folder=tildify(str(themes_dir())))
+        notes = [f"{self.DESCRIPTION} {where}"]
         errors = getattr(self.app, "user_theme_errors", [])
         notes += [e.message for e in errors if not e.file.endswith(THEME_FILE_SUFFIX)]
         return "\n".join(notes)
@@ -526,16 +541,21 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
             return
         info = next((i for i in describe_themes({name: theme}, self.app.user_themes)), None)
         label = info.label if info else name
-        self.query_one("#appearance_preview_title", Static).update(literal(f"Preview · {label}"))
-        self.query_one("#appearance_readability_title", Static).update(literal(f"Readability · {label}"))
+        self.query_one("#appearance_preview_title", Static).update(literal(tr("Preview · {theme}", theme=label)))
+        self.query_one("#appearance_readability_title", Static).update(
+            literal(tr("Readability · {theme}", theme=label))
+        )
         preview = self.query_one("#appearance_preview", Static)
         readability = self.query_one("#appearance_readability", Static)
         if theme.ansi:
             preview.styles.background = None
-            preview.update("This theme uses your terminal's own colours, so it has no fixed preview.")
-            readability.update("Contrast depends on your terminal's colour scheme.")
+            preview.styles.text_wrap = "wrap"
+            preview.update(tr("This theme uses your terminal's own colours, so it has no fixed preview."))
+            readability.update(tr("Contrast depends on your terminal's colour scheme."))
             return
         preview.styles.background = resolved_colours(theme)["background"]
+        # A sample wider than the box is cut at its edge; wrapped, its frames fall apart.
+        preview.styles.text_wrap = "nowrap"
         preview.update(_preview_content(theme))
         readability.update(_readings_content(list(readings_for(theme))))
 
@@ -565,7 +585,7 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
             return
         if not _can_edit(event.button.path):  # it may have changed since the card was drawn
             self.app.notify(
-                "Only a regular .toml file inside the themes folder can be opened from here.",
+                tr("Only a regular .toml file inside the themes folder can be opened from here."),
                 severity="warning", markup=False,
             )
             return
@@ -593,7 +613,7 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
         infos = describe_themes(app.available_themes, app.user_themes)
         active = next((info for info in infos if info.name == app.theme), None)
         if active is None:
-            app.notify("The current theme is not a registered one and cannot be copied.", severity="error", markup=False)
+            app.notify(tr("The current theme is not a registered one and cannot be copied."), severity="error", markup=False)
             return
         try:
             path = write_theme_file(name, render_theme_file(active, name=name), overwrite=replace)
@@ -601,20 +621,23 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
             app.notify(str(exc), severity="error", markup=False)
             return
         self.action_reload_themes(announce=False)
-        app.notify(f"Saved {tildify(str(path))}. Edit it, then Reload themes.", markup=False)
+        app.notify(tr("Saved {path}. Edit it, then Reload themes.", path=tildify(str(path))), markup=False)
 
     def action_open_folder(self) -> None:
         folder = themes_dir()
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self.app.notify(f"Could not create {tildify(str(folder))}: {exc.strerror or exc}", severity="error", markup=False)
+            self.app.notify(
+                tr("Could not create {folder}: {error}", folder=tildify(str(folder)), error=exc.strerror or exc),
+                severity="error", markup=False,
+            )
             return
         self._open_path(folder)
 
     def _open_path(self, path: Path) -> None:
         if not open_path(path):
-            self.app.notify(f"Open it yourself: {tildify(str(path))}", severity="warning", markup=False)
+            self.app.notify(tr("Open it yourself: {path}", path=tildify(str(path))), severity="warning", markup=False)
 
     def action_reload_themes(self, announce: bool = True) -> None:
         self.run_worker(partial(self._reload, announce), exclusive=True, group="appearance_cards")
@@ -623,7 +646,7 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
         """Read the folder off the main thread, then register it and redraw the cards."""
         app = self.app
         busy = self.query_one("#appearance_busy", BusyIndicator)
-        busy.start("Reading theme files…")
+        busy.start(tr("Reading theme files…"))
         try:
             previous = set(app.user_themes)
             result = await asyncio.to_thread(load_user_themes, reserved=app.reserved_theme_names())
@@ -634,9 +657,18 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
             busy.stop()
         if announce:
             problems = len(errors_by_file(result.errors))
-            message = f"Loaded {len(result.themes)} of your themes"
+            loaded = len(result.themes)
+            if problems:
+                message = trn(
+                    "Loaded {themes} of your themes; {count} file had problems, shown below",
+                    "Loaded {themes} of your themes; {count} files had problems, shown below",
+                    count=problems,
+                    themes=loaded,
+                )
+            else:
+                message = trn("Loaded {count} of your themes", "Loaded {count} of your themes", count=loaded)
             app.notify(
-                message if not problems else f"{message}; {problems} file(s) had problems, shown below",
+                message,
                 severity="information" if not problems else "warning",
                 markup=False,
             )
@@ -644,8 +676,8 @@ class AppearancePanel(LayoutRefitMixin, SettingsPanel):
 
 def _outlined_button(label: str, colour: Color, fill: Color, bold: bool) -> List[tuple]:
     """A rounded outline around *label*, as three (text, style) lines."""
-    style = f"{'bold ' if bold else ''}{colour.hex} on {fill.hex}"
-    width = len(label) + 2
+    style = f"{'bold ' if bold else ''}{colour.hex} on {fill.hex}"  # not-ui: colour style
+    width = cell_len(label) + 2
     return [
         ("╭" + "─" * width + "╮", style),
         (f"│ {label} │", style),
@@ -663,6 +695,11 @@ def _join_with_gap(parts: tuple) -> List[object]:
     return joined
 
 
+def _padded(value: str, width: int) -> str:
+    """*value* filled up to *width* terminal cells; wide characters take two."""
+    return value + " " * (width - cell_len(value))
+
+
 def _preview_content(theme: Theme) -> Content:
     """A few sample controls drawn in the theme's own colours."""
     colours = resolved_colours(theme)
@@ -672,11 +709,25 @@ def _preview_content(theme: Theme) -> Content:
     text = colours["foreground"]
 
     def paint(value: str, foreground: Color, fill: Color, bold: bool = False) -> tuple:
-        return (value, f"{'bold ' if bold else ''}{foreground.hex} on {fill.hex}")
+        return (value, f"{'bold ' if bold else ''}{foreground.hex} on {fill.hex}")  # not-ui: colour style
 
-    def table_row(name: str, state: str, state_colour: Color, fill: Color) -> Content:
+    header = (tr("Name"), tr("State"), tr("Provider"))
+    rows = (
+        ("sample-1", trc("server state", "running"), "AWS", colours["success"], surface),
+        ("sample-2", trc("server state", "stopped"), "AWS", colours["error"], panel),
+    )
+    # Each column is as wide as its longest text, and at least this wide.
+    widths = [
+        max(least, *(cell_len(line[column]) for line in (header, *rows)))
+        for column, least in enumerate((9, 8, 9))
+    ]
+    table_width = sum(widths) + len(widths)
+
+    def table_row(name: str, state: str, provider: str, state_colour: Color, fill: Color) -> Content:
         return Content.assemble(
-            paint(f" {name:<9} ", text, fill), paint(f"{state:<8} ", state_colour, fill), paint(f"{'AWS':<9}", text, fill),
+            paint(f" {_padded(name, widths[0])} ", text, fill),
+            paint(f"{_padded(state, widths[1])} ", state_colour, fill),
+            paint(_padded(provider, widths[2]), text, fill),
         )
 
     def button_row(*buttons: tuple) -> List[Content]:
@@ -685,12 +736,14 @@ def _preview_content(theme: Theme) -> Content:
         return [Content.assemble(*_join_with_gap(line_parts)) for line_parts in zip(*boxes)]
 
     return Content("\n").join([
-        *button_row(("SSH connect", colours["primary"], True), ("Files", muted, False)),
-        *button_row(("Ban IP…", colours["warning"], False), ("Terminate…", colours["error"], False)),
+        *button_row((tr("SSH connect"), colours["primary"], True), (tr("Files"), muted, False)),
+        *button_row((tr("Ban IP…"), colours["warning"], False), (tr("Terminate…"), colours["error"], False)),
         Content(""),
-        Content.assemble(paint(f" {'Name':<9} {'State':<8} {'Provider':<9}", on_primary, colours["primary"], True)),
-        table_row("sample-1", "running", colours["success"], surface),
-        table_row("sample-2", "stopped", colours["error"], panel),
+        Content.assemble(paint(
+            "".join(f" {_padded(title, width)}" for title, width in zip(header, widths)),
+            on_primary, colours["primary"], True,
+        )),
+        *(table_row(*row) for row in rows),
         Content(""),
-        Content.assemble(paint(f" {'Search servers…':<28}", muted, surface)),
+        Content.assemble(paint(_padded(f" {tr('Search servers…')}", table_width), muted, surface)),
     ])

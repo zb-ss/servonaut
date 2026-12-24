@@ -20,6 +20,7 @@ from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widgets import Button, Input, Static
 
+from servonaut.i18n import tr
 from servonaut.widgets.action_button import action_label
 
 logger = logging.getLogger(__name__)
@@ -106,7 +107,7 @@ class SettingsPanel(Vertical):
         yield Static("", id=f"status_{self.PANEL_ID}", classes="panel-status")
         yield Horizontal(
             Static("", id=f"dirty_{self.PANEL_ID}", classes="dirty-marker"),
-            Button(action_label("Save changes", "ctrl+s"), id=f"save_{self.PANEL_ID}", variant="primary"),
+            Button(action_label(tr("Save changes"), "ctrl+s"), id=f"save_{self.PANEL_ID}", variant="primary"),
             id=f"panel_save_dock_{self.PANEL_ID}",
             classes="panel-save-dock",
         )
@@ -131,7 +132,8 @@ class SettingsPanel(Vertical):
         except Exception as exc:  # pragma: no cover - defensive
             logger.error("Panel %s load failed: %s", self.PANEL_ID, exc)
             self.app.notify(
-                f"Could not load {self.TITLE} settings: {exc}",
+                # TRANSLATORS: {panel} is the title of a settings page
+                tr("Could not load {panel} settings: {error}", panel=self.TITLE, error=exc),
                 severity="error",
                 markup=False,
             )
@@ -435,7 +437,7 @@ class SettingsPanel(Vertical):
             marker = self.query_one(f"#dirty_{self.PANEL_ID}", Static)
         except Exception:
             return
-        marker.update("● unsaved" if self.is_dirty() else "")
+        marker.update(tr("● unsaved") if self.is_dirty() else "")
 
     # ------------------------------------------------------------------
     # Validation cues
@@ -485,12 +487,13 @@ class SettingsPanel(Vertical):
         except Exception as exc:
             logger.error("Panel %s save failed: %s", self.PANEL_ID, exc)
             self.app.notify(
-                f"Could not save {self.TITLE} settings: {exc}",
+                # TRANSLATORS: {panel} is the title of a settings page
+                tr("Could not save {panel} settings: {error}", panel=self.TITLE, error=exc),
                 severity="error",
                 markup=False,
             )
 
-    def _finish_save(self, message: str = "Saved") -> None:
+    def _finish_save(self, message: str = tr("Saved")) -> None:
         """Re-snapshot, clear the dirty marker, and notify success.
 
         Call at the end of a successful :meth:`persist`.
