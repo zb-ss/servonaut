@@ -171,6 +171,28 @@ def test_an_operation_that_cannot_be_watched_is_none() -> None:
     assert wait(seeded(), name="../instances") is None
 
 
+def test_a_wait_that_outlasts_the_request_time_limit_is_asked_again() -> None:
+    compute = seeded()
+    compute.operation_error = {"code": "NO_CAPACITY", "message": "No capacity."}
+    answer, waits = compute._operation, []
+
+    def timing_out_once():
+        waits.append(1)
+        if len(waits) == 1:
+            raise httpx.ReadTimeout("the wait was too long")
+        return answer()
+
+    compute._operation = timing_out_once
+
+    finished = _run(compute, lambda c, http: c.wait_operation(
+        http, WEB, "operation-1", timeout_seconds=3,
+    ))
+
+    assert finished["status"] == "DONE"
+    assert finished["error"]["errors"][0]["code"] == "NO_CAPACITY"
+    assert len(waits) == 2
+
+
 def test_granted_permissions() -> None:
     ask = lambda c, http: c.granted(http, WEB, ("compute.instances.start",))  # noqa: E731
     none_held, failing = seeded(), seeded()

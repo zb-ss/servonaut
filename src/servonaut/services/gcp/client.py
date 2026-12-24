@@ -195,11 +195,18 @@ class ComputeClient:
     ) -> Mapping[str, Any]:
         pause = _FIRST_POLL_PAUSE_SECONDS
         while True:
-            operation = await self._request(
-                http, "POST", url, project=project, call=CALL_INSTANCE
-            )
-            if operation.get("status") == "DONE":
-                return operation
+            try:
+                operation = await self._request(
+                    http, "POST", url, project=project, call=CALL_INSTANCE
+                )
+            except GcpError as exc:
+                # A wait can outlast the request time limit; ask again. The
+                # caller's time limit bounds the whole watch.
+                if exc.reason is not GcpReason.UNREACHABLE:
+                    raise
+            else:
+                if operation.get("status") == "DONE":
+                    return operation
             await asyncio.sleep(pause)
             pause = min(pause * 2, _LONGEST_POLL_PAUSE_SECONDS)
 
