@@ -649,7 +649,7 @@ class RelayExecutors:
         if profile is None or self._vault_runtime is None or not getattr(profile, 'bastion_host', None):
             return proxy_args, None
         rows = [*self._directory.custom_rows()]
-        for provider in ('aws', 'ovh', 'hetzner'):
+        for provider in ('aws', 'ovh', 'hetzner', *(d.id for d in registered())):
             rows.extend(self._directory.cached_provider_rows(provider))
         rows.extend(await self._shared_rows())
         try:

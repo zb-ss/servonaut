@@ -7046,7 +7046,7 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
         """
         shared = await self._shared_server_rows()
         rows = [*self._directory.custom_rows()]
-        for provider in ('aws', 'ovh', 'hetzner'):
+        for provider in ('aws', 'ovh', 'hetzner', *(d.id for d in registered())):
             rows.extend(self._directory.cached_provider_rows(provider))
         rows.extend(shared)
         return shared, rows
