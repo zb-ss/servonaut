@@ -132,7 +132,7 @@ The first six account fields describe the first account; each entry of
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `false` | List Google Cloud servers |
-| `label` | string | `""` | Account name; empty shows as `gcp` |
+| `label` | string | `""` | Account name; empty shows as `gcp`, or `gcp-2` when another account uses that name |
 | `project_ids` | array | `[]` | Projects to list |
 | `sign_in` | string | `""` | `machine` or `key_file`; empty means `key_file` when a path is set |
 | `credentials_path` | string | `""` | Key file on this device. Never synced |
