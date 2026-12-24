@@ -1,4 +1,4 @@
-"""Preview provider forms keep native list editing and per-panel save behavior."""
+"""The preview provider form keeps native list editing and per-panel save behavior."""
 
 from __future__ import annotations
 
@@ -19,15 +19,12 @@ from servonaut.screens.settings.base import SettingsPanel
 from servonaut.screens.settings.shell import DiscardChangesModal
 from servonaut.screens.settings.widgets import PreviewBanner, StringListEditor
 from servonaut.services.azure_service import AzureService
-from servonaut.services.gcp_service import GCPService
 from tests._async_bounds import wait_for_click_target, wait_for_screen_ready, wait_until
 from tests.test_settings_credentials_presentation import _CredentialsApp, _ready
 from tests.test_settings_presentation import _painted_label, _tab_to
 
 
 EDITORS = (
-    ("gcp", "gcp_project_ids", "project-extra"),
-    ("gcp", "gcp_zones", "us-central1-c"),
     ("azure", "azure_subscription_ids", "subscription-extra"),
     ("azure", "azure_resource_groups", "group-extra"),
 )
@@ -40,7 +37,7 @@ def _no_external_discovery(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for name in ("load_secrets_env", "_migrate_legacy_paths", "_ensure_config_dir"):
         monkeypatch.setattr(f"servonaut.config.manager.{name}", lambda: None)
     probes: list[Mock] = []
-    for service in (GCPService, AzureService):
+    for service in (AzureService,):
         fetch = AsyncMock(side_effect=AssertionError("Unexpected provider fetch"))
         load = Mock(side_effect=AssertionError("Unexpected credential loading"))
         monkeypatch.setattr(service, "fetch_instances", fetch)
@@ -59,10 +56,6 @@ def _no_external_discovery(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.fixture
 def manager(tmp_path: Path) -> ConfigManager:
     config = AppConfig()
-    config.gcp = replace(
-        config.gcp, project_ids=["project-one", "project-two"],
-        zones=["us-central1-a", "us-central1-b"], credentials_path="",
-    )
     config.azure = replace(
         config.azure, subscription_ids=["subscription-one", "subscription-two"],
         resource_groups=["group-one", "group-two"],
@@ -114,7 +107,7 @@ def _marker(panel: SettingsPanel) -> str:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("panel_id", ["gcp", "azure"])
+@pytest.mark.parametrize("panel_id", ["azure"])
 @pytest.mark.parametrize("size", [(100, 30), (160, 50)])
 @pytest.mark.parametrize("navigation_visible", [False, True])
 async def test_preview_scalar_rows_leave_collections_full_width_and_actions_reachable(
@@ -134,8 +127,6 @@ async def test_preview_scalar_rows_leave_collections_full_width_and_actions_reac
         )
         assert "isn't live yet" in " ".join(banner_copy.split())
         controls: list[Widget] = [panel.query_one(f"#{panel_id}_enabled", Switch)]
-        if panel_id == "gcp":
-            controls.append(panel.query_one("#gcp_credentials_path", Input))
         for control in controls:
             label = control.parent.query_one(".label", Static)
             await _expose(app, pilot, control)
@@ -213,7 +204,7 @@ async def test_azure_native_remove_and_append_reordering_is_clean(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("panel_id,editor_id,extra", [EDITORS[0], EDITORS[2]])
+@pytest.mark.parametrize("panel_id,editor_id,extra", [EDITORS[0]])
 async def test_preview_panel_save_commits_list_once_and_keeps_preview_banner(
     manager: ConfigManager, panel_id: str, editor_id: str, extra: str,
 ) -> None:
@@ -233,15 +224,13 @@ async def test_preview_panel_save_commits_list_once_and_keeps_preview_banner(
         assert getattr(config, panel_id).enabled
         assert panel.query_one(PreviewBanner).is_attached
         assert not panel.is_dirty() and "unsaved" not in _marker(panel)
-        assert app.notes[-1] == (
-            "GCP settings saved (provider enabled)" if panel_id == "gcp" else "Saved"
-        )
+        assert app.notes[-1] == "Saved"
     restored = ConfigManager(config_path=manager._config_path).load()
     assert getattr(getattr(restored, panel_id), field) == original + [extra]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("panel_id,editor_id,extra", [EDITORS[0], EDITORS[2]])
+@pytest.mark.parametrize("panel_id,editor_id,extra", [EDITORS[0]])
 async def test_cancel_back_guard_keeps_native_list_edits_without_persisting(
     manager: ConfigManager, panel_id: str, editor_id: str, extra: str,
 ) -> None:
@@ -264,23 +253,17 @@ async def test_cancel_back_guard_keeps_native_list_edits_without_persisting(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("panel_id", ["gcp", "azure"])
+@pytest.mark.parametrize("panel_id", ["azure"])
 async def test_preview_save_rejects_invalid_field_and_focuses_editable_control(
     manager: ConfigManager, panel_id: str,
 ) -> None:
     app = _app(manager, panel_id)
     async with app.run_test(size=(100, 30)) as pilot:
         panel = await _ready(app, pilot)
-        if panel_id == "gcp":
-            field = owner = panel.query_one("#gcp_credentials_path", Input)
-            # Pin the path sanity check without opening a credentials file.
-            field.value = "invalid\x00path"
-            expected = "invalid characters"
-        else:
-            owner = panel.query_one("#azure_subscription_ids", StringListEditor)
-            field = owner.query_one(".list-row Input", Input)
-            field.value = "invalid subscription"
-            expected = "must not contain spaces"
+        owner = panel.query_one("#azure_subscription_ids", StringListEditor)
+        field = owner.query_one(".list-row Input", Input)
+        field.value = "invalid subscription"
+        expected = "must not contain spaces"
         await pilot.pause()
         with patch.object(manager, "update", wraps=manager.update) as update:
             await _click(app, pilot, panel.query_one(f"#save_{panel_id}", Button))

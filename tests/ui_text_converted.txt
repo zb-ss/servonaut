@@ -27,6 +27,8 @@ screens/same_server_modal.py
 screens/scan_confirm.py
 screens/scan_results.py
 screens/server_picker.py
+screens/settings/gcp_accounts.py
+screens/settings/panels/gcp.py
 screens/snapshot_manager.py
 screens/text_editor_modal.py
 screens/theme_name_prompt.py

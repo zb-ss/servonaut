@@ -607,21 +607,29 @@ SettingsScreen AccountsSection .accounts-table {
     background: $surface;
 }
 
-SettingsScreen AwsAccountsSection #aws_account_form {
+SettingsScreen AwsAccountsSection #aws_account_form,
+SettingsScreen GcpAccountsSection #gcp_account_form {
     padding: 0 1 1 1;
     border: round $border-blurred;
     background: transparent;
 }
 
-SettingsScreen AwsAccountsSection #aws_account_form_title {
+SettingsScreen AwsAccountsSection #aws_account_form_title,
+SettingsScreen GcpAccountsSection #gcp_account_form_title {
     padding: 0 0 1 0;
     color: $text;
 }
 
-SettingsScreen AwsAccountsSection #aws_account_form_actions {
+SettingsScreen AwsAccountsSection #aws_account_form_actions,
+SettingsScreen GcpAccountsSection #gcp_account_form_actions {
     padding-top: 0;
     margin: 0;
     border-top: solid $border-blurred;
+}
+
+SettingsScreen GcpAccountsSection #gcp_test_result {
+    padding: 0 1 1 1;
+    border: round $border-blurred;
 }
 
 /* Setup grids place complete labels above each field, including on wide views. */

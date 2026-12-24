@@ -196,9 +196,8 @@ PANELS: List[PanelSpec] = [
         title="Google Cloud",
         group="Cloud providers",
         keywords=["gcp", "google", "compute", "project", "zone", "credentials",
-                  "preview"],
+                  "login", "service account"],
         factory=_panel("gcp", "GcpPanel"),
-        preview=True,
     ),
     PanelSpec(
         id="azure",
