@@ -34,6 +34,7 @@ INVENTORY_SECTIONS: tuple = (
     "memory.per_server_overrides",
     "ovh.cloud_project_ids",
     "gcp.project_ids",
+    "gcp.accounts.project_ids",  # list entries share one dotted path
     "azure.subscription_ids",
     "azure.resource_groups",
     # Paths the user chose: directory names often name a site or customer.
@@ -47,6 +48,7 @@ INVENTORY_SECTIONS: tuple = (
 OMITTED_FIELDS: tuple = (
     "ovh.client_id",
     "gcp.credentials_path",
+    "gcp.accounts.credentials_path",
     "ai_system_prompt",
     "memory.ai_enhancement_prompt",
     "bw_vault_folder",
@@ -120,6 +122,11 @@ _MODULE_PREFIXES = (
     "httpx.", "httpcore.", "mcp.", "rich.", "concurrent.", "json.", "logging.",
     "keyring.", "sherpa_onnx.", "self.", "cls.", "os.", "sys.",
 )
+# A project id inside a Compute Engine resource URL, as a request log shows it.
+# The config names the projects listed now, not ones removed from it since.
+_GCP_PROJECT_URL_RE = re.compile(
+    r"(?P<prefix>compute/v1/projects/)(?P<project>[^/\s'\"?#]+)"
+)
 # Documentation domains (RFC 2606), which is where the stand-ins live too.
 _DOC_DOMAIN_RE = re.compile(r"(?:^|\.)example\.(?:com|net|org)$", re.IGNORECASE)
 
@@ -189,6 +196,7 @@ class InventoryScrubber:
             return text
         text = self._replace_known(text)
         text = _ARN_RE.sub(_redact_arn, text)
+        text = _GCP_PROJECT_URL_RE.sub(self._redact_project_url, text)
         text = self._redaction.scrub_stream(text, honour_kill_switch=False)
         return _HOSTNAME_RE.sub(self._redact_hostname, text)
 
@@ -278,6 +286,10 @@ class InventoryScrubber:
         return re.compile(
             rf"(?<![\w.\-])(?:{alternatives})(?![\w\-])", re.IGNORECASE
         )
+
+    def _redact_project_url(self, match: "re.Match[str]") -> str:
+        project = self._redaction.redact_identifier(match.group("project"))
+        return match.group("prefix") + project
 
     def _redact_hostname(self, match: "re.Match[str]") -> str:
         host = match.group("host")
@@ -478,7 +490,7 @@ class _IdentifierCollector:
                 self.add_id(instance_id)
         for instance_id in _mapping(_mapping(config, "memory"), "per_server_overrides"):
             self.add_id(instance_id)
-        for path in ("ovh.cloud_project_ids", "gcp.project_ids", "azure.subscription_ids"):
+        for path in ("ovh.cloud_project_ids", "azure.subscription_ids"):
             for value in _values(config, path):
                 self.add_id(value)
         for value in _values(config, "azure.resource_groups"):
@@ -490,7 +502,6 @@ class _IdentifierCollector:
             _value(config, "ovh.default_ssh_key"),
             _value(config, "hetzner.default_local_ssh_key"),
             _value(config, "hetzner.default_hetzner_ssh_key"),
-            _value(config, "gcp.credentials_path"),
         ):
             self.add_key(key_path)
         for username in (
@@ -515,6 +526,17 @@ class _IdentifierCollector:
                     self.add_key(account.get(field))
                 self.add_username(account.get("default_username"))
         self.add_name(_value(config, "aws.profile"))
+        self._add_gcp_accounts(config)
+
+    def _add_gcp_accounts(self, config: Dict[str, Any]) -> None:
+        """The ``gcp`` block is the first account; its list holds the others."""
+        block = _mapping(config, "gcp")
+        for account in [block, *_items(config, "gcp.accounts")]:
+            self.add_account(account.get("label"))
+            for project_id in _values(account, "project_ids"):
+                self.add_id(project_id)
+            self.add_key(account.get("credentials_path"))
+            self.add_username(account.get("default_username"))
 
 
 def _value(config: Dict[str, Any], path: str) -> Any:

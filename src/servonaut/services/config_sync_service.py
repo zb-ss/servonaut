@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TYPE_CHECKING
 
+from servonaut.config.gcp_accounts import SIGN_IN_KEY_FILE
 from servonaut.config.hetzner_identity import PROJECT_ID_FIELD, RETIRED_PROJECTS_FIELD
 
 from .interfaces import ConfigSyncServiceInterface
@@ -63,6 +64,14 @@ SENSITIVE_FIELDS = {
     "hetzner.accounts[].object_storage.secret_key",
 }
 
+# Paths to files on this device. Another device's path means nothing here, so
+# they are removed before upload and from every downloaded snapshot (older
+# releases uploaded them), and the local value is kept.
+DEVICE_PATH_FIELDS = {
+    "gcp.credentials_path",
+    "gcp.accounts[].credentials_path",
+}
+
 # Key that identifies an entry of a list-scoped secret path across devices.
 _LIST_ENTRY_IDENTITY = "label"
 
@@ -97,6 +106,7 @@ PRESERVE_ON_EMPTY_FIELDS = {
     "aws.accounts",
     "hetzner.accounts",
     "ovh.accounts",
+    "gcp.accounts",
 }
 
 
@@ -135,6 +145,20 @@ def _remove_fields(data: dict, paths: set[str]) -> None:
         *parts, field = field_path.split(".")
         for parent in _parents(data, parts):
             parent.pop(field, None)
+
+
+def _remove_device_paths(data: dict) -> None:
+    """Remove the :data:`DEVICE_PATH_FIELDS` from *data*.
+
+    An entry saved without a sign-in choice means "key file" when it has a
+    path. That choice is written down before the path goes, so that no device
+    takes the entry for one that uses the machine's own login.
+    """
+    for field_path in DEVICE_PATH_FIELDS:
+        *parts, field = field_path.split(".")
+        for parent in _parents(data, parts):
+            if parent.pop(field, None) and not parent.get("sign_in"):
+                parent["sign_in"] = SIGN_IN_KEY_FILE
 
 
 def _materialise(data: dict, parts: List[str]) -> dict:
@@ -510,6 +534,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         config = self._config_manager.get()
         current = asdict(config)
         _remove_fields(remote_data, _LOCAL_PROJECT_ID_PATHS)
+        _remove_device_paths(remote_data)
 
         # Always-local fields
         for field_name in LOCAL_ONLY_FIELDS:
@@ -523,7 +548,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
         # nothing to preserve, and correctly handles depth ≥ 2 where the old
         # `.get(part, {})` chain produced orphaned dicts whose leaf assignment
         # was never reflected back into remote_data.
-        for field_path in SENSITIVE_FIELDS:
+        for field_path in SENSITIVE_FIELDS | DEVICE_PATH_FIELDS:
             if "[]" in field_path:
                 self._preserve_list_secret(current, remote_data, field_path)
                 continue
@@ -692,6 +717,7 @@ class ConfigSyncService(ConfigSyncServiceInterface):
             data.pop(field_name, None)
 
         _remove_fields(data, SENSITIVE_FIELDS | _LOCAL_PROJECT_ID_PATHS)
+        _remove_device_paths(data)
 
         return data
 

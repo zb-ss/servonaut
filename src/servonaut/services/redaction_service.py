@@ -87,7 +87,7 @@ _ACCOUNT_LABELS = [
 ]
 # A primary account is named after its provider unless renamed; those labels
 # name public taxonomy, not a customer, and stay as they are.
-_PROVIDER_ACCOUNT_LABELS = frozenset({"aws", "hetzner", "ovh"})
+_PROVIDER_ACCOUNT_LABELS = frozenset({"aws", "gcp", "hetzner", "ovh"})
 # Environment words identify nobody (the report scrubber leaves them in
 # running text too, so table and messages agree).
 _GENERIC_ACCOUNT_LABELS = _PROVIDER_ACCOUNT_LABELS | frozenset({

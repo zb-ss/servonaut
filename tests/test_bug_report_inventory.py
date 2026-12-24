@@ -21,6 +21,7 @@ from servonaut.config.schema import (
     ConnectionProfile,
     CustomServer,
     DBProfile,
+    GCPAccount,
     IPBanConfig,
 )
 from servonaut.services.api_client import APIClient
@@ -191,10 +192,14 @@ def test_every_inventory_section_exists_in_the_config_schema() -> None:
     """A renamed config field must not silently drop out of the omit list."""
     from servonaut.services.report_scrubber import INVENTORY_SECTIONS, OMITTED_FIELDS
 
-    snapshot = dataclasses.asdict(AppConfig())
+    config = AppConfig()
+    config.gcp.accounts = [GCPAccount()]  # to check the paths inside a list
+    snapshot = dataclasses.asdict(config)
     for path in INVENTORY_SECTIONS + OMITTED_FIELDS:
         node = snapshot
         for part in path.split("."):
+            if isinstance(node, list):
+                node = node[0]  # list entries share their dotted path
             assert isinstance(node, dict) and part in node, path
             node = node[part]
 
