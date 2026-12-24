@@ -510,6 +510,56 @@ async def test_every_form_button_can_be_reached(tmp_path: Path, size: tuple) -> 
             assert button.label.plain.split()[0] in ("Save", "Cancel")
 
 
+def _is_drawn(app: App, widget: Any) -> bool:
+    """Whether the screen draws the first and the last line of *widget*."""
+    region = widget.region
+    if not region.height or not app.screen.region.contains_region(region):
+        return False
+    return all(
+        app.get_widget_at(region.x, y)[0] in (widget, *widget.walk_children())
+        for y in (region.y, region.bottom - 1)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("key", ["e", "n"])
+async def test_the_form_opens_in_view(tmp_path: Path, size: tuple, key: str) -> None:
+    app = Shell(_manager(tmp_path, _two_accounts()))
+    async with app.run_test(size=size) as pilot:
+        panel = await _shell_panel(app, pilot)
+        _table(panel).focus()
+        await pilot.press(key)
+        await wait_until(lambda: _is_drawn(app, panel.query_one("#gcp_account_form_title")))
+        await wait_until(lambda: _is_drawn(app, panel.query_one("#gcp_account_label")))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("values,field_id", [
+    (dict(label="bad label"), "gcp_account_label"),
+    (dict(projects=["My Project"]), "gcp_account_projects"),
+    (dict(user="not valid!"), "gcp_account_ssh_user"),
+])
+async def test_the_reason_of_a_refused_save_is_drawn_below_its_field(
+    tmp_path: Path, size: tuple, values: dict, field_id: str,
+) -> None:
+    app = Shell(_manager(tmp_path, _two_accounts()))
+    async with app.run_test(size=size) as pilot:
+        panel = await _shell_panel(app, pilot)
+        await _open(pilot, panel, None)
+        await _fill(pilot, panel, **{**dict(label="third", projects=["example-other"]), **values})
+        await pilot.press("ctrl+s")
+        error = panel.query_one("#gcp_account_form_error", Static)
+        await wait_until(lambda: error.display and _is_drawn(app, error))
+        field = panel.query_one(f"#{field_id}")
+        assert _is_drawn(app, field)
+        assert error.region.y >= field.region.bottom
+        assert [span.style for span in error.content.spans] == ["$text-error"]
+        rows = list(panel.query_one("#gcp_account_form").children)
+        assert rows.index(error) == rows.index(field.parent) + 1
+
+
 @pytest.mark.asyncio
 async def test_the_keys_n_d_and_t_press_their_buttons(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

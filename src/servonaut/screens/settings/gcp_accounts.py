@@ -48,7 +48,7 @@ from servonaut.screens.settings.widgets import StringListEditor
 from servonaut.services.gcp import auth
 from servonaut.services.gcp.check import ConnectionReport, ProjectCheck
 from servonaut.services.gcp.errors import GcpReason
-from servonaut.utils.markup import escape_markup as escape
+from servonaut.utils.markup import literal
 from servonaut.widgets.action_button import action_label
 
 logger = logging.getLogger(__name__)
@@ -415,9 +415,6 @@ class GcpAccountsSection(AccountsSection):
     GcpAccountsSection #gcp_test_text {
         height: auto;
     }
-    GcpAccountsSection #gcp_account_form_error {
-        color: $error;
-    }
     GcpAccountsSection #gcp_account_key_file_row,
     GcpAccountsSection #gcp_account_form_actions {
         height: auto;
@@ -761,8 +758,11 @@ class GcpAccountsSection(AccountsSection):
         self.query_one("#gcp_account_form_title", Static).update(title)
         self._show_sign_in(sign_in)
         self._set_error("")
-        self.query_one("#gcp_account_form").display = True
+        form = self.query_one("#gcp_account_form")
+        form.display = True
         label_input.focus()
+        # The form is laid out only now, so focusing could not scroll to it.
+        self.call_after_refresh(form.scroll_visible, animate=False, top=True, immediate=True)
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == _SIGN_IN:
@@ -818,12 +818,17 @@ class GcpAccountsSection(AccountsSection):
         for widget in self.query(".field-error"):
             widget.remove_class("field-error")
         error = self.query_one("#gcp_account_form_error", Static)
-        error.update(escape(message))
+        # Coloured here: the app's own text colour wins over a widget's rule.
+        error.update(literal(message, "$text-error"))
         error.display = bool(message)
         if field_id:
             field = self.query_one(f"#{field_id}")
+            # Right below the field: the end of the form may be out of sight.
+            self.query_one("#gcp_account_form").move_child(error, after=field.parent)
             field.add_class("field-error")
-            field.focus()
+            # One scroll, to the reason: the field just above it comes along.
+            field.focus(scroll_visible=False)
+            self.call_after_refresh(error.scroll_visible, animate=False, immediate=True)
 
     def _read_form(self) -> _Draft:
         def text(field_id: str) -> str:
