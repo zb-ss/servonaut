@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable, List, Optional
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from textual.widgets import Input, Static
@@ -375,6 +375,27 @@ async def test_removing_the_accounts_takes_their_rows_off(
         app.rebuild_accounts()
         await pilot.pause()
         assert app.instances == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [False, True], ids=["incomplete", "complete"])
+async def test_rows_of_an_incomplete_listing_come_back_after_a_rebuild(
+    tmp_path, registered_fake, complete: bool,  # noqa: F811
+) -> None:
+    # Saving any provider's settings rebuilds every account from its cache, and
+    # an incomplete listing is never cached.
+    registered_fake.backends["lab"].complete = complete
+    app = _app(tmp_path)
+    async with _running(app) as pilot:
+        assert sorted(_names(app)) == sorted(BOTH)
+        listed = AsyncMock(side_effect=registered_fake.backends["lab"].list_servers)
+        registered_fake.backends["lab"].list_servers = listed
+        app.rebuild_accounts()
+        if complete:
+            await pilot.pause(0.2)
+            assert not listed.await_count
+        await _until(pilot, lambda: len(app.instances) == 2 and _idle(app))
+        assert sorted(_names(app)) == sorted(BOTH)
 
 
 @pytest.mark.asyncio

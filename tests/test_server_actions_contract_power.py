@@ -29,6 +29,7 @@ from tests.contract_fakes import (
     fake_provider,
     record,
     use_private_caches,
+    without_builtin,
 )
 from tests.test_workflow_navigation_bridges import _make_cloud_host
 
@@ -202,20 +203,22 @@ class _ReleasesAddress(_power_adapter.ContractPowerAdapter):
 async def test_a_built_in_providers_sentence_reaches_the_question(monkeypatch) -> None:
     monkeypatch.setitem(_power_adapter.BUILTIN_ADAPTERS, "gcp", _ReleasesAddress)
     backend = FakeBackend([record("101", "web-1", public_ip="9.9.9.9")])
-    register_provider(
-        ProviderDescriptor("gcp", "Google Cloud", CAPABILITIES),
-        accounts=lambda _config: [ProviderAccount("main", lambda: backend)],
-        builtin=True,
-    )
-    try:
-        async with _server_actions(family="gcp") as (app, screen, pilot):
-            await wait_until(lambda: bool(screen.query("#btn_power_stop")))
-            await _press(pilot, "#btn_power_stop")
+    # The app's own registration would read real accounts; a fake stands in.
+    with without_builtin("gcp"):
+        register_provider(
+            ProviderDescriptor("gcp", "Google Cloud", CAPABILITIES),
+            accounts=lambda _config: [ProviderAccount("main", lambda: backend)],
+            builtin=True,
+        )
+        try:
+            async with _server_actions(family="gcp") as (app, screen, pilot):
+                await wait_until(lambda: bool(screen.query("#btn_power_stop")))
+                await _press(pilot, "#btn_power_stop")
 
-            assert "Stopping web-1 can release its public IP." in await _question(app)
-            await click_action(pilot, "#btn_power_confirm_no")
-    finally:
-        unregister_provider("gcp")
+                assert "Stopping web-1 can release its public IP." in await _question(app)
+                await click_action(pilot, "#btn_power_confirm_no")
+        finally:
+            unregister_provider("gcp")
 
 
 UNREPORTED = "The provider did not report the state of this server."

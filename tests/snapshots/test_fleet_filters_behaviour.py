@@ -16,6 +16,7 @@ from textual.widgets import Button, Input, Static
 from textual.worker import WorkerState
 
 from servonaut.screens._demo_resolve import replace_instances
+from servonaut.screens._fleet_filter import provider_choices
 from servonaut.screens.instance_list import FleetChip, InstanceListScreen
 from servonaut.utils.instance_resolver import row_identity
 from servonaut.widgets.instance_table import InstanceTable
@@ -626,3 +627,27 @@ def test_updated_label_counts_up(monkeypatch: pytest.MonkeyPatch) -> None:
         assert screen._updated_text() == "Updated 6 min ago"
 
     _run(scenario)
+
+
+@pytest.mark.parametrize("size", ["160x50", "100x30"])
+def test_every_provider_button_stays_on_screen_with_many_providers(
+    size: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        InstanceListScreen, "_provider_choices",
+        lambda self: provider_choices(lambda family: True),
+    )
+
+    async def scenario(pilot: Any) -> None:
+        screen = _screen(pilot)
+        await _harness.list_every_provider(pilot)
+        content = screen.query_one("#instance_list_container").region
+        shown = [chip for chip in screen.query(FleetChip) if chip.display]
+        assert len([chip for chip in shown if chip.group == "provider"]) >= 7
+        for chip in shown:
+            assert content.contains_region(chip.region), chip.label.plain
+        refresh = screen.query_one("#fleet_refresh", Button).region
+        assert content.contains_region(refresh)
+        assert not any(chip.region.overlaps(refresh) for chip in shown)
+
+    _run(scenario, size)

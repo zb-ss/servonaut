@@ -513,6 +513,26 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             table.inspector_beside = beside
             table.replan()
 
+    def _sync_chip_layout(self) -> None:
+        """Put the provider buttons under the state buttons when one row cannot
+        hold both. Measured from the buttons, whose width does not depend on how
+        the two groups are arranged."""
+        try:
+            filters = self.query_one("#fleet_filters")
+        except NoMatches:
+            return
+        chips = [
+            chip.outer_size.width + chip.styles.margin.width
+            for chip in self.query(FleetChip) if chip.display
+        ]
+        if not chips or not filters.size.width:
+            return
+        # The divider between the groups takes a cell and a margin.
+        stacked = sum(chips) + 2 > filters.size.width
+        if filters.has_class("-chips-stacked") != stacked:
+            filters.set_class(stacked, "-chips-stacked")
+            self.call_after_refresh(self._sync_fresh_layout)
+
     def _sync_fresh_layout(self) -> None:
         """Put the freshness on the chip row only when it fits there, whole.
 
@@ -531,6 +551,8 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
             self.has_class("-narrow") or self.has_class("-content-narrow")
             or self.has_class("-chat-open")
         )
+        self._sync_chip_layout()
+        stacked = stacked or filters.has_class("-chips-stacked")
         inline_age = self._inline_age(self._updated_text())
         age = cell_len(f"{inline_age} ·") if inline_age else 0
         inline = not stacked and 0 < chips and chips + age + refresh <= filters.size.width
