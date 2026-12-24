@@ -613,7 +613,7 @@ clicks in the TUI, commands on the command line, tool calls over stdio. They
 run as their own pytest process, separate from the unit tests in `tests/`:
 
 ```bash
-pip install -e ".[test,e2e,hetzner,ovh]"
+pip install -e ".[test,e2e,hetzner,ovh,gcp]"
 python -m playwright install chromium           # once, for the desktop journeys
 python -m pytest e2e                            # one process
 python -m pytest e2e -n auto --dist loadgroup   # in parallel, as CI runs it
@@ -821,7 +821,7 @@ signed in to the local API.
   `textual-pilot-mcp install --client <client> --spec <absolute path>`. The
   server's Python needs Servonaut's dependencies with the Hetzner and OVH
   client libraries; for a pipx install run
-  `pipx inject textual-pilot-mcp -e "<checkout>[hetzner,ovh]" --force` (again
+  `pipx inject textual-pilot-mcp -e "<checkout>[hetzner,ovh,gcp]" --force` (again
   after a dependency changes). Snapshots go to
   `${XDG_STATE_HOME:-~/.local/state}/servonaut-qa/captures/`. Start the server
   from the checkout root, and without an empty entry in `PYTHONPATH` (an

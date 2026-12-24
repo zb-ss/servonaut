@@ -94,9 +94,10 @@ Match conditions are used by both scan rules and connection rules to target spec
 
 ## Provider Accounts
 
-Each provider block (`aws`, `hetzner`, `ovh`) is that provider's first account.
+Each provider block (`aws`, `hetzner`, `ovh`, `gcp`) is that provider's first account.
 An `accounts` list inside the block adds more — several AWS profiles, Hetzner
-projects or OVH accounts — whose servers join the fleet as `label/name`:
+projects, OVH accounts or Google Cloud logins — whose servers join the fleet as
+`label/name`:
 
 ```json
 {
@@ -121,6 +122,31 @@ AWS is on by default. If you don't use AWS, switch it off in **Settings → AWS*
 hides the AWS section of the sidebar, and offers AI agents no AWS tools; a call
 to one is refused with the reason. Switch it back on there to list your AWS
 servers again.
+
+### Google Cloud
+
+The `gcp` object. See [Google Cloud](google-cloud.md) for signing in and roles.
+The first six account fields describe the first account; each entry of
+`accounts` takes the same fields.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `false` | List Google Cloud servers |
+| `label` | string | `""` | Account name; empty shows as `gcp` |
+| `project_ids` | array | `[]` | Projects to list |
+| `sign_in` | string | `""` | `machine` or `key_file`; empty means `key_file` when a path is set |
+| `credentials_path` | string | `""` | Key file on this device. Never synced |
+| `zones` | array | `[]` | Zones to list; empty means all |
+| `default_username` | string | `""` | SSH user name; empty uses the app's default |
+| `accounts` | array | `[]` | Further accounts |
+| `request_timeout_seconds` | number | `20` | Limit for one request |
+| `sign_in_timeout_seconds` | number | `30` | Limit for signing in |
+| `listing_timeout_seconds` | number | `60` | Limit for listing all projects of an account |
+| `operation_wait_seconds` | number | `5` | How long to wait for a power action to report a failure |
+| `page_size` | int | `500` | Servers per request, at most 500 |
+| `max_parallel_projects` | int | `4` | Projects listed at the same time |
+
+A number that is zero, negative or not a number is replaced by the default.
 
 ## Scan Rules
 
@@ -214,8 +240,8 @@ its host-key handling is up to that command.
 #### A bastion with a Servonaut Vault key
 
 When the bastion is itself one of your servers (an AWS, OVH or Hetzner
-instance, a custom server, or a server a team shares) and that server has a
-Servonaut Vault key, the hop logs in with that key and the login its binding
+instance, a server of a connected provider, a custom server, or a server a team
+shares) and that server has a Servonaut Vault key, the hop logs in with that key and the login its binding
 names, and checks the bastion's host key against the binding's pinned keys.
 No key file for the bastion is needed on this computer, and `bastion_key` is
 not used. The hop still dials the bastion as `bastion_host` names it, so an
@@ -619,7 +645,7 @@ No extra install needed — `httpx` ships as a base dependency.
 - A tool that changes something (a command on a server, a power action, saving a finding, a firewall change) asks you first, with the same dialog as the Servonaut AI chat: yes/no, or typing RUN for a dangerous tool. A tool Servonaut does not know as read-only always asks.
 - `aws_call` asks with the typed confirmation whenever it can write: `mutate` set, or an operation that is not a read (reads are `describe_*`, `list_*` and the like).
 - A call whose arguments do not fit the tool (a wrong type, an unknown name) is refused before anything is shown. A call you declined is not asked again in the same turn.
-- The yes/no dialog also offers an **Allow all for this chat** button (no key, so typing cannot choose it). Later yes/no tools of that conversation then run without asking until you switch conversation, close the chat or restart the app. It is never saved. It never covers commands or dangerous tools, nor starting, stopping, rebooting or powering servers on or off (`aws_start_instance`, `aws_stop_instance`, `aws_reboot_instance`, `hetzner_power_on`, `hetzner_power_off`, `hetzner_shutdown`, `hetzner_reboot`, `ovh_start_instance`, `ovh_stop_instance`, `ovh_reboot_instance`): those ask every time, and their dialog does not offer the button.
+- The yes/no dialog also offers an **Allow all for this chat** button (no key, so typing cannot choose it). Later yes/no tools of that conversation then run without asking until you switch conversation, close the chat or restart the app. It is never saved. It never covers commands or dangerous tools, nor starting, stopping, rebooting or powering servers on or off (`aws_start_instance`, `aws_stop_instance`, `aws_reboot_instance`, `hetzner_power_on`, `hetzner_power_off`, `hetzner_shutdown`, `hetzner_reboot`, `ovh_start_instance`, `ovh_stop_instance`, `ovh_reboot_instance`, `server_start`, `server_stop`, `server_reboot`): those ask every time, and their dialog does not offer the button.
 - `chat_tool_auto_approve` (`readonly`, `standard` or `dangerous`, default `readonly`; Settings → AI chat → "Run without asking up to") lets tools run unasked for unattended use. `standard` runs state-changing tools without asking but still wants RUN typed for a dangerous one; `dangerous` runs everything the guard level allows. It never widens `chat_tool_guard_level`, the command blocklist still applies, and an invalid value counts as `readonly`. With it raised, server data and teammates' notes in the prompt could trigger actions with nobody checking.
 - If you decline, close the dialog, do not answer within `tool_confirm_timeout_seconds`, or switch to another conversation, the tool is not run and the model is told so.
 - Each answer is recorded in the MCP audit trail (`source` `ai_chat`, `provider` `own_key`, reason `user_approved`, `user_declined`, `confirm_timeout` and so on). A call run without asking has reason `auto_approved` and `approved_by` `setting` or `chat`.
@@ -759,6 +785,8 @@ These environment variables configure service endpoints and local runtime behavi
 | `SERVONAUT_PYPI_URL` | `https://pypi.org/pypi/servonaut/json` | PyPI JSON document read by the update check (pip and pipx installs) |
 | `SERVONAUT_RELEASE_MANIFEST_URL` | `https://releases.servonaut.dev/manifest/stable.json`, or `…/manifest/preview.json` for preview builds | Release manifest read by the update check of packaged builds, such as the desktop app. It must still be signed by a release key built into Servonaut |
 | `SERVONAUT_HETZNER_API_URL` | `https://api.hetzner.cloud/v1` | Hetzner Cloud API base URL, version path included |
+| `SERVONAUT_GCP_API_URL` | `https://compute.googleapis.com/compute/v1` | Compute Engine API base URL, version path included |
+| `SERVONAUT_GCP_TOKEN_URL` | `https://oauth2.googleapis.com/token` | Where a key file signs in |
 | `SERVONAUT_CONFIG_LOCK_WAIT_SECONDS` | `1` | Maximum wait to acquire the local configuration lock, from 0 to 30 seconds. Invalid values use the default |
 | `SERVONAUT_CONFIG_LOCK_POLL_SECONDS` | `0.05` | Time between local configuration lock attempts, from 0.01 to 1 second. Invalid values use the default |
 | `SERVONAUT_IP_API_URL` | `http://ip-api.com` | Base URL for IP geolocation lookups (CloudWatch IP info, `enrich_ips`) |
@@ -970,6 +998,7 @@ All runtime files are under `~/.servonaut/`:
 | `backups/` | Configuration backups: the last 5 saved versions, and the last 3 copies taken before an upgrade to a newer configuration format. List and restore them with `servonaut --list-backups` and `servonaut --restore-backup` |
 | `cache.json` | Cached AWS instance list |
 | `ovh_cache.json`, `hetzner_cache.json` | Cached OVHcloud and Hetzner Cloud server lists (when configured) |
+| `gcp_cache*.json`, `gcp_locations.*.json` | Cached Google Cloud server lists, and the project and zone of each server (ids only) |
 | `keywords.json` | Scan results store |
 | `command_history.json` | Saved commands and command history |
 | `chats/` | AI chat conversation history |
