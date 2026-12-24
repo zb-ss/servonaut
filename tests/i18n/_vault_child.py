@@ -12,7 +12,7 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from tests.i18n._child import page_texts, screen_texts, warnings
 
@@ -34,6 +34,7 @@ from servonaut.screens.secrets_setup import BwsInstallConfirmModal, SecretsSetup
 from servonaut.screens.ssh_ref_editor import SshRefEditorModal
 from servonaut.screens.vault_import_modal import VaultImportModal
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
+from servonaut.services import bws_onboarding
 from servonaut.services.bw_session_service import BwAuthState
 from servonaut.services.vault import display
 from tests._vault_target_harness import VAULT_A, FakeVaultService, settle, vault_screen
@@ -131,7 +132,6 @@ def _screens() -> dict[str, object]:
         "ssh keys": KeyManagementScreen(),
         "secrets": SecretsScreen(),
         "secrets list": SecretsListScreen(),
-        "secrets setup": SecretsSetupScreen(),
         "bitwarden keys": bw_vault_manager.BwVaultManagerScreen(),
     }
 
@@ -149,6 +149,27 @@ async def _vault_views(app: App, pilot) -> dict[str, dict]:
     return shown
 
 
+async def _setup_views(app: App, pilot) -> dict[str, dict]:
+    """The setup page with the tool installed, installable from here, and only by hand."""
+    states = {
+        "installed": (True, None),
+        "installable": (False, ["cargo", "install", "bws"]),
+        "by hand": (False, None),
+    }
+    shown = {}
+    for name, (installed, command) in states.items():
+        with (
+            patch.object(bws_onboarding, "bws_installed", return_value=installed),
+            patch.object(bws_onboarding, "bws_install_command", return_value=command),
+        ):
+            screen = SecretsSetupScreen()
+            await app.push_screen(screen)
+            await pilot.pause()
+            shown[f"secrets setup, {name}"] = {**page_texts(screen), **screen_texts(screen)}
+            await app.pop_screen()
+    return shown
+
+
 async def _collect() -> dict[str, object]:
     app = _Host()
     shown: dict[str, object] = {}
@@ -158,6 +179,7 @@ async def _collect() -> dict[str, object]:
             await pilot.pause()
             shown[name] = {**page_texts(screen), **screen_texts(screen)}
             await app.pop_screen()
+        shown.update(await _setup_views(app, pilot))
         shown.update(await _vault_views(app, pilot))
     return {
         "dialogs": shown, "values": VALUES, "service_words": SERVICE_WORDS, "warnings": warnings,

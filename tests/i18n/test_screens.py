@@ -198,7 +198,7 @@ def _left_in_english(shown: dict) -> list[tuple[str, str]]:
     return [entry for entry in left if entry[1]]
 
 
-_CODE = re.compile(r'"[^"]*"|\S*[/:_@=$<>\d-]\S*')
+_CODE = re.compile(r'`[^`]*`|"[^"]*"|\S*[/:_@=$<>\d-]\S*')
 _ENGLISH = re.compile(r"(?<![^\s(⟦])[A-Za-z]{3,}(?=[.,;:!?)]*(?:\s|⟧|$))")
 
 
