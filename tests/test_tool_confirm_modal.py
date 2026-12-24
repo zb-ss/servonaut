@@ -221,7 +221,7 @@ async def test_modal_confirm_returns_the_answer():
 
 @pytest.mark.asyncio
 async def test_cancelled_confirmation_never_pops_another_modal() -> None:
-    """Expiry cleanup leaves a newer topmost prompt in place."""
+    """An expired prompt leaves a newer one in place, then closes itself."""
     import asyncio
     from types import SimpleNamespace
 
@@ -243,11 +243,7 @@ async def test_cancelled_confirmation_never_pops_another_modal() -> None:
         await pilot.pause()
         assert app.screen is overlay and original in app.screen_stack
         overlay.dismiss()
-        await pilot.pause()
-        assert app.screen is original
-        await pilot.press("escape")
-        await pilot.pause()
-        assert original not in app.screen_stack
+        await wait_until(lambda: original not in app.screen_stack)
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ has subscribed, sent its handshake and said so.
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 from e2e.harness.waits import wait_for
@@ -91,6 +92,34 @@ def tool_call_event(
         "args": args,
         "guard_level": guard_level,
         "conversation_id": conversation_id,
+    }
+
+
+def agent_event(
+    request_id: str,
+    user_id: object,
+    name: str,
+    payload: dict[str, Any],
+    *,
+    target: str = "",
+    ttl_seconds: int = 60,
+    age_seconds: float = 0.0,
+) -> dict[str, Any]:
+    """A call of an AI agent connected to the hosted MCP endpoint.
+
+    It carries no ``tool_call_id`` and no ``source``; *name* is a relay verb
+    or any other tool. *age_seconds* dates it in the past, as for an event
+    delivered again long after it was published.
+    """
+    created = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=age_seconds)
+    return {
+        "id": request_id,
+        "user_id": user_id,
+        "type": name,
+        "target_server_id": target,
+        "payload": payload,
+        "created_at": created.isoformat(),
+        "ttl_seconds": ttl_seconds,
     }
 
 

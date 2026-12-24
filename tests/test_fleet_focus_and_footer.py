@@ -19,6 +19,7 @@ from textual.widgets import Input
 from servonaut.screens.instance_list import FleetSearchInput, InstanceListScreen
 from servonaut.widgets.instance_table import InstanceTable
 from servonaut.widgets.sidebar import Sidebar
+from tests._async_bounds import wait_until
 
 pytestmark = pytest.mark.usefixtures("navigation_open")
 
@@ -201,6 +202,12 @@ def _footer_layout(screen: Screen) -> tuple:
     return footer, keys, right_edge
 
 
+async def _drawn_footer(screen: Screen) -> tuple:
+    """The footer's layout once it lists its shortcuts; it fills in after the screen opens."""
+    await wait_until(lambda: any(key.region.width for key in _footer_layout(screen)[1]))
+    return _footer_layout(screen)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [80, 100, 120, 160, 220])
 async def test_every_footer_label_is_drawn_whole(width: int) -> None:
@@ -208,7 +215,7 @@ async def test_every_footer_label_is_drawn_whole(width: int) -> None:
     async with app.run_test(size=(width, 30)) as pilot:
         screen = await _open_fleet(pilot)
         await pilot.pause()
-        _, keys, right_edge = _footer_layout(screen)
+        _, keys, right_edge = await _drawn_footer(screen)
         assert keys, "the footer lists no shortcut"
         cut = [
             f"{key.key} {key.description}"
@@ -225,12 +232,12 @@ async def test_the_footer_refits_when_the_terminal_is_resized() -> None:
     app = _FleetHost()
     async with app.run_test(size=(220, 30)) as pilot:
         screen = await _open_fleet(pilot)
-        wide = {key.key for key in _footer_layout(screen)[1]}
+        wide = {key.key for key in (await _drawn_footer(screen))[1]}
         await pilot.resize_terminal(100, 30)
-        for _ in range(5):
-            await pilot.pause()
+        await wait_until(
+            lambda: set() < {key.key for key in _footer_layout(screen)[1]} < wide
+        )
         narrow = {key.key for key in _footer_layout(screen)[1]}
-        assert narrow < wide
         # The most useful shortcuts stay.
         assert {"o", "slash", "s"} <= narrow
 
@@ -240,7 +247,7 @@ async def test_shortcuts_left_out_of_the_footer_still_work() -> None:
     app = _FleetHost()
     async with app.run_test(size=(80, 30)) as pilot:
         screen = await _open_fleet(pilot)
-        shown = {key.key for key in _footer_layout(screen)[1]}
+        shown = {key.key for key in (await _drawn_footer(screen))[1]}
         assert "y" not in shown
         ran = []
         screen.action_copy_row = lambda: ran.append("copy")

@@ -865,6 +865,39 @@ class RelayExecutors:
         except Exception as exc:  # noqa: BLE001 - the refusal stands either way
             logger.warning("Could not audit a refused agent request: %s", exc)
 
+    def _audit_agent_verb(
+        self, request: CommandRequest, approval: str, status: str,
+    ) -> None:
+        """Record an agent's relay command that was allowed to run.
+
+        *approval* says who allowed it: ``on_screen`` or ``policy``. Never
+        raises: the command has run either way.
+        """
+        payload = request.payload if isinstance(request.payload, dict) else {}
+        args: Dict[str, Any] = {
+            'instance_id': str(request.target_server_id or ''),
+            'request_type': request.type.value,
+        }
+        for key in ('command', 'log_path', 'local_path', 'remote_path', 'direction'):
+            if key in payload:
+                args[key] = payload[key]
+        try:
+            if self._audit is None:
+                from servonaut.mcp.audit import AuditTrail
+
+                self._audit = AuditTrail(
+                    self._config_manager.get().mcp.audit_path,
+                    default_origin="relay",
+                )
+            self._audit.log(
+                request.type.value, args, '', status != "rejected",
+                "ok" if status == "success" else status,
+                source='relay', request_id=request.id,
+                approval=approval, status=status,
+            )
+        except Exception as exc:  # noqa: BLE001 - the result is still posted
+            logger.warning("Could not audit an agent's command: %s", exc)
+
     def _audit_ai_refusal(self, call: "ToolCall", reason: str) -> None:
         """Record an AI tool call refused before anything was sent; never raises."""
         try:

@@ -82,7 +82,7 @@ def _own_words(shown: dict) -> list[tuple[str, str]]:
     for dialog, groups in shown["dialogs"].items():
         for text in (text for group in groups.values() for text in group):
             text = _MARKS.sub("", text).strip()
-            if text not in shown["values"]:
+            if text and text not in shown["values"]:
                 texts.append((dialog, text))
     return texts
 
