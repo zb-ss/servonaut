@@ -76,6 +76,7 @@ class AiState:
         with self._lock:
             self._streams += 1
             self._tool_results: list[dict[str, Any]] = []
+            self._hosted_calls: set[str] = set()
             self._conversations: list[dict[str, Any]] = []
             self._exports: dict[str, str] = {}
             self._turns: deque[ChatTurn] = deque()
@@ -131,6 +132,17 @@ class AiState:
         with self._lock:
             rows = [dict(r) for r in self._tool_results]
         return [r for r in rows if tool_call_id is None or r["tool_call_id"] == tool_call_id]
+
+    def expect_hosted_call(self, tool_call_id: str) -> None:
+        """Note a call of an agent connected to the hosted MCP endpoint. It
+        belongs to no conversation: the service takes its result by the call
+        id alone."""
+        with self._lock:
+            self._hosted_calls.add(tool_call_id)
+
+    def is_hosted_call(self, tool_call_id: object) -> bool:
+        with self._lock:
+            return tool_call_id in self._hosted_calls
 
     def topups(self) -> list[dict[str, Any]]:
         """Top-up checkouts requested, oldest first."""
@@ -248,9 +260,10 @@ class AiState:
         return f"# {title}\n\nExported conversation {conversation_id}.\n"
 
 
-def tool_result_problem(body: dict[str, Any]) -> Optional[str]:
+def tool_result_problem(body: dict[str, Any], *, hosted: bool = False) -> Optional[str]:
     """Why the service would refuse this tool result, or None."""
-    for key in ("conversation_id", "tool_call_id"):
+    required = ("tool_call_id",) if hosted else ("conversation_id", "tool_call_id")
+    for key in required:
         if not isinstance(body.get(key), str) or not body[key]:
             return f"{key} is required"
     if body.get("status") not in TOOL_RESULT_STATUSES:
@@ -314,7 +327,8 @@ def add_routes(app: web.Application, store: ScenarioStore, state: AiState) -> No
 
     async def tool_result(request: web.Request) -> web.Response:
         body = await json_body(request)
-        problem = tool_result_problem(body)
+        hosted = state.is_hosted_call(body.get("tool_call_id"))
+        problem = tool_result_problem(body, hosted=hosted)
         if problem:
             return validation_failed(problem)
         state.record_tool_result(body)
