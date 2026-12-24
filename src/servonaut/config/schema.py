@@ -671,6 +671,11 @@ class AzureConfig:
 DEFAULT_HEARTBEAT_REJECTION_ALERT_AFTER = 3
 
 
+# Seconds of an agent call's window kept back for running the tool after a
+# late yes (``relay.agent_confirm_reserve_seconds``).
+DEFAULT_AGENT_CONFIRM_RESERVE_SECONDS = 15.0
+
+
 @dataclass
 class RelayConfig:
     """Mercure relay listener configuration.
@@ -703,6 +708,17 @@ class RelayConfig:
     # unlocks it. The default is read-only: a headless run runs the reading
     # tools until this is raised.
     ai_tool_auto_approve: str = "readonly"
+    # While the app is open, a call of an AI agent above the tier is asked
+    # about on screen. The question has to end early enough to run the tool
+    # and post its result before the service stops waiting; this many seconds
+    # of the call's window are kept back for that.
+    agent_confirm_reserve_seconds: float = DEFAULT_AGENT_CONFIRM_RESERVE_SECONDS
+
+    def __post_init__(self) -> None:
+        self.agent_confirm_reserve_seconds = _usable_seconds(
+            self.agent_confirm_reserve_seconds,
+            DEFAULT_AGENT_CONFIRM_RESERVE_SECONDS,
+        )
 
 
 # Defaults of the ``ssh.bw_*`` config keys (Bitwarden SSH key and ref timings).

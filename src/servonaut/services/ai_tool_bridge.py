@@ -708,6 +708,9 @@ class ToolCall:
     # (the user chose "Allow all for this chat" on it) or "allowed_for_chat"
     # (an earlier "Allow all for this chat" covered it, so nobody was asked).
     approval: str = ""
+    # A cap on the run's time limit, when whoever waits for the result has less
+    # left than the call asks for.
+    run_limit_seconds: Optional[int] = None
 
 
 @dataclass
@@ -869,12 +872,19 @@ class AIToolBridge(_FloorDangerousMixin):
     def _record_repeated_call(self, call: ToolCall) -> int:
         """Count this (tool, args) pair within its conversation; return count.
 
+        A call without a conversation (an agent's call over the relay, a
+        monitoring probe) is not counted and returns 0: such calls share no
+        model loop, and one shared counter that never resets would refuse an
+        ordinary repeated check for the rest of the session.
+
         Args are canonicalised via sorted-keys JSON so semantically equal
         dicts compare equal regardless of key order. Unserialisable args
         fall back to ``repr`` (never raises). Tracked conversations are
         bounded: the oldest is evicted beyond the cap.
         """
-        conv = call.conversation_id or "_no_conversation"
+        conv = call.conversation_id
+        if not conv:
+            return 0
         try:
             args_key = json.dumps(call.args, sort_keys=True, default=str)
         except Exception:  # noqa: BLE001 — canonicalisation must not raise
@@ -986,6 +996,19 @@ class AIToolBridge(_FloorDangerousMixin):
             )
             return await self._execute_local(call)
 
+        return self.refuse_unavailable(call)
+
+    @staticmethod
+    def can_dispatch(tool: str) -> bool:
+        """Whether this build has anything that runs *tool*."""
+        return (
+            tool in _RELAY_TOOL_TO_TYPE
+            or tool in _LOCAL_TOOL_HANDLERS
+            or tool == "ip_ban_status"
+        )
+
+    def refuse_unavailable(self, call: ToolCall) -> ToolResult:
+        """Answer a call of a tool that this build cannot run, with its audit row."""
         hint = UNAVAILABLE_TOOL_HINTS.get(
             call.tool,
             f"Tool {call.tool!r} is not available in this CLI build.",
@@ -1246,9 +1269,12 @@ class AIToolBridge(_FloorDangerousMixin):
         """The time limit a call runs under: its ``ttl_seconds``, or the default."""
         raw = call.args.get("ttl_seconds")
         try:
-            return int(raw) if raw else self._default_ttl_seconds
+            seconds = int(raw) if raw else self._default_ttl_seconds
         except (TypeError, ValueError):
-            return self._default_ttl_seconds
+            seconds = self._default_ttl_seconds
+        if call.run_limit_seconds is None:
+            return seconds
+        return min(seconds, call.run_limit_seconds)
 
     def _resolve_guard_level(self, call: ToolCall) -> None:
         """Set ``call.guard_level`` to the level the call runs at.
@@ -1373,6 +1399,10 @@ class AIToolBridge(_FloorDangerousMixin):
                 "Failed to audit %s for tool %s", reason, call.tool,
             )
 
+    def refuse(self, call: ToolCall, *, reason: str, message: str) -> ToolResult:
+        """Refuse *call* before it is looked at, with its audit row."""
+        return self._deny_with_audit(call, reason=reason, error_message=message)
+
     async def post_tool_result(self, result: ToolResult) -> None:
         """POST the result envelope to ``/api/ai/chat/tool-result``.
 
@@ -1419,9 +1449,11 @@ class AIToolBridge(_FloorDangerousMixin):
             "bytes": compacted_bytes,
         }
         # Only include error when status implies one — keeps the wire
-        # shape minimal for the common ok / denied paths.
-        if result.status == "error" and result.error:
-            body["error"] = result.error
+        # shape minimal for the common ok / denied paths. The service shows
+        # an agent nothing but this field for a timeout.
+        reason = result.error or (raw_result if result.status == "timeout" else "")
+        if result.status in ("error", "timeout") and reason:
+            body["error"] = reason
 
         # One log line per POST: the compaction stats are a no-op for
         # small bodies (original==final, runs_collapsed=0, truncated=False)
