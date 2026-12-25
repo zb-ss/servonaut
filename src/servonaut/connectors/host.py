@@ -583,8 +583,24 @@ class ConnectorHost:
         await asyncio.wait([process.stop()])
 
     def _failed(self, process: ConnectorProcess) -> None:
-        self._policy.failed(_key(process.spec), process.spec.fingerprint)
+        spec = process.spec
+        suspended = self._policy.failed(_key(spec), spec.fingerprint)
         self._drop(process)
+        if suspended and spec.release is not None:
+            self._spawn(self._check_files(spec))
+
+    async def _check_files(self, spec: LaunchSpec) -> None:
+        """After too many failed starts: are the installed files still whole?"""
+        from servonaut.connectors.install import releases
+
+        if await asyncio.to_thread(releases.is_unchanged, spec.release):
+            return
+        self._policy.refuse(
+            _key(spec), spec.fingerprint,
+            f"The files of {spec.manifest.title} have changed since it was installed, "
+            "so it is not started. Install it again: servonaut connector install "
+            f"{spec.manifest.id} --reinstall",
+        )
 
     def _gone(self, process: ConnectorProcess) -> None:
         self._all.discard(process)

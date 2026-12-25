@@ -432,6 +432,23 @@ def tree_digest(folder: Path) -> str:
     return total.hexdigest()
 
 
+def is_unchanged(release: ReleaseRef) -> bool:
+    """Whether the environment of *release* is as it was built.
+
+    True also when that can't be found out: nothing is then held against it.
+    """
+    folder = release_path(release.root, release.family, release.name)
+    try:
+        with hold(release.root, release.family, release.name):
+            record = read_record(folder)
+            if record is None:
+                return False
+            return tree_digest(folder / "venv") == record.get("tree_sha256")
+    except (OSError, FileLockTimeout) as exc:
+        logger.warning("The files of %s could not be checked: %s", release.family, exc)
+        return True
+
+
 def write_record(folder: Path, record: Mapping[str, str]) -> None:
     write_file(folder / RECORD_FILE, json.dumps(dict(record), sort_keys=True).encode("utf-8"))
 

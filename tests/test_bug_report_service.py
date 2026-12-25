@@ -689,3 +689,33 @@ def test_public_exports_importable() -> None:
         BugReportReceipt,
         BugReportSubmissionError,
     )
+
+
+def test_a_report_tells_of_the_marketplace_without_saying_which_connector(tmp_path, monkeypatch):
+    from servonaut.connectors import store
+    from servonaut.services import bug_report_service
+
+    monkeypatch.setattr(store, "default_root", lambda: tmp_path)
+    assert bug_report_service._marketplace_summary() is None
+    (tmp_path / "index").mkdir()
+
+    summary = bug_report_service._marketplace_summary()
+
+    assert set(summary) == {
+        "list_stored", "list_age_days", "last_error", "installer_version", "python_version",
+    }
+    assert summary["list_stored"] is False and summary["list_age_days"] is None
+    assert summary["installer_version"] and summary["python_version"]
+
+
+@pytest.mark.parametrize("path", [
+    "/opt/x/.servonaut/connectors/releases/madecloud/1.0.0-abc/venv/lib/api.py",
+    "C:\\\\data\\\\connectors\\\\homes\\\\madecloud\\\\lab\\\\cache.json",
+])
+def test_a_report_does_not_name_connector_folders(path):
+    from servonaut.services.report_scrubber import InventoryScrubber
+
+    scrubbed = InventoryScrubber.from_inventory([], None, []).scrub_text(f'File "{path}", line 3')
+
+    assert "<connector>" in scrubbed and "madecloud" not in scrubbed
+    assert "line 3" in scrubbed

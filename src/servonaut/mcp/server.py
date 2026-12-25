@@ -677,6 +677,11 @@ def create_mcp_server():
         # name == method name; tool_schemas.py is the sole registry). Delegated
         # to _dispatch_tool so a throwing handler returns an error instead of
         # crashing the stdio loop and dropping the whole session.
+        if _connector_handler(tools, name) is not None:
+            from servonaut.connectors import upkeep
+
+            # Before a connector may be started: is the list still current?
+            upkeep.start(config_manager.get())
         return await _dispatch_tool(
             tools,
             name,
@@ -687,10 +692,23 @@ def create_mcp_server():
             install_watch=install_watch,
         )
 
+    server.config_manager = config_manager
     server.servonaut_tools = tools
     server.reconnect_hint = reconnect
     server.install_watch = install_watch
     return server
+
+
+async def _look_after_connectors(server) -> None:
+    """Refresh the connector list while the server runs, so that a block applies."""
+    from servonaut.connectors import upkeep
+
+    # A stand-in server, as tests use, comes without settings of its own.
+    config_manager = getattr(server, "config_manager", None)
+    while config_manager is not None:
+        config = config_manager.get()
+        upkeep.start(config)
+        await asyncio.sleep(upkeep.interval_seconds(config))
 
 
 async def run_server() -> None:
@@ -732,6 +750,7 @@ async def run_server() -> None:
 
     from servonaut.services.team_policy_refresh import kept_fresh
 
+    looking_after = asyncio.create_task(_look_after_connectors(server))
     try:
         # The entry point already configures UTF-8. Share those text streams:
         # the SDK's temporary wrappers otherwise close their shared buffers,
@@ -743,6 +762,7 @@ async def run_server() -> None:
         ):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
+        looking_after.cancel()
         from servonaut.connectors import registration
 
         registration.shutdown()
