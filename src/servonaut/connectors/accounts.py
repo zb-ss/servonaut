@@ -202,6 +202,23 @@ def live_fingerprints(config: "AppConfig") -> Dict[Tuple[str, str], str]:
     return live
 
 
+def account_state(config: "AppConfig", family: str, uid: str) -> str:
+    """``ready``, or why the account can't be used, as a code."""
+    use_config(config)
+    for name, index, account in _enabled_accounts(config):
+        if name == family and account.uid == uid:
+            if (family, index) in connector_account_problems(config):
+                return "label_invalid"
+            try:
+                _spec_for(family, uid)
+            except LaunchError as exc:
+                return exc.code
+            except StoreError:
+                return "unavailable"
+            return "ready"
+    return "switched_off"
+
+
 def account_snapshot(config: "AppConfig") -> List[SavedAccount]:
     """Every configured account, switched on or not.
 

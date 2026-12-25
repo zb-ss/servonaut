@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Coroutine, Dict, List, Mapping, Optional, Set
 
-from servonaut.connectors.backend import read_first_page
+from servonaut.connectors.backend import ConnectorBackend, read_first_page
 from servonaut.connectors.errors import ConnectorRefused, NoAnswer
 from servonaut.connectors.launch import LaunchSpec
 from servonaut.connectors.limits import HostLimits
@@ -54,9 +54,10 @@ class ProbeReport:
 
     error: Optional[ProviderError]
     described: Any  # ``session.Described``; None when it did not start
-    listing: Optional[ServerListing]  # the first page
+    listing: Optional[ServerListing]  # the first page, or all of them
     seconds: float
     stderr_tail: tuple
+    start_seconds: Optional[float] = None  # until it had described itself
 
 
 def _key(spec: LaunchSpec) -> Key:
@@ -65,6 +66,18 @@ def _key(spec: LaunchSpec) -> Key:
 
 def _unavailable(message: str) -> ProviderError:
     return ProviderError(ErrorCode.PROVIDER_UNAVAILABLE, message)
+
+
+class _OpenSession:
+    """A caller for a backend that has one process of its own."""
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+
+    async def call(
+        self, spec: LaunchSpec, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> dict:
+        return await self._session.call(tool, arguments, timeout)
 
 
 class ConnectorHost:
@@ -136,12 +149,15 @@ class ConnectorHost:
         """
         return await self._on_host(lambda: self._call(spec, tool, arguments, timeout))
 
-    async def probe(self, spec: LaunchSpec) -> ProbeReport:
+    async def probe(self, spec: LaunchSpec, *, full: bool = False) -> ProbeReport:
         """Test an account with a process of its own, which is stopped again.
 
         A success ends a back-off or suspension of the account.
+
+        Args:
+            full: List every page, not only the first.
         """
-        return await self._on_host(lambda: self._probe(spec))
+        return await self._on_host(lambda: self._probe(spec, full))
 
     def states(self) -> List[ProcessState]:
         """The processes there are. Blocks: not for an event loop's thread."""
@@ -445,12 +461,16 @@ class ConnectorHost:
 
     # -- the test of an account ------------------------------------------------
 
-    async def _probe(self, spec: LaunchSpec) -> ProbeReport:
+    async def _probe(self, spec: LaunchSpec, full: bool) -> ProbeReport:
         info, began = ProcessInfo(), time.monotonic()
         described = listing = error = None
+        started: List[float] = []
+        limit = self._limits.test_timeout_seconds
+        if full:
+            limit += self._limits.listing_timeout_seconds
         try:
             described, listing = await asyncio.wait_for(
-                self._visit(spec, info), self._limits.test_timeout_seconds,
+                self._visit(spec, info, full, started), limit,
             )
         except asyncio.TimeoutError:
             error = _unavailable(f"{spec.manifest.title} did not finish the test in time.")
@@ -461,9 +481,14 @@ class ConnectorHost:
         if error is None:
             self._policy.forget(_key(spec))
         tail = stderr_tail(info, self._limits.transport, spec.secrets)
-        return ProbeReport(error, described, listing, time.monotonic() - began, tuple(tail))
+        return ProbeReport(
+            error, described, listing, time.monotonic() - began, tuple(tail),
+            started[0] - began if started else None,
+        )
 
-    async def _visit(self, spec: LaunchSpec, info: ProcessInfo) -> tuple:
+    async def _visit(
+        self, spec: LaunchSpec, info: ProcessInfo, full: bool, started: List[float],
+    ) -> tuple:
         from servonaut.connectors.session import open_session  # loads ``mcp``
 
         try:
@@ -473,13 +498,25 @@ class ConnectorHost:
         async with open_session(
             spec, spec.manifest, self._limits, info, supervisor=supervisor,
         ) as session:
-            listing = None
-            if "list" in session.described.capabilities:
-                page = await session.call(
-                    "servonaut_list_servers", {}, self._limits.call_timeout_seconds,
-                )
-                listing = read_first_page(spec, self._limits, page)
-            return session.described, listing
+            started.append(time.monotonic())
+            return session.described, await self._listing(spec, session, full)
+
+    async def _listing(
+        self, spec: LaunchSpec, session: Any, full: bool,
+    ) -> Optional[ServerListing]:
+        capabilities = session.described.capabilities
+        if "list" not in capabilities:
+            return None
+        if full:
+            backend = ConnectorBackend(
+                spec.manifest.title, lambda: spec, capabilities, self._limits,
+                _OpenSession(session),
+            )
+            return await backend.list_servers()
+        page = await session.call(
+            "servonaut_list_servers", {}, self._limits.call_timeout_seconds,
+        )
+        return read_first_page(spec, self._limits, page)
 
 
 _host: Optional[ConnectorHost] = None
