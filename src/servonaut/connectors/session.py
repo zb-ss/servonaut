@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
-from datetime import timedelta
 from pathlib import Path
 from typing import (
     Any, AsyncIterator, Dict, FrozenSet, Iterator, Mapping, NoReturn, Optional, Tuple,
@@ -35,8 +34,6 @@ LIST_SERVERS = "servonaut_list_servers"
 SERVER_STATE = "servonaut_server_state"
 POWER = "servonaut_power"
 _CONTRACT_TOOLS = (DESCRIBE, LIST_SERVERS, SERVER_STATE, POWER)
-# What the client reports when no answer arrived, its own deadline included.
-_LOST_CODES = (types.CONNECTION_CLOSED, 408)
 _CLOSED = (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
 _VERSION_MAX = 32
 # More capabilities than there are; the rest of a longer list is not read.
@@ -191,10 +188,8 @@ class ConnectorSession:
     async def _request(self, tool: str, arguments: Dict[str, Any], timeout: float) -> dict:
         try:
             result = await asyncio.wait_for(
-                self._client.call_tool(
-                    tool, arguments, read_timeout_seconds=timedelta(seconds=timeout),
-                ),
-                timeout,
+                # No deadline for the client: with two, either could come first.
+                self._client.call_tool(tool, arguments), timeout,
             )
         except asyncio.TimeoutError:
             raise NoAnswer(
@@ -212,7 +207,7 @@ class ConnectorSession:
         """Say in the app's words why the client raised."""
         title = self._manifest.title
         closed = isinstance(exc, _CLOSED) or (
-            isinstance(exc, McpError) and exc.error.code in _LOST_CODES
+            isinstance(exc, McpError) and exc.error.code == types.CONNECTION_CLOSED
         )
         if self._info.failure is None and not closed:
             raise NoAnswer(

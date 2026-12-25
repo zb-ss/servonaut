@@ -164,6 +164,21 @@ async def test_no_answer(tmp_path):
     assert "did not answer within 1 seconds" in error.message
 
 
+async def test_no_answer_is_said_as_that_however_late_the_app_notices(tmp_path, monkeypatch):
+    """The client library has no deadline of its own that could come first."""
+    wait_for = asyncio.wait_for
+
+    async def slow(awaitable, timeout):
+        return await wait_for(awaitable, timeout + 1.0)
+
+    async with started(spec("hang", tmp_path)) as (session, _info):
+        monkeypatch.setattr(asyncio, "wait_for", slow)
+        with pytest.raises(NoAnswer) as caught:
+            await session.call(*_STATE, 0.5)
+        monkeypatch.undo()
+    assert "did not answer within 0.5 seconds" in caught.value.message
+
+
 async def test_exit_in_the_middle_of_a_call(tmp_path):
     error, info = await _call_fails(spec("crash", tmp_path))
     assert isinstance(error, NoAnswer) and error.stop_process
