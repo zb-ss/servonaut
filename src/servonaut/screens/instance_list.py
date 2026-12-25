@@ -21,6 +21,7 @@ from textual.widgets import Button, Footer, Input, Label, Static, TextArea
 from textual.worker import Worker, WorkerState
 
 from servonaut.i18n import tr, trc, trn
+from servonaut.providers.asked import asked_by_user
 from servonaut.providers.descriptors import registered, title_for
 from servonaut.providers.rows import ssh_hints
 from servonaut.services.connection_service import hinted_login
@@ -1049,8 +1050,9 @@ class InstanceListScreen(ButtonKeysMixin, WorkspaceScreen):
         self._begin_load(family)
         self._expect_team_memory_load(family)
         name = _PROVIDER_WORKER_PREFIX + family
+        listing = inventory.fetch_instances_cached(force_refresh=True)
         self._run_load(
-            family, inventory.fetch_instances_cached(force_refresh=True),
+            family, asked_by_user(listing) if asked else listing,
             # Its own group: an exclusive AWS restart must not cancel it.
             name=name, group=name, exclusive=True, exit_on_error=False,
         )

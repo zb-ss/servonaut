@@ -7,6 +7,7 @@ holds a token, a key or a file path.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import ssl
@@ -204,8 +205,11 @@ def _rate_limited(headers: Mapping[str, str], detail: Mapping[str, str]) -> GcpE
 
 def _retry_after(headers: Mapping[str, str]) -> float:
     for name, value in headers.items():
-        if name.lower() == "retry-after" and value.strip().isdigit():
-            return float(value.strip())
+        text = value.strip()
+        # isdigit() alone also accepts digits that float() refuses.
+        if name.lower() == "retry-after" and text.isascii() and text.isdigit():
+            seconds = float(text)
+            return seconds if math.isfinite(seconds) else DEFAULT_RETRY_AFTER_SECONDS
     return DEFAULT_RETRY_AFTER_SECONDS
 
 

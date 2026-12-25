@@ -165,7 +165,7 @@ def _environment(
 ) -> Dict[str, str]:
     """All a command of the installer gets; nothing else of ours reaches it."""
     # The private names of ``launch`` become public once both live on one branch.
-    env = launch._system_variables(parent_env, os_name)
+    env = launch.system_variables(parent_env, os_name)
     names = launch._PROXIES + launch._CERTIFICATES
     if os_name != "nt":  # Windows names have no case
         names += tuple(name.lower() for name in launch._PROXIES)

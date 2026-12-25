@@ -1,9 +1,10 @@
 """The connector transport for Linux and macOS; see :mod:`.transport`.
 
 The process started is the supervisor, in its own session. It runs the
-connector on the same three pipes and ends everything below it when it is
-signalled or when the lifeline pipe closes, which the kernel does for us if
-the app dies.
+connector on the same three pipes and ends what is below it when the connector
+exits, when it is signalled or when the lifeline pipe closes, which the kernel
+does for us if the app dies. On macOS it can miss a detached child; see
+:mod:`.supervisor`.
 
 The handling of the pipes here is also the Windows transport's.
 
@@ -231,7 +232,9 @@ class _Connection:
         """Kill what is left in the supervisor's group, once.
 
         Only called while the supervisor runs or right after its end was seen:
-        later its number may belong to another process group of the user.
+        later its number may belong to another process group of the user. It is
+        needed after that end too: a killed supervisor leaves the connector in
+        the group, and while the group has a member its number is not reused.
         """
         if self._group_killed:
             return

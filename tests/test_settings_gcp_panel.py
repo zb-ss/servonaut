@@ -359,7 +359,7 @@ ERRORS = [
     (dict(label="main"), "gcp_account_label", "already used by AWS"),
     (dict(sign_in="key_file", key_file=""), "gcp_account_key_file", "Choose a key file"),
     (dict(projects=[]), "gcp_account_projects", "at least one project ID"),
-    (dict(projects=["My Project"]), "gcp_account_projects", "My Project is not a project ID"),
+    (dict(projects=["My Project"]), "gcp_account_projects", "Project entry 1 is not a project ID"),
     (dict(projects=["example-shop"]), "gcp_account_projects", "already listed by the account gcp"),
     (dict(zones="europe_west"), "gcp_account_zones", "europe_west is not a zone name"),
     (dict(user="not valid!"), "gcp_account_ssh_user", "not a valid SSH user name"),
@@ -809,6 +809,33 @@ def test_failures_come_first_and_the_fine_projects_share_one_line() -> None:
     assert lines[2].startswith("example-web: 1 server. Start, stop and reset are not allowed")
     assert lines[3] == "2 projects are fine. Servers found: 5."
     assert len(lines) == 4
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_a_rejected_id_is_named_by_its_place_in_the_result(demo: bool) -> None:
+    app = MagicMock(demo_mode=demo, redaction_service=RedactionService())
+    row = ProjectCheck(
+        "Project entry 2", None, None, GcpReason.PROJECT_NOT_FOUND, "", entry=2,
+    )
+
+    lines = report_lines(app, AppConfig(), _report(row))
+
+    assert any(line.startswith("Project entry 2: no such project") for line in lines)
+
+
+@pytest.mark.asyncio
+async def test_the_form_does_not_repeat_a_rejected_id(tmp_path: Path) -> None:
+    secret = "Zz9~made.up-secret_value/not=an+id"
+    app = Host(_manager(tmp_path, GCPConfig(enabled=True)))
+    async with app.run_test(size=(160, 50)) as pilot:
+        panel = await _ready(app, pilot)
+        await _open(pilot, panel, None)
+        await _fill(pilot, panel, label="lab", projects=["example-tools", secret])
+        await _save_form(pilot, panel)
+        shown = str(panel.query_one("#gcp_account_form_error", Static).render())
+
+        assert "Project entry 2 is not a project ID" in shown
+        assert secret not in shown
 
 
 @pytest.mark.parametrize("report,expected", [

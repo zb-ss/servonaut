@@ -25,6 +25,7 @@ from typing import (
 from servonaut.config.schema import mutation_confirm_ttl_seconds
 from servonaut.connectors import accounts, registration
 from servonaut.connectors.errors import (
+    ChangeStillRunning,
     NoAnswer,
     NoAnswerInTime,
     scrubbed_lines,
@@ -37,6 +38,7 @@ from servonaut.connectors.store import StoreError
 from servonaut.connectors.text import outside_text
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.providers.contract import ProviderError
+from servonaut.providers.scrub import REDACTED
 
 if TYPE_CHECKING:
     from servonaut.config.schema import AppConfig, ConnectorAccount
@@ -156,7 +158,6 @@ class ConnectorTools:
         self._audit = audit
         # token -> (expiry, what it confirms), oldest first
         self._staged: Dict[str, Tuple[float, tuple]] = {}
-        self._locks: Dict[Tuple[str, str], asyncio.Lock] = {}
 
     # -- listing -----------------------------------------------------------
 
@@ -338,13 +339,13 @@ class ConnectorTools:
     ) -> str:
         from servonaut.connectors.host import get_host
 
-        lock = self._locks.setdefault((tool.family, spec.uid), asyncio.Lock())
         try:
-            async with lock:  # one change at a time per account
-                answer = await get_host(limits).call_tool(
-                    spec, tool.tool, arguments, limits.tool_call_timeout_seconds,
-                )
+            answer = await get_host(limits).call_tool(
+                spec, tool.tool, arguments, limits.tool_call_timeout_seconds,
+            )
             return _output(tool, answer, spec.secrets, limits)
+        except ChangeStillRunning as exc:
+            raise _Refused("change_running", f"Error: {exc.message}") from None
         except NoAnswer as exc:
             reason = "timeout" if isinstance(exc, NoAnswerInTime) else _code(exc)
             raise _Refused(
@@ -471,7 +472,7 @@ def _shown_arguments(arguments: Dict[str, Any], hidden: Sequence[str]) -> str:
     """
     text = json.dumps(arguments, sort_keys=True, ensure_ascii=False)
     for secret in sorted(hidden, key=len, reverse=True):
-        text = text.replace(json.dumps(secret, ensure_ascii=False)[1:-1], "<redacted>")
+        text = text.replace(json.dumps(secret, ensure_ascii=False)[1:-1], REDACTED)
     return FORBIDDEN_IN_TEXT.sub(_escaped, text)
 
 

@@ -1,4 +1,4 @@
-"""Run a connector, and leave nothing of it behind.
+"""Run a connector, and end what it started.
 
 Started by the app between itself and a connector (Linux and macOS)::
 
@@ -7,12 +7,16 @@ Started by the app between itself and a connector (Linux and macOS)::
 ``<options>`` is JSON: ``v`` (1), ``lifeline_fd``, ``grace`` in seconds and
 ``env``, the names of the variables the connector gets.
 
-Every process below the connector is ended when the connector exits, when the
+The processes below the connector are ended when the connector exits, when the
 supervisor is told to stop, and when the app is gone for any reason: the app
 holds the other end of the lifeline and never writes to it, so end of file
 means it has died. On Linux the supervisor is a child subreaper, so a child
 that started its own session is still found. macOS has no such thing: a child
-that detached and outlived its parent is not found there.
+that started its own session and outlived its parent is not found there. That
+includes a normal stop, where the connector exits as soon as its input closes.
+
+This clears up after accidents. It does not hold a connector that means to stay:
+that one runs as the user and can stop or kill this process first.
 
 It runs under the connector's interpreter, so it uses the standard library
 only, is started without ``site`` and supports Python 3.10 and later.
@@ -31,7 +35,10 @@ from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 _OPTIONS_VERSION = 1
 _PR_SET_CHILD_SUBREAPER = 36
-_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# By name: Windows, where this file never runs, has no SIGHUP to read it with.
+_STOP_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGTERM", "SIGINT", "SIGHUP") if hasattr(signal, name)
+)
 # How long to sleep while waiting for something to happen.
 _POLL_SECONDS = 0.02
 # How long processes that were sent SIGKILL are waited for.

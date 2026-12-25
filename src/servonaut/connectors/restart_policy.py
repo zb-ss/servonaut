@@ -44,13 +44,18 @@ class RestartPolicy:
             record = self._records[key] = _Record(fingerprint)
         return record
 
-    def check(self, key: Key, fingerprint: str, title: str) -> None:
-        """Raises ProviderError while the account's process must not start."""
+    def check(self, key: Key, fingerprint: str, title: str, *, asked: bool = False) -> None:
+        """Raises ProviderError while the account's process must not start.
+
+        Args:
+            asked: The user asked for this, so a wait does not hold it back: the
+                connector may have been repaired. A refusal stays.
+        """
         record = self._record(key, fingerprint)
         if record.refused:
             raise ProviderError(ErrorCode.INVALID_SETTINGS, record.refused)
         rest = record.blocked_until - self._clock()
-        if rest > 0:
+        if rest > 0 and not asked:
             raise ProviderError(
                 ErrorCode.PROVIDER_UNAVAILABLE,
                 f"{title} failed and is not started again for {math.ceil(rest)} seconds.",
@@ -69,7 +74,9 @@ class RestartPolicy:
             record.blocked_until = now + self.limits.restart_suspend_seconds
             return
         wait = self.limits.restart_backoff_seconds * 2 ** (len(failures) - 1)
-        record.blocked_until = now + min(wait, self.limits.restart_backoff_max_seconds)
+        wait = min(wait, self.limits.restart_backoff_max_seconds)
+        # A try the user asked for must not shorten a suspension that runs.
+        record.blocked_until = max(record.blocked_until, now + wait)
 
     def refuse(self, key: Key, fingerprint: str, why: str) -> None:
         self._record(key, fingerprint).refused = why

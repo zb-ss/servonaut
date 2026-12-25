@@ -94,7 +94,9 @@ def test_a_missing_permission_is_named() -> None:
 @pytest.mark.parametrize(
     "headers,seconds",
     [({"Retry-After": "7"}, 7.0), ({"retry-after": "9"}, 9.0), ({}, 60.0),
-     ({"Retry-After": "Wed, 01 Jan 2020 00:00:00 GMT"}, 60.0)],
+     ({"Retry-After": "Wed, 01 Jan 2020 00:00:00 GMT"}, 60.0),
+     # A digit float() refuses, and a number too large for one.
+     ({"Retry-After": "\u00b2"}, 60.0), ({"Retry-After": "9" * 400}, 60.0)],
 )
 def test_a_rate_limit_says_when_to_retry(headers, seconds) -> None:
     assert answer(429, body(), headers).retry_after_seconds == seconds

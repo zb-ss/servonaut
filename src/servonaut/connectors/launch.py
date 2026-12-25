@@ -21,9 +21,10 @@ from urllib.parse import unquote, urlsplit
 
 from servonaut.config.schema import ConnectorAccount
 from servonaut.config.secrets import resolve_secret
+from servonaut.connectors.interpreter import is_own_interpreter
 from servonaut.connectors.limits import HostLimits
 from servonaut.connectors.manifest import Manifest, Setting
-from servonaut.connectors.store import Record
+from servonaut.connectors.store import Record, outdated_message
 from servonaut.connectors.transport import start_command
 
 _LOCALE = ("LANG", "LC_ALL", "LC_CTYPE")
@@ -45,8 +46,8 @@ class LaunchError(Exception):
     """Why a connector can't be started for this account.
 
     Attributes:
-        code: ``record_outdated``, ``interpreter_missing`` or
-            ``setting_invalid``.
+        code: ``record_outdated``, ``interpreter_missing``,
+            ``interpreter_own`` or ``setting_invalid``.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -75,7 +76,7 @@ def build_command(record: Record) -> Tuple[str, ...]:
     """The connector's command.
 
     Raises:
-        LaunchError: The recorded interpreter is not there.
+        LaunchError: The recorded interpreter is not there, or is the app's own.
     """
     python = record.python
     # Not resolved: a virtual environment's interpreter is a link, and only
@@ -84,6 +85,12 @@ def build_command(record: Record) -> Tuple[str, ...]:
         raise LaunchError(
             "interpreter_missing",
             f"The Python that runs {record.title} is missing. Add the connector again.",
+        )
+    if is_own_interpreter(python):
+        raise LaunchError(
+            "interpreter_own",
+            f"{record.title} is set to run with the Python of Servonaut itself, which "
+            "no connector may. Add it again with an environment of its own.",
         )
     return start_command(python, "-m", record.module)
 
@@ -127,7 +134,10 @@ def _resolved_secret(account: ConnectorAccount, setting: Setting, value: str) ->
         # Not chained: the cause holds a byte of the file or the user's name.
         raise _invalid(account, setting, "names a file that can't be read") from None
     if not resolved:
-        raise _invalid(account, setting, "is empty: check the variable or file it names")
+        raise _invalid(
+            account, setting,
+            "has no value: its variable is not set, or its file is missing or empty",
+        )
     return resolved
 
 
@@ -199,7 +209,7 @@ def _folder_variables(home: Path, os_name: str) -> Dict[str, str]:
     }
 
 
-def _system_variables(parent_env: Mapping[str, str], os_name: str) -> Dict[str, str]:
+def system_variables(parent_env: Mapping[str, str], os_name: str) -> Dict[str, str]:
     """The fixed ``PATH`` and the few variables of ours that are copied."""
     copied = _LOCALE + (_WINDOWS_COPIED if os_name == "nt" else ())
     env = {name: parent_env[name] for name in copied if name in parent_env}
@@ -298,13 +308,10 @@ def _check_size(account: ConnectorAccount, env: Mapping[str, str]) -> None:
 
 
 def _check_record(record: Record, manifest: Manifest) -> None:
-    """A manifest that became another connector's is not run under this record."""
-    recorded = (record.id, record.family, record.module)
-    if (manifest.id, manifest.family, manifest.module) != recorded:
-        raise LaunchError(
-            "record_outdated",
-            f"{record.title} has changed since it was added. Add the connector again.",
-        )
+    """Only the manifest that was added is run under this record."""
+    changed = outdated_message(record, manifest)
+    if changed:
+        raise LaunchError("record_outdated", changed)
 
 
 def build_spec(
@@ -324,7 +331,7 @@ def build_spec(
     _check_record(record, manifest)
     argv = build_command(record)
     network, hidden, notices = _network_variables(account, limits, parent_env, os_name)
-    env = {**_system_variables(parent_env, os_name), **network}
+    env = {**system_variables(parent_env, os_name), **network}
     env.update(_folder_variables(home, os_name))
     secret_keys = set()
     for setting in manifest.settings:

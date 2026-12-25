@@ -5,11 +5,11 @@ No ``mcp`` here, so that the backend can be built without loading the client.
 
 from __future__ import annotations
 
-from typing import Optional, Sequence, Set
+from typing import Optional, Sequence, Set, Tuple
 
 from servonaut.connectors.text import outside_lines, outside_text
 from servonaut.providers.contract import ErrorCode, ProviderError
-from servonaut.providers.scrub import scrub
+from servonaut.providers.scrub import REDACTED, scrub
 
 # How much of a connector's text is read at all; far more than is shown.
 _SHOWN_RAW_MAX = 4000
@@ -40,6 +40,10 @@ class NoAnswerInTime(NoAnswer):
     """No answer within the time the call had."""
 
 
+class ChangeStillRunning(ProviderError):
+    """An earlier change of the account has not ended; nothing was sent."""
+
+
 class ConnectorRefused(Exception):
     """A connector that is not used until its record or settings change.
 
@@ -68,7 +72,7 @@ def _needles(secrets: Sequence[str]) -> Set[str]:
     return found
 
 
-def _before_half_a_secret(text: str, needles: Set[str]) -> str:
+def _before_half_a_secret(text: str, needles: Sequence[str]) -> str:
     """*text*, which was cut, without what may be the start of a secret at its end."""
     end = len(text)
     for needle in needles:
@@ -115,5 +119,25 @@ def scrubbed_lines(value: str, secrets: Sequence[str]) -> str:
     needles.discard("")
     # Longest first, so a secret holding another one is removed whole.
     for needle in sorted(needles, key=len, reverse=True):
-        text = text.replace(needle, "<redacted>")
+        text = text.replace(needle, REDACTED)
     return text
+
+
+def hiding(secrets: Sequence[str]) -> Tuple[str, ...]:
+    """What :func:`without` looks for, the longest first; made once per listing."""
+    return tuple(sorted(_needles(secrets), key=len, reverse=True))
+
+
+def without(value: str, needles: Sequence[str], limit: int, raw_max: int) -> str:
+    """A field of a connector as one line of at most *limit*, without secrets.
+
+    Only its first *raw_max* characters are read. Unlike :func:`shown` this is
+    not cut to the length of a message.
+    """
+    text = outside_text(value[:raw_max], raw_max)
+    if len(value) > raw_max:
+        text = _before_half_a_secret(text, needles)
+    # Before the cut, which could otherwise leave half of one.
+    for needle in needles:
+        text = text.replace(needle, REDACTED)
+    return text[:limit].rstrip(" ")

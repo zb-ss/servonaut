@@ -28,7 +28,7 @@ from typing import (
 
 import httpx
 
-from servonaut.config.gcp_accounts import GcpAccountSettings
+from servonaut.config.gcp_accounts import GcpAccountSettings, project_name
 from servonaut.providers.contract import (
     ErrorCode,
     ListingProblem,
@@ -178,7 +178,10 @@ class GcpBackend:
         for project, result in results.items():
             if isinstance(result, GcpError):
                 partly_read.add(project)
-                problems.append(ListingProblem(project, result.code, result.message))
+                problems.append(ListingProblem(
+                    project_name(self._settings.project_ids, project),
+                    result.code, result.message,
+                ))
                 if result.reason not in _DEFINITE_REASONS:
                     unanswered.append(result)
                 continue

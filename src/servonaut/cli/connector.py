@@ -10,7 +10,6 @@ import argparse
 import asyncio
 import datetime
 import getpass
-import hashlib
 import json
 import os
 import subprocess
@@ -18,13 +17,14 @@ import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
 from servonaut.connectors import accounts, registration
-from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
+from servonaut.connectors.interpreter import is_own_interpreter, venv_python
+from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec, system_variables
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, Setting, load_manifest
 from servonaut.connectors.store import (
@@ -35,6 +35,7 @@ from servonaut.connectors.store import (
     new_uid,
 )
 from servonaut.connectors.text import outside_text
+from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION, check_listing
 
 _OK, _FAILED = 0, 1
@@ -46,7 +47,8 @@ This connector is a program written by someone else. Servonaut has not reviewed 
 What it gets from Servonaut:
   - the settings you enter for it, and nothing from your other accounts
   - a folder of its own for its files
-  - your proxy and certificate settings (a proxy password too, if your proxy address has one)
+  - your proxy and certificate settings (a proxy address with a user name or password only
+    when the saved account allows it)
 
 What Servonaut does not do:
   - It does not separate the connector from your other files and programs. It runs as you,
@@ -58,6 +60,11 @@ What Servonaut does not do:
     the user name that Servonaut connects to. Keep host key checking on.
 
 Continue only if you trust the author and the source."""
+
+_MAKE_ENVIRONMENT = (
+    "Make one in the connector's folder with `{python} -m venv .venv` and then "
+    "`{inside} -m pip install -e .`, or name another Python with --python."
+)
 
 
 class _Refused(Exception):
@@ -71,7 +78,10 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
 
     run = actions.add_parser("run", help="Start a connector from a folder and check it.")
     run.add_argument("folder", help="The folder that holds connector.toml.")
-    run.add_argument("--python", help="The Python the connector is installed into.")
+    run.add_argument(
+        "--python",
+        help="The Python the connector is installed into. Default: the folder's .venv.",
+    )
     values = run.add_mutually_exclusive_group()
     values.add_argument("--account", help="Use the settings of this saved account.")
     values.add_argument(
@@ -127,13 +137,25 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
     manifest = load_manifest(folder / accounts.MANIFEST_NAME)
     if manifest.contract != CONTRACT_VERSION:
         raise _Refused(f"{manifest.title} needs a newer version of Servonaut.")
-    python = _interpreter(args.python)
+    refused = title_problem(manifest.title)
+    if refused:
+        raise _Refused(f"{refused} Give it another title in connector.toml.")
+    if args.keep:
+        _check_may_keep()
+    if args.keep or args.account:
+        _check_publisher(_store(limits), manifest)
+    python = _interpreter(args.python, folder)
     _check_version(python, manifest, limits)
     record = _record(folder, python, manifest)
     account = _account(args, config, manifest)
-    if args.keep and not args.account:
+    if args.account:
+        _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
+    elif args.keep:
         _check_label(config, manifest.family, account)
-    with tempfile.TemporaryDirectory(prefix="servonaut-connector-") as home:
+    # Windows keeps a folder while a process that is just ending still uses it.
+    with tempfile.TemporaryDirectory(
+        prefix="servonaut-connector-", ignore_cleanup_errors=True,
+    ) as home:
         (Path(home) / "tmp").mkdir()
         spec = build_spec(record, manifest, account, limits, os.environ, Path(home))
         clean = _check(spec, limits)
@@ -141,16 +163,28 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
         if clean is None:
             raise _Refused("The connector did not work, so it was not added.")
         _keep(args, manager, record, None if args.account else account)
+        return _OK  # added, which is what was asked for; the findings are shown
     return _OK if clean else _FAILED
 
 
-def _interpreter(given: Optional[str]) -> str:
-    if not given and getattr(sys, "frozen", False):
-        raise _Refused("Name the Python the connector is installed into with --python.")
+def _interpreter(given: Optional[str], folder: Path) -> str:
+    """The Python named, else the one of the folder's ``.venv``; never the app's."""
+    default = venv_python(folder)
+    how = _MAKE_ENVIRONMENT.format(
+        python="py" if os.name == "nt" else "python3",
+        inside=default.relative_to(folder),
+    )
+    if not given and not os.path.isfile(default):
+        raise _Refused(f"The folder has no .venv. {how}")
     # Not resolved: only the link finds a virtual environment's packages.
-    python = os.path.abspath(os.path.expanduser(given or sys.executable))
+    python = os.path.abspath(os.path.expanduser(given or str(default)))
     if not (os.path.isfile(python) and os.access(python, os.X_OK)):
         raise _Refused(f"{python} is not a program that can be run.")
+    if is_own_interpreter(python):
+        raise _Refused(
+            f"{python} is the Python of Servonaut itself, and no connector may run in "
+            f"it. {how}"
+        )
     return python
 
 
@@ -160,7 +194,9 @@ def _check_version(python: str, manifest: Manifest, limits: HostLimits) -> None:
     try:
         done = subprocess.run(
             command, capture_output=True, text=True, check=True,
-            timeout=limits.start_timeout_seconds, env={"PATH": os.defpath},
+            timeout=limits.start_timeout_seconds,
+            # What the connector gets too: Python on Windows needs more than a PATH.
+            env=system_variables(os.environ, os.name),
         )
         found = tuple(int(part) for part in done.stdout.split())
         if len(found) != 2:
@@ -173,12 +209,11 @@ def _check_version(python: str, manifest: Manifest, limits: HostLimits) -> None:
 
 
 def _record(folder: Path, python: str, manifest: Manifest) -> Record:
-    data = (folder / accounts.MANIFEST_NAME).read_bytes()
     now = datetime.datetime.now(datetime.timezone.utc)
     return Record(
         family=manifest.family, id=manifest.id, title=manifest.title,
         version=manifest.version, origin=ORIGIN_FOLDER, path=str(folder), python=python,
-        module=manifest.module, manifest_sha256=hashlib.sha256(data).hexdigest(),
+        module=manifest.module, manifest_sha256=manifest.sha256,
         added_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
 
@@ -316,6 +351,47 @@ def _print_timings(report: Any, limits: HostLimits) -> None:
 # -- run --keep ------------------------------------------------------------------
 
 
+def _check_may_keep() -> None:
+    """Before anything runs: someone can answer."""
+    if not sys.stdin.isatty():
+        raise _Refused(
+            "Adding a connector needs your answer at a terminal. Run this there, or "
+            "leave out --keep to only try the connector."
+        )
+
+
+def _check_publisher(store: ConnectorStore, manifest: Manifest) -> None:
+    """Another publisher's connector gets neither the family nor its settings."""
+    added = store.record(manifest.family)
+    if added is not None and added.id != manifest.id:
+        raise _Refused(
+            f"A connector named {manifest.family!r} is already added: {added.id}. Run "
+            f"`servonaut connector remove {manifest.family}` first."
+        )
+
+
+def _confirm_account_use(added: Optional[Record], record: Record, label: str) -> None:
+    """Saved settings go to what was not added only when the user says so.
+
+    The folder as it was added runs without a question.
+    """
+    changes = _replaced(added, record)
+    if added is not None and not changes:
+        return
+    if added is None:
+        print(f"No connector named {record.family!r} is added, but accounts are saved for it.")
+    for line in changes:
+        print(line)
+    print(
+        f"The folder {outside_text(record.path, 4 * _SHOWN)} gets the settings saved "
+        f"for the account {_clean(label)}."
+    )
+    if not sys.stdin.isatty():
+        raise _Refused("That needs your answer at a terminal. Nothing was run.")
+    if input(f"Type the connector's name ({record.family}) to continue: ") != record.family:
+        raise _Refused("The name does not match. Nothing was run.")
+
+
 def _check_label(config: AppConfig, family: str, account: ConnectorAccount) -> None:
     """Before anything runs: the account could be saved under this name."""
     others = [item for item in config.connectors.providers if item.family != family]
@@ -337,16 +413,42 @@ def _keep(
 ) -> None:
     print()
     print(_TRUST)
+    config = manager.get()
+    store = _store(limits_from(config))
+    for line in _replaced(store.record(record.family), record):
+        print(line)
+    section = _section(config, record.family)
+    if section and section.accounts:
+        labels = ", ".join(_clean(item.label) for item in section.accounts)
+        print(f"It gets the settings saved for these accounts: {labels}")
+        if account and account.label.lower() in {item.label.lower() for item in section.accounts}:
+            print(f"The settings saved for {_clean(account.label)} are replaced by the ones given now.")
     if input(f"Type the connector's name ({record.family}) to continue: ") != record.family:
         raise _Refused("The name does not match. Nothing was saved.")
-    config = manager.get()
-    _store(limits_from(config)).add(record)
+    manager.load()  # the question may have been open for a long time
+    store.add(record)
     if account is not None:
         _save_account(manager, record.family, account)
     print(f"Added {record.title} {registration.UNREVIEWED}.")
     for problem in registration.sync(manager.get()):
         if problem.family == record.family:
-            print(f"But it can't be used yet: {_clean(problem.message)}")
+            print(f"But it can't be used yet: {outside_text(problem.message, 4 * _SHOWN)}")
+
+
+def _replaced(added: Optional[Record], record: Record) -> List[str]:
+    """What is run differently from the connector that is already added."""
+    if added is None:
+        return []
+    changes = [
+        f"  {name}: {outside_text(old, 4 * _SHOWN)} -> {outside_text(new, 4 * _SHOWN)}"
+        for name, old, new in (
+            ("folder", added.path, record.path),
+            ("Python", added.python, record.python),
+            ("module", added.module, record.module),
+        )
+        if old != new
+    ]
+    return ["", "This changes what is run:", *changes] if changes else []
 
 
 def _save_account(manager: ConfigManager, family: str, account: ConnectorAccount) -> None:
@@ -390,10 +492,14 @@ def _list(args: argparse.Namespace, manager: ConfigManager) -> int:
 def _listed(config: AppConfig) -> Dict[str, Any]:
     problems = registration.sync(config)
     records = _store(limits_from(config)).records()
+    problems = [*problems, *_not_added(config, records, {item.family for item in problems})]
     return {
         "connectors": [_listed_connector(config, record) for record in records],
         "problems": [
-            {"family": item.family, "code": item.code, "message": _clean(item.message)}
+            {
+                "family": _clean(item.family), "code": item.code,
+                "message": outside_text(item.message, 4 * _SHOWN),
+            }
             for item in problems
         ],
         "hidden": [
@@ -401,6 +507,23 @@ def _listed(config: AppConfig) -> Dict[str, Any]:
             for item in config.connectors.hidden_custom_servers
         ],
     }
+
+
+def _not_added(
+    config: AppConfig, records: List[Record], reported: Set[str],
+) -> List[registration.RegistrationProblem]:
+    """Accounts that are saved for a connector which is not added."""
+    added = {record.family for record in records} | reported
+    return [
+        registration.RegistrationProblem(
+            section.family, section.family, "not_added",
+            f"Accounts are saved for {section.family!r}, but no connector of that name is "
+            "added. Add it again with `servonaut connector run <folder> --keep`, or drop "
+            f"them with `servonaut connector remove {section.family}`.",
+        )
+        for section in config.connectors.providers
+        if section.accounts and section.family not in added
+    ]
 
 
 def _listed_connector(config: AppConfig, record: Record) -> Dict[str, Any]:
@@ -431,12 +554,15 @@ def _remove(args: argparse.Namespace, manager: ConfigManager) -> int:
         raise _Refused(f"There is no connector named {family!r}.")
     if not args.yes:
         _confirm_removal(family, args.keep_settings)
+        manager.load()  # as above: not what the file held before the question
     if not args.keep_settings:
         _remove_accounts(manager, family)
     store.remove(family)
+    if not args.keep_settings:
+        accounts.forget_family(family)
     print(f"Removed {_clean(family)}.")
     if record is not None:
-        print(f"The folder {record.path} was not touched.")
+        print(f"The folder {outside_text(record.path, 4 * _SHOWN)} was not touched.")
     return _OK
 
 

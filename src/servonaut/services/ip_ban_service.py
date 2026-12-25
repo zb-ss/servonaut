@@ -12,7 +12,6 @@ from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 import boto3
 
-from servonaut.providers import is_legacy_row
 from servonaut.services.accounts.aws_account import aws_client
 from servonaut.services.accounts.registry import UnknownAccountError, row_provider
 from servonaut.services.interfaces import IPBanStrategyInterface, IPBanServiceInterface
@@ -41,6 +40,65 @@ def _label(config: Any) -> str:
     """The account label a config names ("" = the default account)."""
     label = getattr(config, "account", "")
     return label if isinstance(label, str) else ""
+
+
+def aws_bans_protect(server: Dict[str, Any]) -> bool:
+    """Whether an AWS WAF, security group or network ACL ban can shield *server*.
+
+    The one rule every surface follows: a ban applied for a server hosted
+    elsewhere would be reported as done while the server stays exposed.
+    """
+    if row_provider(server) != "aws":
+        return False
+    if server.get("is_shared") is not True:
+        return True
+    # A team's record carries no provider flags, so only the recorded server
+    # id tells an EC2 instance from any other host.
+    return str(server.get("instance_id") or server.get("id") or "").startswith("i-")
+
+
+def on_server_advice(addresses: List[str], unban: bool = False) -> str:
+    """How to block (or unblock) *addresses* on a server AWS cannot protect.
+
+    Only values that are addresses or networks appear in the commands.
+    """
+    rule = "ufw delete deny" if unban else "ufw insert 1 deny"
+    commands = [f"`sudo {rule} from {a}`" for a in addresses if is_address_or_network(a)]
+    verb = "Unblock" if unban else "Block"
+    return (
+        f"{verb} it on the server itself instead, after the user agrees: "
+        f"{', '.join(commands) or 'in its firewall'} (or the firewalld/nftables "
+        "equivalent). Behind a proxy or load balancer, do it in the web server."
+    )
+
+
+#: Audit note for a ban applied for a server the server list does not hold.
+UNLISTED_SERVER = "unlisted_server"
+
+
+def unlisted_server_note(site: str, config_name: str, unban: bool = False) -> str:
+    """What to say about a ban applied for a server that is not listed.
+
+    The list can simply be old, so the ban is applied; nothing tells whether
+    AWS can protect that server.
+    """
+    does, done = ("unblocks", "removed from") if unban else ("protects", "applied to")
+    return (
+        f"{site} is not in the server list, so it is not certain that this {does} "
+        f"it. The ban was {done} the AWS ban configuration '{config_name}'."
+    )
+
+
+def is_address_or_network(value: str) -> bool:
+    """Whether *value* is safe to quote in a suggested command."""
+    # A scope id ("%...") may hold any text, so it never reaches a command.
+    if "%" in value:
+        return False
+    try:
+        ipaddress.ip_network(value, strict=False)
+    except ValueError:
+        return False
+    return True
 
 
 class _AccountClients:
@@ -330,7 +388,7 @@ class IPBanService(IPBanServiceInterface):
                 return c
         raise ValueError(f"Unknown IP ban config: {config_name}")
 
-    async def ban_ip(self, ip_address: str, config_name: str) -> dict:
+    async def ban_ip(self, ip_address: str, config_name: str, note: str = "") -> dict:
         if not self.validate_ip(ip_address):
             return {'success': False, 'message': f'Invalid IP address: {ip_address}'}
         try:
@@ -340,10 +398,10 @@ class IPBanService(IPBanServiceInterface):
         except Exception as e:
             logger.error("ban_ip failed for %s via %s: %s", ip_address, config_name, e)
             result = {'success': False, 'message': str(e)}
-        self._audit_log('ban', ip_address, config_name, result)
+        self._audit_log('ban', ip_address, config_name, result, note)
         return result
 
-    async def unban_ip(self, ip_address: str, config_name: str) -> dict:
+    async def unban_ip(self, ip_address: str, config_name: str, note: str = "") -> dict:
         if not self.validate_ip(ip_address):
             return {'success': False, 'message': f'Invalid IP address: {ip_address}'}
         try:
@@ -353,7 +411,7 @@ class IPBanService(IPBanServiceInterface):
         except Exception as e:
             logger.error("unban_ip failed for %s via %s: %s", ip_address, config_name, e)
             result = {'success': False, 'message': str(e)}
-        self._audit_log('unban', ip_address, config_name, result)
+        self._audit_log('unban', ip_address, config_name, result, note)
         return result
 
     async def list_banned(self, config_name: str) -> List[str]:
@@ -405,23 +463,22 @@ class IPBanService(IPBanServiceInterface):
         reported as applied while the server stays exposed.
 
         Raises:
-            UnknownAccountError: The server is not of a built-in provider,
-                or there are several AWS accounts and the server's cannot
-                be told (not a listed AWS server, or its account was removed
-                from the settings).
+            UnknownAccountError: The server is not on AWS, or there are
+                several AWS accounts and the server's cannot be told (not a
+                listed server, or its account was removed from the
+                settings).
         """
-        # A ban there could be reported as applied and protect nothing.
-        if server and not is_legacy_row(server):
+        if server and not aws_bans_protect(server):
             name = server.get("name") or server.get("id") or "the target"
             raise UnknownAccountError(
-                f"{name} is not of a provider these ban configurations can protect"
+                f"{name} is not listed as an AWS server, so no AWS ban configuration can "
+                "protect it: block the address on the server itself"
             )
         if self._accounts is None or not self._accounts.is_multi("aws"):
             return list(self.get_configs()), ""
-        if not server or row_provider(server) != "aws":
-            name = (server or {}).get("name") or (server or {}).get("id") or "the target"
+        if not server:
             raise UnknownAccountError(
-                f"the AWS account of {name} is unknown: it is not a listed AWS server"
+                "the AWS account of the target is unknown: it is not a listed AWS server"
             )
         owner = self._accounts.account_for(server)
         return self.configs_for_account(owner.label), owner.label
@@ -444,7 +501,9 @@ class IPBanService(IPBanServiceInterface):
         except (ValueError, AttributeError):
             return ""
 
-    def _audit_log(self, action: str, ip_address: str, config_name: str, result: dict) -> None:
+    def _audit_log(
+        self, action: str, ip_address: str, config_name: str, result: dict, note: str = "",
+    ) -> None:
         """Append action to the audit trail JSON file."""
         audit_path = Path(self._config_manager.get().ip_ban_audit_path).expanduser()
         audit_path.parent.mkdir(parents=True, exist_ok=True)
@@ -459,6 +518,8 @@ class IPBanService(IPBanServiceInterface):
         account = self._config_account(config_name)
         if account:
             entry['account'] = account
+        if note:
+            entry['note'] = note
         entries: List[dict] = []
         if audit_path.exists():
             try:

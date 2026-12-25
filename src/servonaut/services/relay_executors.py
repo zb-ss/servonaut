@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, TYPE_CHECKING
 
+from servonaut.config.accounts import HETZNER_ROBOT
 from servonaut.mcp.guards import log_path_problem
 from servonaut.models.relay_messages import CommandRequest, CommandResponse, CommandType
 from servonaut.providers.descriptors import registered
@@ -651,6 +652,7 @@ class RelayExecutors:
         rows = [*self._directory.custom_rows()]
         for provider in ('aws', 'ovh', 'hetzner', *(d.id for d in registered())):
             rows.extend(self._directory.cached_provider_rows(provider))
+        rows.extend(self._robot_rows())
         rows.extend(await self._shared_rows())
         try:
             hop = await bastion_lease(
@@ -662,6 +664,13 @@ class RelayExecutors:
         if hop is None:
             return proxy_args, None
         return self._connection_service.get_proxy_args(profile, hop=hop), hop
+
+    def _robot_rows(self) -> list:
+        """The cached Hetzner Robot servers, which can be a bastion too."""
+        fleet = self._accounts.fleet(HETZNER_ROBOT) if self._accounts is not None else None
+        if fleet is None:
+            return []
+        return list(fleet.get_cached_instances())
 
     @staticmethod
     def _lease_options(lease: Any | None) -> list[str]:

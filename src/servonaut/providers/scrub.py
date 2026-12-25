@@ -6,7 +6,7 @@ from typing import Any, Set, Tuple
 
 from servonaut.providers.contract import clean_text
 
-_REDACTED = "<redacted>"
+REDACTED = "<redacted>"
 _MESSAGE_MAX_LENGTH = 500
 # A shorter line of a multi-line secret (a brace, a closing marker) would
 # also match ordinary text.
@@ -47,5 +47,5 @@ def scrub(text: str, secrets: Any = ()) -> str:
     text = _one_line(text)
     # Longest first, so a secret holding another one is removed whole.
     for needle in sorted(needles, key=len, reverse=True):
-        text = text.replace(needle, _REDACTED)
+        text = text.replace(needle, REDACTED)
     return text[:_MESSAGE_MAX_LENGTH]

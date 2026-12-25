@@ -267,12 +267,19 @@ def test_size_limit_is_checked_before_parsing():
     b"\xef\xbb\xbf" + _toml(),
     b"a = " + b"[" * 30_000,
     b"a = " + b"{a=" * 16_000,
-    b"a." * 32_000 + b"a = 1",
     b"a = " + b"1" * 60_000,
     b"a = 2027-13-45",
-], ids=["broken", "utf8", "bom", "arrays", "tables", "dotted", "digits", "date"])
+], ids=["broken", "utf8", "bom", "arrays", "tables", "digits", "date"])
 def test_unreadable(data):
     assert _outcome(data) == {"result": "refused", "error": "manifest_unreadable"}
+
+
+def test_very_long_dotted_key_is_refused():
+    # It depends on the Python release whether its TOML reader takes this many
+    # parts, and so whether the file or then its content is what gets refused.
+    outcome = _outcome(b"a." * 32_000 + b"a = 1")
+    assert outcome["result"] == "refused"
+    assert outcome["error"] in ("manifest_unreadable", "manifest_invalid")
 
 
 def test_parser_messages_do_not_quote_the_file():
