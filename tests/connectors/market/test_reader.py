@@ -35,6 +35,7 @@ from servonaut.connectors.market.model import (
 from servonaut.connectors.market.reader import (
     INDEX_MAX_BYTES,
     KEYS_MAX_BYTES,
+    browse,
     read_index,
     read_keys,
     recheck,
@@ -322,6 +323,63 @@ def test_a_refresh_stops_where_it_has_to(keys, index, results):
     assert (done.keys.result, done.index.result) == results
     assert (done.state.keys is not None) == (results[0] == "accepted")
     assert done.view is None
+
+
+def _held(expires: str) -> State:
+    return State(HeldKeys(1, "0" * 64, expires, {_SIGNING.key_id: _SIGNING.public}))
+
+
+# A copy to browse. The index is number 1, issued 2027-01-20, expiring
+# 2027-02-03. Each row: the time asked, when the held key list expires, the
+# number and hash remembered, who signed, what reading says, and what showing
+# says ("shown", or the error).
+_LATER, _SOONER = "2027-03-01T00:00:00Z", "2027-01-21T12:00:00Z"
+_FAR, _RAN_OUT = "2028-01-01T00:00:00Z", "2027-01-21T00:00:00Z"
+_OTHER = "f" * 64
+_OLD_COPIES = {
+    "index_expired": (_LATER, _FAR, 1, None, _SIGNING, "expired", "shown"),
+    "key_list_expired": (_SOONER, _RAN_OUT, 1, None, _SIGNING, "key_list_expired", "shown"),
+    "both_expired": (_LATER, "2027-02-01T00:00:00Z", 1, None, _SIGNING,
+                     "key_list_expired", "shown"),
+    "expired_and_replayed": (_LATER, _FAR, 2, None, _SIGNING, "expired", "replayed"),
+    "expired_and_conflicting": (_LATER, _FAR, 1, _OTHER, _SIGNING, "expired", "conflicting"),
+    "key_list_expired_and_replayed": (_SOONER, _RAN_OUT, 2, None, _SIGNING,
+                                      "key_list_expired", "replayed"),
+    "key_list_expired_and_key_gone": (_SOONER, _RAN_OUT, 1, None, _Signer(3),
+                                      "key_list_expired", "unknown_key"),
+    "issued_after_the_key_list_ran_out": (_SOONER, "2027-01-20T09:00:00Z", 1, None, _SIGNING,
+                                          "key_list_expired", "key_list_expired"),
+}
+
+
+@pytest.mark.parametrize("row", _OLD_COPIES.values(), ids=_OLD_COPIES)
+def test_only_a_copy_that_is_merely_old_is_shown(row):
+    now, keys_expire, sequence, digest, signer, reading, showing = row
+    data = signer.file(_canonical(_payload(_connector("made"))))
+    state = State(_held(keys_expire).keys, sequence, digest)
+
+    assert _refusal(read_index, data, _when(now), state, _SETTINGS) == reading
+
+    if showing != "shown":
+        assert _refusal(browse, data, _when(now), state, _SETTINGS) == showing
+        return
+    view = browse(data, _when(now), state, _SETTINGS)
+    assert view.out_of_date and [item.family for item in view.connectors] == ["made"]
+
+
+def test_a_current_copy_is_not_marked():
+    assert not _view_of().out_of_date
+    assert not browse(_index_file(), _NOW, _STATE, _SETTINGS).out_of_date
+
+
+@pytest.mark.parametrize("data, now, state, error", [
+    (_index_file(), "2027-01-18T00:00:00Z", _STATE, "not_yet_valid"),
+    (_index_file(), "2027-03-01T00:00:00Z", State(), "no_key_list"),
+    (_Signer(3).file(b"{}"), "2027-03-01T00:00:00Z", _STATE, "unknown_key"),
+    (_index_file(sequence=0), "2027-03-01T00:00:00Z", _STATE, "payload_invalid"),
+])
+def test_nothing_else_is_forgiven_when_showing(data, now, state, error):
+    assert _refusal(browse, data, _when(now), state, _SETTINGS) == error
 
 
 # -- hostile input -----------------------------------------------------------

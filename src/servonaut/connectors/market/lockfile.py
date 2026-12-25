@@ -8,7 +8,10 @@ from the pins::
         --hash=sha256:<64 hex> \\
         --hash=sha256:<64 hex>
 
-LF line ends, the marker optional, no comments, blank lines or options.
+LF line ends, the marker optional, no comments, blank lines or options. A name
+may stand more than once, as in a lock for several systems, when every pin of
+it has a marker and no two have the same version. Should two of them apply on
+one computer, the installer refuses and nothing is installed.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Iterable, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 from servonaut.connectors import rules
 
@@ -103,25 +106,35 @@ def _pin(found: "re.Match[str]", line: int) -> Pin:
     return Pin(name, version, marker or "", hashes)
 
 
+def _may_follow(pin: Pin, earlier: List[Pin]) -> bool:
+    """Whether *pin* may stand beside the *earlier* pins of its name."""
+    return not earlier or (
+        bool(pin.marker)
+        and all(other.marker and other.version != pin.version for other in earlier)
+    )
+
+
 def parse_lock(data: bytes, *, max_pins: int) -> Tuple[Pin, ...]:
     """The pins of the lock file *data*, in file order.
 
     Raises:
         LockError: The file is too large, not text, or holds anything but
-            pinned and hashed packages, each name once.
+            pinned and hashed packages, or repeats a name without markers that
+            tell its versions apart.
     """
     text = _decode(data)
-    pins: list = []
-    names: set = set()
+    pins: List[Pin] = []
+    names: Dict[str, List[Pin]] = {}
     position, line = 0, 1
     while position < len(text):
         found = _PIN_RE.match(text, position)
         if found is None:
             raise _invalid(line)
         pin = _pin(found, line)
-        if pin.name in names or len(pins) >= max_pins:
+        earlier = names.setdefault(pin.name, [])
+        if not _may_follow(pin, earlier) or len(pins) >= max_pins:
             raise _invalid(line)
-        names.add(pin.name)
+        earlier.append(pin)
         pins.append(pin)
         position = found.end()
         line += found.group().count("\n")

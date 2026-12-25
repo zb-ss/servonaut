@@ -25,7 +25,7 @@ from servonaut.connectors.market.lockfile import (
 )
 
 _FILE = Path(__file__).parents[1] / "data" / "lock_cases.json"
-_SHA256 = "63bf2d2ea6f9ef0a861495dd7b984c81ddcf74eed678d2e82d7fd33038cf9336"
+_SHA256 = "27dfc55cf2ead64da7c439e6c0a11013226d573ac8c00157267896b71c2217ee"
 _SHARED = json.loads(_FILE.read_bytes())
 _MAX_PINS = _SHARED["config"]["max_pins"]
 _WHEEL_HASH = "c" * 64
@@ -54,7 +54,8 @@ def _run(case: dict) -> dict:
 
 def test_the_shared_file_is_the_published_one():
     assert hashlib.sha256(_FILE.read_bytes()).hexdigest() == _SHA256
-    assert len({case["name"] for case in _SHARED["cases"]}) == len(_SHARED["cases"]) == 80
+    assert len({case["name"] for case in _SHARED["cases"]}) == len(_SHARED["cases"]) == 85
+    assert _SHARED["revision"] == 2
 
 
 @pytest.mark.parametrize("case", _SHARED["cases"], ids=lambda case: case["name"])

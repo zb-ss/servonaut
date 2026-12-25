@@ -1,6 +1,6 @@
 {
  "format": "Servonaut connector lock file: shared test file",
- "revision": 1,
+ "revision": 2,
  "note": "Each case is one lock file, in base64, and what a reader makes of it.",
  "config": {
   "max_pins": 500
@@ -2898,8 +2898,78 @@
    }
   },
   {
+   "name": "name_at_two_versions",
+   "proves": "A name may stand twice when both pins have a marker.",
+   "input": "aHR0cHg9PTAuMjguMSA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKYW55aW89PTQuOS4wIFwKICAgIC0taGFzaD1zaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQpodHRweD09MC4yNy4wIDsgb3NfbmFtZSAhPSAnbnQnIFwKICAgIC0taGFzaD1zaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQo=",
+   "text": "httpx==0.28.1 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nanyio==4.9.0 \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.27.0 ; os_name != 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+   "expect": {
+    "result": "valid",
+    "pins": [
+     {
+      "name": "httpx",
+      "version": "0.28.1",
+      "marker": "os_name == 'nt'",
+      "hashes": [
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+     },
+     {
+      "name": "anyio",
+      "version": "4.9.0",
+      "marker": "",
+      "hashes": [
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+     },
+     {
+      "name": "httpx",
+      "version": "0.27.0",
+      "marker": "os_name != 'nt'",
+      "hashes": [
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "name_at_three_versions",
+   "proves": "Any number of marked pins at different versions.",
+   "input": "aHR0cHg9PTAuMjguMSA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjcuMCA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjguMS4wIDsgb3NfbmFtZSA9PSAnbnQnIFwKICAgIC0taGFzaD1zaGEyNTY6YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQo=",
+   "text": "httpx==0.28.1 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.27.0 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.28.1.0 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+   "expect": {
+    "result": "valid",
+    "pins": [
+     {
+      "name": "httpx",
+      "version": "0.28.1",
+      "marker": "os_name == 'nt'",
+      "hashes": [
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+     },
+     {
+      "name": "httpx",
+      "version": "0.27.0",
+      "marker": "os_name == 'nt'",
+      "hashes": [
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+     },
+     {
+      "name": "httpx",
+      "version": "0.28.1.0",
+      "marker": "os_name == 'nt'",
+      "hashes": [
+       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+     }
+    ]
+   }
+  },
+  {
    "name": "name_twice",
-   "proves": "Each name once.",
+   "proves": "A name without a marker stands once.",
    "input": "aHR0cHg9PTAuMjguMSBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjcuMCBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEK",
    "text": "httpx==0.28.1 \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.27.0 \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
    "expect": {
@@ -2908,10 +2978,40 @@
    }
   },
   {
-   "name": "name_twice_other_marker",
-   "proves": "Each name once, also under other markers.",
-   "input": "aHR0cHg9PTAuMjguMSA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjcuMCA7IG9zX25hbWUgIT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEK",
-   "text": "httpx==0.28.1 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.27.0 ; os_name != 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+   "name": "name_twice_first_unmarked",
+   "proves": "Every pin of a repeated name has a marker.",
+   "input": "aHR0cHg9PTAuMjguMSBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjcuMCA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEK",
+   "text": "httpx==0.28.1 \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.27.0 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+   "expect": {
+    "result": "refused",
+    "error": "lock_invalid"
+   }
+  },
+  {
+   "name": "name_twice_second_unmarked",
+   "proves": "Every pin of a repeated name has a marker.",
+   "input": "aHR0cHg9PTAuMjguMSA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjcuMCBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEK",
+   "text": "httpx==0.28.1 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.27.0 \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+   "expect": {
+    "result": "refused",
+    "error": "lock_invalid"
+   }
+  },
+  {
+   "name": "name_and_version_twice",
+   "proves": "No two pins of a name have the same version.",
+   "input": "aHR0cHg9PTAuMjguMSA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjguMSA7IG9zX25hbWUgIT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEK",
+   "text": "httpx==0.28.1 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.28.1 ; os_name != 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+   "expect": {
+    "result": "refused",
+    "error": "lock_invalid"
+   }
+  },
+  {
+   "name": "name_third_repeats",
+   "proves": "Each pin is compared with all of its name.",
+   "input": "aHR0cHg9PTAuMjguMSA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjcuMCA7IG9zX25hbWUgPT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEKaHR0cHg9PTAuMjguMSA7IG9zX25hbWUgIT0gJ250JyBcCiAgICAtLWhhc2g9c2hhMjU2OmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEK",
+   "text": "httpx==0.28.1 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.27.0 ; os_name == 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nhttpx==0.28.1 ; os_name != 'nt' \\\n    --hash=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
    "expect": {
     "result": "refused",
     "error": "lock_invalid"

@@ -174,7 +174,11 @@ class IndexView:
     Attributes:
         connectors: Those that were not dropped, in file order.
         listed: Every version the index vouches for, shown or not.
-        key_id: The signing key that verified the file.
+        key_id: The signing key that verified the file; the first of them when
+            several did. The envelope is not signed and can be reordered, so
+            this is information for support only: nothing may decide by it.
+        out_of_date: From :func:`~.reader.browse`, when the file or the key
+            list has expired. Such a view is for showing only.
     """
 
     sequence: int
@@ -185,6 +189,20 @@ class IndexView:
     blocked: Tuple[Block, ...]
     dropped: Tuple[Dropped, ...]
     listed: FrozenSet[InstalledVersion]
+    out_of_date: bool = False
+
+
+@dataclass(frozen=True)
+class Stored:
+    """The stored index as it can be used now.
+
+    Attributes:
+        view: None when it can't be used.
+        error: Why not: an error name of the format, or "" with a view.
+    """
+
+    view: Optional[IndexView]
+    error: str = ""
 
 
 @dataclass(frozen=True)

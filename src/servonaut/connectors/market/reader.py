@@ -21,6 +21,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, FrozenSet, List, Mapping, NamedTuple, Optional, Set, Tuple
 
@@ -252,12 +253,9 @@ def _life(payload: Mapping[str, Any], longest: int) -> Tuple[int, int]:
     return issued, expires
 
 
-def _check_time(life: Tuple[int, int], now: int) -> None:
-    issued, expires = life
+def _check_issued(issued: int, now: int) -> None:
     if issued - now > _CLOCK_ALLOWANCE_SECONDS:
         raise Refused("not_yet_valid")
-    if now >= expires:
-        raise Refused("expired")
 
 
 # -- the key list -----------------------------------------------------------
@@ -319,7 +317,10 @@ def read_keys(data: bytes, now: int, state: State, settings: ReaderSettings) -> 
             to be read.
     """
     listed = _key_list(data, settings)
-    _check_time(listed.life, now)
+    issued, expires = listed.life
+    _check_issued(issued, now)
+    if now >= expires:
+        raise Refused("expired")
     version, before = listed.held.version, state.keys.version if state.keys else 0
     if version < max(before, settings.min_keys_version):
         raise Refused("replayed")
@@ -676,14 +677,15 @@ def _listed(entries: List[Any]) -> FrozenSet[InstalledVersion]:
 # -- the index and what is asked of it ------------------------------------------
 
 
-def _usable_keys(state: State, settings: ReaderSettings, now: int) -> HeldKeys:
+def _held_keys(state: State, settings: ReaderSettings) -> "Tuple[HeldKeys, int]":
+    """The held key list, if this build may use it, and when it expires."""
     keys = state.keys
     if keys is None or keys.version < settings.min_keys_version:
         raise Refused("no_key_list")
     expires = _seconds(keys.expires_at)
-    if expires is None or now >= expires:
+    if expires is None:
         raise Refused("key_list_expired")
-    return keys
+    return keys, expires
 
 
 def _check_order(sequence: int, digest: str, state: State) -> None:
@@ -710,7 +712,9 @@ def read_index(
     Raises:
         Refused: The index is not used and *state* stays.
     """
-    keys = _usable_keys(state, settings, now)
+    keys, keys_expire = _held_keys(state, settings)
+    if now >= keys_expire:
+        raise Refused("key_list_expired")
     signed = _open_signed(data, INDEX_MAX_BYTES, keys.trusted)
     payload = _read_payload(signed.payload, _INDEX_TYPE)
     sequence, entries = payload.get("sequence"), payload.get("connectors")
@@ -718,7 +722,10 @@ def read_index(
     if not _is_number(sequence) or not isinstance(entries, list):
         raise Refused("payload_invalid")
     blocked = _blocks(payload)
-    _check_time(life, now)
+    issued, expires = life
+    _check_issued(issued, now)
+    if now >= expires:
+        raise Refused("expired")
     digest = signed.sha256()
     _check_order(sequence, digest, state)
     names = _names(entries, blocked, settings.reserved_families)
@@ -728,6 +735,36 @@ def read_index(
         connectors, blocked, dropped, _listed(entries),
     )
     return State(keys, sequence, digest), view
+
+
+def _issued_at(data: bytes, state: State, settings: ReaderSettings) -> int:
+    """When the verified index says it was issued."""
+    keys, _ = _held_keys(state, settings)
+    signed = _open_signed(data, INDEX_MAX_BYTES, keys.trusted)
+    return _life(_read_payload(signed.payload, _INDEX_TYPE), _INDEX_LIFE_SECONDS)[0]
+
+
+def browse(data: bytes, now: int, state: State, settings: ReaderSettings) -> IndexView:
+    """What a stored index may still show when only the time is against it.
+
+    A copy that :func:`read_index` calls expired, or whose key list it calls
+    expired, can have more wrong with it: the time is checked first. So all
+    checks run once more as of the moment the index was issued, when no time
+    can fail, and only a copy that passes then is shown, marked
+    ``out_of_date``. An index issued after its key list ran out has no such
+    moment. Such a view is for showing: nothing is installed or rechecked by it.
+
+    Raises:
+        Refused: The copy fails for more than its age.
+    """
+    try:
+        return read_index(data, now, state, settings)[1]
+    except Refused as refused:
+        if refused.error not in ("expired", "key_list_expired"):
+            raise
+    issued = _issued_at(data, state, settings)
+    view = read_index(data, issued, state, settings)[1]
+    return replace(view, out_of_date=True)
 
 
 def refresh(
