@@ -587,3 +587,48 @@ def test_frozen_widget_probe_fails_if_a_lazy_module_was_omitted(monkeypatch):
     monkeypatch.setattr(widgets, "import_module", import_widget)
     with pytest.raises(selftest._SelftestFailure, match="textual-widget-import"):
         selftest.probe_textual_widgets()
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "servonaut.connectors.session",
+        "servonaut.connectors.transport_windows"
+        if sys.platform == "win32" else "servonaut.connectors.transport_posix",
+    ],
+)
+def test_a_connector_module_left_out_of_the_build_fails_the_probe(
+    monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
+    import servonaut.connectors
+
+    selftest.probe_connectors()
+    monkeypatch.delattr(servonaut.connectors, module.rsplit(".", 1)[1], raising=False)
+    monkeypatch.setitem(sys.modules, module, None)
+
+    with pytest.raises(selftest._SelftestFailure, match="diagnostic-connectors"):
+        selftest.probe_connectors()
+
+
+def test_a_supervisor_script_left_out_of_the_build_fails_the_probe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from servonaut.connectors import store
+
+    monkeypatch.setattr(store, "resources", SimpleNamespace(files=lambda _package: tmp_path))
+
+    with pytest.raises(selftest._SelftestFailure, match="diagnostic-connectors"):
+        selftest.probe_connectors()
+
+
+def test_a_log_guard_that_misses_the_library_fails_the_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from servonaut.connectors import log_privacy
+
+    selftest.probe_connectors()  # the guard is installed
+    monkeypatch.setattr(log_privacy, "_from_library", lambda _path, _folder: False)
+
+    with pytest.raises(selftest._SelftestFailure, match="diagnostic-connectors"):
+        selftest.probe_connectors()
+
