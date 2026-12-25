@@ -7,7 +7,7 @@ showed only its last lines.
 
 from __future__ import annotations
 
-from textual.app import App
+from textual.app import App, ScreenStackError
 from textual.css.query import NoMatches
 from textual.widgets._toast import Toast, ToastRack
 
@@ -37,7 +37,7 @@ class NoticeStartApp(App):
         super()._refresh_notifications()
         try:
             rack = self.screen.get_child_by_type(ToastRack)
-        except (NoMatches, IndexError):  # no screen, or none with a rack yet
+        except (NoMatches, ScreenStackError):  # while starting or closing
             return
         # Queued behind the rack's own scroll to its end.
         self.call_later(rack.call_later, rack.call_after_refresh, _show_newest_start, rack)

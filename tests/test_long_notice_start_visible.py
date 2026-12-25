@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from textual.notifications import Notification, Notify
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Footer, Static
 from textual.widgets._toast import Toast
@@ -55,3 +56,18 @@ async def test_a_long_notice_starts_on_screen(screen, size) -> None:
             return "Heading" in drawn and "w000" in drawn
 
         await wait_until(starts_on_screen)
+
+
+async def test_a_notice_without_a_screen_does_not_end_the_app() -> None:
+    """One can arrive before the first screen opens or after the last one closed."""
+    app = _Host()
+    async with app.run_test(notifications=True) as pilot:
+        screens = list(app._screen_stack)
+        app._screen_stack.clear()
+        app._on_notify(Notify(Notification("Saved")))
+        app._screen_stack.extend(screens)
+        await pilot.pause()
+
+        app.notify("Next")
+        await wait_until(lambda: "Next" in app.export_screenshot())
+        assert "Saved" in app.export_screenshot()
