@@ -408,6 +408,7 @@ class IndexWriter:
             **document, "keys": entry, "sequence": state.sequence,
             "index_sha256": state.index_sha256,
         })
+        self.sweep()
         return FileResult("accepted")
 
     def accept_index(self, data: bytes, now: int) -> Tuple[FileResult, Optional[IndexView]]:

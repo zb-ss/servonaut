@@ -43,6 +43,8 @@ _RECORD_MAX_BYTES = 8192
 _NAME_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9a-f]{4})?-[0-9a-f]{16}")
 _USE_SUFFIX = ".use"
 _GONE_PREFIX = ".gone-"
+# A folder of one managed Python, as ``uv`` names it; group 1 is its version.
+_PYTHON_RE = re.compile(r"cpython-([0-9]+\.[0-9]+\.[0-9]+)(?:\+[a-z]+)?-")
 # Removal and a starting process take the gate only for a moment.
 _GATE_SECONDS, _POLL_SECONDS = 10.0, 0.05
 # Windows refuses to rename or delete what a virus scanner is still reading.
@@ -291,6 +293,85 @@ def sweep(root: Path, named: AbstractSet[Tuple[str, str]]) -> None:
                 remove_tree(entry)
             elif _NAME_RE.fullmatch(entry.name) and (family.name, entry.name) not in named:
                 remove_release(root, family.name, entry.name)
+
+
+# -- managed Pythons -------------------------------------------------------------
+
+
+def _versions_on_disk(root: Path) -> Optional[set]:
+    """The Python of every release there is; None when one does not say."""
+    found = set()
+    for family in _folders(root / "releases"):
+        if family.is_symlink() or not rules.is_name(family.name):
+            continue
+        for entry in _folders(family):
+            if not _NAME_RE.fullmatch(entry.name) or entry.name.endswith(_USE_SUFFIX):
+                continue
+            record = read_record(entry)
+            if record is None or "python" not in record:
+                return None
+            found.add(record["python"])
+    return found
+
+
+def _folders_used(pythons: Path, interpreters: AbstractSet[str]) -> set:
+    """The managed folders that one of *interpreters* is, or is made from."""
+    base = os.path.realpath(pythons)
+    used = set()
+    for interpreter in interpreters:
+        places = [os.path.realpath(interpreter)]
+        try:
+            settings = (Path(interpreter).parents[1] / "pyvenv.cfg").read_text("utf-8")
+        except (OSError, ValueError, IndexError):
+            settings = ""
+        # On Windows the interpreter of an environment is a copy, not a link.
+        places += [
+            os.path.realpath(line.partition("=")[2].strip())
+            for line in settings.splitlines() if line.partition("=")[0].strip() == "home"
+        ]
+        for place in places:
+            if place.startswith(base + os.sep):
+                used.add(place[len(base) + 1:].split(os.sep)[0])
+    return used
+
+
+def sweep_pythons(
+    root: Path, versions: AbstractSet[str], interpreters: AbstractSet[str],
+) -> None:
+    """Remove the managed Pythons that nothing uses.
+
+    Args:
+        versions: Those the records name. The releases on disk add their own,
+            so that one a process still runs from keeps its Python.
+        interpreters: Of the records, also of environments made elsewhere.
+
+    Only for the holder of the install lock.
+    """
+    pythons = root / "python"
+    on_disk = _versions_on_disk(root)
+    if on_disk is None or not pythons.is_dir():
+        return
+    used = _folders_used(pythons, interpreters)
+    for folder in _folders(pythons):
+        if folder.name.startswith(_GONE_PREFIX):
+            remove_tree(folder)
+            continue
+        found = _PYTHON_RE.match(folder.name)
+        if (
+            not found or _is_link(str(folder)) or folder.name in used
+            or found[1] in on_disk or found[1] in versions
+        ):
+            continue
+        gone = pythons / f"{_GONE_PREFIX}{secrets.token_hex(4)}"
+        try:
+            rename_folder(folder, gone)  # refused on Windows while it runs
+        except OSError as exc:
+            logger.info("Python %s stays for now: %s", found[1], exc)
+            continue
+        remove_tree(gone)
+    for link in _folders(pythons):  # uv's links to what has just gone
+        if link.is_symlink() and not link.exists():
+            link.unlink(missing_ok=True)
 
 
 # -- the record and the digest -------------------------------------------------

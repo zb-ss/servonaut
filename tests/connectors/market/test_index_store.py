@@ -475,3 +475,12 @@ def test_a_store_folder_that_is_a_link_is_not_read(store):
 
     assert _unknown(store) == STATE_UNREADABLE
     assert store.index_bytes() is None
+
+
+def test_a_new_key_list_drops_the_file_of_the_old_one(tmp_path):
+    store = IndexStore(tmp_path / "connectors", _SETTINGS)
+    with store.writing(5) as writer:
+        writer.accept_keys(_keys(1), _NOW)
+        writer.accept_keys(_keys(2), _NOW)
+
+    assert len(list((tmp_path / "connectors" / "index").glob("keys-*.json"))) == 1

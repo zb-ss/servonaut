@@ -359,6 +359,24 @@ class ConnectorStore:
                     found.add(named)
         return found
 
+    def named_pythons(self) -> Tuple[Set[str], Set[str]]:
+        """The managed versions and the interpreters that any record names.
+
+        Raises:
+            StoreError: The list can't be read at all.
+        """
+        versions: Set[str] = set()
+        interpreters: Set[str] = set()
+        for entry in self._entries():
+            if not isinstance(entry, dict):
+                continue
+            install = entry.get("install")
+            if isinstance(install, dict) and isinstance(install.get("python"), str):
+                versions.add(install["python"])
+            if isinstance(entry.get("python"), str):
+                interpreters.add(entry["python"])
+        return versions, interpreters
+
     def record(self, family: str) -> Optional[Record]:
         return next((item for item in self.records() if item.family == family), None)
 

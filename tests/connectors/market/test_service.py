@@ -157,6 +157,7 @@ def _trust(monkeypatch):
     monkeypatch.setattr(gate, "reader_settings", lambda: _SETTINGS)
     monkeypatch.setattr(time, "time", lambda: _NOW)
     gate._reads.clear()
+    ConfigManager()._config_path.unlink(missing_ok=True)  # accounts of an earlier test
     yield
     gate._reads.clear()
 
@@ -492,3 +493,97 @@ def test_the_start_check_asks_the_connector_to_describe_itself_only(monkeypatch)
     assert service._start_check(spec, limits_from(config)) == ""
     report = host_module.get_host(limits_from(config))
     assert report.states() == []  # stopped again
+
+
+# -- the managed Pythons and the list files --------------------------------------
+
+_USED = f"cpython-{_Tools.python_version}-linux-x86_64-gnu"
+_UNUSED = "cpython-3.11.9-linux-x86_64-gnu"
+
+
+def _pythons(*names: str) -> Path:
+    folder = default_root() / "python"
+    for name in names:
+        (folder / name / "bin").mkdir(parents=True, exist_ok=True)
+        (folder / name / "bin" / "python3").write_bytes(b"made-up interpreter")
+    return folder
+
+
+def _kept() -> set:
+    return {item.name for item in (default_root() / "python").iterdir()}
+
+
+def test_an_update_removes_a_python_nothing_names(world):
+    _publish("1.0.0")
+    world.install()
+    _pythons(_USED, _UNUSED)
+    _publish("1.0.0", "1.0.1")
+
+    world.install()
+
+    assert _kept() == {_USED}
+
+
+def test_remove_drops_the_python_once_no_release_holds_it(world):
+    _publish("1.0.0")
+    name = world.install().install.release
+    _pythons(_USED, _UNUSED)
+
+    with releases.hold(default_root(), _FAMILY, name):
+        world.market.remove(_FAMILY)
+        assert _kept() == {_USED}
+    _save_account(**_PANEL)
+    world.market.remove(_FAMILY)
+
+    assert _kept() == set()
+
+
+@pytest.mark.parametrize("record", ["of a release", "of a folder"])
+def test_a_record_that_can_not_be_used_keeps_its_python(world, tmp_path, record):
+    _publish("1.0.0")
+    world.install()
+    folder = _pythons(_USED, _UNUSED)
+    venv = tmp_path / "project" / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(folder / _UNUSED / "bin" / "python3")
+    path = default_root() / "installed.json"
+    data = json.loads(path.read_text())
+    other = {"family": "else", "origin": "of a newer version"}
+    other.update(
+        {"install": {"python": "3.11.9"}} if record == "of a release"
+        else {"python": str(venv / "python")}
+    )
+    data["connectors"].append(other)
+    path.write_text(json.dumps(data))
+
+    world.market.remove(_FAMILY)
+
+    assert _kept() == {_UNUSED}
+
+
+def test_list_files_the_state_no_longer_names_go_at_the_next_sweep(world):
+    _publish("1.0.0")
+    folder = default_root() / "index"
+    old = folder / f"index-0-{'0' * 16}.json"
+    old.write_text("{}")
+    (folder / f".keys-1-{'0' * 16}.json.tmp").write_text("")
+    named = {item.name for item in folder.iterdir() if item != old}
+    (default_root() / "staging" / "left").mkdir(parents=True)
+
+    world.market.sweep_leftovers()
+
+    left = {item.name for item in folder.iterdir()}
+    assert old.name not in left and not [name for name in left if name.endswith(".tmp")]
+    assert left == {name for name in named if not name.endswith(".tmp")}
+
+
+def test_packages_come_from_where_the_list_is_fetched(world, monkeypatch):
+    _publish("1.0.0")
+    bases: list = []
+    real = world.market._fetch
+    world.market._fetch = lambda *a, **k: bases.append(k["base"]) or real(*a, **k)
+    monkeypatch.setenv("SERVONAUT_CONNECTORS_URL", "https://mirror.example.test")
+
+    world.install()
+
+    assert bases == ["https://mirror.example.test"]

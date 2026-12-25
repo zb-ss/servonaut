@@ -41,10 +41,10 @@ from servonaut.connectors.limits import limits_from, market_limits_from
 from servonaut.connectors.manifest import ManifestError, parse_manifest
 from servonaut.connectors.market import gate, plan as planning
 from servonaut.connectors.market.fetch import fetch_package
-from servonaut.connectors.market.index_store import IndexStore
+from servonaut.connectors.market.index_store import IndexStore, NewerState
 from servonaut.connectors.market.lockfile import LockError, parse_lock
 from servonaut.connectors.market.model import Connector, IndexView
-from servonaut.connectors.market.refresh import DISABLED, NOT_OPEN
+from servonaut.connectors.market.refresh import DISABLED, NOT_OPEN, base_url
 from servonaut.connectors.market.wheel import WheelError, check_wheel
 from servonaut.connectors.private_files import private_folder
 from servonaut.connectors.store import (
@@ -56,6 +56,7 @@ from servonaut.connectors.store import (
     index_record,
     new_uid,
 )
+from servonaut.utils.endpoints import EndpointOverrideError
 from servonaut.utils.file_lock import FileLock, FileLockTimeout
 
 if TYPE_CHECKING:
@@ -75,17 +76,31 @@ Progress = Callable[[str], None]
 StartCheck = Callable[[LaunchSpec], str]
 
 
+#: Every code a :class:`MarketError` can have.
+CODES = (
+    # What a plan refuses.
+    "list_unusable", "not_found", "ambiguous", "no_installable_version",
+    "needs_newer_app", "contract_too_old", "blocked", "family_built_in",
+    "system_unsupported", "disk_space", "no_newer_version", "record_unreadable",
+    # What a download or a build fails with.
+    "unreachable", "http_error", "content_encoded", "package_changed",
+    "package_wrong", "needs_newer_python", "lock_invalid", "tool_download_failed",
+    "tool_wrong_file", "python_failed", "disk_full", "store_failed",
+    "bad_index_address", "install_failed", "install_timeout", "install_stalled",
+    "result_wrong", "cancelled",
+    # What this facade finds.
+    "busy", "changed", "start_failed", "connector_blocked", "connector_not_listed",
+    "connector_unchecked", "not_installed", "not_from_list", "bad_address",
+    "disabled", "not_open",
+)
+
+
 class MarketError(Exception):
     """Why nothing was changed.
 
     Attributes:
-        code: A refusal of :class:`~.plan.PlanRefused`, a code of
-            :class:`~..install.builder.BuildError` or of a download, or one of
-            ``busy``, ``cancelled``, ``changed`` (something moved between the
-            question and the install), ``package_wrong``, ``lock_invalid``,
-            ``start_failed``, ``connector_blocked``, ``connector_not_listed``,
-            ``connector_unchecked``, ``not_installed``, ``not_from_list``,
-            ``store_failed``, ``disabled`` or ``not_open``.
+        code: One of :data:`CODES`. ``changed``: something moved between the
+            question and the install.
         detail: What a sentence about it names. Text from outside: clean it
             before showing it.
     """
@@ -151,11 +166,15 @@ def _failures() -> Iterator[None]:
     except (BuildError, DownloadError) as exc:
         raise MarketError(exc.code, exc.detail) from exc
     except WheelError as exc:
+        if exc.reason == "python_too_new":
+            raise MarketError("needs_newer_python", exc.detail) from exc
         raise MarketError("package_wrong", f"{exc.reason} {exc.detail}".strip()) from exc
     except LockError as exc:
         raise MarketError("lock_invalid", str(exc)) from exc
     except Cancelled as exc:
         raise MarketError("cancelled") from exc
+    except EndpointOverrideError as exc:
+        raise MarketError("bad_address", str(exc)) from exc
     except PinsError as exc:
         raise MarketError("system_unsupported", str(exc)) from exc
     except StoreError as exc:
@@ -175,8 +194,8 @@ class ConnectorMarket:
         """
         Args:
             tools: The installer and Python; the pinned ones by default.
-            base_url: Where packages are fetched from; the signed list's
-                origin by default, see :func:`~.refresh.base_url`.
+            base_url: Where packages are fetched from; by default where the
+                list is, see :func:`~.refresh.base_url`.
         """
         self._manager = config_manager
         self._tools = tools
@@ -200,15 +219,19 @@ class ConnectorMarket:
         if not gate.reader_settings().recovery_keys:
             raise MarketError(NOT_OPEN)
 
-    def search(self, text: str = "") -> List[Connector]:
-        """The connectors of the stored list that mention *text*."""
+    def view(self) -> IndexView:
+        """The stored list for showing, which may be out of date."""
         self._open()
         view = self._index().browse(int(time.time()))
         if view is None:
             raise MarketError("list_unusable")
+        return view
+
+    def search(self, text: str = "") -> List[Connector]:
+        """The connectors of the stored list that mention *text*."""
         wanted = text.casefold()
         return [
-            item for item in view.connectors
+            item for item in self.view().connectors
             if wanted in f"{item.id}\n{item.title}\n{item.summary}".casefold()
         ]
 
@@ -277,6 +300,11 @@ class ConnectorMarket:
 
     def _sweep(self) -> None:
         releases.sweep(self._root, self._store().named_releases())
+        if (self._root / "index").is_dir():
+            # A refresh at work sweeps by itself.
+            with contextlib.suppress(FileLockTimeout, NewerState, OSError):
+                with self._index().writing(0) as writer:
+                    writer.sweep()
 
     def sweep_leftovers(self) -> None:
         """At app start: remove what was left, unless somebody is installing."""
@@ -327,7 +355,7 @@ class ConnectorMarket:
     ) -> Package:
         """Download the wheel and the lock file, and check both."""
         limits = market_limits_from(self._manager.get())
-        base = self._base_url or gate.reader_settings().origin
+        base = self._base_url or base_url(gate.reader_settings())
         wheel, lock = self._fetch(
             plan.version, folder, base=base, limits=limits, cancel=cancel,
         )
@@ -467,6 +495,7 @@ class ConnectorMarket:
         registration.reconcile(config)
         try:
             self._sweep()
+            releases.sweep_pythons(self._root, *self._store().named_pythons())
         except (OSError, StoreError) as exc:  # the change itself is made
             logger.warning("Old connector files stay for now: %s", exc)
 
