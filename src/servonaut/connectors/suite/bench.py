@@ -26,7 +26,7 @@ from servonaut.config.schema import AppConfig, ConnectorAccount
 from servonaut.connectors.backend import ConnectorBackend
 from servonaut.connectors.errors import ConnectorRefused, hiding, without
 from servonaut.connectors.launch import (
-    LaunchError, LaunchSpec, _system_variables, build_spec,
+    LaunchError, LaunchSpec, build_spec, system_variables,
 )
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, load_manifest
@@ -171,7 +171,10 @@ class Bench:
                 self.secret_forms[setting.label] = set(_forms(value))
 
     async def __aenter__(self) -> "Bench":
-        self._work = tempfile.TemporaryDirectory(prefix="servonaut-connector-test-")
+        # Windows keeps a folder while a process that is just ending still uses it.
+        self._work = tempfile.TemporaryDirectory(
+            prefix="servonaut-connector-test-", ignore_cleanup_errors=True,
+        )
         self._stack = contextlib.AsyncExitStack()
         return self
 
@@ -404,7 +407,7 @@ class Bench:
             done = subprocess.run(
                 command, capture_output=True, text=True, check=True,
                 timeout=self.limits.start_timeout_seconds,
-                env=_system_variables(os.environ, os.name),
+                env=system_variables(os.environ, os.name),
             )
         except (OSError, subprocess.SubprocessError):
             return None

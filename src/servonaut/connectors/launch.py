@@ -209,7 +209,7 @@ def _folder_variables(home: Path, os_name: str) -> Dict[str, str]:
     }
 
 
-def _system_variables(parent_env: Mapping[str, str], os_name: str) -> Dict[str, str]:
+def system_variables(parent_env: Mapping[str, str], os_name: str) -> Dict[str, str]:
     """The fixed ``PATH`` and the few variables of ours that are copied."""
     copied = _LOCALE + (_WINDOWS_COPIED if os_name == "nt" else ())
     env = {name: parent_env[name] for name in copied if name in parent_env}
@@ -331,7 +331,7 @@ def build_spec(
     _check_record(record, manifest)
     argv = build_command(record)
     network, hidden, notices = _network_variables(account, limits, parent_env, os_name)
-    env = {**_system_variables(parent_env, os_name), **network}
+    env = {**system_variables(parent_env, os_name), **network}
     env.update(_folder_variables(home, os_name))
     secret_keys = set()
     for setting in manifest.settings:

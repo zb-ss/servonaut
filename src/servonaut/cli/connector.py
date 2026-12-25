@@ -220,7 +220,10 @@ def _test_live(args: argparse.Namespace, folder: Path) -> Any:
     account = _account(args, config, manifest)
     if args.account:
         _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
-    with tempfile.TemporaryDirectory(prefix="servonaut-connector-") as home:
+    # Windows keeps a folder while a process that is just ending still uses it.
+    with tempfile.TemporaryDirectory(
+        prefix="servonaut-connector-", ignore_cleanup_errors=True,
+    ) as home:
         (Path(home) / "tmp").mkdir()
         # Proxy settings are the user's: the provider may be reachable only so.
         spec = build_spec(
@@ -263,7 +266,10 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
         _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
     elif args.keep:
         _check_label(config, manifest.family, account)
-    with tempfile.TemporaryDirectory(prefix="servonaut-connector-") as home:
+    # Windows keeps a folder while a process that is just ending still uses it.
+    with tempfile.TemporaryDirectory(
+        prefix="servonaut-connector-", ignore_cleanup_errors=True,
+    ) as home:
         (Path(home) / "tmp").mkdir()
         spec = build_spec(record, manifest, account, limits, os.environ, Path(home))
         clean = _check(project, spec, limits)

@@ -1,9 +1,10 @@
 """The connector transport for Linux and macOS; see :mod:`.transport`.
 
 The process started is the supervisor, in its own session. It runs the
-connector on the same three pipes and ends everything below it when it is
-signalled or when the lifeline pipe closes, which the kernel does for us if
-the app dies.
+connector on the same three pipes and ends what is below it when the connector
+exits, when it is signalled or when the lifeline pipe closes, which the kernel
+does for us if the app dies. On macOS it can miss a detached child; see
+:mod:`.supervisor`.
 
 The handling of the pipes here is also the Windows transport's.
 
