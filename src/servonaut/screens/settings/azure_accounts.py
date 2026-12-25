@@ -234,6 +234,12 @@ class _Hiding:
         return f"{self.identifier(subscription)[:_SHORT_ID_LENGTH]}…"
 
 
+def _row_name(hiding: _Hiding, check: SubscriptionCheck) -> str:
+    if check.entry is None:
+        return hiding.short_id(check.subscription_id)
+    return tr("Subscription entry {number}", number=check.entry)
+
+
 def report_lines(
     app: Any, config: Any, settings: AzureAccountSettings, report: ConnectionReport,
     command: str = "",
@@ -278,13 +284,13 @@ def _account_lines(
 def _failure_line(hiding: _Hiding, check: SubscriptionCheck) -> str:
     facts = Facts(message=hiding.message(check.message))
     return tr(
-        "{subscription}  {outcome}", subscription=hiding.short_id(check.subscription_id),
+        "{subscription}  {outcome}", subscription=_row_name(hiding, check),
         outcome=reason_sentence(check.reason or AzureReason.OTHER, facts),
     )
 
 
 def _working_line(hiding: _Hiding, check: SubscriptionCheck) -> str:
-    subscription = hiding.short_id(check.subscription_id)
+    subscription = _row_name(hiding, check)
     if check.servers is None:
         count = tr("{subscription}  The servers could not be counted.", subscription=subscription)
     else:

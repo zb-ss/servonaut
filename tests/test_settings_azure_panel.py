@@ -726,3 +726,17 @@ async def test_an_account_never_set_up_can_be_tested_to_see_its_subscriptions(
         await wait_until(lambda: SUB in _text(app, "#azure_test_text"))
 
         assert "This login sees these subscriptions" in _text(app, "#azure_test_text")
+
+
+def test_a_rejected_value_is_named_by_its_place_in_the_result() -> None:
+    row = SubscriptionCheck(
+        "Subscription entry 2", AzureReason.SETTINGS_PROBLEM, "Not an ID.", None, None,
+        entry=2,
+    )
+
+    lines = report_lines(
+        MagicMock(demo_mode=True, redaction_service=RedactionService()), AppConfig(),
+        configured_azure_accounts(AppConfig())[0], _report(row),
+    )
+
+    assert any(line.startswith("Subscription entry 2  ") for line in lines)

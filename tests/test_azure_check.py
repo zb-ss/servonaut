@@ -233,3 +233,16 @@ def test_nothing_is_counted_when_no_group_name_is_usable(azure) -> None:
 
     assert only.reason is AzureReason.SETTINGS_PROBLEM and only.servers is None
     assert not any(b"summarize" in r.content for r in azure.calls)
+
+
+def test_a_rejected_value_is_named_by_its_place_in_the_report() -> None:
+    secret = "Zz9~made.up-secret_value/not=an+id"
+
+    report = asyncio.run(check_account(
+        settings(subscription_ids=(SUB, secret), resource_groups=(secret,)), limits(),
+        tokens=Tokens(), transport=httpx.MockTransport(lambda _request: answer(200, {"value": []})),
+    ))
+
+    row = report.subscriptions[1]
+    assert (row.subscription_id, row.entry) == ("Subscription entry 2", 2)
+    assert secret not in repr(report)

@@ -61,13 +61,18 @@ IDENTITY_SENTENCES = {
 
 @dataclass(frozen=True)
 class SubscriptionCheck:
-    """One subscription's outcome. ``servers`` and ``power`` are None when unknown."""
+    """One subscription's outcome. ``servers`` and ``power`` are None when unknown.
+
+    ``entry`` is set for an unusable ID: its place in the account, which
+    ``subscription_id`` then names instead of the value.
+    """
 
     subscription_id: str
     reason: Optional[AzureReason]
     message: str
     servers: Optional[int]
     power: Optional[bool]
+    entry: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -168,8 +173,10 @@ async def _check(
     async with client.session() as session:
         visible = await visible_subscriptions(session, deadline=deadline)
         checks = [
-            await _check_subscription(session, value, visible, settings.resource_groups, deadline)
-            for value in settings.subscription_ids
+            await _check_subscription(
+                session, number, value, visible, settings.resource_groups, deadline,
+            )
+            for number, value in enumerate(settings.subscription_ids, 1)
         ]
         missing = None
         if checks and all(check.reason is None for check in checks):
@@ -192,13 +199,15 @@ async def _check(
 
 
 async def _check_subscription(
-    session: ArmSession, subscription: str,
+    session: ArmSession, number: int, subscription: str,
     visible: Mapping[str, Mapping[str, Any]], groups: Sequence[str], deadline: float,
 ) -> SubscriptionCheck:
     problem = subscription_problem(subscription)
     if problem is not None:
+        # The value is not repeated: it may be a secret pasted into the wrong field.
         return SubscriptionCheck(
-            subscription, AzureReason.SETTINGS_PROBLEM, problem, None, None,
+            f"Subscription entry {number}", AzureReason.SETTINGS_PROBLEM, problem,
+            None, None, entry=number,
         )
     usable = [name for name in groups if resource_group_problem(name) is None]
     if groups and not usable:  # without a filter every group would be counted
