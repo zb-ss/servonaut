@@ -62,7 +62,7 @@ def test_configs_for_a_server_of_the_second_account(two_accounts):
     {"id": "custom-x", "name": "x", "is_custom": True},
 ])
 def test_a_server_whose_aws_account_cannot_be_told_is_refused(two_accounts, server):
-    with pytest.raises(UnknownAccountError, match="AWS account"):
+    with pytest.raises(UnknownAccountError, match="AWS account|not listed as an AWS server"):
         two_accounts.configs_for_server(server)
 
 

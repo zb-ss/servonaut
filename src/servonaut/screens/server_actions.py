@@ -3084,6 +3084,17 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         if self._refuse_if_unresolved():
             return
         from servonaut.screens.ip_ban import IPBanScreen
+        from servonaut.services.ip_ban_service import aws_bans_protect
+
+        if not aws_bans_protect(self._instance):
+            self.app.notify(
+                tr(
+                    "{name} is not listed as an AWS server, so AWS bans cannot protect it. "
+                    "Block the address on the server itself.",
+                    name=display_text(self.app, str(self._instance.get("name") or "")),
+                ),
+                severity="warning", markup=False,
+            )
         self.app.push_screen(IPBanScreen())
 
     def action_local_key(self) -> None:
