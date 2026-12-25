@@ -1253,18 +1253,23 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
     # ``chat_exposed`` is the switch; the bridge already routes them.
     "server_start": _server_power_tool(
         "Start a stopped server of a connected provider.",
-        "Billing for a running server may resume. Confirm with the user before calling.",
+        "Billing for a running server may resume. On Azure the server may still be "
+        "starting when the call returns. Confirm with the user before calling.",
     ),
     "server_stop": _server_power_tool(
         "Stop a running server of a connected provider.",
         "Its services go offline until it is started again. On Google Cloud a "
-        "temporary public IP address is released. Confirm with the user before calling.",
+        "temporary public IP address is released. On Azure the server is deallocated: "
+        "the machine is not billed while stopped (its disks still are), a dynamic "
+        "public IP address is released and the temporary disk is lost, and it may "
+        "still be stopping when the call returns. Confirm with the user before calling.",
     ),
     "server_reboot": _server_power_tool(
         "Reboot a server of a connected provider.",
         "Its services are interrupted while it restarts. On Google Cloud this is a "
-        "hard reset without an operating system shutdown. Confirm with the user "
-        "before calling.",
+        "hard reset without an operating system shutdown. On Azure the server may "
+        "still be restarting when the call returns, so do not send it again. Confirm "
+        "with the user before calling.",
     ),
 
     # --- OVH instance lifecycle ----------------------------------------

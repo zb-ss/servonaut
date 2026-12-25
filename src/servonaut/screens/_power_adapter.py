@@ -388,6 +388,20 @@ class GcpPowerAdapter(ContractPowerAdapter):
         return None
 
 
+class AzurePowerAdapter(ContractPowerAdapter):
+    """Azure, where stopping deallocates the server."""
+
+    def provider_confirmation(self, action: str, server: str) -> Optional[str]:
+        if action != "stop":
+            return None
+        return tr(
+            "Azure deallocates the server: the machine is not billed while it is "
+            "stopped, but its disks still are. A dynamic public IP address is "
+            "released, so the server may get a different one at the next start. "
+            "Data on the temporary disk is lost."
+        )
+
+
 _BUILT_IN: Dict[str, Type[PowerAdapter]] = {
     AWS: EC2PowerAdapter,
     "hetzner": HetznerPowerAdapter,
@@ -395,7 +409,10 @@ _BUILT_IN: Dict[str, Type[PowerAdapter]] = {
 
 #: Adapters of the contract providers shipped with the app, by family. Only the
 #: names a connector cannot register are looked up here.
-BUILTIN_ADAPTERS: Dict[str, Type[ContractPowerAdapter]] = {"gcp": GcpPowerAdapter}
+BUILTIN_ADAPTERS: Dict[str, Type[ContractPowerAdapter]] = {
+    "gcp": GcpPowerAdapter,
+    "azure": AzurePowerAdapter,
+}
 
 
 def power_adapter(app: Any, row: Mapping[str, Any]) -> Optional[PowerAdapter]:

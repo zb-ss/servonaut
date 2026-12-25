@@ -1058,14 +1058,6 @@ class ConfigSyncServiceInterface(ABC):
         """Whether a sync passphrase is held in memory for this session."""
 
 
-class CloudServiceInterface(ABC):
-    """Interface for cloud provider instance services (Azure)."""
-
-    @abstractmethod
-    async def fetch_instances(self) -> List[dict]:
-        pass
-
-
 class TeamServiceInterface(ABC):
     """Interface for team management."""
 

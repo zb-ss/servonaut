@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 import weakref
 
 from textual._event_broker import NoHandler, extract_handler_actions
@@ -105,16 +105,33 @@ def _configured_account_labels(app) -> List[str]:
 
 
 def _configured_identities(app) -> List[str]:
-    """Project ids and key identities in *app*'s config (demo scrubbing)."""
+    """The cloud ids and names in *app*'s config (demo scrubbing)."""
     manager = getattr(app, "config_manager", None)
     if manager is None:
         return []
-    try:
-        from servonaut.services.gcp.known_values import known_values
+    found: List[str] = []
+    # One provider that cannot be read must not leave the other's values shown.
+    for read in (_gcp_identities, _azure_identities):
+        try:
+            found.extend(read(manager.get()))
+        except Exception:  # a display helper never breaks a notification
+            pass
+    return found
 
-        return list(known_values(manager.get()))
-    except Exception:  # a display helper never breaks a notification
-        return []
+
+def _gcp_identities(config) -> Sequence[str]:
+    from servonaut.services.gcp.known_values import known_values
+
+    return known_values(config)
+
+
+def _azure_identities(config) -> Sequence[str]:
+    """None, and no import, while Azure is switched off."""
+    if config.azure.enabled is not True:
+        return ()
+    from servonaut.services.azure.known_values import known_values
+
+    return known_values(config)
 
 
 def _note_memory_bootstrap_outcome(task: "asyncio.Future[None]") -> None:
@@ -302,7 +319,6 @@ class ServonautApp(App):
     _announced_blocked_vaults: set[str]
     remote_audit_service = None
     findings_service = None  # proactive-monitoring thin client (paid, gated)
-    azure_service = None
     servonaut_tools = None  # shared MCP-layer implementation (chat + MCP server)
     bw_ssh_config_service = None
     bw_session_service = None
@@ -901,15 +917,6 @@ class ServonautApp(App):
         )
         self.ai_analysis_service = AIAnalysisService(self.config_manager)
         self._init_voice_services(config.voice)
-        # Initialize Azure if configured
-        try:
-            azure_config = config.azure if hasattr(config, 'azure') else None
-            if azure_config and azure_config.enabled:
-                from servonaut.services.azure_service import AzureService
-                self.azure_service = AzureService(self.cache_service, azure_config)
-        except Exception as e:
-            logger.debug("Azure service init skipped: %s", e)
-
         # The teams' agent rules: the ones saved on this device apply at once;
         # fetched with the teams' shared servers (instance list), then again
         # each time they are due.

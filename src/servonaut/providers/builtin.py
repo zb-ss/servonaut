@@ -35,8 +35,26 @@ def _gcp_accounts(config: Any) -> Sequence[ProviderAccount]:
     return provider_accounts(config)
 
 
+AZURE_DESCRIPTOR = ProviderDescriptor(
+    "azure", "Azure",
+    frozenset(("list", "state", "power.start", "power.stop", "power.reboot")),
+    # services.azure.mapping.SUBSCRIPTION_TAG, not imported before it is used.
+    project_tag="azure-subscription",
+)
+
+
+def _azure_accounts(config: Any) -> Sequence[ProviderAccount]:
+    """The Azure accounts; none, and no import, while it is switched off."""
+    if config.azure.enabled is not True:
+        return []
+    from servonaut.services.azure.accounts import provider_accounts
+
+    return provider_accounts(config)
+
+
 _BUILTIN: Tuple[Tuple[ProviderDescriptor, AccountsSource], ...] = (
     (GCP_DESCRIPTOR, _gcp_accounts),
+    (AZURE_DESCRIPTOR, _azure_accounts),
 )
 
 

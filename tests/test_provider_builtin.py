@@ -69,7 +69,7 @@ def test_a_switched_on_config_names_its_accounts() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _loaded(home: Path, script: str) -> set:
+def _loaded(home: Path, script: str, costly_names: tuple = _COSTLY) -> set:
     """The costly modules a fresh process has loaded after running *script*."""
     code = "\n".join((
         "import json, sys",
@@ -86,7 +86,7 @@ def _loaded(home: Path, script: str) -> set:
     names = json.loads(done.stdout.splitlines()[-1])
     return {
         name for name in names
-        if any(name == costly or name.startswith(f"{costly}.") for costly in _COSTLY)
+        if any(name == costly or name.startswith(f"{costly}.") for costly in costly_names)
     }
 
 
@@ -100,10 +100,10 @@ def _build(*settings: str) -> str:
     ))
 
 
-def test_a_fresh_process_has_google_cloud_registered(tmp_path) -> None:
+def test_a_fresh_process_has_the_built_in_providers_registered(tmp_path) -> None:
     _loaded(tmp_path, "\n".join((
         "from servonaut.providers.descriptors import registered",
-        "assert [d.id for d in registered()] == ['gcp']",
+        "assert [d.id for d in registered()] == ['gcp', 'azure']",
     )))
 
 

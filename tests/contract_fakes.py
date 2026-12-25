@@ -19,7 +19,7 @@ from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import pytest
 
-from servonaut.providers.builtin import register_builtin
+from servonaut.providers import descriptors
 from servonaut.providers.contract import (
     ListingProblem,
     PowerAction,
@@ -152,11 +152,14 @@ def fake_provider(
 @contextlib.contextmanager
 def without_builtin(family: str) -> Iterator[None]:
     """Take a provider of the app's own out of the registry for a while."""
+    saved = dict(descriptors._REGISTERED)
     unregister_provider(family)
     try:
         yield
     finally:
-        register_builtin()
+        # Put back in the same order, which listings and filters follow.
+        descriptors._REGISTERED.clear()
+        descriptors._REGISTERED.update(saved)
 
 
 def use_private_caches(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:

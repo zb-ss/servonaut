@@ -240,6 +240,22 @@ def test_google_cloud_says_what_stop_and_reboot_really_do() -> None:
     )
 
 
+def test_azure_says_what_stop_really_does() -> None:
+    adapter = power_adapter(_app(), {"id": "azure-1", "provider": "azure"})
+
+    assert adapter.confirmation("start", "web-1") == "This server will be powered on."
+    assert adapter.confirmation("stop", "web-1") == (
+        "This server will shut down and drop any active sessions.\n\n"
+        "Azure deallocates the server: the machine is not billed while it is stopped, "
+        "but its disks still are. A dynamic public IP address is released, so the "
+        "server may get a different one at the next start. Data on the temporary disk "
+        "is lost."
+    )
+    assert adapter.confirmation("reboot", "web-1") == (
+        "Active sessions will disconnect while the server restarts."
+    )
+
+
 def test_a_connector_cannot_supply_confirmation_text(monkeypatch) -> None:
     monkeypatch.setitem(_power_adapter.BUILTIN_ADAPTERS, "examplecloud", _ReleasesAddress)
     with fake_provider():

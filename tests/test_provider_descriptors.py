@@ -120,7 +120,7 @@ def test_table_is_consistent() -> None:
     known = descriptors.families()
     built_in = {"aws", "hetzner", "ovh", "hetzner-robot", "custom", "shared"}
     # The app's own contract providers follow, each under a name kept for it.
-    assert set(known) == built_in | {"gcp"}
+    assert set(known) == built_in | {"gcp", "azure"}
     assert built_in <= descriptors.NEVER_REGISTERED
     assert set(known) - built_in <= descriptors.BUILTIN_ONLY
     assert not descriptors.NEVER_REGISTERED & descriptors.BUILTIN_ONLY
@@ -135,7 +135,7 @@ def test_a_provider_rule_still_matches_an_ec2_row() -> None:
 def test_facets_count_an_unrecognised_row_without_a_chip() -> None:
     rows = [row for row, _family in KNOWN]
     without = _fleet_filter.facets(rows, _fleet_filter.FleetFilter())
-    assert tuple(without.providers) == (*_fleet_filter.PROVIDERS, "gcp")
+    assert tuple(without.providers) == (*_fleet_filter.PROVIDERS, "gcp", "azure")
 
     with_unknown = _fleet_filter.facets([*rows, BARE_UNKNOWN], _fleet_filter.FleetFilter())
 

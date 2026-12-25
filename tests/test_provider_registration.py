@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from servonaut.providers.builtin import GCP_DESCRIPTOR
+from servonaut.providers.builtin import AZURE_DESCRIPTOR, GCP_DESCRIPTOR
 from servonaut.providers.descriptors import (
     BUILTIN_ONLY,
     NEVER_REGISTERED,
@@ -94,7 +94,7 @@ def test_a_registered_family_is_recognised_until_unregistered(
     assert descriptor_for("examplecloud") is registered_fake.descriptor
     assert title_for(row) == title_for("examplecloud") == "ExampleCloud"
     assert families()[-1] == "examplecloud"
-    assert registered() == (GCP_DESCRIPTOR, registered_fake.descriptor)
+    assert registered() == (GCP_DESCRIPTOR, AZURE_DESCRIPTOR, registered_fake.descriptor)
     assert [a.label for a in accounts_source("examplecloud")(None)] == ["prod", "lab"]
     # A flag or a team share still wins over the label.
     assert row_family({**row, "is_custom": True}) == "custom"
