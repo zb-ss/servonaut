@@ -6,8 +6,12 @@ version = "1.0.0"
 summary = "A stand-in provider for the end-to-end journeys."
 license = "MIT"
 source = "https://example.test/journey-cloud"
-capabilities = ["list", "state", "power.start", "power.stop", "power.reboot"]
+capabilities = ["list", "state", "power.start", "power.stop", "power.reboot", "tools"]
 hosts = ["{api_url}"]
+
+[[tools]]
+name = "hard_restart"
+effect = "write"
 
 [runtime]
 python = ">=3.10"

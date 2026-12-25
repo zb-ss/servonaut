@@ -238,6 +238,10 @@ class ConnectorTools:
         except _Refused as exc:
             record.refused(exc.reason)
             return str(exc)
+        except asyncio.CancelledError:
+            # A request already sent is carried to its end without this call.
+            record.refused("cancelled")
+            raise
 
     async def _checked_call(
         self, tool: ConnectorTool, parameters: Dict[str, Any], record: _Record,

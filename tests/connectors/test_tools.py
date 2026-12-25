@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shlex
@@ -218,6 +219,39 @@ async def test_the_summary_shows_every_argument_completely(tmp_path):
 
 
 # -- refusals -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sent", [False, True], ids=["before-sending", "after-sending"])
+@pytest.mark.asyncio
+async def test_a_cancelled_call_leaves_a_row(tmp_path, monkeypatch, sent):
+    session = _Session(tmp_path)
+    token = _token(await session.call())
+    reached = asyncio.Event()
+
+    class _Host:
+        async def call_tool(self, *args):
+            reached.set()
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr(host_module, "get_host", lambda limits: _Host())
+    if not sent:  # held up behind another change of the same account
+        lock = asyncio.Lock()
+        await lock.acquire()
+        session.tools._locks[("hostile", _account().uid)] = lock
+
+    call = asyncio.ensure_future(session.call(confirm=token))
+    if sent:
+        await reached.wait()
+    else:
+        await asyncio.sleep(0.05)
+    call.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert reached.is_set() is sent
+    row = session.audit.rows[-1]
+    assert (row.tool, row.allowed, row.reason) == ("hostile_resize", False, "cancelled")
+    assert row.extras["account"] == "lab" and len(session.audit.rows) == 2
 
 
 @pytest.mark.parametrize("parameters", [
