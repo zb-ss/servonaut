@@ -138,7 +138,7 @@ class _Registration:
 _REGISTERED: Dict[str, _Registration] = {}
 
 
-def _title_key(text: str) -> str:
+def title_key(text: str) -> str:
     """*text* as titles are compared: what a reader would take for the same."""
     # NFKC turns some invisible letters into others, so they are dropped after it.
     return "".join(visible_text(unicodedata.normalize("NFKC", text).casefold()).split())
@@ -167,7 +167,7 @@ def imitates_a_provider(title: str, *, builtin: bool = False, family: str = "") 
             names += (entry.descriptor.id, entry.descriptor.title)
     if not builtin:
         names += _BUILTIN_ONLY_TITLES
-    return _title_key(title) in {_title_key(name) for name in names}
+    return title_key(title) in {title_key(name) for name in names}
 
 
 def register_provider(
@@ -211,7 +211,7 @@ def register_provider(
     title = descriptor.title
     if not (
         isinstance(title, str)
-        and _title_key(title)
+        and title_key(title)
         and len(title) <= _TITLE_MAX_LENGTH
         and title.isprintable()
     ):

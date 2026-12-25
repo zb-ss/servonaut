@@ -177,7 +177,8 @@ def _open(data: bytes, max_files: int, max_unpacked_bytes: int) -> List[zipfile.
 # -- the names ----------------------------------------------------------------
 
 
-def _is_plain_part(part: str) -> bool:
+def is_plain_part(part: str) -> bool:
+    """Whether *part* names one file, the same one on every system."""
     # A final dot or space names the same file as without it on Windows.
     return (
         part not in ("", ".", "..")
@@ -198,7 +199,7 @@ def _check_name(info: zipfile.ZipInfo, roots: Tuple[str, str]) -> str:
     if is_folder and info.file_size:
         raise WheelError("bad_name", name)
     parts = name[:-1].split("/") if is_folder else name.split("/")
-    if not all(map(_is_plain_part, parts)):
+    if not all(map(is_plain_part, parts)):
         raise WheelError("bad_name", name)
     if parts[0] not in roots or (len(parts) == 1 and not is_folder):
         raise WheelError("outside_package", name)

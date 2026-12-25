@@ -62,14 +62,16 @@ _KEYS_LIFE_SECONDS = 731 * 86_400
 _CLOCK_ALLOWANCE_SECONDS = 86_400
 _INDEX_TYPE = "servonaut.connectors.index"
 _KEYS_TYPE = "servonaut.connectors.keys"
-_LABELS = ("official", "reviewed", "verified")
+#: The labels an entry may have.
+LABELS = ("official", "reviewed", "verified")
 # A sign and the digits of _MAX_NUMBER; longer ones are not even converted.
 _MAX_NUMBER_CHARS = len(str(_MAX_NUMBER)) + 1
 
 _KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _KEY_ID_RE = re.compile(r"[0-9a-f]{16}")
-_SHA256_RE = re.compile(r"[0-9a-f]{64}")
-_COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+#: How an entry writes a hash, and the commit of its source.
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 _BASE64_RE = re.compile(r"[A-Za-z0-9_-]+")
 _DATE_RE = re.compile(
     r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z"
@@ -149,7 +151,7 @@ class _Signed(NamedTuple):
         return hashlib.sha256(self.payload).hexdigest()
 
 
-def _from_base64(value: object, length: Optional[int] = None) -> Optional[bytes]:
+def from_base64(value: object, length: Optional[int] = None) -> Optional[bytes]:
     """The bytes of unpadded base64url with one spelling; None for anything else."""
     if not isinstance(value, str) or not _BASE64_RE.fullmatch(value) or len(value) % 4 == 1:
         return None
@@ -177,7 +179,7 @@ def _verifies(public_key: bytes, signature: bytes, payload: bytes) -> bool:
 def _signature(entry: Any) -> Tuple[str, bytes]:
     if isinstance(entry, dict):
         key_id = entry.get("key_id")
-        signature = _from_base64(entry.get("signature"), 64)
+        signature = from_base64(entry.get("signature"), 64)
         if isinstance(key_id, str) and _KEY_ID_RE.fullmatch(key_id) and signature:
             return key_id, signature
     raise Refused("envelope_invalid")
@@ -186,7 +188,7 @@ def _signature(entry: Any) -> Tuple[str, bytes]:
 def _envelope(value: Any) -> Tuple[bytes, List[Tuple[str, bytes]]]:
     if not isinstance(value, dict):
         raise Refused("envelope_invalid")
-    payload = _from_base64(value.get("payload"))
+    payload = from_base64(value.get("payload"))
     entries = value.get("signatures")
     if not payload or not isinstance(entries, list) or not 1 <= len(entries) <= _MAX_SIGNATURES:
         raise Refused("envelope_invalid")
@@ -269,7 +271,7 @@ class _KeyList(NamedTuple):
 
 def _key(entry: Any, recovery: Mapping[str, bytes]) -> Tuple[str, bytes]:
     if isinstance(entry, dict):
-        raw = _from_base64(entry.get("public_key"), 32)
+        raw = from_base64(entry.get("public_key"), 32)
         if (
             raw is not None and not _is_weak_point(raw) and raw not in recovery.values()
             and entry.get("key_id") == hashlib.sha256(raw).hexdigest()[:16]
@@ -406,7 +408,7 @@ def _require(passes: bool, field: str) -> None:
 
 
 def _is_sha256(value: object) -> bool:
-    return isinstance(value, str) and _SHA256_RE.fullmatch(value) is not None
+    return isinstance(value, str) and SHA256_RE.fullmatch(value) is not None
 
 
 def _id_of(entry: Any) -> Optional[str]:
@@ -429,7 +431,7 @@ def _check_publisher(publisher: Any, label: Any) -> None:
     _require(rules.is_link(publisher.get("url")), "publisher.url")
     domain = publisher.get("verified_domain", ...)
     _require(domain is None or rules.is_host(domain), "publisher.verified_domain")
-    _require(isinstance(label, str) and label in _LABELS, "label")
+    _require(isinstance(label, str) and label in LABELS, "label")
     _require(label != "verified" or domain is not None, "publisher.verified_domain")
 
 
@@ -616,7 +618,7 @@ def _release(entry: Mapping[str, Any], folder: str) -> Release:
     _require(_is_number(contract, 999), "contract")
     _require(rules.is_version(entry.get("min_app_version")), "min_app_version")
     commit = entry.get("source_commit")
-    _require(isinstance(commit, str) and bool(_COMMIT_RE.fullmatch(commit)), "source_commit")
+    _require(isinstance(commit, str) and bool(COMMIT_RE.fullmatch(commit)), "source_commit")
     capabilities = entry.get("capabilities")
     _require(rules.are_capabilities(capabilities), "capabilities")
     settings = _settings(entry.get("settings"))
