@@ -24,7 +24,7 @@ import uuid
 from dataclasses import asdict, dataclass, fields
 from importlib import resources
 from pathlib import Path
-from typing import Any, Iterator, List, Optional
+from typing import Any, Iterator, List, Optional, Tuple
 
 from servonaut.connectors import rules
 from servonaut.connectors.manifest import MODULE_NAME_RE
@@ -184,18 +184,30 @@ class ConnectorStore:
     def records(self) -> List[Record]:
         """The usable records, one per family. A broken file reads as empty."""
         try:
-            entries = self._entries()
+            return self.scan()[0]
         except StoreError as exc:
             logger.warning("%s", exc)
             return []
+
+    def scan(self) -> Tuple[List[Record], List[str]]:
+        """The usable records, and what the others give as their family.
+
+        The second list is as the file has it: clean it before showing it.
+
+        Raises:
+            StoreError: The list can't be read at all.
+        """
         found: dict = {}
-        for entry in entries:
+        unusable: List[str] = []
+        for entry in self._entries():
             record = _record_from(entry)
             if record is None:
                 logger.warning("Ignoring a connector record that can't be used")
+                family = entry.get("family") if isinstance(entry, dict) else None
+                unusable.append(family if isinstance(family, str) else "")
             else:
                 found.setdefault(record.family, record)
-        return list(found.values())
+        return list(found.values()), unusable
 
     def record(self, family: str) -> Optional[Record]:
         return next((item for item in self.records() if item.family == family), None)

@@ -39,6 +39,7 @@ from servonaut.config.accounts import (
     all_account_refs,
     aws_accounts,
     aws_enabled,
+    connector_account_refs,
     describe_account_problems,
     hetzner_accounts,
     hetzner_robot_accounts,
@@ -48,6 +49,7 @@ from servonaut.config.accounts import (
     primary_label,
 )
 from servonaut.config.hetzner_identity import effective_project_id
+from servonaut.connectors import registration
 from servonaut.providers.descriptors import (
     SHARED,
     UNKNOWN,
@@ -225,8 +227,11 @@ class AccountRegistry:
         self._build_hetzner(state, skipped)
         self._build_ovh(state, skipped)
         self._build_hetzner_robot(state, skipped)
+        # Installed connectors become providers before their accounts are built.
+        registration.sync(config)
         self._build_contract(state)
         self._state = state
+        registration.reconcile(config)
 
     def cached_aws_servers(self) -> int:
         """How many servers the AWS accounts' caches hold, switched on or off."""
@@ -370,7 +375,12 @@ class AccountRegistry:
                 if not entries:
                     continue
                 if taken is None:
-                    taken = {ref.key for ref in all_account_refs(state.config)}
+                    # Not the connectors' own, or each would be refused as
+                    # used; the others keep their labels against them.
+                    own = set(connector_account_refs(state.config))
+                    taken = {
+                        ref.key for ref in all_account_refs(state.config) if ref not in own
+                    }
                 _build_registered(state, descriptor, entries, taken, secrets)
             except Exception as exc:  # noqa: BLE001 - one provider never breaks another
                 logger.warning(
