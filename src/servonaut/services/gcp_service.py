@@ -34,19 +34,7 @@ class GCPService(CloudServiceInterface):
 
     async def fetch_instances(self) -> List[dict]:
         """Fetch instances from GCP across configured projects/zones."""
-        try:
-            from google.cloud import compute_v1
-        except ImportError:
-            raise RuntimeError(
-                "GCP support requires google-cloud-compute. "
-                "Install with: pip install 'servonaut[gcp]'"
-            )
-
-        import asyncio
-
-        loop = asyncio.get_event_loop()
-        instances = await loop.run_in_executor(None, self._fetch_sync, compute_v1)
-        return instances
+        raise RuntimeError("Google Cloud servers are not listed in this version yet.")
 
     def _fetch_sync(self, compute_v1) -> List[dict]:
         """Synchronous fetch using google-cloud-compute SDK."""

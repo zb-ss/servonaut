@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -64,13 +64,6 @@ class TestAzureService:
         assert result["provider"] == "azure"
         assert result["region"] == "eastus"
 
-    def test_fetch_requires_sdk(self, azure_service):
-        with patch.dict("sys.modules", {
-            "azure": None,
-            "azure.identity": None,
-            "azure.mgmt": None,
-            "azure.mgmt.compute": None,
-            "azure.mgmt.network": None,
-        }):
-            with pytest.raises(RuntimeError, match="azure-identity"):
-                asyncio.run(azure_service.fetch_instances())
+    def test_fetch_says_listing_is_not_there_yet(self, azure_service):
+        with pytest.raises(RuntimeError, match="not listed in this version yet"):
+            asyncio.run(azure_service.fetch_instances())

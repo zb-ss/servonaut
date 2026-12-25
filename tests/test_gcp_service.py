@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -74,8 +74,6 @@ class TestGCPService:
         assert result["private_ip"] is None
         assert result["state"] == "stopped"
 
-    def test_fetch_requires_sdk(self, gcp_service):
-        with patch.dict("sys.modules", {"google.cloud": None, "google.cloud.compute_v1": None}):
-            # This should raise because google-cloud-compute is not importable
-            with pytest.raises(RuntimeError, match="google-cloud-compute"):
-                asyncio.run(gcp_service.fetch_instances())
+    def test_fetch_says_listing_is_not_there_yet(self, gcp_service):
+        with pytest.raises(RuntimeError, match="not listed in this version yet"):
+            asyncio.run(gcp_service.fetch_instances())

@@ -33,27 +33,7 @@ class AzureService(CloudServiceInterface):
 
     async def fetch_instances(self) -> List[dict]:
         """Fetch instances from Azure across configured subscriptions."""
-        try:
-            from azure.identity import DefaultAzureCredential
-            from azure.mgmt.compute import ComputeManagementClient
-            from azure.mgmt.network import NetworkManagementClient
-        except ImportError:
-            raise RuntimeError(
-                "Azure support requires azure-identity and azure-mgmt-compute. "
-                "Install with: pip install 'servonaut[azure]'"
-            )
-
-        import asyncio
-
-        loop = asyncio.get_event_loop()
-        instances = await loop.run_in_executor(
-            None,
-            self._fetch_sync,
-            DefaultAzureCredential,
-            ComputeManagementClient,
-            NetworkManagementClient,
-        )
-        return instances
+        raise RuntimeError("Azure servers are not listed in this version yet.")
 
     def _fetch_sync(
         self, credential_cls, compute_cls, network_cls

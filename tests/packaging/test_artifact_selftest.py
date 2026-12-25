@@ -536,6 +536,42 @@ def test_the_boto3_probe_builds_a_resource_without_any_request(monkeypatch: pyte
     selftest.probe_boto3_resources()
 
 
+@pytest.mark.parametrize(
+    ("module", "code"),
+    [
+        ("google.auth.transport.requests", "diagnostic-sdk-google-auth"),
+        ("google.oauth2.service_account", "diagnostic-sdk-google-auth"),
+        ("azure.identity", "diagnostic-sdk-azure-identity"),
+    ],
+)
+def test_a_sign_in_library_left_out_of_the_build_fails_the_sdk_probe(
+    monkeypatch: pytest.MonkeyPatch, module: str, code: str
+) -> None:
+    monkeypatch.delitem(sys.modules, "ovh", raising=False)
+    monkeypatch.setitem(sys.modules, module, None)
+
+    with pytest.raises(selftest._SelftestFailure, match=code):
+        selftest._probe_sdks()
+
+
+def test_the_sign_in_probes_never_look_up_a_login_or_open_a_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import azure.identity
+    import google.auth
+
+    def blocked(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("the probe must not look up a login or connect")
+
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(google.auth, "default", blocked)
+    monkeypatch.setattr(azure.identity, "DefaultAzureCredential", blocked)
+
+    selftest._probe_google_auth()
+    selftest._probe_azure_identity()
+
+
 def test_frozen_widget_probe_fails_if_a_lazy_module_was_omitted(monkeypatch):
     from textual import widgets
 

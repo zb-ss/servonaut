@@ -688,7 +688,6 @@ def run_container_smoke(
                 if prove_caller_isolation
                 else None
             )
-            result = None
             try:
                 identity = create_owned_container(
                     request,
@@ -704,14 +703,13 @@ def run_container_smoke(
                     )
                 finally:
                     cleanup_owned_container(request, policy, identity, docker_home)
+                # A stopped self-test leaves its private home behind, which
+                # would hide why it was stopped.
+                if proof is not None:
+                    _verify_selftest_caller(proof, result)
             finally:
                 if proof is not None:
-                    try:
-                        _verify_selftest_caller(proof, result)
-                    finally:
-                        _close_selftest_caller(proof)
-            if result is None:
-                _fail("container smoke process did not return a result")
+                    _close_selftest_caller(proof)
             checks[name] = result.public()
             return result
 

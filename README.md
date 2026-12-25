@@ -62,6 +62,7 @@ A standalone console-only build is not published or downloadable yet. Use pipx o
 | Extra | Adds |
 |-------|------|
 | `servonaut[hetzner]`, `servonaut[ovh]` | The Hetzner Cloud and OVHcloud SDKs |
+| `servonaut[gcp]`, `servonaut[azure]` | The Google Cloud and Azure sign-in libraries. Listing servers from these two clouds is not available yet |
 | `servonaut[voice]`, `servonaut[voice-streaming]`, `servonaut[voice-output]` | Voice input (batch or live) and spoken replies, all processed on your machine. See [Voice](https://github.com/zb-ss/servonaut/blob/master/docs/voice.md) |
 | `servonaut[all]` | Everything above |
 
