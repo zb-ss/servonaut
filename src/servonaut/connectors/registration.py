@@ -85,6 +85,20 @@ def reconcile(config: "AppConfig") -> None:
         logger.warning("The connectors could not be checked: %s", type(exc).__name__)
 
 
+def shutdown() -> None:
+    """Stop all connectors as the app ends. Never raises.
+
+    Blocks, so an event loop runs it in a thread.
+    """
+    host = sys.modules.get("servonaut.connectors.host")
+    if host is None:
+        return
+    try:
+        host.shutdown_host()
+    except Exception as exc:  # noqa: BLE001 - the rest of the clean-up runs
+        logger.warning("The connectors could not be stopped: %s", type(exc).__name__)
+
+
 def _stamp(path: str) -> Optional[Tuple[int, int, int]]:
     try:
         info = os.stat(path)
