@@ -36,6 +36,7 @@ from servonaut.updates.status import UpdateCheckOutcome
 from servonaut.styles import CSS_FILES, widen_parse_cache
 from servonaut.styles.parse_cache import install_shared_parse_cache
 from servonaut.widgets.command_palette import CommandPalette, built_in_command
+from servonaut.widgets.notice_start import NoticeStartApp
 from servonaut.widgets.workspace import WorkspaceScreen, WorkspaceState
 from servonaut.styles.user_themes import LoadResult, ThemeError, UserTheme, load_user_themes
 from servonaut.styles.themes import (
@@ -229,7 +230,7 @@ def _shown_recently(shown_at: Optional[float]) -> bool:
     return shown_at is not None and time.monotonic() - shown_at < _SIGN_IN_NOTICE_DEDUP_SECONDS
 
 
-class ServonautApp(App):
+class ServonautApp(NoticeStartApp):
     """Servonaut TUI application."""
 
     CSS_PATH = CSS_FILES

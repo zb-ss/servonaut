@@ -2147,8 +2147,9 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "config OR via a site's WebACL. Accepts a single ip_address (IP or "
             "CIDR), a bulk ip_addresses[] list, or a 'site' (WebACL ARN, ALB "
             "ARN, or instance id/name) that resolves the WebACL actually "
-            "fronting the box. Returns an applied/failed split. Mutates live "
-            "traffic rules — confirm with the user first."
+            "fronting the box. These bans act in AWS: a named server hosted "
+            "elsewhere is refused. Returns an applied/failed split. Mutates "
+            "live traffic rules — confirm with the user first."
         ),
         "schema": {
             "type": "object",
@@ -3536,7 +3537,9 @@ TOOL_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "Resolves the best layer for 'site' (WebACL/ALB ARN or instance): "
             "prefers the WebACL (sees the real client IP behind an ALB), falls "
             "back to a configured SG/NACL, and otherwise recommends the host "
-            "layer rather than silently editing the firewall. Reversible. "
+            "layer rather than silently editing the firewall. AWS bans are "
+            "used for AWS servers only: for any other server it changes "
+            "nothing and says how to block on the server itself. Reversible. "
             "DANGEROUS — confirm with the user first."
         ),
         "schema": {

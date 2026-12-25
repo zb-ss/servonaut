@@ -81,10 +81,24 @@ def project_problem(project_id: str) -> Optional[str]:
     """Why *project_id* is not a project id, or None when it is one."""
     if isinstance(project_id, str) and re.fullmatch(PROJECT_ID_RE, project_id):
         return None
+    # The value is not repeated: it may be a secret pasted into the wrong field.
     return (
-        f"{project_id} is not a project ID. Use the ID, such as shop-prod-1234, "
+        "This is not a project ID. Use the ID, such as shop-prod-1234, "
         "not the project's name or number."
     )
+
+
+def project_entry(projects: Sequence[str], project: str) -> Optional[int]:
+    """The place of an unusable *project* in *projects*, from 1; else None."""
+    if project_problem(project) is None:
+        return None
+    return projects.index(project) + 1
+
+
+def project_name(projects: Sequence[str], project: str) -> str:
+    """How a message names *project*: an unusable value by its place only."""
+    entry = project_entry(projects, project)
+    return project if entry is None else f"Project entry {entry}"
 
 
 def projects_in_two_accounts(config: "AppConfig") -> Dict[str, Tuple[str, str]]:

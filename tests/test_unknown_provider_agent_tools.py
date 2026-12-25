@@ -163,17 +163,6 @@ def test_block_ip_applies_no_ban_config(row, action, describe, waf_writes):
     assert _last_audit(tools) == (False, "unknown_provider")
 
 
-def test_block_ip_on_a_known_non_aws_site_keeps_the_ban_config(describe):
-    """The one-account shortcut still covers the built-in providers."""
-    ip_ban = _ip_ban_service()
-    row = {"id": "1", "name": "web-1", "is_hetzner": True, "public_ip": "9.9.9.9"}
-    tools = _tools(rows=[row], ip_ban_service=ip_ban)
-
-    _run(tools.block_ip("1.1.1.1", site="web-1"))
-
-    ip_ban.ban_ip.assert_awaited_once_with("1.1.1.1", "waf-a")
-
-
 @by_row
 @pytest.mark.parametrize("key", ["id", "name"])
 @pytest.mark.parametrize(

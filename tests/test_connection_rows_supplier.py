@@ -353,7 +353,9 @@ class TestMcpSupplier:
         team_rows, fleet = asyncio.run(ServonautTools.connection_rows(tools))
 
         assert team_rows == shared
-        assert [row["id"] for row in fleet] == ["c-1", "aws-1", "ovh-1", "hetzner-1", "gcp-1", "srv-1"]
+        assert [row["id"] for row in fleet] == [
+            "c-1", "aws-1", "ovh-1", "hetzner-1", "gcp-1", "hetzner-robot-1", "srv-1",
+        ]
 
 
 class TestAppSupplier:
