@@ -93,6 +93,7 @@ _FIELD_TO_PANEL = {
     "aws": "aws",
     "gcp": "gcp",
     "azure": "azure",
+    "connectors": "_no_ui",  # developer copies are managed with ``servonaut connector run|list|remove``
     "chat_history_path": "history_paths",
     "chat_max_history_messages": "ai_chat",
     "chat_system_prompt": "ai_chat",

@@ -116,6 +116,24 @@ def test_power_faults(name, status, done):
         assert len(fake.actions) == done
 
 
+@pytest.mark.parametrize("ended_by", ["reset", "scenario"])
+def test_a_slow_action_of_an_ended_test_changes_nothing(ended_by):
+    with running(FakeExampleCloud()) as fake:
+        fake.scenario("power_slow", seconds=1)
+        body = json.dumps({"type": "shutdown"}).encode()
+        with pytest.raises(TimeoutError):
+            urllib.request.urlopen(urllib.request.Request(
+                f"{fake.url}/v1/servers/1000/actions", body,
+                {"Authorization": f"Bearer {TOKEN}"}, method="POST",
+            ), timeout=0.2)
+        late = fake.requests[0]
+        assert control(fake, ended_by, {} if ended_by == "reset" else {"name": "ok"})[0] == 200
+        until = time.monotonic() + 10
+        while late["status"] is None and time.monotonic() < until:
+            time.sleep(0.02)
+        assert late["status"] == 503 and fake.actions == []
+
+
 class Anywhere(FakeExampleCloud):
     credential_in = ()
 
