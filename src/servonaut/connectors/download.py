@@ -21,6 +21,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,7 +38,6 @@ TOO_LARGE = "too_large"
 WRONG_FILE = "wrong_file"
 USER_AGENT = f"servonaut/{__version__}"
 _CHUNK_BYTES = 64 * 1024
-_MAX_ETAG_CHARS = 256
 _CANCEL_STEP_SECONDS = 0.2  # how often a waiting request looks at the flag
 
 
@@ -66,7 +66,6 @@ class Fetched:
     """A list file: ``data`` is None when the server says it has not changed."""
 
     data: Optional[bytes]
-    etag: str = ""
 
 
 class _Watch:
@@ -242,19 +241,36 @@ def _network(watch: _Watch) -> Iterator[None]:
         raise DownloadError(UNREACHABLE, type(exc).__name__) from exc
 
 
+class _Redirect(HttpsOnlyRedirectHandler):
+    """Another host learns the app's version and nothing else."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        following = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if following is not None and (
+            urllib.parse.urlsplit(newurl).netloc.lower()
+            != urllib.parse.urlsplit(req.full_url).netloc.lower()
+        ):
+            following.headers = {
+                name: value for name, value in following.headers.items()
+                if name.lower() == "user-agent"
+            }
+        return following
+
+
 @contextlib.contextmanager
 def _open(url: str, watch: _Watch, socket_timeout: float, etag: str = ""):
     """The response to one GET; None for "not modified"."""
-    opener = urllib.request.build_opener(
-        _HTTPHandler(watch), _HTTPSHandler(watch), HttpsOnlyRedirectHandler,
-    )
-    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    # http.client itself asks for no encoding when no header says otherwise.
+    headers = {"User-Agent": USER_AGENT}
     if etag:
         headers["If-None-Match"] = etag
     response = None
     watch.check()  # a cancelled request is not sent
     try:
-        with _network(watch):
+        with _network(watch):  # also a broken certificate bundle
+            opener = urllib.request.build_opener(
+                _HTTPHandler(watch), _HTTPSHandler(watch), _Redirect,
+            )
             request = urllib.request.Request(url, headers=headers)
             response = opener.open(request, timeout=socket_timeout)
     except DownloadError as exc:
@@ -294,11 +310,6 @@ def _chunks(response: http.client.HTTPResponse, watch: _Watch) -> Iterator[bytes
         raise DownloadError(UNREACHABLE, "the transfer was cut off")
 
 
-def _clean_etag(value: Optional[str]) -> str:
-    usable = value and len(value) <= _MAX_ETAG_CHARS and value.isascii() and value.isprintable()
-    return value if usable else ""
-
-
 def fetch_bytes(
     url: str, *, max_bytes: int, deadline_seconds: float, socket_timeout: float,
     etag: str = "",
@@ -315,13 +326,12 @@ def fetch_bytes(
     with _Watch(deadline_seconds) as watch:
         with _open(url, watch, socket_timeout, etag) as response:
             if response is None:
-                return Fetched(None, etag)
+                return Fetched(None)
             for chunk in _chunks(response, watch):
                 data += chunk
                 if len(data) > max_bytes:
                     break
-            tag = _clean_etag(response.headers.get("ETag"))
-    return Fetched(bytes(data[:max_bytes + 1]), tag)
+    return Fetched(bytes(data[:max_bytes + 1]))
 
 
 def download_file(

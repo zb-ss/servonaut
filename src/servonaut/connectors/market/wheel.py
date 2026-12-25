@@ -1,10 +1,12 @@
 """The check of a downloaded connector wheel, before anything is unpacked.
 
 A wheel is a zip file. Unzippers differ on a crafted one: some go by the
-directory at its end, some by the header before each file. So the two have to
-say the same, the files have to follow each other without a gap, and every file
-is unpacked here once, to the size it declares. Only then are the names and the
-manifest looked at.
+directory at its end, some by the header before each file, and some take a
+second directory that a zip64 record points at. So header and directory have to
+say the same, files, directory and end record have to follow each other without
+a gap or anything else, nothing of zip64 is taken, and every file is unpacked
+here once, to the size it declares. Only then are the names and the manifest
+looked at.
 
 The caller has compared the bytes with the size and hash of the signed index.
 """
@@ -32,6 +34,14 @@ from servonaut.connectors.market.model import Connector, Version
 _LOCAL_HEADER = struct.Struct("<4s5H3L2H")
 _END_RECORD = struct.Struct("<4s4H2LH")
 _LOCAL_SIGNATURE, _END_SIGNATURE = b"PK\x03\x04", b"PK\x05\x06"
+_CENTRAL_HEADER = struct.Struct("<4s6H3L5H2L")
+_CENTRAL_SIGNATURE = b"PK\x01\x02"
+_ZIP64_EXTRA = 0x0001
+_ALL_ONES_32, _ALL_ONES_16 = 0xFFFFFFFF, 0xFFFF
+_WINDOWS_DEVICES = frozenset(
+    ("con", "prn", "aux", "nul")
+    + tuple(f"{port}{number}" for port in ("com", "lpt") for number in range(10))
+)
 _ENCRYPTED, _SIZES_FOLLOW, _UTF8_NAME = 0x1, 0x8, 0x800
 # A second name for a file, which some unzippers prefer to the first.
 _UNICODE_PATH_EXTRA = 0x7075
@@ -88,7 +98,8 @@ def _check_header(data: bytes, info: zipfile.ZipInfo) -> Tuple[int, int]:
         or method != info.compress_type
         or (crc, packed, size) != (info.CRC, info.compress_size, info.file_size)
         or name.decode(encoding) != info.orig_filename
-        or _UNICODE_PATH_EXTRA in _extra_ids(data[name_at + name_length:body]) | _extra_ids(info.extra)
+        or {_UNICODE_PATH_EXTRA, _ZIP64_EXTRA}
+        & (_extra_ids(data[name_at + name_length:body]) | _extra_ids(info.extra))
     ):
         raise WheelError("broken_archive", info.orig_filename)
     return body, body + info.compress_size
@@ -110,6 +121,23 @@ def _unpack(packed: bytes, info: zipfile.ZipInfo) -> bytes:
     return content
 
 
+def _check_directory(data: bytes, start: int, end: int, count: int) -> None:
+    """*count* entries from *start* up to *end*, and no other record between."""
+    position = start
+    for _ in range(count):
+        fields = _CENTRAL_HEADER.unpack_from(data, position)
+        packed, size, offset = fields[8], fields[9], fields[16]
+        name_length, extra_length, comment_length, disk = fields[10:14]
+        if (
+            fields[0] != _CENTRAL_SIGNATURE or disk
+            or _ALL_ONES_32 in (packed, size, offset)
+        ):
+            raise WheelError("broken_archive")
+        position += _CENTRAL_HEADER.size + name_length + extra_length + comment_length
+    if position != end:  # a zip64 record or locator, or a second directory
+        raise WheelError("broken_archive")
+
+
 def _check_layout(data: bytes, entries: List[zipfile.ZipInfo]) -> None:
     """Headers, files and directory follow each other, with nothing else."""
     end = 0
@@ -125,9 +153,11 @@ def _check_layout(data: bytes, entries: List[zipfile.ZipInfo]) -> None:
     if (
         signature != _END_SIGNATURE or disk or first or comment
         or here != len(entries) or total != len(entries)
+        or total == _ALL_ONES_16
         or offset != end or offset + size != tail
     ):
         raise WheelError("broken_archive")
+    _check_directory(data, offset, tail, total)
 
 
 def _open(data: bytes, max_files: int, max_unpacked_bytes: int) -> List[zipfile.ZipInfo]:
@@ -150,6 +180,8 @@ def _is_plain_part(part: str) -> bool:
         part not in ("", ".", "..")
         and part[-1] not in ". "
         and not _FORBIDDEN_IN_PART.search(part)
+        # Windows opens the device also with an ending, such as "aux.py".
+        and part.split(".")[0].rstrip(" ").casefold() not in _WINDOWS_DEVICES
     )
 
 
@@ -172,6 +204,8 @@ def _check_name(info: zipfile.ZipInfo, roots: Tuple[str, str]) -> str:
 
 def _check_names(entries: List[zipfile.ZipInfo], roots: Tuple[str, str]) -> None:
     seen: Set[str] = set()
+    files: Set[str] = set()
+    folders: Set[str] = set()
     for info in entries:
         name = _check_name(info, roots)
         # As a system that folds case and forms of a letter would see it.
@@ -179,6 +213,13 @@ def _check_names(entries: List[zipfile.ZipInfo], roots: Tuple[str, str]) -> None
         if folded in seen:
             raise WheelError("name_twice", info.orig_filename)
         seen.add(folded)
+        parts = folded.split("/")
+        folders.update("/".join(parts[:end]) for end in range(1, len(parts)))
+        if not info.orig_filename.endswith("/"):
+            files.add(folded)
+    both = files & folders
+    if both:
+        raise WheelError("name_twice", sorted(both)[0])
 
 
 # -- the manifest ---------------------------------------------------------------

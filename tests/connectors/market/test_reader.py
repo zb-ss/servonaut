@@ -40,7 +40,6 @@ from servonaut.connectors.market.reader import (
     read_keys,
     recheck,
     refresh,
-    stored_blocks,
     stored_keys,
 )
 
@@ -289,21 +288,13 @@ def test_a_view_names_the_key_that_signed_it():
     assert _view_of().key_id == _SIGNING.key_id
 
 
-def test_a_stored_copy_gives_its_keys_and_blocks_whatever_the_time_says():
-    block = {
-        "id": "community/bad", "family": "bad", "title": "Bad", "versions": ["*"],
-        "action": "quarantine", "reason": "Made up.", "since": "2027-01-20T09:00:00Z",
-    }
+def test_a_stored_key_list_gives_its_keys_whatever_the_time_says():
     keys = _RECOVERY.file(_canonical(_keys_payload(
         issued_at="2020-01-01T00:00:00Z", expires_at="2020-02-01T00:00:00Z",
     )))
-    held = stored_keys(keys, _SETTINGS)
-    copy = _index_file(blocked=[block], sequence=1)
+    copy = _index_file(sequence=1)
 
-    (kept,) = stored_blocks(copy, held)
-
-    assert (kept.id, kept.action, kept.versions) == ("community/bad", "disable", ("*",))
-    assert _refusal(stored_blocks, _Signer(3).file(b"{}"), held) == "unknown_key"
+    assert list(stored_keys(keys, _SETTINGS).trusted) == [_SIGNING.key_id]
     assert _refusal(stored_keys, copy, _SETTINGS) == "unknown_key"  # not a key list
     assert _refusal(read_keys, keys, _NOW, State(), _SETTINGS) == "expired"
 

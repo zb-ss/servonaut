@@ -7,11 +7,13 @@ import hashlib
 import os
 import selectors
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.request
 from dataclasses import replace
 from pathlib import Path
 
@@ -52,11 +54,15 @@ def _no_proxy(monkeypatch):
             monkeypatch.delenv(name)
 
 
+def _tag(data: bytes) -> str:
+    return f'"{hashlib.md5(data, usedforsecurity=False).hexdigest()}"'
+
+
 @pytest.fixture
 def host(monkeypatch):
     with serving() as served:
         served.answers["/keys.json"] = Answer(_keys())
-        served.answers["/index.json"] = Answer(_index(), etag='"one"')
+        served.answers["/index.json"] = Answer(_index(), etag=_tag(_index()))
         monkeypatch.setenv("SERVONAUT_CONNECTORS_URL", served.url)
         yield served
 
@@ -85,8 +91,8 @@ def test_a_first_refresh(host, store):
     assert done.view.sequence == 1
     assert host.paths == ["/keys.json", "/index.json"]
     attempts = store.attempts()
-    assert (attempts.last_attempt_at, attempts.last_error, attempts.etag, attempts.count) == (
-        "2027-01-21T12:00:00Z", "", '"one"', 1,
+    assert (attempts.last_attempt_at, attempts.last_error, attempts.count) == (
+        "2027-01-21T12:00:00Z", "", 1,
     )
 
 
@@ -100,7 +106,67 @@ def test_the_requests_say_nothing_about_the_user(host, store):
     }
     sent = [headers for _, headers in host.requests]
     assert sent[:3] == [plain, plain, plain]
-    assert sent[3] == {**plain, "If-None-Match": '"one"'}
+    assert sent[3] == {**plain, "If-None-Match": _tag(_index())}
+
+
+def test_a_tag_from_the_server_is_never_sent_back(host, store):
+    host.answers["/index.json"] = Answer(_index(), etag='"visitor-7f3a91c2"')
+    _market(store).refresh()
+    _market(store).refresh()
+
+    assert "visitor" not in str(host.requests[-1][1])
+    assert "visitor" not in (store._folder / "state.json").read_text()
+
+
+def test_not_modified_without_having_asked_is_an_error(host, store):
+    host.answers["/index.json"] = Answer(status=304)
+
+    assert _market(store).refresh().detail == "304"
+
+
+@pytest.mark.parametrize("target, kept", [
+    ("https://elsewhere.invalid/index.json", {"User-agent"}),
+    ("https://here.invalid/other.json", {"User-agent", "If-none-match"}),
+])
+def test_another_host_learns_only_the_version(target, kept):
+    request = urllib.request.Request(
+        "https://here.invalid/index.json",
+        headers={"User-Agent": "x", "If-None-Match": '"y"'},
+    )
+
+    following = download._Redirect().redirect_request(request, None, 302, "", {}, target)
+
+    assert set(following.headers) == kept
+
+
+def test_a_note_that_can_not_be_written_is_only_a_warning(host, store, monkeypatch):
+    def _full(self, now, error=""):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(index_store.IndexWriter, "note_attempt", _full)
+
+    done = _market(store).refresh()
+
+    assert (done.error, done.warning, done.view.sequence) == ("", "store_failed", 1)
+
+
+def test_a_state_of_a_newer_version_sends_nothing(host, store):
+    _market(store).refresh()
+    state = store._folder / "state.json"
+    state.write_text('{"format": 2, "blocks": []}')
+    asked = len(host.requests)
+
+    assert _market(store).refresh().error == "written_by_newer_version"
+    assert len(host.requests) == asked and state.read_text() == '{"format": 2, "blocks": []}'
+
+
+def test_a_broken_certificate_setup_is_not_a_disk_error(host, store, monkeypatch):
+    def _broken():
+        raise ssl.SSLError("bad certificate bundle")
+
+    monkeypatch.setattr(download, "client_ssl_context", _broken)
+
+    assert _market(store).refresh().error == "unreachable"
 
 
 def test_not_modified_reads_the_stored_copy_again(host, store):

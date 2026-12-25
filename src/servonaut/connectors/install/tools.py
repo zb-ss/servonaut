@@ -8,10 +8,12 @@ whatever the caller's download already checked.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import logging
 import os
+import secrets
 import shutil
 import sys
 import urllib.parse
@@ -31,6 +33,7 @@ DOWNLOAD_FAILED = "tool_download_failed"
 WRONG_FILE = "tool_wrong_file"
 PYTHON_FAILED = "python_failed"
 _RELEASES = "/releases/download/"
+_ASIDE = ".aside-"
 _VERSION_SCRIPT = "import platform; print(platform.python_version())"
 _DISK_FULL = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
 
@@ -49,7 +52,15 @@ class ToolError(Exception):
 
 
 class StepFailed(RuntimeError):
-    """What a :class:`Run` raises when its command fails."""
+    """What a :class:`Run` raises when its command fails.
+
+    Attributes:
+        ran: False when the command did not run to an end of its own: not
+            started, or stopped for its time. It then says nothing about what
+            was asked.
+    """
+
+    ran = True
 
 
 class Fetch(Protocol):
@@ -187,12 +198,22 @@ def _installed_folders(pythons: Path, version: str) -> list:
 
 
 def _answers(interpreter: Path, version: str, run: Run) -> bool:
+    """Whether *interpreter* is of *version*.
+
+    Raises:
+        ToolError: Twice it could not be asked. Nothing is known about it.
+    """
     command = [str(interpreter), "-I", "-S", "-c", _VERSION_SCRIPT]
-    try:
-        return run(command, {}).strip() == version
-    except (StepFailed, OSError) as exc:
-        logger.warning("The managed Python does not run: %s", exc)
-        return False
+    for attempt in (1, 2):
+        try:
+            return run(command, {}).strip() == version
+        except (StepFailed, OSError) as exc:
+            logger.warning("The managed Python did not answer: %s", exc)
+            if isinstance(exc, StepFailed) and exc.ran:
+                return False
+            if attempt == 2:
+                raise ToolError(PYTHON_FAILED, f"it could not be checked: {exc}") from exc
+    return False
 
 
 def find_python(pythons: Path, version: str, run: Run) -> Optional[Path]:
@@ -221,25 +242,56 @@ def ensure_python(
 
     ``uv`` gets the archive through a folder given as its mirror, so it
     downloads nothing itself. A folder of this version that does not work is
-    removed first.
+    replaced only once the new archive is here and checked, and it comes back
+    when the install fails: every connector's environment points at it.
 
     Raises:
-        ToolError: The download failed, a file is not the pinned one, or ``uv``
-            did not leave a Python that runs.
+        ToolError: The download failed, a file is not the pinned one, an
+            installed Python could not be checked, or ``uv`` did not leave one
+            that runs.
         OSError: The disk refused.
     """
     pythons = private_folder(private_folder(root) / "python")
     found = find_python(pythons, version, run)
     if found is not None:
         return found
-    for folder in _installed_folders(pythons, version):
-        shutil.rmtree(folder)
     mirror = work / "mirror"
     archive = _mirrored(mirror, pin.url)
     archive.parent.mkdir(parents=True)
     _download(fetch, pin.url, pin.sha256, archive, limits)
     if not has_hash(uv, uv_sha256):
         raise ToolError(WRONG_FILE, str(uv))
+    aside = _set_aside(pythons, version)
+    try:
+        found = _install_python(pythons, mirror, version, uv, run)
+    except BaseException:
+        _put_back(pythons, version, aside)
+        raise
+    shutil.rmtree(mirror)
+    for old in pythons.glob(f"{_ASIDE}*"):
+        shutil.rmtree(old, ignore_errors=True)
+    return found
+
+
+def _set_aside(pythons: Path, version: str) -> list:
+    """Move the folders of *version* out of ``uv``'s way, and say which."""
+    moved = []
+    for folder in _installed_folders(pythons, version):
+        aside = pythons / f"{_ASIDE}{secrets.token_hex(4)}-{folder.name}"
+        os.rename(folder, aside)
+        moved.append((aside, folder))
+    return moved
+
+
+def _put_back(pythons: Path, version: str, moved: list) -> None:
+    for partial in _installed_folders(pythons, version):
+        shutil.rmtree(partial, ignore_errors=True)
+    for aside, folder in moved:
+        with contextlib.suppress(OSError):
+            os.rename(aside, folder)
+
+
+def _install_python(pythons: Path, mirror: Path, version: str, uv: Path, run: Run) -> Path:
     environment = {
         "UV_PYTHON_INSTALL_MIRROR": mirror.as_uri(),
         "UV_PYTHON_INSTALL_DIR": str(pythons),
@@ -253,7 +305,6 @@ def ensure_python(
         run([str(uv), "python", "install", version], environment)
     except StepFailed as exc:
         raise ToolError(PYTHON_FAILED, str(exc)) from exc
-    shutil.rmtree(mirror)
     found = find_python(pythons, version, run)
     if found is None:
         raise ToolError(PYTHON_FAILED, f"no working Python {version} after the install")

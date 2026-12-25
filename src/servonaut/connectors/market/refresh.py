@@ -9,17 +9,23 @@ without a connector installed from the index.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Callable, Optional, Tuple
 
 from servonaut.connectors import download
 from servonaut.connectors.limits import MarketLimits
 from servonaut.connectors.market import reader
-from servonaut.connectors.market.index_store import IndexStore, IndexWriter
+from servonaut.connectors.market.index_store import (
+    STATE_NEWER,
+    IndexStore,
+    IndexWriter,
+    NewerState,
+)
 from servonaut.connectors.market.model import FileResult, IndexView, ReaderSettings
 from servonaut.utils.endpoints import (
     CONNECTORS_URL_ENV,
@@ -45,8 +51,10 @@ class Refreshed:
     Attributes:
         error: "" when both files were accepted, else one name: an error of the
             format, one of :mod:`~servonaut.connectors.download`, or
-            ``disabled``, ``not_open``, ``bad_address``, ``busy`` or
-            ``store_failed``.
+            ``disabled``, ``not_open``, ``bad_address``, ``busy``,
+            ``written_by_newer_version`` or ``store_failed``.
+        warning: ``store_failed`` when both files were kept but the note of
+            this refresh could not be.
         detail: With ``http_error`` the status, with ``unreachable`` why. Text
             from outside: clean it before showing it.
         view: The index accepted by this refresh. None also when another process
@@ -59,6 +67,13 @@ class Refreshed:
     keys: FileResult = _NOT_READ
     index: FileResult = _NOT_READ
     view: Optional[IndexView] = None
+    warning: str = ""
+
+
+def _if_none_match(data: bytes) -> str:
+    # Made from our own bytes: an ETag kept from the server could differ for
+    # every visitor and so recognise this computer again.
+    return f'"{hashlib.md5(data, usedforsecurity=False).hexdigest()}"'
 
 
 def base_url(settings: ReaderSettings) -> str:
@@ -116,6 +131,8 @@ class MarketRefresh:
             return self._one_at_a_time(base)
         except FileLockTimeout:
             return Refreshed(BUSY)
+        except NewerState:
+            return Refreshed(STATE_NEWER)
         except OSError as exc:
             logger.warning("The connector list could not be stored: %s", exc)
             return Refreshed(STORE_FAILED, exc.strerror or type(exc).__name__)
@@ -137,7 +154,11 @@ class MarketRefresh:
     def _run(self, writer: IndexWriter, base: str) -> Refreshed:
         now = int(self._clock())
         result = self._files(writer, base, now)
-        writer.note_attempt(now, result.error)
+        try:
+            writer.note_attempt(now, result.error)
+        except OSError as exc:  # what was accepted stays accepted
+            logger.warning("The refresh could not be noted: %s", exc)
+            result = replace(result, warning=STORE_FAILED)
         if result.error:
             logger.info("Connector list from %s: %s", base, result.error)
         return result
@@ -167,14 +188,14 @@ class MarketRefresh:
     def _index(
         self, writer: IndexWriter, base: str, now: int,
     ) -> Tuple[FileResult, Optional[IndexView]]:
-        # The ETag only for a copy that can be used: "not modified" would
-        # otherwise keep one that can't.
+        # Asked conditionally only for a copy that can be used: "not modified"
+        # would otherwise keep one that can't.
         stored = self._store.index_bytes() if self._store.usable(now).view else None
-        etag = self._store.attempts().etag if stored is not None else ""
+        etag = _if_none_match(stored) if stored is not None else ""
         served = self._get(f"{base}/index.json", reader.INDEX_MAX_BYTES, etag)
         # "Not modified": the stored copy is read again as if it were fetched.
         data = stored if served.data is None else served.data
-        return writer.accept_index(data, now, etag=served.etag)
+        return writer.accept_index(data, now)
 
     # -- in the background -------------------------------------------------------
 

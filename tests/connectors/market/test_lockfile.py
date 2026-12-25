@@ -160,3 +160,13 @@ def test_nothing_but_a_refusal_leaves_the_parser():
         for pin in pins:  # nothing that could become an option of the installer
             assert not {"-", "#", "\n", "\\"} & set(pin.marker)
     assert accepted
+
+
+@pytest.mark.parametrize("module, name", [
+    ("made__cloud", "made-cloud"), ("madecloud_", "madecloud"),
+])
+def test_the_own_package_in_another_spelling(tmp_path, module, name):
+    wheel = tmp_path / f"{module}-1.0.0-py3-none-any.whl"
+
+    with pytest.raises(LockError):
+        write_requirements([Pin(name, "1.0", "", ("e" * 64,))], wheel, _WHEEL_HASH)

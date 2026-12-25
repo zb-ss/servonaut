@@ -10,11 +10,15 @@ from __future__ import annotations
 import contextlib
 import os
 import stat
+import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Optional
 
 _DIR_MODE = 0o700
+# Windows refuses to replace a file that another process has open for a moment.
+_REPLACE_ATTEMPTS, _REPLACE_PAUSE_SECONDS = 20 if sys.platform == "win32" else 1, 0.05
 
 
 class UnsafePathError(OSError):
@@ -81,6 +85,30 @@ def write_file(path: Path, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+    _sync_folder(path.parent)
+
+
+def _replace(source: str, target: Path) -> None:
+    for attempt in range(1, _REPLACE_ATTEMPTS + 1):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS:
+                raise
+            time.sleep(_REPLACE_PAUSE_SECONDS)
+
+
+def _sync_folder(folder: Path) -> None:
+    """Have the rename on the disk too; Windows has no way to ask."""
+    if os.name == "nt":
+        return
+    with contextlib.suppress(OSError):  # some file systems can't
+        handle = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)

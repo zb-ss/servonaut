@@ -70,6 +70,131 @@ def test_names(name, reason):
     assert _refused(wheel(None, (name, content))) == reason
 
 
+@pytest.mark.parametrize("name, reason", [
+    (f"{_PACKAGE}aux.py", "bad_name"),
+    (f"{_PACKAGE}NUL", "bad_name"),
+    (f"{_PACKAGE}com7/x.py", "bad_name"),
+    (f"{_PACKAGE}con .txt", "bad_name"),
+])
+def test_names_windows_gives_a_device(name, reason):
+    assert _refused(wheel(None, (name, b"x"))) == reason
+
+
+def test_a_longer_name_is_no_device():
+    _check(wheel(None, (f"{_PACKAGE}auxiliary.py", b""), (f"{_PACKAGE}com10", b"")))
+
+
+@pytest.mark.parametrize("names", [
+    ("data", "data/x.py"), ("data/x.py", "data"), ("Data", "data/x.py"), ("a/b", "a/b/c/"),
+])
+def test_a_file_that_is_also_a_folder(names):
+    more = [(f"{_PACKAGE}{name}", b"") for name in names]
+    assert _refused(wheel(None, *more)) == "name_twice"
+
+
+# -- zip64 ---------------------------------------------------------------------
+
+
+def _header(name: str, content: bytes, extra: bytes = b"") -> bytes:
+    return struct.pack(
+        "<4s5H3L2H", b"PK\x03\x04", 20, 0, 0, 0, 0x5C21, zlib.crc32(content),
+        len(content), len(content), len(name), len(extra),
+    ) + name.encode() + extra + content
+
+
+def _record(name: str, content: bytes, offset: int, extra: bytes = b"") -> bytes:
+    return struct.pack(
+        "<4s6H3L5H2L", b"PK\x01\x02", 0x0314, 20, 0, 0, 0, 0x5C21, zlib.crc32(content),
+        len(content), len(content), len(name), len(extra), 0, 0, 0, 0o100644 << 16, offset,
+    ) + name.encode() + extra
+
+
+def _end_record(count: int, size: int, offset: int) -> bytes:
+    return struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, count, count, size, offset, 0)
+
+
+def _stored(contents: list) -> tuple:
+    blob, offsets = b"", []
+    for name, content in contents:
+        offsets.append(len(blob))
+        blob += _header(name, content)
+    return blob, offsets
+
+
+def _records(contents: list, offsets: list, base: int = 0) -> bytes:
+    return b"".join(
+        _record(name, content, base + offset)
+        for (name, content), offset in zip(contents, offsets)
+    )
+
+
+def _zip64_end_record(count: int, size: int, offset: int, at: int) -> bytes:
+    record = struct.pack(
+        "<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, count, count, size, offset,
+    )
+    return record + struct.pack("<4sLQL", b"PK\x06\x07", 0, at, 1)
+
+
+def test_the_archive_built_by_hand_is_a_good_one():
+    contents = list(files().items())
+    body, offsets = _stored(contents)
+    directory = _records(contents, offsets)
+
+    _check(body + directory + _end_record(len(contents), len(directory), len(body)))
+
+
+def test_two_directories():
+    """zipfile goes by the zip64 record to one, other unzippers read the other."""
+    clean = list(files().items())
+    evil = [
+        (name, b"import os\n" if name.endswith("__main__.py") else content)
+        for name, content in clean
+    ] + [("evil.pth", b"import os\n")]
+    inner, inner_offsets = _stored(evil)
+    outer = clean + [(f"{_PACKAGE}data.bin", inner)]
+    body, offsets = _stored(outer)
+    inner_at = offsets[-1] + 30 + len(outer[-1][0])
+    shown = _records(outer, offsets)
+    other = _records(evil, inner_offsets, inner_at)
+    at_shown = len(body) + len(other)
+    end64 = _zip64_end_record(len(outer), len(shown), at_shown, at_shown + len(shown))
+    tail = len(other) + len(shown) + len(end64)
+    data = body + other + shown + end64 + _end_record(len(outer), tail, len(body))
+
+    assert _refused(data) == "broken_archive"
+
+
+def test_a_zip64_record_between_directory_and_end():
+    contents = list(files().items())
+    body, offsets = _stored(contents)
+    directory = _records(contents, offsets)
+    end64 = _zip64_end_record(len(contents), len(directory), len(body), len(body) + len(directory))
+    size = len(directory) + len(end64)
+
+    assert _refused(body + directory + end64 + _end_record(len(contents), size, len(body))) == (
+        "broken_archive"
+    )
+
+
+@pytest.mark.parametrize("where", ["header", "directory"])
+def test_a_zip64_extra_field(where):
+    contents = list(files().items())
+    name, content = contents[0]
+    extra = struct.pack("<2H8s", 1, 8, b"\0" * 8)
+    body, offsets = b"", []
+    for index, (other, data) in enumerate(contents):
+        offsets.append(len(body))
+        body += _header(other, data, extra if index == 0 and where == "header" else b"")
+    directory = b"".join(
+        _record(other, data, offset, extra if index == 0 and where == "directory" else b"")
+        for index, ((other, data), offset) in enumerate(zip(contents, offsets))
+    )
+
+    assert _refused(body + directory + _end_record(len(contents), len(directory), len(body))) == (
+        "broken_archive"
+    )
+
+
 def test_one_letter_written_two_ways_is_one_name():
     data = wheel(None, (f"{_PACKAGE}\u00e9", b""), (f"{_PACKAGE}e\u0301", b""))
     assert _refused(data) == "name_twice"

@@ -6,11 +6,20 @@ import copy
 import json
 import os
 import stat
+from dataclasses import replace
 
 import pytest
 
 from servonaut.connectors.market import index_store, reader
-from servonaut.connectors.market.index_store import NO_LIST, IndexStore
+from servonaut.connectors.market.index_store import (
+    NO_LIST,
+    STATE_DAMAGED,
+    STATE_NEWER,
+    STATE_UNREADABLE,
+    BlocksUnknown,
+    IndexStore,
+    NewerState,
+)
 from servonaut.connectors.market.model import FileResult, InstalledVersion
 from servonaut.utils.file_lock import FileLockTimeout
 
@@ -90,7 +99,7 @@ def test_reading_an_empty_store_makes_nothing(store):
 def test_the_files_are_kept_as_served_and_named_by_the_state(store):
     with store.writing(1) as writer:
         writer.accept_keys(_keys(), _NOW)
-        result, view = writer.accept_index(_index(7), _NOW, etag='"abc"')
+        result, view = writer.accept_index(_index(7), _NOW)
         writer.note_attempt(_NOW)
 
     assert result == FileResult("accepted") and view.sequence == 7
@@ -99,13 +108,12 @@ def test_the_files_are_kept_as_served_and_named_by_the_state(store):
         "state.json", document["index_file"], document["keys"]["file"],
     }
     assert document["index_file"].startswith("index-7-")
-    assert document["keys"]["file"] == document["index_keys_file"]
+    assert document["blocks"] == [] and "etag" not in document
     assert "trusted" not in json.dumps(document) and _SIGNING.entry["public_key"] not in (
         json.dumps(document)
     )
     assert store.index_bytes() == _index(7)
     assert store.usable(_NOW).view.sequence == 7
-    assert store.attempts().etag == '"abc"'
     assert store.attempts().accepted_at == "2027-01-21T12:00:00Z"
     assert store.attempts().last_attempt_at == "2027-01-21T12:00:00Z"
 
@@ -176,7 +184,7 @@ def test_a_write_that_fails_leaves_the_old_or_the_new(store, monkeypatch, call):
     assert (version, store.usable(_NOW).view.sequence) == ((1, 1) if call < 3 else (2, 1))
     with store.writing(1) as writer:
         writer.sweep()
-    assert len(_names(store)) == (3 if call < 3 else 4)
+    assert len(_names(store)) == 3
 
 
 def test_editing_the_state_adds_no_key(store):
@@ -215,19 +223,21 @@ def test_a_key_list_file_that_is_no_longer_it_gives_no_key(store, damage, tmp_pa
 
 
 @pytest.mark.parametrize("content", [
-    b"", b"not json", b"[]", b"\xff", b'{"format": 2}', b"[" * 60_000, b" " * 70_000,
+    b"", b"not json", b"[]", b"\xff", b"[" * 60_000, b" " * (9 * 1024 * 1024),
     json.dumps({"format": 1, "keys": None, "sequence": True}).encode(),
     json.dumps({
         "format": 1, "keys": None, "sequence": 0, "index_sha256": None,
-        "index_file": "../../secret", "index_keys_file": None,
+        "index_file": "../../secret", "blocks": [],
     }).encode(),
 ])
 def test_an_unreadable_state_counts_as_nothing_stored(store, content, caplog):
     _fill(store)
     (store._folder / "state.json").write_bytes(content)
 
-    assert store.usable(_NOW).error == NO_LIST
-    assert "unreadable" in caplog.text
+    assert store.usable(_NOW).error == STATE_DAMAGED
+    with pytest.raises(BlocksUnknown):
+        store.blocks()
+    assert STATE_DAMAGED in caplog.text
     with store.writing(1) as writer:
         writer.sweep()
     assert len(_names(store)) == 3  # nothing is removed on a guess
@@ -246,19 +256,90 @@ def test_a_folder_that_is_a_link_is_not_used(store, tmp_path):
         pass
 
 
-def test_blocks_outlive_the_index_and_its_key(store):
-    _fill(store, 1, blocked=[_BLOCK])
-    later = _NOW + 60 * _DAY
-    assert store.usable(later).error == "key_list_expired"  # both ran out
-    assert [block.id for block in store.blocks()] == ["community/made"]
+def _ids(store) -> list:
+    return [block.id for block in store.blocks()]
 
-    # The signing key is taken out; the list it was accepted under still vouches.
-    with store.writing(1) as writer:
+
+def test_blocks_outlive_the_index_its_files_and_every_key(store):
+    _fill(store, 1, blocked=[_BLOCK])
+    assert store.blocks()[0].versions == ("1.0.0",)
+    later = _NOW + 60 * _DAY
+    assert store.usable(later).error == "key_list_expired"
+    assert _ids(store) == ["community/made"]
+
+    with store.writing(1) as writer:  # the signing key is taken out
         writer.accept_keys(_keys(2, (_Signer(9),)), _NOW)
         writer.sweep()
+    assert store.usable(_NOW).error == "unknown_key" and _ids(store) == ["community/made"]
 
-    assert store.usable(_NOW).error == "unknown_key"
-    assert [block.id for block in store.blocks()] == ["community/made"]
+    other = _Signer(77)  # a release with another recovery key
+    replaced = replace(_SETTINGS, recovery_keys={other.key_id: other.public})
+    assert _ids(IndexStore(store._root, replaced)) == ["community/made"]
+
+    for path in store._folder.glob("*-*.json"):
+        path.unlink()
+    assert _ids(store) == ["community/made"]
+
+
+def test_the_next_index_replaces_the_blocks(store):
+    _fill(store, 1, blocked=[_BLOCK])
+    with store.writing(1) as writer:
+        writer.accept_index(_index(2), _NOW)
+
+    assert store.blocks() == ()
+
+
+def test_blocks_that_can_not_be_read_are_not_none_blocked(store, monkeypatch):
+    _fill(store, 1, blocked=[_BLOCK])
+
+    def _no_descriptor(path, max_bytes):
+        return None  # what a failed open gives
+
+    monkeypatch.setattr(index_store, "read_plain_file", _no_descriptor)
+    with pytest.raises(BlocksUnknown) as caught:
+        store.blocks()
+    assert caught.value.code == STATE_UNREADABLE
+    assert store.usable(_NOW).error == STATE_UNREADABLE
+    with pytest.raises(OSError), store.writing(1):
+        pass  # nothing is written over what could not be read
+    monkeypatch.undo()
+
+    assert _ids(store) == ["community/made"]
+
+
+@pytest.mark.parametrize("kept, known", [
+    ([{**_BLOCK, "a later key": 1}], ["community/made"]), ("another shape", None),
+])
+def test_a_state_of_a_newer_version_is_left_alone(store, kept, known):
+    _fill(store, 5)
+    _edit(store, format=2, blocks=kept, something="new")
+    before = (store._folder / "state.json").read_bytes()
+
+    assert store.usable(_NOW).error == STATE_NEWER
+    if known is None:
+        with pytest.raises(BlocksUnknown) as caught:
+            store.blocks()
+        assert caught.value.code == STATE_NEWER
+    else:
+        assert _ids(store) == known
+    with pytest.raises(NewerState), store.writing(1):
+        pass
+    assert (store._folder / "state.json").read_bytes() == before
+
+
+def test_after_damage_nothing_is_known_until_an_index_is_accepted(store):
+    _fill(store, 1, blocked=[_BLOCK])
+    (store._folder / "state.json").write_text("not json")
+
+    with store.writing(1) as writer:
+        writer.accept_keys(_keys(), _NOW)
+        writer.note_attempt(_NOW, "unreachable")
+    with pytest.raises(BlocksUnknown):
+        store.blocks()
+    with store.writing(1) as writer:
+        writer.accept_index(_index(2), _NOW)
+
+    assert store.blocks() == ()
 
 
 def test_an_old_copy_is_shown_and_a_wrong_one_is_not(store):
@@ -295,7 +376,7 @@ def _prepared(tmp_path, case, index: bytes | None = None) -> IndexStore:
                 "expires_at": held.expires_at, "file": f"keys-1-{'0' * 16}.json",
             },
             "index_file": None if index is None else f"index-1-{'0' * 16}.json",
-            "index_keys_file": None,
+            "blocks": [],
         })
     if index is not None:
         (store._folder / f"index-1-{'0' * 16}.json").write_bytes(index)

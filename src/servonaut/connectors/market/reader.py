@@ -388,20 +388,6 @@ def _blocks(payload: Mapping[str, Any]) -> Tuple[Block, ...]:
     return tuple(_block(entry) for entry in entries)
 
 
-def stored_blocks(data: bytes, keys: HeldKeys) -> Tuple[Block, ...]:
-    """The blocks of a stored index that the keys held now don't verify.
-
-    *keys* are those of the list under which it was accepted
-    (:func:`stored_keys`); the time and the numbers are not looked at. Nothing
-    but the blocks may be taken from such a copy.
-
-    Raises:
-        Refused: The file was never genuine or is damaged.
-    """
-    signed = _open_signed(data, INDEX_MAX_BYTES, keys.trusted)
-    return _blocks(_read_payload(signed.payload, _INDEX_TYPE))
-
-
 # -- connector entries -------------------------------------------------------
 
 

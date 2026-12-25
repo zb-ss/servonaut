@@ -297,12 +297,74 @@ def test_a_working_python_is_left_alone(tmp_path, work):
     assert not fetch.asked and not run.installed
 
 
-def test_a_folder_that_does_not_work_is_removed_first(tmp_path, work):
+def _broken(tmp_path) -> Path:
     broken = tmp_path / "root" / "python" / f"cpython-{_VERSION}-made-up"
     interpreter = _interpreter(broken)
     interpreter.parent.mkdir(parents=True)
     (broken / "left-over").write_text("half")
     interpreter.write_text("3.11.0")
+    return broken
+
+
+@pytest.mark.parametrize("run, kwargs", [
+    (_Uv(), {"archive": b"changed"}), (_Uv(fails=True), {}),
+    (_Uv(installs="3.12.13"), {}),
+], ids=["download", "install", "result"])
+def test_the_old_folder_stays_when_no_new_one_comes(tmp_path, work, run, kwargs):
+    broken = _broken(tmp_path)
+
+    with pytest.raises(ToolError):
+        _python(tmp_path, work, run, **kwargs)
+
+    assert (broken / "left-over").read_text() == "half"
+    assert _interpreter(broken).read_text() == "3.11.0"
+    assert [p.name for p in broken.parent.iterdir()] == [broken.name]
+
+
+class _NoAnswer(_Uv):
+    """A version check that does not run, the first *times*."""
+
+    def __init__(self, times: int, error: Exception) -> None:
+        super().__init__()
+        self.times, self.error, self.checks = times, error, 0
+
+    def __call__(self, command, env):
+        if command[1:3] != ["python", "install"]:
+            self.checks += 1
+            if self.checks <= self.times:
+                raise self.error
+        return super().__call__(command, env)
+
+
+def _did_not_run() -> StepFailed:
+    error = StepFailed("stopped for its time")
+    error.ran = False
+    return error
+
+
+@pytest.mark.parametrize("error", [_did_not_run(), OSError(11, "no process")])
+def test_a_check_that_did_not_run_touches_nothing(tmp_path, work, error):
+    _python(tmp_path, work, _Uv())
+    run = _NoAnswer(2, error)
+
+    with pytest.raises(ToolError) as caught:
+        _python(tmp_path, work, run)
+
+    assert caught.value.code == "python_failed" and run.checks == 2 and not run.installed
+    assert list((tmp_path / "root" / "python").glob(f"cpython-{_VERSION}-*/**/python*"))
+
+
+def test_a_check_that_runs_the_second_time(tmp_path, work):
+    _python(tmp_path, work, _Uv())
+    run = _NoAnswer(1, _did_not_run())
+
+    _, fetch = _python(tmp_path, work, run)
+
+    assert run.checks == 2 and not fetch.asked
+
+
+def test_a_folder_that_does_not_work_is_replaced(tmp_path, work):
+    broken = _broken(tmp_path)
 
     path, _ = _python(tmp_path, work, _Uv())
 

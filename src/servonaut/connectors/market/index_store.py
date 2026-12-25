@@ -6,6 +6,17 @@
 and it holds no keys: those are read again from the signed key list each time,
 so that editing this folder can't add one.
 
+The blocks of the last accepted index stand in ``state.json`` itself, so that no
+lost file, changed key or newer app loses them::
+
+    "blocks": [{"id", "family", "title", "versions", "action", "reason", "since"}]
+
+Every later format of the file keeps this part as it is (it may add keys to an
+entry), and an app that does not know the format still reads it. ``null`` means
+"not known". Whoever installs or starts a connector from the marketplace asks
+:meth:`IndexStore.blocks` first, and does neither while it raises
+:class:`BlocksUnknown`.
+
 The store judges no file itself; :mod:`~.reader` does. All changes go through
 :meth:`IndexStore.writing`, one process at a time.
 """
@@ -15,9 +26,11 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import re
+import stat
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, Tuple
 
@@ -44,11 +57,35 @@ logger = logging.getLogger(__name__)
 #: The error of :meth:`IndexStore.usable` when no index was ever accepted.
 NO_LIST = "no_list"
 _FORMAT_VERSION = 1
-_STATE_MAX_BYTES = 65_536
+# The blocks of an index are part of it, so this holds any accepted ones.
+_STATE_MAX_BYTES = 4 * reader.INDEX_MAX_BYTES
+_BLOCK_TEXTS = ("id", "family", "title", "action", "reason", "since")
 _LOCK_POLL_SECONDS = 0.05
 _KEYS_NAME_RE = re.compile(r"keys-[0-9]{1,16}-[0-9a-f]{16}\.json")
 _INDEX_NAME_RE = re.compile(r"index-[0-9]{1,16}-[0-9a-f]{16}\.json")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+# Why the state file can't be used.
+STATE_DAMAGED = "list_damaged"  # its content; a refresh replaces it
+STATE_UNREADABLE = "list_unreadable"  # it could not be read; nothing is changed
+STATE_NEWER = "written_by_newer_version"  # never overwritten
+
+
+class BlocksUnknown(Exception):
+    """It can't be said what is blocked. Never the same as "nothing is".
+
+    Attributes:
+        code: ``list_damaged``, ``list_unreadable`` or
+            ``written_by_newer_version``.
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class NewerState(Exception):
+    """``state.json`` was written by a newer version and is left alone."""
 
 
 @dataclass(frozen=True)
@@ -57,7 +94,6 @@ class Attempts:
 
     Attributes:
         last_error: The error name of the last refresh, "" when it was fine.
-        etag: Of the stored index, "" when the server gave none.
         count: How many refreshes have ended; a process that waited for
             another one sees from it whether that one refreshed.
     """
@@ -65,7 +101,6 @@ class Attempts:
     accepted_at: str = ""
     last_attempt_at: str = ""
     last_error: str = ""
-    etag: str = ""
     count: int = 0
 
 
@@ -91,27 +126,55 @@ def _is_keys_entry(value: object) -> bool:
     )
 
 
+def _is_block(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and all(isinstance(value.get(name), str) for name in _BLOCK_TEXTS)
+        and isinstance(value.get("versions"), list) and bool(value["versions"])
+        and all(isinstance(item, str) for item in value["versions"])
+    )
+
+
+def _are_blocks(value: object) -> bool:
+    return isinstance(value, list) and all(map(_is_block, value))
+
+
+def _block_of(entry: Dict[str, Any]) -> Block:
+    texts = {name: entry[name] for name in _BLOCK_TEXTS}
+    if texts["action"] != "warn":
+        texts["action"] = "disable"
+    return Block(versions=tuple(entry["versions"]), **texts)
+
+
 def _is_document(value: object) -> bool:
     """Whether *value* is a state file: no name in it can leave the folder."""
     if not isinstance(value, dict) or value.get("format") != _FORMAT_VERSION:
         return False
-    digest, index, its_keys = (
-        value.get(name) for name in ("index_sha256", "index_file", "index_keys_file")
-    )
+    digest, index = value.get("index_sha256"), value.get("index_file")
     return (
         (value.get("keys") is None or _is_keys_entry(value["keys"]))
+        and "blocks" in value
+        and (value["blocks"] is None or _are_blocks(value["blocks"]))
         and _is_count(value.get("sequence"))
         and (digest is None or _matches(_SHA256_RE, digest))
         and (index is None or _matches(_INDEX_NAME_RE, index))
-        and (its_keys is None or _matches(_KEYS_NAME_RE, its_keys))
     )
 
 
 def _empty_document() -> Dict[str, Any]:
     return {
         "format": _FORMAT_VERSION, "keys": None, "sequence": 0, "index_sha256": None,
-        "index_file": None, "index_keys_file": None,
+        "index_file": None, "blocks": [],
     }
+
+
+@dataclass(frozen=True)
+class _Loaded:
+    """``state.json`` as it could be read: ``problem`` "" or a ``STATE_`` code."""
+
+    document: Dict[str, Any]
+    problem: str = ""
+    blocks: Optional[list] = None
 
 
 class IndexStore:
@@ -137,24 +200,48 @@ class IndexStore:
             return None
         return read_plain_file(self._folder / name, max_bytes)
 
-    def _document(self) -> Optional[Dict[str, Any]]:
-        """The state file; None when there is one that can't be used."""
+    def _load(self) -> _Loaded:
+        """The state file. An empty document stands for one that can't be used."""
+        data, problem = self._state_bytes()
+        if not problem and data is None:
+            return _Loaded(_empty_document(), blocks=[])
+        document: Any = None
+        if data is not None:
+            with contextlib.suppress(ValueError, RecursionError):
+                document = json.loads(data.decode("utf-8"))
+        if _is_document(document):
+            return _Loaded(document, blocks=document["blocks"])
+        unknown = {**_empty_document(), "blocks": None}
+        kept = document if isinstance(document, dict) else {}
+        version = kept.get("format")
+        if type(version) is int and version > _FORMAT_VERSION:
+            blocks = kept.get("blocks")
+            return _Loaded(unknown, STATE_NEWER, blocks if _are_blocks(blocks) else None)
+        return _Loaded(unknown, problem or STATE_DAMAGED)
+
+    def _state_bytes(self) -> Tuple[Optional[bytes], str]:
+        """The bytes of ``state.json``; neither when there is none."""
         path = self._folder / "state.json"
-        data = self._read(path.name, _STATE_MAX_BYTES)
-        if data is None:
-            return None if path.exists() else _empty_document()
         try:
-            document = json.loads(data.decode("utf-8"))
-        except (ValueError, RecursionError):
-            return None
-        return document if _is_document(document) else None
+            check_folder(self._root)
+            check_folder(self._folder)
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None, ""
+        except OSError as exc:
+            logger.warning("The stored connector list can't be read: %s", exc)
+            return None, STATE_UNREADABLE
+        data = read_plain_file(path, _STATE_MAX_BYTES)
+        if data is not None:
+            return data, ""
+        sound = stat.S_ISREG(info.st_mode) and info.st_size <= _STATE_MAX_BYTES
+        return None, STATE_UNREADABLE if sound else STATE_DAMAGED
 
     def _current(self) -> Dict[str, Any]:
-        document = self._document()
-        if document is None:
-            logger.warning("The stored connector list is unreadable; nothing is stored.")
-            return _empty_document()
-        return document
+        loaded = self._load()
+        if loaded.problem:
+            logger.warning("The stored connector list is not used: %s.", loaded.problem)
+        return loaded.document
 
     def _keys_in(self, name: Optional[str]) -> Optional[HeldKeys]:
         data = self._read(name, reader.KEYS_MAX_BYTES)
@@ -197,22 +284,28 @@ class IndexStore:
         """The stored index as served; also what a 304 answer stands for."""
         return self._snapshot()[1]
 
-    def _snapshot(self) -> Tuple[Dict[str, Any], Optional[bytes]]:
-        """The state and the index it names, taken together."""
-        document = self._current()
-        data = self._read(document["index_file"], reader.INDEX_MAX_BYTES)
-        if data is None and document["index_file"] is not None:
-            # A refresh replaced it between the two reads.
-            document = self._current()
-            data = self._read(document["index_file"], reader.INDEX_MAX_BYTES)
-        return document, data
+    def _snapshot(self) -> Tuple[_Loaded, Optional[bytes], State]:
+        """The state, the index and the keys it names, taken together."""
+        for last in (False, True):
+            loaded = self._load()
+            data = self._read(loaded.document["index_file"], reader.INDEX_MAX_BYTES)
+            state = self._state_of(loaded.document)
+            lost = data is None and loaded.document["index_file"] is not None
+            lost = lost or (state.keys is not None and not state.keys.trusted)
+            if last or not lost:  # a refresh may have replaced them meanwhile
+                break
+        if loaded.problem:
+            logger.warning("The stored connector list is not used: %s.", loaded.problem)
+        return loaded, data, state
 
     def usable(self, now: int) -> Stored:
-        """The stored index, if it would be accepted now. Changes nothing."""
-        document, data = self._snapshot()
-        state = self._state_of(document)
+        """The stored index, if it would be accepted now. Changes nothing.
+
+        The error is one of the reader's, :data:`NO_LIST` or a ``STATE_`` code.
+        """
+        loaded, data, state = self._snapshot()
         if data is None:
-            return Stored(None, NO_LIST)
+            return Stored(None, loaded.problem or NO_LIST)
         try:
             return Stored(reader.read_index(data, now, state, self._settings)[1])
         except reader.Refused as refused:
@@ -220,30 +313,25 @@ class IndexStore:
 
     def browse(self, now: int) -> Optional[IndexView]:
         """What may be shown: also a copy that only its age is against."""
-        document, data = self._snapshot()
+        _, data, state = self._snapshot()
         if data is None:
             return None
         try:
-            return reader.browse(data, now, self._state_of(document), self._settings)
+            return reader.browse(data, now, state, self._settings)
         except reader.Refused:
             return None
 
     def blocks(self) -> Tuple[Block, ...]:
-        """The blocks of the stored index, also when it is no longer usable.
+        """The blocks of the last accepted index, however old it is.
 
-        A copy that the keys held now don't verify is checked with the list it
-        was accepted under; nothing but its blocks is taken.
+        Raises:
+            BlocksUnknown: They can't be said. Then no connector from the
+                marketplace is installed or started until a refresh worked.
         """
-        document, data = self._snapshot()
-        if data is None:
-            return ()
-        held = self._state_of(document).keys
-        for keys in (held, self._keys_in(document["index_keys_file"])):
-            if keys is None:
-                continue
-            with contextlib.suppress(reader.Refused):
-                return reader.stored_blocks(data, keys)
-        return ()
+        loaded = self._load()
+        if loaded.blocks is None:
+            raise BlocksUnknown(loaded.problem or STATE_DAMAGED)
+        return tuple(map(_block_of, loaded.blocks))
 
     # -- changing ----------------------------------------------------------------
 
@@ -252,6 +340,7 @@ class IndexStore:
         """Change the store while no other process does.
 
         Raises:
+            NewerState: A newer version wrote the state; nothing is changed.
             FileLockTimeout: Another process kept the lock for the whole wait.
             OSError: The folder can't be made or isn't safe to write to.
         """
@@ -260,7 +349,9 @@ class IndexStore:
         lock = FileLock(self._folder / "refresh.lock", private_dir=True)
         lock.acquire(timeout_seconds, _LOCK_POLL_SECONDS)
         try:
-            yield IndexWriter(self, self._folder)
+            writer = IndexWriter(self, self._folder)
+            writer._base()  # refuses before anything is fetched
+            yield writer
         finally:
             lock.release()
 
@@ -268,8 +359,8 @@ class IndexStore:
 class IndexWriter:
     """The changes, made under the lock of :meth:`IndexStore.writing`.
 
-    Every method raises OSError when the disk refuses; what was stored before
-    then stays in force.
+    Every method raises OSError when the disk refuses or the state can't be
+    read; what was stored before then stays in force.
     """
 
     def __init__(self, store: IndexStore, folder: Path) -> None:
@@ -277,13 +368,29 @@ class IndexWriter:
         self._folder = folder
         self._settings = store._settings
 
+    def _base(self) -> Dict[str, Any]:
+        """The document a change starts from: never one that could not be read."""
+        loaded = self._store._load()
+        if loaded.problem == STATE_NEWER:
+            raise NewerState(STATE_NEWER)
+        if loaded.problem == STATE_UNREADABLE:
+            raise OSError("state.json can't be read")
+        if loaded.problem:
+            logger.warning(
+                "The stored connector list is damaged and is replaced; what was "
+                "blocked is not known until an index is accepted.",
+            )
+        return loaded.document
+
     def _commit(self, document: Dict[str, Any]) -> None:
-        data = json.dumps(document, indent=2, sort_keys=True).encode("utf-8")
+        data = json.dumps(
+            document, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+        ).encode("utf-8")
         write_file(self._folder / "state.json", data)
 
     def accept_keys(self, data: bytes, now: int) -> FileResult:
         """Read a fetched ``keys.json`` and keep it if it is accepted."""
-        document = self._store._current()
+        document = self._base()
         try:
             state = reader.read_keys(data, now, self._store._state_of(document), self._settings)
         except reader.Refused as refused:
@@ -301,11 +408,9 @@ class IndexWriter:
         })
         return FileResult("accepted")
 
-    def accept_index(
-        self, data: bytes, now: int, etag: str = "",
-    ) -> Tuple[FileResult, Optional[IndexView]]:
+    def accept_index(self, data: bytes, now: int) -> Tuple[FileResult, Optional[IndexView]]:
         """Read a fetched ``index.json`` and keep it if it is accepted."""
-        document = self._store._current()
+        document = self._base()
         state = self._store._state_of(document)
         try:
             state, view = reader.read_index(data, now, state, self._settings)
@@ -315,15 +420,18 @@ class IndexWriter:
         write_file(self._folder / name, data)
         self._commit({
             **document, "sequence": state.sequence, "index_sha256": state.index_sha256,
-            "index_file": name, "index_keys_file": document["keys"]["file"],
-            "accepted_at": _iso(now), "etag": etag,
+            "index_file": name, "accepted_at": _iso(now),
+            "blocks": [
+                {**asdict(block), "versions": list(block.versions)}
+                for block in view.blocked
+            ],
         })
         self.sweep()
         return FileResult("accepted"), view
 
     def note_attempt(self, now: int, error: str = "") -> None:
         """Keep when a refresh ran and how it ended, for every process to see."""
-        document = self._store._current()
+        document = self._base()
         count = self._store.attempts().count + 1
         self._commit({
             **document, "last_attempt_at": _iso(now), "last_error": error, "count": count,
@@ -332,15 +440,18 @@ class IndexWriter:
     def sweep(self) -> None:
         """Remove files the state no longer names, and what a dead writer left.
 
-        With a state file that can't be read nothing is removed.
+        With a state file that can't be used nothing is removed.
         """
-        document = self._store._document()
-        if document is None:
+        loaded = self._store._load()
+        if loaded.problem:
             return
-        kept = {document["index_file"], document["index_keys_file"]}
-        if document["keys"] is not None:
-            kept.add(document["keys"]["file"])
-        for path in list(self._folder.iterdir()):
+        kept = {loaded.document["index_file"]}
+        if loaded.document["keys"] is not None:
+            kept.add(loaded.document["keys"]["file"])
+        found = []
+        with contextlib.suppress(OSError):  # the next sweep does it
+            found = list(self._folder.iterdir())
+        for path in found:
             name = path.name
             listed = _KEYS_NAME_RE.fullmatch(name) or _INDEX_NAME_RE.fullmatch(name)
             unfinished = name.startswith(".") and name.endswith(".tmp")

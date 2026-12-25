@@ -54,6 +54,7 @@ class StepError(StepFailed):
     def __init__(self, kind: str, message: str, output: str = "") -> None:
         super().__init__(message)
         self.kind = kind
+        self.ran = kind == FAILED
         self.output = output
 
 
