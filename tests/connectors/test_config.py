@@ -226,7 +226,9 @@ def test_defaults_pass_unchanged():
 def test_every_number_of_the_section_has_bounds_and_is_read():
     switches = {"enabled", "providers", "hidden_custom_servers", "dismissed_matches",
                 "pass_proxy_settings"}
-    assert set(limits._BOUNDS) == {f.name for f in fields(ConnectorsConfig)} - switches
+    market = {f.name for f in fields(limits.MarketLimits)}
+    assert set(limits._MARKET_BOUNDS) == market - {"market_enabled", "package_index_url"}
+    assert set(limits._BOUNDS) == {f.name for f in fields(ConnectorsConfig)} - switches - market
     read = {f.name for f in fields(limits.HostLimits)} | {
         f.name for f in fields(TransportLimits)
     }

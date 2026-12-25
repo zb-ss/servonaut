@@ -34,8 +34,8 @@ from typing import Any, Dict, Optional, Sequence
 _REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPOSITORY / "src"))
 
-from servonaut.connectors.install.member import extract_member  # noqa: E402
 from servonaut.connectors.install.pins import PINS_FILE, TARGETS, parse_pins  # noqa: E402
+from servonaut.utils.pinned_asset import AssetRules, extract_pinned_member  # noqa: E402
 
 _VOICE_PINS = _REPOSITORY / "packaging" / "desktop_shell" / "voice-runtime.json"
 _OUTPUT = _REPOSITORY / "src" / "servonaut" / "connectors" / "install" / PINS_FILE
@@ -166,7 +166,9 @@ def _uv_pin(source: _Source, version: str, target: str, assets: Dict[str, str],
     sha256 = _digest_of(assets, name)
     archive, binary = work / name, work / f"{target}-binary"
     source.fetch(_UV_REPOSITORY, version, name, sha256, archive)
-    extract_member(archive, name, member, binary, max_member_bytes)
+    rules = AssetRules(f"{name}:", PinError, lambda url, is_redirect: None)
+    kind = "zip" if name.endswith(".zip") else "tar.gz"
+    extract_pinned_member(rules, archive, kind, member, binary, max_member_bytes)
     pin = {
         "url": _release_url(_UV_REPOSITORY, version, name), "sha256": sha256,
         "member": member, "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),

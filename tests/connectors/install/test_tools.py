@@ -198,6 +198,21 @@ def test_only_the_file_with_these_bytes_counts(tmp_path):
     assert not has_hash(tmp_path, _sha(_BINARY))
 
 
+def test_a_disk_that_fills_up_while_extracting(tmp_path, work, monkeypatch):
+    archive = _tar((_MEMBER, _BINARY))
+
+    class _Full(io.RawIOBase):
+        def read(self, size=-1):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", lambda *args: _Full())
+    with pytest.raises(OSError) as caught:
+        _uv(tmp_path, work, archive, _pin(archive))
+
+    assert caught.value.errno == errno.ENOSPC
+    assert not (work / _uv_name()).exists()
+
+
 def test_a_link_is_not_the_file(tmp_path):
     (tmp_path / "file").write_bytes(_BINARY)
     try:

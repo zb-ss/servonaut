@@ -19,9 +19,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Protocol, Sequence
 
-from servonaut.connectors.install.member import MemberError, extract_member
+from servonaut.connectors.download import WRONG_FILE as _WRONG_DOWNLOAD
+from servonaut.connectors.download import DownloadError
 from servonaut.connectors.install.pins import PythonPin, UvPin
 from servonaut.connectors.private_files import check_folder, private_folder
+from servonaut.utils.pinned_asset import AssetRules, extract_pinned_member
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,7 @@ WRONG_FILE = "tool_wrong_file"
 PYTHON_FAILED = "python_failed"
 _RELEASES = "/releases/download/"
 _VERSION_SCRIPT = "import platform; print(platform.python_version())"
+_DISK_FULL = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
 
 
 class ToolError(Exception):
@@ -65,8 +68,12 @@ class Run(Protocol):
 @dataclass(frozen=True)
 class ToolLimits:
     max_archive_bytes: int
-    max_member_bytes: int
+    max_member_bytes: int  # of everything the archive holds
     download_seconds: float
+
+
+class _ArchiveError(ValueError):
+    """What the shared archive reader raises."""
 
 
 def has_hash(path: Path, sha256: str) -> bool:
@@ -90,9 +97,12 @@ def _download(fetch: Fetch, url: str, sha256: str, to: Path, limits: ToolLimits)
             deadline_seconds=limits.download_seconds,
         )
     except OSError as exc:
-        if exc.errno == errno.ENOSPC:
+        if exc.errno in _DISK_FULL:
             raise
         raise ToolError(DOWNLOAD_FAILED, url) from exc
+    except DownloadError as exc:
+        code = WRONG_FILE if exc.code == _WRONG_DOWNLOAD else DOWNLOAD_FAILED
+        raise ToolError(code, url) from exc
     except ValueError as exc:
         raise ToolError(DOWNLOAD_FAILED, url) from exc
     if not has_hash(to, sha256):
@@ -100,6 +110,18 @@ def _download(fetch: Fetch, url: str, sha256: str, to: Path, limits: ToolLimits)
 
 
 # -- uv -----------------------------------------------------------------------
+
+
+def _extract(archive: Path, pin: UvPin, binary: Path, max_bytes: int) -> None:
+    """The pinned member of *archive* as *binary*; a full disk stays an OSError."""
+    rules = AssetRules("The archive:", _ArchiveError, lambda url, is_redirect: None)
+    kind = "zip" if pin.url.endswith(".zip") else "tar.gz"
+    try:
+        extract_pinned_member(rules, archive, kind, pin.member, binary, max_bytes)
+    except _ArchiveError as exc:
+        if isinstance(exc.__cause__, OSError) and exc.__cause__.errno in _DISK_FULL:
+            raise exc.__cause__ from None
+        raise ToolError(WRONG_FILE, pin.url) from exc
 
 
 def _uv_name() -> str:
@@ -133,10 +155,7 @@ def ensure_uv(
         return target
     archive, binary = work / "uv-archive", work / _uv_name()
     _download(fetch, pin.url, pin.sha256, archive, limits)
-    try:
-        extract_member(archive, pin.url, pin.member, binary, limits.max_member_bytes)
-    except MemberError as exc:
-        raise ToolError(WRONG_FILE, pin.url) from exc
+    _extract(archive, pin, binary, limits.max_member_bytes)
     if not has_hash(binary, pin.binary_sha256):
         binary.unlink()
         raise ToolError(WRONG_FILE, pin.member)

@@ -58,12 +58,15 @@ class Attempts:
     Attributes:
         last_error: The error name of the last refresh, "" when it was fine.
         etag: Of the stored index, "" when the server gave none.
+        count: How many refreshes have ended; a process that waited for
+            another one sees from it whether that one refreshed.
     """
 
     accepted_at: str = ""
     last_attempt_at: str = ""
     last_error: str = ""
     etag: str = ""
+    count: int = 0
 
 
 def _iso(now: int) -> str:
@@ -183,10 +186,12 @@ class IndexStore:
 
     def attempts(self) -> Attempts:
         document = self._current()
-        return Attempts(**{
+        count = document.get("count")
+        texts = {
             name: value for name in Attempts.__dataclass_fields__
-            if isinstance(value := document.get(name), str)
-        })
+            if name != "count" and isinstance(value := document.get(name), str)
+        }
+        return Attempts(count=count if _is_count(count) else 0, **texts)
 
     def index_bytes(self) -> Optional[bytes]:
         """The stored index as served; also what a 304 answer stands for."""
@@ -319,7 +324,10 @@ class IndexWriter:
     def note_attempt(self, now: int, error: str = "") -> None:
         """Keep when a refresh ran and how it ended, for every process to see."""
         document = self._store._current()
-        self._commit({**document, "last_attempt_at": _iso(now), "last_error": error})
+        count = self._store.attempts().count + 1
+        self._commit({
+            **document, "last_attempt_at": _iso(now), "last_error": error, "count": count,
+        })
 
     def sweep(self) -> None:
         """Remove files the state no longer names, and what a dead writer left.
