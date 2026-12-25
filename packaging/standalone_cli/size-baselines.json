@@ -92,25 +92,25 @@
       "max_archive_bytes": 60448164,
       "max_expanded_bytes": 99060868,
       "measurement": {
-        "measured_on": "2026-12-23",
-        "source_commit": "7c6f3f719a2ffb8595229506bdbbf645b3d43269",
-        "wheel_sha256": "cc7a7e491392ba77986897045ca91b31aff3d5269f99a17ce847c63d7c299f90"
+        "measured_on": "2026-12-25",
+        "source_commit": "998189b7d71a44879e5c0a2854f3e12545965e39",
+        "wheel_sha256": "35328439357fd2f7e0996b9edfd04eccebd626a3de44b455d10614dda87eb819"
       },
       "observed": {
-        "archive_bytes": 52563621,
-        "directory_count": 1007,
-        "expanded_regular_bytes": 86139886,
-        "regular_file_count": 2240,
+        "archive_bytes": 53018642,
+        "directory_count": 1008,
+        "expanded_regular_bytes": 86606592,
+        "regular_file_count": 2241,
         "symlink_count": 4
       },
       "rationale": "Reviewed standalone CLI qualification baseline for macos-x64, re-measured with the cloud sign-in libraries, with 15% headroom.",
       "requirements_lock_sha256": "7f9d87e8ffd03b7c9fc9b8193651f8e39fe4e96298417e8d0fe46b76940b6aa2",
       "schema_version": 1,
-      "source_date_epoch": 1798068848,
+      "source_date_epoch": 1798235283,
       "target": "macos-x64",
       "toolchain": {
         "cyclonedx_bom_version": "7.3.1",
-        "hooks_sha256": "41dc41850fc791397a792ec0259728b28c7002fa16cdf4df603a4deb4b2d8751",
+        "hooks_sha256": "62a509bffdac42c83f8c10f742b5616dd286e9da833ab9453603888627d392df",
         "pyinstaller_hooks_version": "2026.7",
         "pyinstaller_version": "6.22.3",
         "python_implementation": "CPython",
