@@ -50,6 +50,7 @@ from servonaut.services.accounts.headless import (
     unknown_account_error,
     usable_account,
 )
+from servonaut.services.accounts.fleet import AccountFleet
 from servonaut.services.accounts.registry import UnknownAccountError
 from servonaut.services.ip_ban_service import (
     UNLISTED_SERVER,
@@ -270,6 +271,14 @@ def _power_failed(action: PowerAction, server: str, message: str) -> str:
     else:
         template = "Error: {server} could not be rebooted. {message}"
     return template.format(server=server, message=message)
+
+
+def _fetch_status(inventory: Any, account: str) -> Tuple[Any, bool]:
+    """``(error, partial)`` of *inventory*'s last refresh, of *account* if named."""
+    if account and isinstance(inventory, AccountFleet):
+        return inventory.account_fetch_status(account.strip())
+    error = getattr(inventory, "last_fetch_error", None)
+    return error, getattr(inventory, "last_fetch_partial", False) is True
 
 
 def _listed_address(row: Mapping[str, Any]) -> str:
@@ -1336,8 +1345,8 @@ class ServonautTools(HetznerPlacementTools, HetznerLoadBalancerTools, HetznerDNS
             label = title_for(provider)
             if only_provider is not None and provider != only_provider:
                 continue
-            fetch_error = getattr(service, "last_fetch_error", None)
-            if getattr(service, "last_fetch_partial", False) is True and fetch_error:
+            fetch_error, partial = _fetch_status(service, account)
+            if partial and fetch_error:
                 # Only the named sources are stale; the other rows are fresh.
                 result += (
                     f"\n\nWarning: the {label} inventory was only partly refreshed. "
